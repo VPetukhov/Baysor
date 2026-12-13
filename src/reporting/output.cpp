@@ -750,6 +750,7 @@ void write_10x_h5_rows(CountMatrixRowSource& rows, std::int64_t nnz, std::int64_
 
     bool have = n_cells > 0 && rows.next();
     std::int32_t last_cell = 0;
+    indptr.push_back(0);  // the pointer of cell 1: `indptr` has n_cells + 1 entries
     for (std::int64_t cell = 1; cell <= n_cells; ++cell) {
         if (have) {
             const CountMatrixRow& row = rows.row();

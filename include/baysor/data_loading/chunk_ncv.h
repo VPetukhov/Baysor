@@ -117,18 +117,12 @@ Eigen::MatrixXf read_chunk_ncv_average(const std::string& dir, int chunk_id,
 void write_chunk_ncv_average(const std::string& dir, int chunk_id,
                              const Eigen::MatrixXf& averaged);
 
-/// `ncv-colours-<component>.json`: the marker of the piece-wide colour stage
-/// (its fingerprint, the Lab map and the sample size).
-std::string chunk_ncv_colours_path(const std::string& dir, int component);
-/// Remove the colour markers of a fresh run.
-void remove_chunk_ncv_colours(const std::string& dir);
-
 /// What the piece-wide colour stage of one piece measured. The Lab map is
 /// fitted on a deterministic sample of the piece's core rows (about
 /// kFastNcvLabSample of them, a stated approximation of the monolith's fit on
 /// every molecule); `sample_rows` is that sample's size.
 struct ChunkNcvColoursResult {
-    bool skipped = false;      ///< --resume kept the piece's colours of an earlier run
+    bool skipped = false;      ///< every `.seg` of the piece already had its colours (--resume)
     std::int64_t core_rows = 0;
     std::int64_t sample_rows = 0;
     double fit_seconds = 0.0;
@@ -145,9 +139,9 @@ inline constexpr std::int64_t kFastNcvLabSample = 2000000;
 /// Piece-wide fast colours of `component`: fit the Lab map over the averaged
 /// coordinates of every chunk's core rows (the `.ncvavg` files) and write the
 /// hex colours into each chunk's `.seg` (idempotent; the `.seg` is replaced by
-/// an atomically renamed copy). `model` is the piece's fast NCV model. A
-/// resumed run keeps the stage when `ncv-colours-<component>.json` matches.
+/// an atomically renamed copy). `model` is the piece's fast NCV model. The stage
+/// is skipped when every `.seg` of the piece has the colours (`kSegHasNcv`).
 ChunkNcvColoursResult apply_chunk_ncv_colours(const std::string& dir, int component,
-                                              const NcvColorModel& model, bool resume, bool log);
+                                              const NcvColorModel& model, bool log);
 
 }  // namespace baysor

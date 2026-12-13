@@ -590,8 +590,8 @@ chunks.
   `--scale` is used as is; otherwise the scale is estimated from a **column
   prior** (the median half distance to the nearest segment centroid, the same
   rule as the prior scale estimate). Image and boundary priors are loaded
-  together with the molecules after the store, so a chunked run with them stops
-  with a clear message; `--no-chunks` segments such a piece in one run.
+  together with the molecules after the store, so the chunk line cannot run
+  them (see Restrictions).
 - **Approximation at the seams.** A molecule near a seam sees its chunk's
   halo, not the whole piece, so its NCV neighbourhood is truncated at `h`; the
   measured colour profile across a chunk border shows no step, and a piece of
@@ -613,9 +613,12 @@ chunks.
   matching stitch is kept, and a chunk whose finalisation matches is not
   finalised again; the store and the fits are recomputed (they are
   deterministic and identical).
-- **Restrictions.** Louvain and Leiden clustering are not fitted for a chunked
-  piece: a chunked run with them stops and asks for `mrf`, `none` or
-  `--no-chunks`. Image and boundary priors keep the whole-piece run as above.
+- **Restrictions.** Louvain and Leiden clustering and image or boundary
+  priors are not available for a chunked piece. A run with them that would be
+  chunked falls back to segmenting each piece in one run, with a warning that
+  states the predicted peak memory, and stops only when that peak is above the
+  memory the machine has available. Use `--cluster-method mrf` or `none` and a
+  column prior to keep the chunks.
 - **Measuring.** `BAYSOR_CHUNK_MEM_TRACE=1` makes a chunked run log the peak
   RSS of every stage (`Memory stage '<stage>' ...`) and its own true run peak
   in `run_info.json`; each stage resets the process's high-water mark, so

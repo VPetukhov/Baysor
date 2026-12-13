@@ -336,7 +336,7 @@ TEST(CliCheckpoints, SigtermStopsAtTheNextIterationAndResumes) {
     ASSERT_TRUE(WIFEXITED(status));
     const std::string first = read_text_file(log);
     ASSERT_EQ(WEXITSTATUS(status), 143) << first;
-    EXPECT_NE(first.find("Received SIGTERM: stopping after the current iteration"), std::string::npos) << first;
+    EXPECT_NE(first.find("Received SIGTERM: stopping at the next safe point"), std::string::npos) << first;
     EXPECT_TRUE(std::regex_search(first, std::regex("Checkpoint saved after segmentation iteration [0-9]+/100000")))
         << first;
     EXPECT_TRUE(fs::exists(out / "checkpoint" / "checkpoint.bin"));

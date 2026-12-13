@@ -60,8 +60,7 @@ double seconds_since(const clock_type::time_point& t0) {
 /// chunk (the runner's memory report; VmHWM, so a value that does not grow
 /// means the peak was earlier).
 void memory_trace(const char* what, int chunk_id) {
-    static const bool enabled = std::getenv("BAYSOR_CHUNK_MEM_TRACE") != nullptr;
-    if (!enabled) return;
+    if (!MemoryStage::enabled()) return;
     spdlog::info("Chunk {} memory after {}: peak RSS {}.", chunk_id, what,
                  format_bytes(static_cast<double>(process_peak_rss_bytes())));
 }
@@ -572,7 +571,11 @@ ChunkSegResult segment_one(const std::string& dir, const ChunkStoreChunk& chunk,
     ChunkStore store(dir);
     MoleculeData data = store.load_chunk(chunk.id);
     const std::int64_t n = data.n_molecules();
-    if (n != chunk.core_rows + chunk.halo_rows || n <= 0) {
+    if (n <= 0) {
+        throw std::runtime_error("chunk runner: chunk " + std::to_string(chunk.id) +
+                                 " has no rows");
+    }
+    if (n != chunk.core_rows + chunk.halo_rows) {
         throw std::runtime_error("chunk runner: chunk " + std::to_string(chunk.id) +
                                  " does not match the store's metadata");
     }
@@ -774,7 +777,10 @@ ChunkSegResult segment_one(const std::string& dir, const ChunkStoreChunk& chunk,
     result.n_cells = seg.n_cells;
     if (seg.n_cells <= 0) {
         throw std::runtime_error("chunk runner: chunk " + std::to_string(chunk.id) +
-                                 " finished with 0 cells");
+                                 " finished with 0 cells. This usually means the scale does not "
+                                 "match the coordinate units (for example a scale in pixels for "
+                                 "coordinates in um, or the reverse): check --scale and the input "
+                                 "units.");
     }
     // The per-chunk convergence trace of the HTML report (the report sums the
     // chunks' traces; a one-chunk piece gets the monolith's trace exactly).
@@ -1424,7 +1430,6 @@ std::vector<ChunkSegResult> segment_chunks(const std::string& dir,
     ChunkStore store(dir);
     const ChunkStoreMeta& meta = store.meta();
     const auto fits = read_piece_fits(dir);
-    if (!options.resume) remove_chunk_segments(dir);
     if (options.ncv) {
         spdlog::info("Neighborhood composition colors (NCV): every chunk applies the piece's "
                      "shared colour model (fast: the averaging over the chunk's graph; full: the "
@@ -1547,6 +1552,8 @@ std::vector<ChunkSegResult> segment_chunks(const std::string& dir,
             release_free_heap();
             run_control::test_interrupt_point("chunk:" + std::to_string(chunk.id));
         }
+        // A signal that arrived during the last chunk (after its BMM loop) is not lost.
+        if (run_control::stop_requested()) throw RunInterrupted{run_control::stop_signal()};
     } catch (...) {
         run_control::set_deferrable(was_deferrable);
         throw;

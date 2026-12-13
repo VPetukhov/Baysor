@@ -5,6 +5,7 @@
 #include "baysor/data_loading/chunks.h"
 #include "baysor/data_loading/data.h"
 #include "baysor/processing/models/cell_stats.h"
+#include "baysor/processing/utils/stats.h"
 #include "baysor/processing/models/expected_counts.h"
 #include "baysor/processing/models/molecule_index.h"
 #include "baysor/reporting/chunk_report.h"
@@ -29,11 +30,13 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <limits>
 #include <map>
 #include <memory>
 #include <optional>
 #include <queue>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -412,10 +415,13 @@ bool finalize_direct(const std::string& dir, const ChunkStoreMeta& meta,
             // report streams it and never reads the summary's polygon block.
             write_chunk_outlines(chunk_outline_path(dir, chunk.id), stage.polygons);
             const std::vector<double> distances = chunk_phase1_distances(dir, chunk.id);
+            // Sampled like a cut piece's summary (the run's stride and the manifold's extra
+            // rows), so that the report's weights are the same for every piece.
             write_chunk_report_summary_direct(
                 chunk_report_summary_path(dir, chunk.id), chunk.id, chunk.component, chunk.local_id,
                 piece, data, seg, fin, stage.cell_stats, stage.cell_stat_col_names, stage.polygons,
-                stage.qc_summary, distances);
+                stage.qc_summary, distances, options.report_sample_stride,
+                options.report_extra_rows);
         } catch (const std::exception& e) {
             spdlog::warn("Piece {}: cannot write the chunk report summary: {}", chunk.component,
                          e.what());
@@ -463,6 +469,84 @@ std::uint64_t final_fingerprint(std::uint64_t stitch_fingerprint, const ChunkSeg
     return hasher.digest();
 }
 
+/// CHUNKOUT-3: the z layers of a 3D piece, so that every chunk bins its rows by the same
+/// breaks. Empty when the piece has at most `max_z_slices` distinct z values (the chunks then
+/// name a layer by its value, as the monolith does); otherwise the `max_z_slices + 1` breaks
+/// the monolith derives from the clip quantiles of the piece's z values. The quantiles are
+/// exact and need no more than a 2^20-bin histogram and the distinct values of its two bins
+/// (three streaming passes over the core rows).
+std::vector<double> piece_z_breaks(const std::string& dir, const std::vector<int>& chunk_ids,
+                                   int max_z_slices) {
+    const auto for_each_z = [&](const std::function<void(double)>& fn) {
+        for (int id : chunk_ids) {
+            ChunkRowStream rows((fs::path(dir) / ("chunk-" + std::to_string(id) + ".mol")).string());
+            while (rows.next()) {
+                if (rows.row().core) fn(rows.row().z);
+            }
+        }
+    };
+    std::set<double> distinct;
+    double z_min = std::numeric_limits<double>::infinity(), z_max = -z_min;
+    std::int64_t n = 0;
+    for_each_z([&](double z) {
+        ++n;
+        z_min = std::min(z_min, z);
+        z_max = std::max(z_max, z);
+        if (static_cast<int>(distinct.size()) <= max_z_slices) distinct.insert(z);
+    });
+    if (static_cast<int>(distinct.size()) <= max_z_slices) return {};
+
+    const double clip = std::min(1.0 / max_z_slices / 4.0, 0.025);
+    const QuantileInterpolation lo_q = quantile_interpolation(n, clip);
+    const QuantileInterpolation hi_q = quantile_interpolation(n, 1.0 - clip);
+    // The order statistics needed: lo_q.lo/hi and hi_q.lo/hi (0-based ranks).
+    constexpr std::int64_t kBins = std::int64_t{1} << 20;
+    const double width = (z_max - z_min) / static_cast<double>(kBins);
+    const auto bin_of = [&](double z) {
+        return width > 0 ? std::min<std::int64_t>(kBins - 1,
+                   static_cast<std::int64_t>((z - z_min) / width)) : std::int64_t{0};
+    };
+    std::vector<std::int64_t> counts(static_cast<std::size_t>(kBins), 0);
+    for_each_z([&](double z) { ++counts[static_cast<std::size_t>(bin_of(z))]; });
+    const std::array<std::int64_t, 4> ranks{lo_q.lo, lo_q.hi, hi_q.lo, hi_q.hi};
+    std::array<std::int64_t, 4> rank_bin{}, below{};
+    for (std::size_t k = 0; k < ranks.size(); ++k) {
+        std::int64_t seen = 0, b = 0;
+        while (b < kBins - 1 && seen + counts[static_cast<std::size_t>(b)] <= ranks[k]) {
+            seen += counts[static_cast<std::size_t>(b++)];
+        }
+        rank_bin[k] = b;
+        below[k] = seen;
+    }
+    // The distinct values (with their multiplicities) of the bins that hold the ranks.
+    std::map<double, std::int64_t> in_bins;
+    for_each_z([&](double z) {
+        const std::int64_t b = bin_of(z);
+        for (std::size_t k = 0; k < ranks.size(); ++k) {
+            if (b == rank_bin[k]) { ++in_bins[z]; return; }
+        }
+    });
+    const auto order_statistic = [&](std::size_t k) {
+        std::int64_t seen = below[k];
+        for (const auto& [z, count] : in_bins) {
+            if (bin_of(z) != rank_bin[k]) continue;
+            seen += count;
+            if (seen > ranks[k]) return z;
+        }
+        throw std::runtime_error("chunk finalize: the z quantile of the piece was not found");
+    };
+    const auto interpolate = [&](const QuantileInterpolation& q, std::size_t k) {
+        const double lo = order_statistic(k);
+        return q.lo == q.hi ? lo : lo * (1.0 - q.frac) + order_statistic(k + 1) * q.frac;
+    };
+    const double lo = interpolate(lo_q, 0);
+    const double hi = interpolate(hi_q, 2);
+    std::vector<double> breaks(static_cast<std::size_t>(max_z_slices) + 1, lo);
+    const double step = (hi - lo) / max_z_slices;
+    for (int i = 0; i <= max_z_slices; ++i) breaks[static_cast<std::size_t>(i)] = lo + step * i;
+    return breaks;
+}
+
 struct FinalChunkStats {
     std::int64_t assigned_rows = 0;
     std::int64_t noise_rows = 0;
@@ -472,6 +556,7 @@ struct FinalChunkStats {
 FinalChunkStats finalize_one_chunk(const std::string& dir, const ChunkStoreChunk& chunk,
                                    int n_genes, int n_chunks, std::uint64_t stitch_fingerprint,
                                    const ChunkFinalizeOptions& options,
+                                   const std::vector<double>& z_breaks,
                                    ChunkFinalizeChunk* out) {
     const auto t0 = std::chrono::steady_clock::now();
     const ChunkSegMeta seg_meta = read_chunk_seg_meta(chunk_seg_path(dir, chunk.id));
@@ -485,8 +570,11 @@ FinalChunkStats finalize_one_chunk(const std::string& dir, const ChunkStoreChunk
         try {
             std::ifstream f(marker);
             const nlohmann::json j = nlohmann::json::parse(f);
+            // A chunk finalised without --plot has no outline sidecar: a resumed run with --plot
+            // finalises it again.
             if (j.value("fingerprint", std::uint64_t{0}) == fingerprint &&
-                fs::exists(chunk_final_cells_path(dir, chunk.id))) {
+                fs::exists(chunk_final_cells_path(dir, chunk.id)) && j.value("polygons", true) &&
+                (!options.plot || fs::exists(chunk_outline_path(dir, chunk.id)))) {
                 out->skipped = true;
                 if (options.log) {
                     spdlog::info("Chunk {}/{}: finalised by an earlier run ({} cells), kept.",
@@ -570,6 +658,13 @@ FinalChunkStats finalize_one_chunk(const std::string& dir, const ChunkStoreChunk
         if (g >= g_first && g <= g_last) {
             ids_by_cell[static_cast<std::size_t>(g - g_first)].push_back(
                 static_cast<NarrowMoleculeIndex>(i));
+        }
+    }
+    for (int i = 0; i < m; ++i) {
+        if (ids_by_cell[static_cast<std::size_t>(i)].empty()) {
+            throw std::runtime_error("chunk finalize: cell " + std::to_string(g_first + i) +
+                                     " kept by chunk " + std::to_string(chunk.id) +
+                                     " has no molecule");
         }
     }
     if (!has_mol_cluster && !data.cluster.empty()) mol_cluster = data.cluster;
@@ -692,13 +787,19 @@ FinalChunkStats finalize_one_chunk(const std::string& dir, const ChunkStoreChunk
     }
     const bool parquet = options.output_style == OutputStyle::Parquet;
     if (parquet || options.polygon_format != "none" || options.plot) {
+        // An optional stage like the monolith's: a failure is logged and the piece's other
+        // outputs are written; the marker then says so, and --resume traces the polygons of
+        // the chunk again.
+        const bool polygons_ok = run_optional_output_stage(
+            "polygons", "cell polygons", "The polygon files are not written.", [&]() {
         std::vector<std::string> cell_names(static_cast<std::size_t>(g_last));
         for (int g = 1; g <= g_last; ++g) {
             cell_names[static_cast<std::size_t>(g - 1)] = "cell_" + std::to_string(g);
         }
         auto polys = boundary_polygons_auto<NarrowMoleculeIndex>(
             pos, poly_assign, /*estimate_per_z=*/is_3d, &cell_names, /*verbose=*/false,
-            options.max_z_slices, options.polygon_style);
+            options.max_z_slices, options.polygon_style,
+            z_breaks.empty() ? nullptr : &z_breaks);
         OutputPaths frag;
         frag.polygons_2d = polygon_fragment_path(dir, chunk.id, /*stack=*/false, parquet);
         frag.polygons_3d = polygon_fragment_path(dir, chunk.id, /*stack=*/true, parquet);
@@ -720,6 +821,8 @@ FinalChunkStats finalize_one_chunk(const std::string& dir, const ChunkStoreChunk
                 spdlog::warn("Chunk {}: cannot write the report outlines: {}", chunk.id, e.what());
             }
         }
+            });
+        out->polygons_failed = !polygons_ok;
     }
 
     t_polygons = since(mark);
@@ -728,6 +831,7 @@ FinalChunkStats finalize_one_chunk(const std::string& dir, const ChunkStoreChunk
         {"piece_fingerprint", piece_final_fingerprint(stitch_fingerprint, options)},
         {"chunk", chunk.id},
         {"local_id", chunk.local_id},
+        {"polygons", !out->polygons_failed},
         {"n_kept", m},
         {"first_cell", g_first},
         {"last_cell", g_last},
@@ -1544,8 +1648,13 @@ void merge_polygons(const std::string& dir, const std::vector<int>& chunk_ids, b
         return;
     }
     if (parquet) {
-        merge_parquet_tables(files_2d, options.paths.polygons_2d);
-        if (!files_3d.empty()) merge_parquet_tables(files_3d, options.paths.polygons_3d);
+        const auto paths_of = [](const std::vector<ComponentFile>& files) {
+            std::vector<std::string> paths;
+            for (const auto& file : files) paths.push_back(file.path);
+            return paths;
+        };
+        concat_parquet_tables(paths_of(files_2d), options.paths.polygons_2d);
+        if (!files_3d.empty()) concat_parquet_tables(paths_of(files_3d), options.paths.polygons_3d);
     } else {
         merge_geojson_polygons(files_2d, options.paths.polygons_2d, options.polygon_format,
                                /*stack=*/false);
@@ -1627,6 +1736,13 @@ ChunkFinalizeResult finalize_chunks(const std::string& dir, int component,
         // Defensive: a one-chunk piece whose map is not the identity (a store
         // written by another tool) goes through the fragment path.
     }
+    std::vector<double> z_breaks;
+    if (piece->is_3d && (options.output_style == OutputStyle::Parquet ||
+                         options.polygon_format != "none" || options.plot)) {
+        std::vector<int> all_ids;
+        for (const auto& chunk : chunks) all_ids.push_back(chunk.id);
+        z_breaks = piece_z_breaks(dir, all_ids, options.max_z_slices);
+    }
     std::vector<int> chunk_ids;
     std::map<int, long long> prior_totals;
     std::int64_t assigned = 0, noise = 0, molecules = 0;
@@ -1636,11 +1752,14 @@ ChunkFinalizeResult finalize_chunks(const std::string& dir, int component,
                                 chunk.core_rows + chunk.halo_rows);
         const FinalChunkStats stats =
             finalize_one_chunk(dir, chunk, static_cast<int>(piece->gene_names.size()),
-                               static_cast<int>(chunks.size()), stitch_fingerprint, options, &info);
+                               static_cast<int>(chunks.size()), stitch_fingerprint, options, z_breaks,
+                               &info);
         if (options.plot) {
             const std::string summary = chunk_report_summary_path(dir, chunk.id);
             std::error_code ec;
-            if (!fs::exists(summary, ec)) {
+            // The summary of an earlier attempt holds the cell ids of an earlier stitch: it is
+            // kept only with the fragments of the chunk it was written for.
+            if (!info.skipped || !fs::exists(summary, ec)) {
                 try {
                     write_chunk_report_summary_from_files(
                         dir, meta, chunk, *piece, options.report_sample_stride,
@@ -1667,22 +1786,41 @@ ChunkFinalizeResult finalize_chunks(const std::string& dir, int component,
         throw std::runtime_error("chunk finalize: the chunks keep " + std::to_string(total_kept) +
                                  " cells but the stitch numbered " + std::to_string(n_cells));
     }
-    run_control::set_stage("writing the piece outputs");
-    // The merge stages hold the piece's cells, not a chunk's rows: the trace
-    // labels them with the piece's molecules.
+    // The order of the monolith's output stage: the molecule table, the cell stats, the polygons
+    // and the count matrix last (pipelines such as sopa take it as the sign of a finished run).
+    // The merge stages hold the piece's cells, not a chunk's rows: the trace labels them with
+    // the piece's molecules.
     std::optional<MemoryStage> stage;
+    stage.emplace("molecule table", component, 0, molecules);
+    run_control::set_stage("writing the molecule table");
+    run_control::test_fail_point("molecule_table");
+    write_molecule_table(dir, meta, *piece, chunk_ids, options);
     stage.emplace("cell stats", component, 0, molecules);
+    run_control::set_stage("writing the cell stats");
+    run_control::test_fail_point("cell_stats");
     std::vector<std::string> qc_flags;
     const bool loom_flags =
         options.output_style != OutputStyle::Parquet && options.count_matrix_format != "tsv";
     write_cell_stats(dir, meta, *piece, chunk_ids, prior_totals, options, n_cells,
                      &result.qc_summary, loom_flags ? &qc_flags : nullptr);
-    stage.emplace("count matrices", component, 0, molecules);
-    write_count_matrices(dir, *piece, result.chunks, qc_flags, options, n_cells);
-    stage.emplace("molecule table", component, 0, molecules);
-    write_molecule_table(dir, meta, *piece, chunk_ids, options);
     stage.emplace("polygons", component, 0, molecules);
-    merge_polygons(dir, chunk_ids, piece->is_3d, options);
+    const bool polygons_traced = std::none_of(
+        result.chunks.begin(), result.chunks.end(),
+        [](const ChunkFinalizeChunk& c) { return c.polygons_failed; });
+    if (!polygons_traced) {
+        // The chunks' own failure was logged; a file made of some of the chunks would be
+        // wrong, so none is written.
+        ++result.n_optional_failures;
+    } else if (!run_optional_output_stage(
+                   "polygons_merge", "merging the cell polygons",
+                   "The polygon files are not written.",
+                   [&]() { merge_polygons(dir, chunk_ids, piece->is_3d, options); })) {
+        ++result.n_optional_failures;
+    }
+    stage.emplace("count matrices", component, 0, molecules);
+    run_control::set_stage("writing the count matrix");
+    run_control::test_fail_point("counts");
+    write_count_matrices(dir, *piece, result.chunks, qc_flags, options, n_cells);
     stage.reset();
     result.molecules = molecules;
     result.noise_molecules = noise;

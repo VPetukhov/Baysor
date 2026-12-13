@@ -223,8 +223,17 @@ static spdlog::level::level_enum resolve_log_level() {
 static void warn_if_estimate_exceeds_memory(
     const ResourceEstimate& estimate,
     const std::string& stage,
-    bool include_plot_advice
+    bool include_plot_advice,
+    double memory_limit_bytes = 0.0
 ) {
+    // A piece below the chunk cap runs in one piece, whatever --memory-limit says.
+    if (memory_limit_bytes > 0 && estimate.peak_rss_bytes > memory_limit_bytes) {
+        spdlog::warn(
+            "{}: this piece is below the chunk cap and runs in one piece, but its predicted peak "
+            "memory ({}) exceeds --memory-limit ({}). Pass --chunk-size N or lower -m to cut it "
+            "into chunks.", stage, format_bytes(estimate.peak_rss_bytes),
+            format_bytes(memory_limit_bytes));
+    }
     const MemoryBudget budget = query_memory_budget();
     if (!budget.known) return;
     if (estimate.peak_rss_bytes <= budget.available_bytes) return;
@@ -397,6 +406,9 @@ struct ChunkPreparation {
     ChunkTableResult table_info;
     bool has_tables = false;
     bool needed = false;
+    /// Set instead of `needed` when a piece is above the cap but the chunk line cannot
+    /// serve the run (an image or boundary prior): why, for the fall-back to the monolith.
+    std::string monolith_reason;
 };
 
 /// Plan the chunks of the pieces above the budget. For a store (`need_tables`)
@@ -442,13 +454,12 @@ static ChunkPreparation prepare_chunks(
     }
     std::vector<int> above = components_above_budget(tissue.plan_grid, plan_budget);
     if (above.empty()) return out;
-    out.needed = true;
     if (opts.prior.type == PriorInputType::Image || opts.prior.type == PriorInputType::Boundary) {
-        throw std::runtime_error(
-            "chunked pieces need a column prior or none: the image and boundary priors are "
-            "loaded with the molecules, after the chunk store. Pass --no-chunks to segment the "
-            "whole dataset in one run, or use a column prior.");
+        out.monolith_reason = "an image or boundary prior is loaded with the molecules, after "
+                              "the chunk store, so a chunked piece cannot have one";
+        return out;
     }
+    out.needed = true;
     const bool halo_from_scale = opts.chunks.halo <= 0;
     double scale = chunk_scale_from_options(opts);
     const bool prior_column = opts.prior.type == PriorInputType::Column &&
@@ -683,14 +694,14 @@ static ChunkPreparation prepare_chunks(
             [](const ChunkInfo& a, const ChunkInfo& b) {
                 return a.predicted_peak_bytes < b.predicted_peak_bytes;
             })->predicted_peak_bytes;
-    if (!opts.chunks.force_single &&
+    if (budget.known && !opts.chunks.force_single &&
         static_cast<double>(opts.chunks.memory_limit) > budget.available_bytes) {
         spdlog::warn("Chunk plan: --memory-limit is {} but the machine has {} available; a chunk "
                      "that reaches the limit may not fit.",
                      format_bytes(static_cast<double>(opts.chunks.memory_limit)),
                      format_bytes(budget.available_bytes));
     }
-    if (largest > 0 && static_cast<double>(largest) > budget.available_bytes) {
+    if (budget.known && largest > 0 && static_cast<double>(largest) > budget.available_bytes) {
         spdlog::warn("Chunk plan: the largest chunk is predicted to peak at {} against {} "
                      "available; use a smaller --memory-limit or --chunk-size.",
                      format_bytes(static_cast<double>(largest)),
@@ -698,7 +709,7 @@ static ChunkPreparation prepare_chunks(
     }
     if (largest > 0 && static_cast<double>(largest) > static_cast<double>(opts.chunks.memory_limit)) {
         spdlog::warn("Chunk plan: the largest chunk is predicted to peak at {} above the memory "
-                     "limit of {}; it is split again.",
+                     "limit of {}; this chunk may exceed the limit.",
                      format_bytes(static_cast<double>(largest)),
                      format_bytes(static_cast<double>(opts.chunks.memory_limit)));
     }
@@ -1250,7 +1261,9 @@ static int segment_dataset(
             data.n_molecules(), data.n_genes(), data.n_dims(),
             n_threads, opts.plotting.ncv_method, plot, opts.segmentation);
         spdlog::info("{}", format_estimate_summary(estimate));
-        warn_if_estimate_exceeds_memory(estimate, "Resource check", plot);
+        warn_if_estimate_exceeds_memory(
+            estimate, "Resource check", plot,
+            opts.chunks.enabled ? static_cast<double>(opts.chunks.memory_limit) : 0.0);
     }
 
     // The parameters are final from here on.
@@ -2542,7 +2555,6 @@ static int run_chunked_run(
     if (!resume) {
         // A fresh run replaces the results of an earlier one.
         remove_chunk_segments(scratch_dir);
-        remove_chunk_ncv_colours(scratch_dir);
         remove_chunk_report_files(scratch_dir);
         remove_chunk_stitch(scratch_dir);
         remove_chunk_final(scratch_dir);
@@ -2623,7 +2635,6 @@ static int run_chunked_run(
                 if (table.scale_std > 0) fit_opts.scale_std = std::to_string(table.scale_std);
             }
         }
-        if (fit_opts.scale > 0) opts.segmentation.scale = fit_opts.scale;
         fits.push_back(fit_chunk_component(scratch_dir, component, fit_opts));
         release_free_heap();
     }
@@ -2688,6 +2699,17 @@ static int run_chunked_run(
         std::error_code ec;
         fs::create_directories(run.dir, ec);
         if (ec) throw std::runtime_error("cannot create '" + run.dir + "': " + ec.message());
+        // The piece's own parameters: the user's scale, else the one its prior cells give, and
+        // the initial cells of its fit. The piece's dump states them, as a single run's does.
+        const double piece_scale = fit && fit->params.scale > 0 ? fit->params.scale
+                                                                 : opts.segmentation.scale;
+        const std::string piece_scale_std = fit && !fit->params.scale_std.empty()
+            ? fit->params.scale_std : opts.segmentation.scale_std;
+        RunOptions piece_opts = opts;
+        piece_opts.segmentation.scale = piece_scale;
+        piece_opts.segmentation.scale_std = piece_scale_std;
+        if (fit && fit->n_cells_init > 0) piece_opts.segmentation.n_cells_init = fit->n_cells_init;
+        save_params_toml(piece_opts, cli_cmd, run.paths.params_dump);
         std::optional<ComponentLogScope> log_scope;
         if (split) {
             log_scope.emplace(run.paths.log_file, resume);
@@ -2703,14 +2725,13 @@ static int run_chunked_run(
                                  return chunk.component == c
                                      ? std::max(m, chunk.predicted_peak_bytes) : m;
                              }))));
-            save_params_toml(opts, cli_cmd, run.paths.params_dump);
             write_run_info(run.paths.run_info, cli_cmd, n_threads, coordinates, opts.prior,
                            {{"component", c}, {"components", n_components}});
         }
         // Phase 2: today's segmentation of every chunk of this piece.
         ChunkSegOptions seg_opts;
-        seg_opts.scale = opts.segmentation.scale;
-        seg_opts.scale_std = opts.segmentation.scale_std;
+        seg_opts.scale = piece_scale;
+        seg_opts.scale_std = piece_scale_std;
         seg_opts.prior_confidence = opts.segmentation.prior_segmentation_confidence;
         seg_opts.min_molecules_per_cell = opts.molecules.min_molecules_per_cell;
         seg_opts.iters = opts.segmentation.iters;
@@ -2734,14 +2755,18 @@ static int run_chunked_run(
             }
             MemoryStage colours_stage("ncv colours", c, 0, largest_rows);
             const ChunkNcvColoursResult colours = apply_chunk_ncv_colours(
-                scratch_dir, c, *fit->params.ncv, resume, true);
+                scratch_dir, c, *fit->params.ncv, true);
             colours_stage.end();
-            spdlog::info("Piece {}/{}: fast NCV colours of {} core molecules written in {:.1f} s "
-                         "(Lab map {:.1f} s, colours {:.1f} s, {} sample molecules{}).", c,
-                         n_components, format_count(colours.core_rows), colours.seconds,
-                         colours.fit_seconds, colours.write_seconds,
-                         format_count(colours.sample_rows),
-                         colours.skipped ? ", kept from an earlier run" : "");
+            if (colours.skipped) {
+                spdlog::info("Piece {}/{}: the fast NCV colours of an earlier run are kept ({} core "
+                             "molecules).", c, n_components, format_count(colours.core_rows));
+            } else {
+                spdlog::info("Piece {}/{}: fast NCV colours of {} core molecules written in {:.1f} s "
+                             "(Lab map {:.1f} s, colours {:.1f} s, {} sample molecules).", c,
+                             n_components, format_count(colours.core_rows), colours.seconds,
+                             colours.fit_seconds, colours.write_seconds,
+                             format_count(colours.sample_rows));
+            }
         }
         // The stitch of the piece's cell versions.
         ChunkStitchOptions stitch_opts;
@@ -2771,8 +2796,8 @@ static int run_chunked_run(
         run.summary.n_cells = fin.n_cells;
         run.summary.max_cell_label = fin.n_cells;
         run.qc = fin.qc_summary;
-        run.summary.scale = opts.segmentation.scale;
-        run.summary.scale_std = opts.segmentation.scale_std;
+        run.summary.scale = piece_scale;
+        run.summary.scale_std = piece_scale_std;
         run.summary.n_cells_init = fit ? fit->n_cells_init : opts.segmentation.n_cells_init;
         run.summary.n_iters = opts.segmentation.iters;
         run.summary.seconds = std::chrono::duration<double>(
@@ -2824,8 +2849,10 @@ static int run_chunked_run(
             ri.input_path = coordinates;
             ri.command = cli_cmd;
             ri.stains = stain_specs;
+            // The report states one scale: the run's (--scale), else the first piece's.
             ri.scale = opts.segmentation.scale;
-            ri.scale_std = opts.segmentation.scale_std;
+            ri.scale_std = !fits.empty() && !fits.front().params.scale_std.empty()
+                ? fits.front().params.scale_std : opts.segmentation.scale_std;
             ri.min_molecules_per_cell = opts.molecules.min_molecules_per_cell;
             ri.confidence_nn_id = opts.molecules.confidence_nn_id;
             ri.shared_parameters = opts.chunks.shared_parameters;
@@ -2882,6 +2909,7 @@ static int run_chunked_run(
                         {"peak_rss_bytes", run_peak_rss_bytes()}});
         spdlog::info("Results of the piece saved to '{}' in {} style ({} cells).", args.output,
                      to_string(args.output_style), format_count(total_cells));
+        rc = runs.front().exit_code;
     }
     // The true peak of the whole process: every stage was measured with the
     // trace's VmHWM resets, which forget the earlier peaks, so this line (and
@@ -2889,9 +2917,20 @@ static int run_chunked_run(
     spdlog::info("Run peak RSS {} (true process peak, report and merges included).",
                  format_bytes(static_cast<double>(run_peak_rss_bytes())));
     set_stage("finishing");
-    if (!opts.chunks.keep_scratch) {
+    // A run with a failed step keeps its scratch: --resume reuses the chunk results, the stitch
+    // and the finalisation of the pieces and redoes only what failed.
+    const bool failed = report_failed || rc != 0;
+    if (failed) {
+        if (!split) {
+            spdlog::error("The run completed with errors (see above). The molecule table, cell "
+                          "stats and count matrix are complete.");
+        }
+        spdlog::error("The chunk scratch is kept in '{}'. To redo the failed steps without "
+                      "repeating the segmentation, run: {}", scratch_dir,
+                      checkpoints.resume_command());
+    }
+    if (!opts.chunks.keep_scratch && !failed) {
         remove_chunk_segments(scratch_dir);
-        remove_chunk_ncv_colours(scratch_dir);
         remove_chunk_report_files(scratch_dir);
         remove_chunk_stitch(scratch_dir);
         remove_chunk_final(scratch_dir);
@@ -2901,12 +2940,35 @@ static int run_chunked_run(
         if (std::filesystem::is_empty(scratch_dir, ec) && !ec) {
             std::filesystem::remove(scratch_dir, ec);
         }
-    } else {
+    } else if (!failed) {
         spdlog::info("The chunk scratch (store, fits, .seg, stitch and finalisation files) is kept "
                      "in '{}' (--keep-scratch).", scratch_dir);
     }
     if (report_failed) return kExitCompletedWithErrors;
     return rc;
+}
+
+/// A run that would be chunked but that the chunk line cannot serve (`reason`) segments each
+/// piece in one run, as in `cpp-0.9.0`: warn with the predicted peak of that run and stop only
+/// when the peak is above the memory the machine has available (false, error logged).
+static bool fall_back_to_the_monolith(const TissueComponents& tissue, const std::string& reason) {
+    const double peak = tissue.det.components.size() >= 2 && !tissue.peaks.per_component.empty()
+        ? *std::max_element(tissue.peaks.per_component.begin(), tissue.peaks.per_component.end())
+        : tissue.peaks.whole;
+    const MemoryBudget budget = query_memory_budget();
+    const std::string which = tissue.det.components.size() >= 2 ? "the largest piece" : "the dataset";
+    if (budget.known && peak > budget.available_bytes) {
+        spdlog::error(
+            "The run needs chunks, but {}. Segmenting {} in one run is predicted to peak at {}, "
+            "above the available memory ({}). Use a column prior and --cluster-method mrf or "
+            "none to keep the chunks, or run on a crop (--crop auto) or a machine with more "
+            "memory.", reason, which, format_bytes(peak), format_bytes(budget.available_bytes));
+        return false;
+    }
+    spdlog::warn(
+        "The run would be chunked, but {}. It falls back to segmenting {} in one run, predicted "
+        "to peak at {} (--memory-limit does not bind it).", reason, which, format_bytes(peak));
+    return true;
 }
 
 int cmd_run(
@@ -2953,17 +3015,20 @@ int cmd_run(
         chunk_work = prepare_chunks(*components, coordinates, opts, n_threads,
                                      /*need_tables=*/true, opts.plotting.ncv_method, args.plot);
     }
+    if (chunk_work && chunk_work->needed && !opts.chunks.run_monolith &&
+        opts.segmentation.cluster_method != ClusterMethod::None &&
+        opts.segmentation.cluster_method != ClusterMethod::Mrf) {
+        chunk_work->needed = false;
+        chunk_work->monolith_reason = fmt::format(
+            "{} clustering is not supported for a tissue piece that is cut into chunks (the "
+            "shared molecule clusters of a chunked piece are fitted with the MRF method)",
+            cluster_method_to_string(opts.segmentation.cluster_method));
+    }
+    if (chunk_work && !chunk_work->monolith_reason.empty() &&
+        !fall_back_to_the_monolith(*components, chunk_work->monolith_reason)) {
+        return 1;
+    }
     if (chunk_work && chunk_work->needed) {
-        if (!opts.chunks.run_monolith &&
-            opts.segmentation.cluster_method != ClusterMethod::None &&
-            opts.segmentation.cluster_method != ClusterMethod::Mrf) {
-            spdlog::error(
-                "{} clustering is not supported for a tissue piece that is cut into chunks: the "
-                "shared molecule clusters of a chunked piece are fitted with the MRF method. Use "
-                "--cluster-method mrf or none, or --no-chunks to cluster the whole dataset in "
-                "one run.", cluster_method_to_string(opts.segmentation.cluster_method));
-            return 1;
-        }
         if (!opts.chunks.run_monolith) {
             return run_chunked_run(coordinates, opts, args, out_paths, cli_cmd, checkpoints,
                                    n_threads, stain_specs, *components, *chunk_work);
@@ -3195,12 +3260,14 @@ static int dry_run(
                 std::cout << format_estimate_verdict(estimate.peak_rss_bytes, chunk_peak);
             } else {
                 // The plan decided against chunking after all: the run's own
-                // verdict is the monolith's.
-                std::cout << format_estimate_verdict(estimate.peak_rss_bytes);
+                // verdict is the monolith's, against the limit as well.
+                std::cout << format_estimate_verdict(
+                    estimate.peak_rss_bytes, -1.0, static_cast<double>(opts.chunks.memory_limit));
             }
         } catch (const std::exception& e) {
             std::cerr << "warning: the chunk plan is not available: " << e.what() << "\n";
-            std::cout << format_estimate_verdict(estimate.peak_rss_bytes);
+            std::cout << format_estimate_verdict(
+                estimate.peak_rss_bytes, -1.0, static_cast<double>(opts.chunks.memory_limit));
         }
     }
     return 0;
@@ -3267,7 +3334,9 @@ static int run_command(
     auto log_hint = [&]() {
         checkpoints.sync();
         const std::string hint = checkpoints.resume_hint();
+        const std::string note = run_control::exit_note();  // a chunked run keeps no checkpoint
         if (!hint.empty()) spdlog::error("{}", hint);
+        else if (!note.empty() && !g_split_resume_hint_logged) spdlog::error("{}", note);
     };
     try {
         return cmd_run(coordinates, opts, args, out_paths, cli_cmd, checkpoints, n_threads);

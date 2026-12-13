@@ -215,8 +215,9 @@ std::size_t read_inset_molecules(const std::string& dir, const ChunkStoreMeta& m
                                  InsetMolecules* out);
 
 /// Write the summary of a one-chunk piece from the data the finalisation
-/// already has; the sample is all core molecules and the cells and polygons
-/// are the finalisation's own values.
+/// already has; the sample is every `sample_stride`-th core molecule plus the
+/// `extra_rows`, like a cut piece's, and the cells and polygons are the
+/// finalisation's own values.
 void write_chunk_report_summary_direct(const std::string& path, int chunk_id, int component,
                                        int local_id, const ChunkStoreComponent& component_meta,
                                        const MoleculeData& data, const ChunkSegFile& seg,
@@ -225,7 +226,9 @@ void write_chunk_report_summary_direct(const std::string& path, int chunk_id, in
                                        const std::vector<std::string>& cell_stat_names,
                                        const PolygonCollection& polygons,
                                        const QcFlagSummary& qc_summary,
-                                       const std::vector<double>& distances);
+                                       const std::vector<double>& distances,
+                                       std::int64_t sample_stride,
+                                       const std::vector<std::int64_t>* extra_rows);
 
 /// One piece's merged output files, used by the report builder when the
 /// summaries do not carry cells (a multi-chunk piece).

@@ -63,13 +63,14 @@ results: a deterministic sample of its core molecules, its exact counters, its
 convergence trace, its per-gene NCV sums (added up for the whole-piece
 manifold) and the outlines of the cells it keeps (as a compact sidecar, not
 GeoJSON). The report stage
-merges the summaries and reads the pieces' merged cell-stats tables. A
-one-chunk piece keeps every molecule, so its report is the monolith's apart
-from the *Split run* section and the command; a piece cut into several chunks
-keeps at most about 6 million molecules in the report sample (one in
+merges the summaries and reads the pieces' merged cell-stats tables. Every
+piece of a chunked run, a one-chunk piece included, is sampled the same way:
+the run keeps at most about 6 million molecules in the report sample (one in
 `ceil(molecules / cap)`, where `cap` is 6 M or the smaller value derived from
 `--memory-limit`), and the maps and displayed molecule counts are weighted to
-the full run. The dataset insets are the exception: once the windows are
+the full run. When the whole run fits the cap every molecule is kept, and a
+one-chunk piece's report is then the monolith's apart from the *Split run*
+section and the command. The dataset insets are the exception: once the windows are
 chosen from the sample, the report streams the chunks that meet them again and
 keeps every molecule inside (at most 400 000 per window; a denser window says
 "N of M molecules drawn" in its caption), so an inset never shows a sparse

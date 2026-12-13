@@ -73,6 +73,7 @@ struct ChunkFinalizeChunk {
     std::int64_t counts = 0;
     std::int64_t expected = 0;
     bool skipped = false;      ///< its fragments were kept (--resume)
+    bool polygons_failed = false;  ///< its polygon stage failed (logged; the run ends with exit code 3)
     double seconds = 0.0;
 };
 

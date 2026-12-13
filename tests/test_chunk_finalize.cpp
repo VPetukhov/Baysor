@@ -6,8 +6,11 @@
 
 #include <gtest/gtest.h>
 
+#include <arrow/api.h>
+#include <arrow/io/api.h>
 #include <hdf5.h>
 #include <nlohmann/json.hpp>
+#include <parquet/arrow/reader.h>
 
 #include <algorithm>
 #include <cstdint>
@@ -79,6 +82,38 @@ std::vector<std::string> h5_strings(hid_t f, const char* name) {
     H5Sclose(space);
     H5Dclose(ds);
     return out;
+}
+
+/// Two tissue blobs far enough apart for two pieces (`--component-gap 50`), 4,000
+/// molecules each.
+std::string write_two_blobs(const TempDir& tmp, const std::string& name) {
+    std::mt19937 rng(7);
+    std::normal_distribution<double> jitter(0.0, 2.5);
+    std::ofstream f(tmp.path / name);
+    f.precision(10);
+    f << "x,y,gene\n";
+    for (int blob = 0; blob < 2; ++blob) {
+        for (int cj = 0; cj < 10; ++cj) {
+            for (int ci = 0; ci < 10; ++ci) {
+                const int g0 = (ci + cj) % 2 == 0 ? 1 : 3;
+                for (int m = 0; m < 40; ++m) {
+                    f << 240.0 * blob + ci * 12.0 + 6.0 + jitter(rng) << ','
+                      << cj * 12.0 + 6.0 + jitter(rng) << ",G" << g0 << "\n";
+                }
+            }
+        }
+    }
+    return tmp.file(name);
+}
+
+std::shared_ptr<arrow::Table> read_parquet_table(const std::string& path) {
+    auto infile = arrow::io::ReadableFile::Open(path);
+    EXPECT_TRUE(infile.ok()) << path;
+    auto reader = parquet::arrow::OpenFile(*infile, arrow::default_memory_pool());
+    EXPECT_TRUE(reader.ok()) << path;
+    std::shared_ptr<arrow::Table> table;
+    EXPECT_TRUE((*reader)->ReadTable(&table).ok()) << path;
+    return table;
 }
 
 TEST(ChunkCli, OneChunkPieceWritesTheMonolithsOutputs) {
@@ -183,7 +218,7 @@ TEST(ChunkCli, SeveralChunksWriteOneSetOfOutputsAndResume) {
         EXPECT_TRUE(names.insert(fields[0]).second) << fields[0];
         const auto n = static_cast<std::int64_t>(std::stod(fields[n_at]));
         counted += n;
-        if (n == 0) continue;
+        EXPECT_GT(n, 0) << fields[0] << " has no molecule";  // CHUNKOUT-2
         const auto it = cell_rows.find(fields[0]);
         EXPECT_TRUE(it != cell_rows.end()) << fields[0] << " has " << n << " molecules in the stats";
         if (it != cell_rows.end()) EXPECT_EQ(it->second, n) << fields[0];
@@ -387,6 +422,257 @@ TEST(ChunkCli, CountMatricesAreSizedByTheFinalisationMarkers) {
     ASSERT_GE(e, 0);
     EXPECT_EQ(dataset_length(e, "matrix/data"), expected);
     H5Fclose(e);
+}
+
+TEST(ChunkCli, SplitChunkedParquetMergesThePolygons) {
+    // CHUNKOUT-1: the polygon fragments of a chunked piece carried a `component` column that the
+    // piece merge of a split run refused, so the run ended with exit code 3 and no top-level
+    // polygon file.
+    TempDir tmp("chunk_split_parquet");
+    const std::string f = write_two_blobs(tmp, "two.csv");
+    const std::string out = tmp.file("out");
+    const auto r = run_cli(tmp, "run '" + f + "' -m 5 -s 4 --iters 12 -t 1 --n-clusters 2 "
+                                "--chunk-size 3000 --component-gap 50 --ncv-method no "
+                                "--output-style parquet -o '" + out + "'");
+    ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
+    const fs::path o(out);
+    const auto top = read_parquet_table((o / "cell_boundaries.parquet").string());
+    ASSERT_TRUE(top);
+    std::set<std::int32_t> components;
+    const auto component = top->GetColumnByName("component");
+    ASSERT_TRUE(component);
+    for (const auto& chunk : component->chunks()) {
+        const auto& values = static_cast<const arrow::Int32Array&>(*chunk);
+        for (std::int64_t i = 0; i < values.length(); ++i) components.insert(values.Value(i));
+    }
+    EXPECT_EQ(components, (std::set<std::int32_t>{1, 2}));
+    std::int64_t polygons = 0;
+    for (int piece = 1; piece <= 2; ++piece) {
+        const fs::path dir = o / "components" / std::to_string(piece);
+        const auto own = read_parquet_table((dir / "cell_boundaries.parquet").string());
+        EXPECT_EQ(own->schema()->GetFieldIndex("component"), -1) << piece;
+        EXPECT_GT(own->num_rows(), 0) << piece;
+        polygons += own->num_rows();
+        const auto cells = read_parquet_table((dir / "cells.parquet").string());
+        EXPECT_EQ(cells->num_rows(), own->num_rows()) << piece;
+    }
+    EXPECT_EQ(top->num_rows(), polygons);
+}
+
+/// `write_field` with a z column of 25 distinct values (uniform in [0, 12]).
+std::string write_field_3d(const TempDir& tmp, const std::string& name, unsigned seed) {
+    std::mt19937 rng(seed);
+    std::normal_distribution<double> jitter(0.0, 3.0);
+    std::uniform_real_distribution<double> u(0.0, 1.0);
+    std::ofstream f(tmp.path / name);
+    f.precision(10);
+    f << "x,y,z,gene\n";
+    const auto z = [&]() { return 0.5 * static_cast<int>(25 * u(rng)); };
+    for (int cj = 0; cj < 30; ++cj) {
+        for (int ci = 0; ci < 40; ++ci) {
+            const int g0 = (ci + cj) % 2 == 0 ? 1 : 3;
+            for (int m = 0; m < 40; ++m) {
+                f << ci * 20.0 + 10.0 + jitter(rng) << ',' << cj * 20.0 + 10.0 + jitter(rng) << ','
+                  << z() << ",G" << g0 + (u(rng) < 0.2 ? 1 : 0) << "\n";
+            }
+        }
+    }
+    return tmp.file(name);
+}
+
+TEST(ChunkCli, ThreeDChunksShareTheZLayersOfTheMonolith) {
+    // CHUNKOUT-3: every chunk binned its own rows by its own z quantiles, so the 3D polygon file
+    // of a chunked run had one set of layers per chunk (50 for 5 chunks, a monolith has 10).
+    TempDir tmp("chunk_3d_layers");
+    const std::string f = write_field_3d(tmp, "field3d.csv", 21);
+    const std::string opts = " -z z -m 5 -s 4 --iters 12 -t 1 --skip-ncv-color --n-clusters 2";
+    const std::string mono = tmp.file("mono");
+    const std::string chunked = tmp.file("chunked");
+    auto r = run_cli(tmp, "run '" + f + "'" + opts + " --no-chunks -o '" + mono + "'");
+    ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
+    r = run_cli(tmp, "run '" + f + "'" + opts + " --chunk-size 8000 -o '" + chunked + "'");
+    ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
+    const auto info = nlohmann::json::parse(read_text_file(fs::path(chunked) / "run_info.json"));
+    ASSERT_GE(info["chunks"]["components"][0]["chunks"].size(), 2u);
+    const auto layers = [](const std::string& dir) {
+        const auto stack =
+            nlohmann::json::parse(read_text_file(fs::path(dir) / "segmentation_polygons_3d.json"));
+        std::vector<std::string> names;
+        for (const auto& [name, collection] : stack.items()) names.push_back(name);
+        return names;
+    };
+    const auto expected = layers(mono);
+    EXPECT_GT(expected.size(), 2u);
+    EXPECT_EQ(layers(chunked), expected);
+}
+
+TEST(ChunkCli, AFailedPolygonStageOfAChunkedPieceEndsWithExitCode3) {
+    // CHUNKOUT-7: the polygons of a multi-chunk piece were not an optional stage, so a failure
+    // ended the run with exit code 1 after every chunk had been segmented.
+    TempDir tmp("chunk_fail_polygons");
+    const std::string f = write_field(tmp, "field.csv", 16);
+    const std::string out = tmp.file("out");
+    const auto r = run_cli(tmp, "run '" + f + "' -m 5 -s 4 --iters 12 -t 1 --skip-ncv-color "
+                                "--n-clusters 2 --chunk-size 8000 -o '" + out + "'",
+                           "BAYSOR_TEST_FAIL_AT=polygons");
+    ASSERT_EQ(r.exit_code, 3) << r.out << r.err;
+    const fs::path o(out);
+    EXPECT_TRUE(fs::exists(o / "segmentation.csv"));
+    EXPECT_TRUE(fs::exists(o / "segmentation_cell_stats.csv"));
+    EXPECT_TRUE(fs::exists(o / "segmentation_counts.loom"));
+    EXPECT_FALSE(fs::exists(o / "segmentation_polygons_2d.json"));
+    EXPECT_NE((r.out + r.err).find("The polygon files are not written"), std::string::npos);
+}
+
+TEST(ChunkCli, TheCountMatrixIsTheLastOutputOfAChunkedPiece) {
+    // CHUNKOUT-6: the count matrix of a chunked piece was written before the molecule table
+    // and the polygons; a run that stops at it has every other file.
+    TempDir tmp("chunk_counts_last");
+    const std::string f = write_field(tmp, "field.csv", 17);
+    const std::string out = tmp.file("out");
+    const auto r = run_cli(tmp, "run '" + f + "' -m 5 -s 4 --iters 12 -t 1 --skip-ncv-color "
+                                "--n-clusters 2 --chunk-size 8000 -o '" + out + "'",
+                           "BAYSOR_TEST_FAIL_AT=counts");
+    EXPECT_NE(r.exit_code, 0) << r.out << r.err;
+    const fs::path o(out);
+    EXPECT_TRUE(fs::exists(o / "segmentation.csv"));
+    EXPECT_TRUE(fs::exists(o / "segmentation_cell_stats.csv"));
+    EXPECT_TRUE(fs::exists(o / "segmentation_polygons_2d.json"));
+    EXPECT_FALSE(fs::exists(o / "segmentation_counts.loom"));
+}
+
+TEST(ChunkCli, AnErrorInAChunkedRunPrintsTheResumeHint) {
+    // MAIN-7: only the interruption printed the note that the finished chunks are kept; a failed
+    // or out-of-memory chunked run ended without a word about --resume.
+    TempDir tmp("chunk_error_hint");
+    const std::string f = write_field(tmp, "field.csv", 18);
+    const std::string out = tmp.file("out");
+    const auto r = run_cli(tmp, "run '" + f + "' -m 5 -s 4 --iters 12 -t 1 --skip-ncv-color "
+                                "--n-clusters 2 --chunk-size 8000 -o '" + out + "'",
+                           "BAYSOR_TEST_FAIL_AT=molecule_table");
+    EXPECT_EQ(r.exit_code, 1) << r.out << r.err;
+    const std::string log = r.out + r.err;
+    EXPECT_NE(log.find("Error during"), std::string::npos) << log;
+    EXPECT_NE(log.find("--resume"), std::string::npos) << log;
+}
+
+/// Two tissue pieces whose prior cells differ in size (12 and 24 µm apart), `prior` = the cell.
+std::string write_two_prior_blobs(const TempDir& tmp, const std::string& name) {
+    std::mt19937 rng(9);
+    std::normal_distribution<double> jitter(0.0, 1.5);
+    std::ofstream f(tmp.path / name);
+    f.precision(10);
+    f << "x,y,gene,prior\n";
+    int cell = 0;
+    for (int blob = 0; blob < 2; ++blob) {
+        const double step = blob == 0 ? 12.0 : 24.0;
+        const int side = blob == 0 ? 10 : 6;
+        const int per_cell = blob == 0 ? 40 : 110;
+        for (int cj = 0; cj < side; ++cj) {
+            for (int ci = 0; ci < side; ++ci) {
+                ++cell;
+                const int g0 = (ci + cj) % 2 == 0 ? 1 : 3;
+                for (int m = 0; m < per_cell; ++m) {
+                    f << 400.0 * blob + ci * step + step / 2 + jitter(rng) << ','
+                      << cj * step + step / 2 + jitter(rng) << ",G" << g0 + m % 2 << ',' << cell
+                      << "\n";
+                }
+            }
+        }
+    }
+    return tmp.file(name);
+}
+
+std::string toml_value(const std::string& text, const std::string& key) {
+    std::istringstream in(text);
+    std::string line;
+    while (std::getline(in, line)) {
+        if (line.rfind(key + " = ", 0) == 0) return line.substr(key.size() + 3);
+    }
+    return "";
+}
+
+TEST(ChunkCli, EveryChunkedPieceHasItsOwnScaleFromItsPriorCells) {
+    // MAIN-1: the pieces after the first got the first piece's scale (and the default
+    // scale_std); MAIN-8: the parameter dumps of the pieces did not state the effective values.
+    TempDir tmp("chunk_piece_scales");
+    const std::string f = write_two_prior_blobs(tmp, "two.csv");
+    const std::string out = tmp.file("out");
+    const auto r = run_cli(tmp, "run '" + f + "' :prior -m 5 --iters 8 -t 1 --n-clusters 2 "
+                                "--chunk-size 3000 --component-gap 50 --ncv-method no "
+                                "--unassigned-prior-label 0 -o '" + out + "'");
+    ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
+    const fs::path o(out);
+    const std::string dump1 =
+        read_text_file(o / "components" / "1" / "segmentation_params.dump.toml");
+    const std::string dump2 =
+        read_text_file(o / "components" / "2" / "segmentation_params.dump.toml");
+    const std::string scale1 = toml_value(dump1, "scale"), scale2 = toml_value(dump2, "scale");
+    ASSERT_FALSE(scale1.empty());
+    ASSERT_FALSE(scale2.empty());
+    EXPECT_GT(std::stod(scale1), 0.0);
+    EXPECT_GT(std::stod(scale2), std::stod(scale1) * 1.3) << scale1 << " vs " << scale2;
+    EXPECT_NE(toml_value(dump1, "scale_std"), toml_value(dump2, "scale_std"));
+    EXPECT_EQ(toml_value(dump2, "scale_std").find('%'), std::string::npos) << dump2;
+    // The chunks log the scale of their piece.
+    const std::string log = r.out + r.err;
+    EXPECT_NE(log.find("Scale: " + std::to_string(std::stod(scale1)).substr(0, 4)),
+              std::string::npos) << log;
+}
+
+TEST(ChunkCli, TheMemoryTraceFollowsTheValueOfItsVariable) {
+    // XCUT-4: BAYSOR_CHUNK_MEM_TRACE=0 switched the trace on (any value did).
+    TempDir tmp("chunk_mem_trace");
+    const std::string f = write_field(tmp, "field.csv", 19);
+    const std::string args = "run '" + f + "' -m 5 -s 4 --iters 6 -t 1 --skip-ncv-color "
+                             "--chunks-force -o '" + tmp.file("out") + "'";
+    auto r = run_cli(tmp, args, "BAYSOR_CHUNK_MEM_TRACE=0");
+    ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
+    EXPECT_EQ((r.out + r.err).find("memory after"), std::string::npos);
+    EXPECT_EQ((r.out + r.err).find("Memory stage"), std::string::npos);
+    r = run_cli(tmp, args, "BAYSOR_CHUNK_MEM_TRACE=1");
+    ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
+    EXPECT_NE((r.out + r.err).find("Memory stage"), std::string::npos);
+}
+
+TEST(ChunkCli, AResumeWithPlotFinalisesTheChunksThatHaveNoOutlines) {
+    // CHUNKOUT-8: a chunk finalised without --plot was kept by a resumed run with --plot, and
+    // its outline sidecar and report summary were missing.
+    TempDir tmp("chunk_resume_plot");
+    const std::string f = write_field(tmp, "field.csv", 20);
+    const std::string out = tmp.file("out");
+    const std::string scratch = tmp.file("scratch");
+    const std::string run = "run '" + f + "' -m 5 -s 4 --iters 12 -t 1 --skip-ncv-color "
+                            "--n-clusters 2 --chunk-size 8000 --chunk-scratch '" + scratch +
+                            "' --keep-scratch -o '" + out + "'";
+    auto r = run_cli(tmp, run);
+    ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
+    r = run_cli(tmp, run + " --resume -p");
+    ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
+    int outlines = 0, finals = 0;
+    for (const auto& entry : fs::directory_iterator(fs::path(scratch) / "final")) {
+        if (entry.path().extension() == ".outline") ++outlines;
+        if (entry.path().extension() == ".cells") ++finals;
+    }
+    EXPECT_GE(finals, 2);
+    EXPECT_EQ(outlines, finals);
+    EXPECT_TRUE(fs::exists(fs::path(out) / "report.html"));
+}
+
+TEST(ChunkCli, ARunTheChunkLineCannotServeFallsBackToTheMonolith) {
+    // E-32 (b): a run that would be chunked but asks for Leiden clustering (or has an image or
+    // boundary prior) stopped with an error; it now segments in one run and says so.
+    TempDir tmp("chunk_monolith_fallback");
+    const std::string f = write_field(tmp, "field.csv", 22);
+    const std::string out = tmp.file("out");
+    const auto r = run_cli(tmp, "run '" + f + "' -m 5 -s 4 --iters 6 -t 1 --skip-ncv-color "
+                                "--chunks-force --cluster-method leiden -o '" + out + "'");
+    ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
+    const std::string log = r.out + r.err;
+    EXPECT_NE(log.find("It falls back to segmenting"), std::string::npos) << log;
+    EXPECT_NE(log.find("predicted to peak at"), std::string::npos) << log;
+    EXPECT_TRUE(fs::exists(fs::path(out) / "segmentation.csv"));
+    EXPECT_FALSE(fs::exists(fs::path(out) / "chunks"));
 }
 
 }  // namespace

@@ -260,8 +260,9 @@ ChunkSegFile read_chunk_seg(const std::string& path);
 std::int64_t patch_chunk_seg_ncv_colors(const std::string& dir, int chunk_id,
                                         const FastNcvColourMap& map);
 
-/// Remove `chunk-*.seg` and their temporary files from a store directory (a
-/// fresh, non-resumed chunk run replaces the results of an earlier one).
+/// Remove `chunk-*.seg` and their temporary files from a store directory. The
+/// driver calls it once before a fresh run; `segment_chunks()` itself never
+/// removes the results of other chunks or pieces.
 void remove_chunk_segments(const std::string& dir);
 
 /// The options of a chunk segmentation run.

@@ -656,3 +656,21 @@ TEST(CliDryRun, DryRunCountsTheExpectedCountAccumulator) {
 #endif  // CLI tests
 
 }  // namespace
+
+// RUNCTL-1: a piece below the chunk cap runs in one piece, so --memory-limit binds its predicted
+// peak as the machine's memory does; the verdict names the bound that is hit.
+TEST(EstimateVerdict, TheMemoryLimitBindsAPieceThatIsNotChunked) {
+    constexpr double kGiB = 1024.0 * 1024.0 * 1024.0;
+    const baysor::MemoryBudget budget = baysor::query_memory_budget();
+    if (budget.known && budget.available_bytes < 2.0 * kGiB) GTEST_SKIP() << "less than 2 GiB free";
+    const std::string over = baysor::format_estimate_verdict(1.5 * kGiB, -1.0, 1.0 * kGiB);
+    EXPECT_NE(over.find("does not fit the memory limit"), std::string::npos) << over;
+    EXPECT_NE(over.find("--memory-limit"), std::string::npos) << over;
+    // At the boundary: a peak equal to the limit does not exceed it.
+    const std::string at = baysor::format_estimate_verdict(1.0 * kGiB, -1.0, 1.0 * kGiB);
+    EXPECT_EQ(at.find("memory limit"), std::string::npos) << at;
+    // No limit, or a chunked plan: the verdict is the machine's alone.
+    EXPECT_EQ(baysor::format_estimate_verdict(1.5 * kGiB).find("memory limit"), std::string::npos);
+    EXPECT_EQ(baysor::format_estimate_verdict(1.5 * kGiB, 0.5 * kGiB, 1.0 * kGiB)
+                  .find("memory limit"), std::string::npos);
+}

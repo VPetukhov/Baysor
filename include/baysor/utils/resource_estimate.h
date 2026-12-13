@@ -191,9 +191,12 @@ std::string format_estimate_report(const ResourceEstimate& estimate, bool verdic
 
 /// The "Verdict ..." lines of the dry-run report: `peak_rss_bytes` against
 /// the available memory. `chunk_peak_bytes` >= 0 judges the chunked plan's
-/// largest chunk instead ("Chunk verdict", no crop advice). Empty when the
-/// available memory is unknown.
-std::string format_estimate_verdict(double peak_rss_bytes, double chunk_peak_bytes = -1.0);
+/// largest chunk instead ("Chunk verdict", no crop advice). `limit_bytes` > 0 is
+/// the run's `--memory-limit`, which binds a piece that is not chunked as the
+/// machine's memory does; the verdict names the bound that is hit. Empty when
+/// the available memory is unknown and no limit applies.
+std::string format_estimate_verdict(double peak_rss_bytes, double chunk_peak_bytes = -1.0,
+                                    double limit_bytes = 0.0);
 
 /// Bytes a chunked run writes under `--chunk-scratch`: the `.mol` store
 /// (`rows` x `record_bytes`), the phase-1 `.nbr` files (17 B per row and per

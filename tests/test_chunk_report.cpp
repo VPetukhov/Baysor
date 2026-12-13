@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cmath>
 #include <fstream>
+#include <map>
 #include <random>
 #include <regex>
 #include <string>
@@ -102,8 +103,9 @@ nlohmann::json manifold_payload(const std::string& html) {
 }
 
 
-/// Two tissue blobs far enough apart for two pieces (`--component-gap 50`).
-std::string write_two_blobs(const TempDir& tmp, const std::string& name) {
+/// Two tissue blobs far enough apart for two pieces (`--component-gap 50`). `extra_gene`: a
+/// gene "A0" (sorting before G1) that only the second piece has.
+std::string write_two_blobs(const TempDir& tmp, const std::string& name, bool extra_gene = false) {
     std::mt19937 rng(7);
     std::normal_distribution<double> jitter(0.0, 2.5);
     std::ofstream f(tmp.path / name);
@@ -116,7 +118,9 @@ std::string write_two_blobs(const TempDir& tmp, const std::string& name) {
                 const int g0 = (ci + cj) % 2 == 0 ? 1 : 3;
                 for (int m = 0; m < 40; ++m) {
                     f << x0 + ci * 12.0 + 6.0 + jitter(rng) << ','
-                      << cj * 12.0 + 6.0 + jitter(rng) << ",G" << g0 << "\n";
+                      << cj * 12.0 + 6.0 + jitter(rng) << ",";
+                    if (extra_gene && blob == 1 && m % 8 == 0) f << "A0\n";
+                    else f << "G" << g0 << "\n";
                 }
             }
         }
@@ -391,6 +395,103 @@ TEST(ChunkReportCli, TwoPiecesWriteOneReportForTheWholeRun) {
     EXPECT_NE(html.find("Cell statistics</td><td>"), std::string::npos);
     // The gene manifold of the first piece is drawn (the report has one).
     EXPECT_FALSE(manifold_payload(html).is_null());
+}
+
+TEST(ChunkReportCli, ResumeKeepsTheChunksOfTheFinishedPieces) {
+    // RUNNER-1: starting piece 2 deleted the .seg files of piece 1, so a resumed run
+    // segmented the finished piece again.
+    TempDir tmp("chunk_two_pieces_resume");
+    const std::string f = write_two_blobs(tmp, "two.csv");
+    const std::string opts =
+        " -m 5 -s 4 --iters 12 -t 1 --n-clusters 2 --chunk-size 3000 --component-gap 50"
+        " --ncv-method no";
+    const std::string out = tmp.file("out");
+    const std::string scratch = tmp.file("scratch");
+    const std::string run = "run '" + f + "'" + opts + " --chunk-scratch '" + scratch +
+                            "' --keep-scratch -o '" + out + "'";
+    // Chunks 1-2 are piece 1, chunks 3-4 piece 2: stop in the first chunk of piece 2.
+    auto first = run_cli(tmp, run, "BAYSOR_TEST_INTERRUPT_AT=chunk:3");
+    ASSERT_EQ(first.exit_code, 143) << first.out << first.err;
+    for (int chunk : {1, 2, 3}) {
+        EXPECT_TRUE(fs::exists(fs::path(scratch) / ("chunk-" + std::to_string(chunk) + ".seg")))
+            << chunk;
+    }
+    const auto resumed = run_cli(tmp, run + " --resume");
+    ASSERT_EQ(resumed.exit_code, 0) << resumed.out << resumed.err;
+    const std::string log = resumed.out + resumed.err;
+    for (int chunk : {1, 2, 3}) {
+        EXPECT_NE(log.find("Chunk " + std::to_string(chunk) + "/4: finished by an earlier run"),
+                  std::string::npos) << chunk << "\n" << log;
+    }
+    EXPECT_NE(log.find("Chunk 4/4"), std::string::npos);
+    EXPECT_EQ(log.find("Chunk 1/4 (piece 1"), std::string::npos) << log;
+}
+
+TEST(ChunkReportCli, AFailedReportKeepsTheScratchAndResumeWritesIt) {
+    // MAIN-3: a chunked run that ended with exit code 3 deleted its scratch, so the failed step
+    // could only be redone by running everything again.
+    TempDir tmp("chunk_failed_report");
+    const std::string f = write_two_blobs(tmp, "two.csv");
+    const std::string out = tmp.file("out");
+    const std::string run = "run '" + f + "' -m 5 -s 4 --iters 12 -t 1 --n-clusters 2 "
+                            "--chunk-size 3000 --ncv-method no -p -o '" + out + "'";
+    fs::create_directories(fs::path(out) / "report.html");  // report.html cannot be written
+    const auto first = run_cli(tmp, run);
+    ASSERT_EQ(first.exit_code, 3) << first.out << first.err;
+    const std::string log = first.out + first.err;
+    EXPECT_NE(log.find("The HTML reports are not written"), std::string::npos);
+    EXPECT_NE(log.find("--resume"), std::string::npos) << log;
+    EXPECT_TRUE(fs::exists(fs::path(out) / "chunks"));
+    fs::remove_all(fs::path(out) / "report.html");
+    const auto resumed = run_cli(tmp, run + " --resume");
+    ASSERT_EQ(resumed.exit_code, 0) << resumed.out << resumed.err;
+    EXPECT_TRUE(fs::is_regular_file(fs::path(out) / "report.html"));
+    EXPECT_FALSE(fs::exists(fs::path(out) / "chunks"));
+}
+
+TEST(ChunkReportCli, AnInterruptionDuringTheLastChunkStopsTheRun) {
+    // RUNCTL-4: a signal that arrived while the last chunk was being segmented was never
+    // checked, and the run went on to the stitch and the outputs and exited 0.
+    TempDir tmp("chunk_last_interrupt");
+    const std::string f = write_two_blobs(tmp, "two.csv");
+    const std::string out = tmp.file("out");
+    const std::string run = "run '" + f + "' -m 5 -s 4 --iters 12 -t 1 --n-clusters 2 "
+                            "--chunk-size 3000 --component-gap 50 --ncv-method no -o '" + out + "'";
+    const auto first = run_cli(tmp, run, "BAYSOR_TEST_INTERRUPT_AT=chunk:4");
+    ASSERT_EQ(first.exit_code, 143) << first.out << first.err;
+    EXPECT_FALSE(fs::exists(fs::path(out) / "segmentation.csv"));
+    const auto resumed = run_cli(tmp, run + " --resume");
+    ASSERT_EQ(resumed.exit_code, 0) << resumed.out << resumed.err;
+    EXPECT_TRUE(fs::exists(fs::path(out) / "segmentation.csv"));
+}
+
+TEST(ChunkReportCli, TheGeneManifoldColoursAreInTheReportsGeneOrder) {
+    // CHUNKOUT-5: the cluster colours of the gene manifold were read with the first piece's gene
+    // columns while the points are numbered in the union of the pieces' genes: a gene that only
+    // the second piece has shifted every later gene by one.
+    TempDir tmp("chunk_report_manifold_genes");
+    const std::string opts =
+        " -m 5 -s 4 --iters 12 -t 1 --n-clusters 2 --chunk-size 3000 --component-gap 50 -p"
+        " --ncv-method full";
+    std::map<std::string, std::map<std::string, int>> cluster_of_gene;  // run -> gene -> k
+    for (const bool extra : {false, true}) {
+        const std::string name = extra ? "extra" : "plain";
+        const std::string f = write_two_blobs(tmp, name + ".csv", extra);
+        const auto r = run_cli(tmp, "run '" + f + "'" + opts + " -o '" + tmp.file(name) + "'");
+        ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
+        const nlohmann::json mf =
+            manifold_payload(read_text_file(fs::path(tmp.file(name)) / "report.html"));
+        ASSERT_FALSE(mf.is_null());
+        for (std::size_t i = 0; i < mf.at("g").size(); ++i) {
+            cluster_of_gene[name][mf.at("g")[i].get<std::string>()] = mf.at("k")[i].get<int>();
+        }
+    }
+    ASSERT_TRUE(cluster_of_gene["plain"].count("G1") && cluster_of_gene["plain"].count("G3"));
+    EXPECT_NE(cluster_of_gene["plain"]["G1"], cluster_of_gene["plain"]["G3"]);
+    for (const char* gene : {"G1", "G3"}) {
+        ASSERT_TRUE(cluster_of_gene["extra"].count(gene)) << gene;
+        EXPECT_EQ(cluster_of_gene["extra"][gene], cluster_of_gene["plain"][gene]) << gene;
+    }
 }
 
 }  // namespace

@@ -49,6 +49,8 @@ struct StitchVersion {
     double x = 0;
     double y = 0;
     std::int64_t size = 0;  ///< molecules assigned to it in this run
+    /// Of those, the molecules of its own chunk's core (-1: not known).
+    std::int64_t core = -1;
 };
 
 /// One molecule as its runs saw it: one (chunk, local cell) pair per chunk
@@ -82,6 +84,9 @@ struct StitchDiagnostics {
     /// Molecules whose final cell is kept by a chunk that did not process them
     /// (the per-cell outputs of the keeper cannot see them).
     std::int64_t far_molecules = 0;
+    /// Kept versions that no molecule of their keeper's run ended in: they get
+    /// no cell number.
+    std::int64_t empty_cells = 0;
 };
 
 /// The result of `stitch_labeling()` over one piece.
@@ -123,13 +128,15 @@ inline std::int64_t stitch_version_index(const std::vector<std::int64_t>& chunk_
 
 /// The pure rules of §3.5 over the versions and the molecules of one piece.
 ///
-/// `versions` are the cell tables of all chunks (their `chunk` fields are
-/// dense indices). `visit` is called once per molecule, in any order; it must
-/// call `fn(molecule)` for every molecule. `chunk_of` maps a point to the
-/// dense index of the chunk whose territory holds it (the plan's map); it must
-/// return a valid index for every cell centroid.
+/// `versions` are the cell tables of all `n_chunks` chunks (their `chunk` fields
+/// are dense indices; a chunk may have none). `visit` must call `fn(molecule)` for every molecule, in any
+/// order; it is called once for the matching and once more, over the same
+/// molecules, when a kept version might end without a molecule. `chunk_of` maps
+/// a point to the dense index of the chunk whose territory holds it (the plan's
+/// map); it must return a valid index for every cell centroid.
 StitchLabeling stitch_labeling(
     const std::vector<StitchVersion>& versions,
+    int n_chunks,
     const std::function<void(const std::function<void(const StitchMolecule&)>&)>& visit,
     const std::function<int(double, double)>& chunk_of,
     const StitchRules& rules = {});
