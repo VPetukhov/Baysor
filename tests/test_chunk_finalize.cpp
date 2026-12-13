@@ -116,6 +116,16 @@ std::string write_two_blobs(const TempDir& tmp, const std::string& name) {
     return tmp.file(name);
 }
 
+/// The same field with a numeric transcript id column.
+std::string with_transcript_ids(const TempDir& tmp, const std::string& from,
+                                const std::string& name) {
+    const std::vector<std::string> lines = lines_of(read_text_file(from));
+    std::ofstream f(tmp.path / name);
+    f << "transcript_id," << lines.front() << "\n";
+    for (std::size_t i = 1; i < lines.size(); ++i) f << 1000000 + i << ',' << lines[i] << '\n';
+    return tmp.file(name);
+}
+
 std::shared_ptr<arrow::Table> read_parquet_table(const std::string& path) {
     auto infile = arrow::io::ReadableFile::Open(path);
     EXPECT_TRUE(infile.ok()) << path;
@@ -174,6 +184,44 @@ TEST(ChunkCli, OneChunkPieceWritesTheMonolithsOutputs) {
     EXPECT_EQ(info["chunks"]["components"][0]["chunks"].size(), 1u);
     // The default scratch directory is removed when it is empty.
     EXPECT_FALSE(fs::exists(fs::path(chunk) / "chunks"));
+}
+
+// WRITE-3 / D-15: the molecule table has the same columns in every run: the monolith keeps the
+// input's transcript ids, `is_noise` is one boolean format and both styles name the columns alike.
+// The cell table and the polygons are the monolith's too (WRITE-18: the schema of a monolith and a
+// chunked run of the same input in both styles).
+TEST(ChunkCli, OneChunkPieceHasTheMonolithsOutputSchemas) {
+    TempDir tmp("chunk_schema");
+    const std::string f = with_transcript_ids(tmp, write_field(tmp, "field.csv", 13), "ids.csv");
+    const std::string opts = " -m 5 -s 6 --iters 20 -t 1 --skip-ncv-color";
+    for (const char* style : {"legacy", "parquet"}) {
+        const std::string o = std::string(" --output-style ") + style;
+        const std::string mono = tmp.file(std::string("mono_") + style);
+        const std::string chunk = tmp.file(std::string("chunk_") + style);
+        auto r = run_cli(tmp, "run '" + f + "'" + opts + o + " --no-chunks -o '" + mono + "'");
+        ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
+        r = run_cli(tmp, "run '" + f + "'" + opts + o + " --chunks-force -o '" + chunk + "'");
+        ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
+        for (const char* file : {"segmentation.csv", "segmentation_cell_stats.csv"}) {
+            EXPECT_EQ(read_text_file(fs::path(mono) / file), read_text_file(fs::path(chunk) / file))
+                << style << ' ' << file;
+        }
+        if (std::string(style) == "legacy") continue;
+        for (const char* file : {"molecules.parquet", "cells.parquet", "cell_boundaries.parquet"}) {
+            const auto a = read_parquet_table((fs::path(mono) / file).string());
+            const auto b = read_parquet_table((fs::path(chunk) / file).string());
+            ASSERT_NE(a, nullptr) << file;
+            ASSERT_NE(b, nullptr) << file;
+            EXPECT_TRUE(a->schema()->Equals(*b->schema())) << file;
+            EXPECT_TRUE(a->Equals(*b)) << file;
+        }
+        // D-15: the transcript id is the first column, uint64, in the monolith's table too.
+        const auto molecules = read_parquet_table((fs::path(mono) / "molecules.parquet").string());
+        ASSERT_NE(molecules, nullptr);
+        ASSERT_GT(molecules->num_columns(), 0);
+        EXPECT_EQ(molecules->field(0)->name(), "transcript_id");
+        EXPECT_TRUE(molecules->field(0)->type()->Equals(*arrow::uint64()));
+    }
 }
 
 // XCUT-1: with coincident molecules the monolith records the graph thresholds

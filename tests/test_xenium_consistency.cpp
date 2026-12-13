@@ -122,7 +122,7 @@ TEST(Cov165Consistency, CsvAndPolygonsCellSetsMatchAllFormats) {
     baysor_test::TempDir tmp("cov165_2d");
     const auto data = make_consistency_data();
     const std::string csv_path = tmp.file("segmentation.csv");
-    baysor::save_segmented_df(data, kAssignment, data.gene_names, csv_path);
+    baysor::save_molecule_table(data, kAssignment, data.gene_names, baysor::OutputStyle::Legacy, csv_path);
     const auto csv_cells = csv_assigned_cells(csv_path);
     ASSERT_EQ(csv_cells, std::set<std::string>(kCellNames.begin(), kCellNames.end()));
 
@@ -158,7 +158,7 @@ TEST(Cov165Consistency, CsvAndPolygonsCellSetsMatchIn3D) {
     for (size_t i = 0; i < data.x.size(); ++i) data.z.push_back(i % 2 == 0 ? 0.0 : 5.0);
 
     const std::string csv_path = tmp.file("segmentation.csv");
-    baysor::save_segmented_df(data, kAssignment, data.gene_names, csv_path);
+    baysor::save_molecule_table(data, kAssignment, data.gene_names, baysor::OutputStyle::Legacy, csv_path);
     const auto csv_cells = csv_assigned_cells(csv_path);
 
     auto [joined, stack] = baysor::boundary_polygons_auto(

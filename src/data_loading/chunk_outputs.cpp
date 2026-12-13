@@ -18,9 +18,6 @@
 #include "baysor/utils/resource_estimate.h"
 #include "baysor/utils/run_control.h"
 
-#include <arrow/api.h>
-#include <arrow/io/api.h>
-#include <parquet/arrow/writer.h>
 #include <nlohmann/json.hpp>
 #include <spdlog/spdlog.h>
 
@@ -256,10 +253,6 @@ private:
 // ============================================================================
 // Paths
 // ============================================================================
-
-std::string cell_name(std::int32_t cell) {
-    return cell > 0 ? "cell_" + std::to_string(cell) : "0";
-}
 
 std::string polygon_fragment_path(const std::string& dir, int chunk_id, bool stack, bool parquet) {
     return (fs::path(chunk_final_dir(dir)) /
@@ -984,240 +977,46 @@ private:
     int current_chunk_ = 0;
 };
 
-/// A streaming molecule-table writer (CSV or Parquet).
-class MoleculeTableWriter {
-public:
-    virtual ~MoleculeTableWriter() = default;
-    virtual void add(std::int32_t cell, int gene, double x, double y, double z, double confidence,
-                     int cluster, const std::array<char, 7>& color, double ac,
-                     std::uint64_t transcript_id, std::int32_t prior) = 0;
-    virtual void finish() = 0;
-};
-
-class CsvMoleculeWriter : public MoleculeTableWriter {
-public:
-    CsvMoleculeWriter(const std::string& path, const std::vector<std::string>& genes, bool has_z,
-                      bool has_cluster, bool has_color, bool has_ac, bool has_tid,
-                      bool has_prior)
-        : path_(path), genes_(genes), has_z_(has_z), has_cluster_(has_cluster),
-          has_color_(has_color), has_ac_(has_ac), has_tid_(has_tid), has_prior_(has_prior) {
-        tmp_ = path + ".tmp";
-        out_.open(tmp_, std::ios::binary);
-        if (!out_) throw std::runtime_error("chunk finalize: cannot write '" + tmp_ + "'");
-        if (has_tid_) out_ << "transcript_id,";
-        out_ << "cell,gene,x,y";
-        if (has_z_) out_ << ",z";
-        out_ << ",confidence";
-        if (has_cluster_) out_ << ",cluster";
-        if (has_color_) out_ << ",ncv_color";
-        if (has_ac_) out_ << ",assignment_confidence";
-        if (has_prior_) out_ << ",prior_segmentation";
-        out_ << ",is_noise\n";
-    }
-
-    void add(std::int32_t cell, int gene, double x, double y, double z, double confidence,
-             int cluster, const std::array<char, 7>& color, double ac,
-             std::uint64_t transcript_id, std::int32_t prior) override {
-        const std::string name = (gene > 0 && gene <= static_cast<int>(genes_.size()))
-                                     ? genes_[static_cast<std::size_t>(gene - 1)]
-                                     : std::to_string(gene);
-        if (has_tid_) out_ << transcript_id << ',';
-        out_ << cell_name(cell) << ',' << name << ',' << x << ',' << y;
-        if (has_z_) out_ << ',' << z;
-        out_ << ',' << confidence;
-        if (has_cluster_) out_ << ',' << cluster;
-        if (has_color_) out_ << ',' << std::string_view(color.data(), color.size());
-        if (has_ac_) out_ << ',' << ac;
-        if (has_prior_) out_ << ',' << prior;
-        if (has_tid_) out_ << ',' << (cell == 0 ? "true" : "false") << '\n';
-        else out_ << ',' << (cell == 0 ? 1 : 0) << '\n';
-    }
-
-    void finish() override {
-        out_.flush();
-        if (!out_) throw std::runtime_error("chunk finalize: cannot write '" + tmp_ + "'");
-        out_.close();
-        std::error_code ec;
-        fs::rename(tmp_, path_, ec);
-        if (ec) throw std::runtime_error("chunk finalize: cannot rename '" + tmp_ + "'");
-    }
-
-private:
-    std::string path_;
-    std::string tmp_;
-    const std::vector<std::string>& genes_;
-    bool has_z_ = false;
-    bool has_cluster_ = false;
-    bool has_color_ = false;
-    bool has_ac_ = false;
-    bool has_tid_ = false;
-    bool has_prior_ = false;
-    std::ofstream out_;
-};
-
-class ParquetMoleculeWriter : public MoleculeTableWriter {
-public:
-    ParquetMoleculeWriter(const std::string& path, const std::vector<std::string>& genes, bool has_z,
-                          bool has_cluster, bool has_color, bool has_ac, bool has_tid,
-                          bool has_prior)
-        : path_(path), genes_(genes), has_z_(has_z), has_cluster_(has_cluster),
-          has_color_(has_color), has_ac_(has_ac), has_tid_(has_tid), has_prior_(has_prior) {
-        std::vector<std::shared_ptr<arrow::Field>> fields;
-        if (has_tid_) fields.push_back(arrow::field("transcript_id", arrow::uint64()));
-        fields.push_back(arrow::field("cell", arrow::utf8()));
-        fields.push_back(arrow::field("gene", arrow::utf8()));
-        fields.push_back(arrow::field("x", arrow::float64()));
-        fields.push_back(arrow::field("y", arrow::float64()));
-        if (has_z_) fields.push_back(arrow::field("z", arrow::float64()));
-        fields.push_back(arrow::field("confidence", arrow::float64()));
-        if (has_cluster_) fields.push_back(arrow::field("cluster", arrow::int32()));
-        if (has_color_) fields.push_back(arrow::field("ncv_color", arrow::utf8()));
-        if (has_ac_) fields.push_back(arrow::field("assignment_confidence", arrow::float64()));
-        if (has_prior_) fields.push_back(arrow::field("prior_segmentation", arrow::int32()));
-        fields.push_back(arrow::field("is_noise", arrow::boolean()));
-        schema_ = std::make_shared<arrow::Schema>(fields);
-        tmp_ = path + ".tmp";
-        auto sink = arrow::io::FileOutputStream::Open(tmp_);
-        if (!sink.ok()) throw std::runtime_error("chunk finalize: cannot write '" + tmp_ + "'");
-        sink_ = *sink;
-        auto writer = parquet::arrow::FileWriter::Open(
-            *schema_, arrow::default_memory_pool(), sink_,
-            parquet::WriterProperties::Builder().max_row_group_length(kParquetRowGroupRows)->build());
-        if (!writer.ok()) throw std::runtime_error("chunk finalize: cannot write '" + tmp_ + "'");
-        writer_ = std::move(*writer);
-        clear();
-    }
-
-    void add(std::int32_t cell, int gene, double x, double y, double z, double confidence,
-             int cluster, const std::array<char, 7>& color, double ac,
-             std::uint64_t transcript_id, std::int32_t prior) override {
-        const std::string name = (gene > 0 && gene <= static_cast<int>(genes_.size()))
-                                     ? genes_[static_cast<std::size_t>(gene - 1)]
-                                     : std::to_string(gene);
-        if (has_tid_) check(tid_.Append(transcript_id));
-        check(cell_builder_.Append(cell_name(cell)));
-        check(gene_builder_.Append(name));
-        check(x_.Append(x));
-        check(y_.Append(y));
-        if (has_z_) check(z_.Append(z));
-        check(confidence_.Append(confidence));
-        if (has_cluster_) check(cluster_.Append(cluster));
-        if (has_color_) check(color_.Append(color.data(), static_cast<std::int32_t>(color.size())));
-        if (has_ac_) check(ac_.Append(ac));
-        if (has_prior_) check(prior_.Append(prior));
-        check(noise_.Append(cell == 0));
-        if (++buffered_ >= 65536) flush();
-    }
-
-    void finish() override {
-        flush();
-        check(writer_->Close());
-        check(sink_->Close());
-        std::error_code ec;
-        fs::rename(tmp_, path_, ec);
-        if (ec) throw std::runtime_error("chunk finalize: cannot rename '" + tmp_ + "'");
-    }
-
-private:
-    static void check(const arrow::Status& s) {
-        if (!s.ok()) throw std::runtime_error("chunk finalize: " + s.ToString());
-    }
-
-    void clear() {
-        buffered_ = 0;
-        cell_builder_.Reset();
-        gene_builder_.Reset();
-        x_.Reset();
-        y_.Reset();
-        z_.Reset();
-        confidence_.Reset();
-        cluster_.Reset();
-        color_.Reset();
-        ac_.Reset();
-        prior_.Reset();
-        noise_.Reset();
-        tid_.Reset();
-    }
-
-    void flush() {
-        if (buffered_ == 0) return;
-        std::vector<std::shared_ptr<arrow::Array>> arrays;
-        if (has_tid_) arrays.push_back(*tid_.Finish());
-        arrays.push_back(*cell_builder_.Finish());
-        arrays.push_back(*gene_builder_.Finish());
-        arrays.push_back(*x_.Finish());
-        arrays.push_back(*y_.Finish());
-        if (has_z_) arrays.push_back(*z_.Finish());
-        arrays.push_back(*confidence_.Finish());
-        if (has_cluster_) arrays.push_back(*cluster_.Finish());
-        if (has_color_) arrays.push_back(*color_.Finish());
-        if (has_ac_) arrays.push_back(*ac_.Finish());
-        if (has_prior_) arrays.push_back(*prior_.Finish());
-        arrays.push_back(*noise_.Finish());
-        auto batch = arrow::RecordBatch::Make(schema_, buffered_, arrays);
-        check(writer_->WriteRecordBatch(*batch));
-        clear();
-    }
-
-    std::string path_;
-    std::string tmp_;
-    const std::vector<std::string>& genes_;
-    bool has_z_ = false;
-    bool has_cluster_ = false;
-    bool has_color_ = false;
-    bool has_ac_ = false;
-    bool has_tid_ = false;
-    bool has_prior_ = false;
-    std::shared_ptr<arrow::Schema> schema_;
-    std::shared_ptr<arrow::io::FileOutputStream> sink_;
-    std::unique_ptr<parquet::arrow::FileWriter> writer_;
-    arrow::StringBuilder cell_builder_, gene_builder_, color_;
-    arrow::DoubleBuilder x_, y_, z_, confidence_, ac_;
-    arrow::Int32Builder cluster_, prior_;
-    arrow::BooleanBuilder noise_;
-    arrow::UInt64Builder tid_;
-    std::int64_t buffered_ = 0;
-};
-
-/// The piece's molecule table: the chunks' core rows merged by input row.
+/// The piece's molecule table: the chunks' core rows merged by input row,
+/// with the monolith's columns.
 void write_molecule_table(const std::string& dir, const ChunkStoreMeta& meta,
                           const ChunkStoreComponent& component, const std::vector<int>& chunk_ids,
                           const ChunkFinalizeOptions& options) {
-    const bool parquet = options.output_style == OutputStyle::Parquet;
-    const bool has_z = component.is_3d;
-    const bool has_tid = (meta.flags & kChunkHasTranscriptId) != 0;
-    const bool has_prior = (meta.flags & kChunkHasPrior) != 0;
-    // The molecule table's `cluster` column is the molecule clustering's, as in
-    // a run without --plot (the input cluster column is not printed).
-    const ChunkSegMeta first =
-        read_chunk_seg_meta(chunk_seg_path(dir, chunk_ids.front()));
-    const bool has_cluster = (first.flags & kSegHasCluster) != 0;
-    const bool has_ac = (first.flags & kSegHasAssignmentConfidence) != 0;
+    const ChunkSegMeta first = read_chunk_seg_meta(chunk_seg_path(dir, chunk_ids.front()));
+    // The molecule clustering's labels, else the input's cluster column.
+    const bool seg_cluster = (first.flags & kSegHasCluster) != 0;
+    MoleculeTableColumns columns;
+    columns.transcript_id = (meta.flags & kChunkHasTranscriptId) != 0;
+    columns.z = component.is_3d;
+    columns.confidence = true;
+    columns.cluster = seg_cluster || (meta.flags & kChunkHasCluster) != 0;
     // The NCV colour of the piece's shared model, projected by each chunk.
-    const bool has_color = (first.flags & kSegHasNcv) != 0;
-    std::unique_ptr<MoleculeTableWriter> writer;
-    if (parquet) {
-        writer = std::make_unique<ParquetMoleculeWriter>(options.paths.segmented_df,
-                                                         component.gene_names, has_z, has_cluster,
-                                                         has_color, has_ac, has_tid, has_prior);
-    } else {
-        writer = std::make_unique<CsvMoleculeWriter>(options.paths.segmented_df,
-                                                     component.gene_names, has_z, has_cluster,
-                                                     has_color, has_ac, has_tid, has_prior);
-    }
+    columns.ncv_color = (first.flags & kSegHasNcv) != 0;
+    columns.assignment_confidence = (first.flags & kSegHasAssignmentConfidence) != 0;
+    columns.prior = (meta.flags & kChunkHasPrior) != 0;
+    MoleculeTableWriter writer(options.paths.segmented_df, options.output_style,
+                               component.gene_names, columns);
     MoleculeTableStream stream(dir, chunk_ids);
+    MoleculeTableRow out;
     std::int64_t rows = 0;
     while (stream.next()) {
         const ChunkStoreRow& row = stream.row();
         const ChunkSegMolecule& mol = stream.seg();
-        writer->add(stream.cell(), row.gene, row.x, row.y, has_z ? row.z : 0.0, mol.confidence,
-                    has_cluster ? mol.cluster : 0, mol.ncv_color,
-                    has_ac ? mol.assignment_confidence : 0.0,
-                    has_tid ? row.transcript_id : 0,
-                    has_prior ? row.prior : 0);
+        out.transcript_id = row.transcript_id;
+        out.cell = stream.cell();
+        out.gene = row.gene;
+        out.x = row.x;
+        out.y = row.y;
+        out.z = row.z;
+        out.confidence = mol.confidence;
+        out.cluster = seg_cluster ? mol.cluster : row.cluster;
+        out.ncv_color = std::string_view(mol.ncv_color.data(), mol.ncv_color.size());
+        out.assignment_confidence = mol.assignment_confidence;
+        out.prior = row.prior;
+        writer.add(out);
         ++rows;
     }
-    writer->finish();
+    writer.finish();
     spdlog::info("Merged the molecule table of {} chunks: {} rows.", chunk_ids.size(),
                  format_count(rows));
 }

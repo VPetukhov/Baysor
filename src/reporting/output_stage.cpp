@@ -132,19 +132,8 @@ OutputStageResult write_output_stage(const OutputStageInputs& in) {
 run_control::set_stage("writing the molecule table");
 run_control::test_fail_point("molecule_table");
 spdlog::info("Saving segmented molecule table...");
-const std::vector<double>* ac_ptr = assignment_confidence.empty()
-                                    ? nullptr : &assignment_confidence;
-if (in.output_style == OutputStyle::Parquet) {
-    save_segmented_df_parquet(
-        data, assignment, data.gene_names, paths.segmented_df,
-        &ncv_color, ac_ptr, cluster_per_molecule.empty() ? nullptr : &cluster_per_molecule
-    );
-} else {
-    save_segmented_df(
-        data, assignment, data.gene_names, paths.segmented_df,
-        &ncv_color, ac_ptr, cluster_per_molecule.empty() ? nullptr : &cluster_per_molecule
-    );
-}
+save_molecule_table(data, assignment, data.gene_names, in.output_style, paths.segmented_df,
+                    &ncv_color, &assignment_confidence, &cluster_per_molecule);
 // Item 7: the molecule table is the last reader of the NCV colour
 // strings and the transcript IDs without --plot (the reports read
 // both). Release them before the polygon estimation, whose transient

@@ -3,8 +3,11 @@
 #include "baysor/processing/data_processing/boundary_estimation.h"
 #include <Eigen/Sparse>
 #include <cstdint>
+#include <fstream>
 #include <map>
+#include <memory>
 #include <string>
+#include <string_view>
 #include <variant>
 #include <vector>
 
@@ -54,25 +57,81 @@ OutputPaths get_output_paths(const std::string& base_path,
                              OutputStyle style,
                              const std::string& count_matrix_format);
 
-/// Save segmented molecule table to CSV.
-/// Optional columns: ncv_color (hex strings), assignment_confidence (0..1),
-/// cluster (1-based integer cluster ID), transcript_id and prior_segmentation
-/// (the source transcript IDs and prior labels, when the input has them).
-void save_segmented_df(const MoleculeData& data,
-                       const std::vector<int>& assignment,
-                       const std::vector<std::string>& gene_names,
-                       const std::string& path,
-                       const std::vector<std::string>* ncv_color = nullptr,
-                       const std::vector<double>* assignment_confidence = nullptr,
-                       const std::vector<int>* cluster = nullptr);
+/// The optional columns of the molecule table, the same in both run modes and
+/// both styles (D-15).
+struct MoleculeTableColumns {
+    bool transcript_id = false;
+    bool z = false;
+    bool confidence = false;
+    bool cluster = false;
+    bool ncv_color = false;
+    bool assignment_confidence = false;
+    bool prior = false;
+};
 
-void save_segmented_df_parquet(const MoleculeData& data,
-                               const std::vector<int>& assignment,
-                               const std::vector<std::string>& gene_names,
-                               const std::string& path,
-                               const std::vector<std::string>* ncv_color = nullptr,
-                               const std::vector<double>* assignment_confidence = nullptr,
-                               const std::vector<int>* cluster = nullptr);
+/// One molecule of the table; `cell` 0 is noise, `gene` is 1-based into the
+/// writer's gene names (another value is written as its number).
+struct MoleculeTableRow {
+    std::uint64_t transcript_id = 0;
+    std::int32_t cell = 0;
+    int gene = 0;
+    double x = 0, y = 0, z = 0;
+    double confidence = 0;
+    int cluster = 0;
+    std::string_view ncv_color;
+    double assignment_confidence = 0;
+    std::int32_t prior = 0;
+};
+
+/// The molecule table of both run modes, written row by row: `segmentation.csv`
+/// (Legacy; numbers with 6 significant digits) or `molecules.parquet` (row
+/// groups of kParquetRowGroupRows). Columns: [transcript_id,] cell, gene, x, y
+/// [,z] [,confidence] [,cluster] [,ncv_color] [,assignment_confidence]
+/// [,prior_segmentation], is_noise (`true`/`false`). The file is written as
+/// `<path>.tmp` and renamed by finish(); the destructor removes an unfinished
+/// file.
+class MoleculeTableWriter {
+public:
+    MoleculeTableWriter(const std::string& path, OutputStyle style,
+                        const std::vector<std::string>& gene_names,
+                        const MoleculeTableColumns& columns);
+    ~MoleculeTableWriter();
+    MoleculeTableWriter(const MoleculeTableWriter&) = delete;
+    MoleculeTableWriter& operator=(const MoleculeTableWriter&) = delete;
+
+    void add(const MoleculeTableRow& row);
+    void finish();
+
+private:
+    struct ParquetColumns;
+    void write_csv(const MoleculeTableRow& row);
+    void flush();
+
+    std::string path_;
+    std::string tmp_;
+    const std::vector<std::string>& gene_names_;
+    MoleculeTableColumns columns_;
+    std::ofstream csv_;
+    std::string text_;
+    std::unique_ptr<ParquetColumns> parquet_;
+    bool finished_ = false;
+};
+
+/// The molecule table of a run held in memory (the molecules in input order).
+/// `ncv_color`, `assignment_confidence` and `cluster` are optional columns
+/// (null or empty: absent); `transcript_id`, `confidence`, `z` and
+/// `prior_segmentation` come from `data` when it has them.
+void save_molecule_table(const MoleculeData& data,
+                         const std::vector<int>& assignment,
+                         const std::vector<std::string>& gene_names,
+                         OutputStyle style,
+                         const std::string& path,
+                         const std::vector<std::string>* ncv_color = nullptr,
+                         const std::vector<double>* assignment_confidence = nullptr,
+                         const std::vector<int>* cluster = nullptr);
+
+/// `cell_<id>`, or `0` for noise (id 0): the cell names of every output.
+std::string cell_name(std::int64_t id);
 
 /// Save cell statistics to CSV. When `qc_flags` is non-null it is appended as
 /// a final `qc_flags` string column (empty for clean cells).

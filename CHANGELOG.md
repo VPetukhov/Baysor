@@ -175,6 +175,10 @@ All notable changes to the C++ line of Baysor are documented here.
   stains; conda, vcpkg/release and Docker dependencies include them.
 - `molecules.parquet` and `cells.parquet` are written in row groups of
   1,048,576 rows (65,536 before); the content is unchanged.
+- The molecule table has the same columns in every run: `molecules.parquet`
+  keeps the input's `transcript_id` (uint64, first column) like
+  `segmentation.csv`, and `is_noise` in `segmentation.csv` is always `true` /
+  `false` (it was `1` / `0` without transcript IDs).
 
 ### Fixed
 

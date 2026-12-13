@@ -146,8 +146,9 @@ TEST(ComponentMerge, ParquetTables) {
     d.gene_names = {"A", "B"};
     d.confidence = {0.5, 0.6, 0.7};
     const std::vector<double> ac = {0.9, 0.8, 0.7};
-    save_segmented_df_parquet(d, {1, 0, 2}, d.gene_names, tmp.file("a.parquet"), nullptr, &ac);
-    save_segmented_df_parquet(d, {2, 2, 0}, d.gene_names, tmp.file("b.parquet"));
+    save_molecule_table(d, {1, 0, 2}, d.gene_names, OutputStyle::Parquet, tmp.file("a.parquet"), nullptr,
+                        &ac);
+    save_molecule_table(d, {2, 2, 0}, d.gene_names, OutputStyle::Parquet, tmp.file("b.parquet"));
     const auto out = tmp.file("m.parquet");
     EXPECT_EQ(merge_parquet_tables({{tmp.file("a.parquet"), 1, 0}, {tmp.file("b.parquet"), 2, 5}}, out), 6);
     // Read back through the CSV-free path: the loader of the run reads Parquet.

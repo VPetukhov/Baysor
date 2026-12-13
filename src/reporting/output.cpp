@@ -13,8 +13,10 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <charconv>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <limits>
@@ -678,146 +680,221 @@ OutputPaths get_output_paths(const std::string& base_path,
 }
 
 // ============================================================================
-// save_segmented_df — per-molecule CSV
+// The molecule table
 // ============================================================================
 
-static void write_segmented_df_csv(const MoleculeData& data,
-                       const std::vector<int>& assignment,
-                       const std::vector<std::string>& gene_names,
-                       const std::string& path,
-                       const std::vector<std::string>* ncv_color,
-                       const std::vector<double>* assignment_confidence,
-                       const std::vector<int>* cluster) {
-    std::ofstream f(path);
-    if (!f) throw std::runtime_error("save_segmented_df: cannot open " + path);
+std::string cell_name(std::int64_t id) {
+    return id > 0 ? "cell_" + std::to_string(id) : "0";
+}
 
-    bool has_z    = data.is_3d();
-    bool has_conf = !data.confidence.empty();
-    bool has_col  = ncv_color && !ncv_color->empty();
-    bool has_ac   = assignment_confidence && !assignment_confidence->empty();
-    bool has_cl   = cluster && !cluster->empty();
-    bool has_tid  = data.source_transcript_id.size() == static_cast<size_t>(data.n_molecules());
-    // The prior label every molecule was loaded with, as the segmentation used
-    // it (0 = no prior label). Present whenever the run had a prior.
-    bool has_pr   = !data.prior_segmentation.empty() &&
-                    data.prior_segmentation.size() == static_cast<size_t>(data.n_molecules());
+namespace {
 
-    // Header
-    if (has_tid) f << "transcript_id,";
-    f << "cell,gene,x,y";
-    if (has_z)    f << ",z";
-    if (has_conf) f << ",confidence";
-    if (has_cl)   f << ",cluster";
-    if (has_col)  f << ",ncv_color";
-    if (has_ac)   f << ",assignment_confidence";
-    if (has_pr)   f << ",prior_segmentation";
-    f << ",is_noise\n";
+/// Appends `v` as the stream's default `<<` prints it (`%.6g`).
+void append_number(std::string& out, double v) {
+    char buf[32];
+    out.append(buf, std::to_chars(buf, buf + sizeof buf, v, std::chars_format::general, 6).ptr);
+}
 
-    const std::int64_t n = data.n_molecules();
-    for (std::int64_t i = 0; i < n; ++i) {
-        int cell = assignment[i];
-        std::string cell_name = (cell > 0) ? ("cell_" + std::to_string(cell)) : "0";
-        int g = data.gene[i];
-        std::string gene_name = (g > 0 && g <= static_cast<int>(gene_names.size()))
-                                ? gene_names[g - 1] : std::to_string(g);
+template<class Int>
+void append_integer(std::string& out, Int v) {
+    char buf[24];
+    out.append(buf, std::to_chars(buf, buf + sizeof buf, v).ptr);
+}
 
-        if (has_tid) f << data.source_transcript_id[i] << ',';
-        f << cell_name << ',' << gene_name << ',' << data.x[i] << ',' << data.y[i];
-        if (has_z)    f << ',' << data.z[i];
-        if (has_conf) f << ',' << data.confidence[i];
-        if (has_cl)   f << ',' << (*cluster)[i];
-        if (has_col)  f << ',' << (*ncv_color)[i];
-        if (has_ac)   f << ',' << (*assignment_confidence)[i];
-        if (has_pr)   f << ',' << data.prior_segmentation[i];
-        if (has_tid) {
-            f << ',' << (cell == 0 ? "true" : "false") << '\n';
-        } else {
-            f << ',' << (cell == 0 ? 1 : 0) << '\n';
+/// The cell name of `cell` in `buf`.
+std::string_view cell_name_view(std::int32_t cell, char (&buf)[16]) {
+    if (cell <= 0) return "0";
+    std::memcpy(buf, "cell_", 5);
+    return {buf, static_cast<std::size_t>(std::to_chars(buf + 5, buf + sizeof buf, cell).ptr - buf)};
+}
+
+constexpr std::size_t kMoleculeBatchRows = 65536;
+constexpr std::size_t kCsvBufferBytes = std::size_t{1} << 20;
+
+}  // namespace
+
+/// The Arrow builders of one record batch.
+struct MoleculeTableWriter::ParquetColumns {
+    std::unique_ptr<ParquetFile> file;
+    std::shared_ptr<arrow::Schema> schema;
+    arrow::UInt64Builder transcript_id;
+    arrow::StringBuilder cell, gene, ncv_color;
+    arrow::DoubleBuilder x, y, z, confidence, assignment_confidence;
+    arrow::Int32Builder cluster, prior;
+    arrow::BooleanBuilder is_noise;
+    std::int64_t rows = 0;
+};
+
+MoleculeTableWriter::MoleculeTableWriter(const std::string& path, OutputStyle style,
+                                         const std::vector<std::string>& gene_names,
+                                         const MoleculeTableColumns& columns)
+    : path_(path), tmp_(path + ".tmp"), gene_names_(gene_names), columns_(columns) {
+    std::error_code ec;
+    std::filesystem::remove(tmp_, ec);
+    const MoleculeTableColumns& c = columns_;
+    if (style == OutputStyle::Parquet) {
+        std::vector<std::shared_ptr<arrow::Field>> fields;
+        if (c.transcript_id) fields.push_back(arrow::field("transcript_id", arrow::uint64()));
+        fields.push_back(arrow::field("cell", arrow::utf8()));
+        fields.push_back(arrow::field("gene", arrow::utf8()));
+        fields.push_back(arrow::field("x", arrow::float64()));
+        fields.push_back(arrow::field("y", arrow::float64()));
+        if (c.z) fields.push_back(arrow::field("z", arrow::float64()));
+        if (c.confidence) fields.push_back(arrow::field("confidence", arrow::float64()));
+        if (c.cluster) fields.push_back(arrow::field("cluster", arrow::int32()));
+        if (c.ncv_color) fields.push_back(arrow::field("ncv_color", arrow::utf8()));
+        if (c.assignment_confidence) fields.push_back(arrow::field("assignment_confidence", arrow::float64()));
+        if (c.prior) fields.push_back(arrow::field("prior_segmentation", arrow::int32()));
+        fields.push_back(arrow::field("is_noise", arrow::boolean()));
+        parquet_ = std::make_unique<ParquetColumns>();
+        parquet_->schema = arrow::schema(fields);
+        parquet_->file = std::make_unique<ParquetFile>(tmp_, parquet_->schema);
+        return;
+    }
+    csv_.open(tmp_, std::ios::binary);
+    if (!csv_) throw std::runtime_error("save_molecule_table: cannot open " + tmp_);
+    text_.reserve(kCsvBufferBytes + 4096);
+    if (c.transcript_id) text_ += "transcript_id,";
+    text_ += "cell,gene,x,y";
+    if (c.z) text_ += ",z";
+    if (c.confidence) text_ += ",confidence";
+    if (c.cluster) text_ += ",cluster";
+    if (c.ncv_color) text_ += ",ncv_color";
+    if (c.assignment_confidence) text_ += ",assignment_confidence";
+    if (c.prior) text_ += ",prior_segmentation";
+    text_ += ",is_noise\n";
+}
+
+MoleculeTableWriter::~MoleculeTableWriter() {
+    if (finished_) return;
+    parquet_.reset();
+    csv_.close();
+    std::error_code ec;
+    std::filesystem::remove(tmp_, ec);
+}
+
+void MoleculeTableWriter::add(const MoleculeTableRow& row) {
+    const MoleculeTableColumns& c = columns_;
+    char cell_buf[16], gene_buf[16];
+    const std::string_view cell = cell_name_view(row.cell, cell_buf);
+    const std::string_view gene = row.gene > 0 && row.gene <= static_cast<int>(gene_names_.size())
+        ? std::string_view(gene_names_[static_cast<std::size_t>(row.gene - 1)])
+        : std::string_view(gene_buf, static_cast<std::size_t>(
+              std::to_chars(gene_buf, gene_buf + sizeof gene_buf, row.gene).ptr - gene_buf));
+    if (!parquet_) {
+        std::string& t = text_;
+        if (c.transcript_id) {
+            append_integer(t, row.transcript_id);
+            t += ',';
         }
+        t.append(cell);
+        t += ',';
+        t.append(gene);
+        t += ',';
+        append_number(t, row.x);
+        t += ',';
+        append_number(t, row.y);
+        if (c.z) { t += ','; append_number(t, row.z); }
+        if (c.confidence) { t += ','; append_number(t, row.confidence); }
+        if (c.cluster) { t += ','; append_integer(t, row.cluster); }
+        if (c.ncv_color) { t += ','; t.append(row.ncv_color); }
+        if (c.assignment_confidence) { t += ','; append_number(t, row.assignment_confidence); }
+        if (c.prior) { t += ','; append_integer(t, row.prior); }
+        t += row.cell == 0 ? ",true\n" : ",false\n";
+        if (t.size() >= kCsvBufferBytes) flush();
+        return;
     }
-    close_checked(f, path);
+    ParquetColumns& p = *parquet_;
+    if (c.transcript_id) arrow_check(p.transcript_id.Append(row.transcript_id), "Append transcript_id");
+    arrow_check(p.cell.Append(cell), "Append cell");
+    arrow_check(p.gene.Append(gene), "Append gene");
+    arrow_check(p.x.Append(row.x), "Append x");
+    arrow_check(p.y.Append(row.y), "Append y");
+    if (c.z) arrow_check(p.z.Append(row.z), "Append z");
+    if (c.confidence) arrow_check(p.confidence.Append(row.confidence), "Append confidence");
+    if (c.cluster) arrow_check(p.cluster.Append(row.cluster), "Append cluster");
+    if (c.ncv_color) arrow_check(p.ncv_color.Append(row.ncv_color), "Append ncv_color");
+    if (c.assignment_confidence) {
+        arrow_check(p.assignment_confidence.Append(row.assignment_confidence),
+                    "Append assignment_confidence");
+    }
+    if (c.prior) arrow_check(p.prior.Append(row.prior), "Append prior_segmentation");
+    arrow_check(p.is_noise.Append(row.cell == 0), "Append is_noise");
+    if (static_cast<std::size_t>(++p.rows) >= kMoleculeBatchRows) flush();
 }
 
-void save_segmented_df(const MoleculeData& data,
-                       const std::vector<int>& assignment,
-                       const std::vector<std::string>& gene_names,
-                       const std::string& path,
-                       const std::vector<std::string>* ncv_color,
-                       const std::vector<double>* assignment_confidence,
-                       const std::vector<int>* cluster) {
-    write_file_atomically(path, [&](const std::string& tmp) {
-        write_segmented_df_csv(data, assignment, gene_names, tmp, ncv_color, assignment_confidence, cluster);
-    });
+void MoleculeTableWriter::flush() {
+    if (!parquet_) {
+        csv_.write(text_.data(), static_cast<std::streamsize>(text_.size()));
+        text_.clear();
+        if (!csv_) throw std::runtime_error("save_molecule_table: cannot write " + tmp_);
+        return;
+    }
+    ParquetColumns& p = *parquet_;
+    if (p.rows == 0) return;
+    const MoleculeTableColumns& c = columns_;
+    std::vector<std::shared_ptr<arrow::Array>> arrays;
+    auto add = [&](arrow::ArrayBuilder& builder) {
+        arrays.push_back(arrow_unwrap(builder.Finish(), "Finish molecule column"));
+    };
+    if (c.transcript_id) add(p.transcript_id);
+    add(p.cell);
+    add(p.gene);
+    add(p.x);
+    add(p.y);
+    if (c.z) add(p.z);
+    if (c.confidence) add(p.confidence);
+    if (c.cluster) add(p.cluster);
+    if (c.ncv_color) add(p.ncv_color);
+    if (c.assignment_confidence) add(p.assignment_confidence);
+    if (c.prior) add(p.prior);
+    add(p.is_noise);
+    const auto batch = arrow::RecordBatch::Make(p.schema, p.rows, arrays);
+    arrow_check(p.file->writer->WriteRecordBatch(*batch), "Write parquet table");
+    p.rows = 0;
 }
 
-void save_segmented_df_parquet(const MoleculeData& data,
-                               const std::vector<int>& assignment,
-                               const std::vector<std::string>& gene_names,
-                               const std::string& path,
-                               const std::vector<std::string>* ncv_color,
-                               const std::vector<double>* assignment_confidence,
-                               const std::vector<int>* cluster) {
-    const bool has_z = data.is_3d();
-    const bool has_conf = !data.confidence.empty();
-    const bool has_col = ncv_color && !ncv_color->empty();
-    const bool has_ac = assignment_confidence && !assignment_confidence->empty();
-    const bool has_cl = cluster && !cluster->empty();
-    const std::int64_t n = data.n_molecules();
-    const bool has_pr = !data.prior_segmentation.empty() &&
-                        data.prior_segmentation.size() == static_cast<size_t>(n);
+void MoleculeTableWriter::finish() {
+    flush();
+    if (parquet_) parquet_->file->close();
+    else close_checked(csv_, tmp_);
+    replace_file(tmp_, path_, /*sync=*/false);
+    finished_ = true;
+}
 
-    std::vector<std::string> cells(static_cast<std::size_t>(n));
-    std::vector<std::string> genes(static_cast<std::size_t>(n));
-    std::vector<bool> is_noise(static_cast<std::size_t>(n));
-    for (std::int64_t i = 0; i < n; ++i) {
-        int cell = assignment[i];
-        cells[i] = (cell > 0) ? ("cell_" + std::to_string(cell)) : "0";
-        int g = data.gene[i];
-        genes[i] = (g > 0 && g <= static_cast<int>(gene_names.size()))
-                 ? gene_names[g - 1] : std::to_string(g);
-        is_noise[i] = (cell == 0);
+void save_molecule_table(const MoleculeData& data, const std::vector<int>& assignment,
+                         const std::vector<std::string>& gene_names, OutputStyle style,
+                         const std::string& path, const std::vector<std::string>* ncv_color,
+                         const std::vector<double>* assignment_confidence,
+                         const std::vector<int>* cluster) {
+    const std::size_t n = static_cast<std::size_t>(data.n_molecules());
+    MoleculeTableColumns c;
+    c.transcript_id = data.source_transcript_id.size() == n;
+    c.z = data.is_3d();
+    c.confidence = !data.confidence.empty();
+    c.cluster = cluster && !cluster->empty();
+    c.ncv_color = ncv_color && !ncv_color->empty();
+    c.assignment_confidence = assignment_confidence && !assignment_confidence->empty();
+    // The prior label every molecule was loaded with, as the segmentation used
+    // it (0 = no prior label).
+    c.prior = !data.prior_segmentation.empty() && data.prior_segmentation.size() == n;
+    MoleculeTableWriter writer(path, style, gene_names, c);
+    MoleculeTableRow row;
+    for (std::size_t i = 0; i < n; ++i) {
+        if (c.transcript_id) row.transcript_id = data.source_transcript_id[i];
+        row.cell = assignment[i];
+        row.gene = data.gene[i];
+        row.x = data.x[i];
+        row.y = data.y[i];
+        if (c.z) row.z = data.z[i];
+        if (c.confidence) row.confidence = data.confidence[i];
+        if (c.cluster) row.cluster = (*cluster)[i];
+        if (c.ncv_color) row.ncv_color = (*ncv_color)[i];
+        if (c.assignment_confidence) row.assignment_confidence = (*assignment_confidence)[i];
+        if (c.prior) row.prior = data.prior_segmentation[i];
+        writer.add(row);
     }
-
-    std::vector<std::shared_ptr<arrow::Field>> fields = {
-        arrow::field("cell", arrow::utf8()),
-        arrow::field("gene", arrow::utf8()),
-        arrow::field("x", arrow::float64()),
-        arrow::field("y", arrow::float64())
-    };
-    std::vector<std::shared_ptr<arrow::Array>> arrays = {
-        build_array<arrow::StringBuilder>(cells),
-        build_array<arrow::StringBuilder>(genes),
-        build_array<arrow::DoubleBuilder>(data.x),
-        build_array<arrow::DoubleBuilder>(data.y)
-    };
-    if (has_z) {
-        fields.push_back(arrow::field("z", arrow::float64()));
-        arrays.push_back(build_array<arrow::DoubleBuilder>(data.z));
-    }
-    if (has_conf) {
-        fields.push_back(arrow::field("confidence", arrow::float64()));
-        arrays.push_back(build_array<arrow::DoubleBuilder>(data.confidence));
-    }
-    if (has_cl) {
-        fields.push_back(arrow::field("cluster", arrow::int32()));
-        arrays.push_back(build_array<arrow::Int32Builder>(*cluster));
-    }
-    if (has_col) {
-        fields.push_back(arrow::field("ncv_color", arrow::utf8()));
-        arrays.push_back(build_array<arrow::StringBuilder>(*ncv_color));
-    }
-    if (has_ac) {
-        fields.push_back(arrow::field("assignment_confidence", arrow::float64()));
-        arrays.push_back(build_array<arrow::DoubleBuilder>(*assignment_confidence));
-    }
-    if (has_pr) {
-        fields.push_back(arrow::field("prior_segmentation", arrow::int32()));
-        arrays.push_back(build_array<arrow::Int32Builder>(data.prior_segmentation));
-    }
-    fields.push_back(arrow::field("is_noise", arrow::boolean()));
-    arrays.push_back(build_array<arrow::BooleanBuilder>(is_noise));
-
-    write_parquet_table(arrow::schema(fields), arrays, path);
+    writer.finish();
 }
 
 // ============================================================================

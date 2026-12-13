@@ -20,7 +20,9 @@
 #include <cstring>
 #include <filesystem>
 #include <map>
+#include <limits>
 #include <random>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <type_traits>
@@ -245,7 +247,7 @@ TEST_F(Cov4OutputFiles, GetOutputPathsSupportsLoomCountMatrixAndBackslashBase) {
 }
 
 // ============================================================================
-// save_segmented_df (CSV)
+// save_molecule_table (CSV)
 // ============================================================================
 
 TEST_F(Cov4OutputFiles, SaveSegmentedDf2DWithoutOptionalColumns) {
@@ -257,14 +259,14 @@ TEST_F(Cov4OutputFiles, SaveSegmentedDf2DWithoutOptionalColumns) {
 
     std::vector<int> assignment = {1, 0, 2};
     const std::string out = path("seg.csv");
-    baysor::save_segmented_df(data, assignment, data.gene_names, out);
+    baysor::save_molecule_table(data, assignment, data.gene_names, baysor::OutputStyle::Legacy, out);
 
     const std::string content = read_text_file(out);
     EXPECT_EQ(content,
               "cell,gene,x,y,is_noise\n"
-              "cell_1,A,1.5,4.5,0\n"
-              "0,B,2.5,5.5,1\n"
-              "cell_2,5,3.5,6.5,0\n");
+              "cell_1,A,1.5,4.5,false\n"
+              "0,B,2.5,5.5,true\n"
+              "cell_2,5,3.5,6.5,false\n");
 }
 
 TEST_F(Cov4OutputFiles, SaveSegmentedDf3DWithAllOptionalColumns) {
@@ -283,7 +285,7 @@ TEST_F(Cov4OutputFiles, SaveSegmentedDf3DWithAllOptionalColumns) {
     std::vector<int> cluster = {3, 0};
 
     const std::string out = path("seg3d.csv");
-    baysor::save_segmented_df(data, assignment, data.gene_names, out,
+    baysor::save_molecule_table(data, assignment, data.gene_names, baysor::OutputStyle::Legacy, out,
                               &ncv_color, &assign_conf, &cluster);
 
     const std::string content = read_text_file(out);
@@ -310,19 +312,19 @@ TEST_F(Cov4OutputFiles, SaveSegmentedDfWritesPriorSegmentation) {
     std::vector<int> cluster = {3, 0, 3};
 
     const std::string out = path("seg_prior.csv");
-    baysor::save_segmented_df(data, assignment, data.gene_names, out,
+    baysor::save_molecule_table(data, assignment, data.gene_names, baysor::OutputStyle::Legacy, out,
                               &ncv_color, &assign_conf, &cluster);
 
     EXPECT_EQ(read_text_file(out),
               "cell,gene,x,y,cluster,ncv_color,assignment_confidence,"
               "prior_segmentation,is_noise\n"
-              "cell_1,A,1,4,3,#ff0000,0.9,2,0\n"
-              "0,A,2,5,0,#00ff00,0.75,0,1\n"
-              "cell_2,B,3,6,3,#0000ff,0.8,1,0\n");
+              "cell_1,A,1,4,3,#ff0000,0.9,2,false\n"
+              "0,A,2,5,0,#00ff00,0.75,0,true\n"
+              "cell_2,B,3,6,3,#0000ff,0.8,1,false\n");
 }
 
 // ============================================================================
-// save_segmented_df_parquet
+// save_molecule_table (Parquet)
 // ============================================================================
 
 TEST_F(Cov4OutputFiles, SaveSegmentedDfParquetWritesAllColumnsIn3D) {
@@ -333,6 +335,7 @@ TEST_F(Cov4OutputFiles, SaveSegmentedDfParquetWritesAllColumnsIn3D) {
     data.gene = {1, 2};
     data.gene_names = {"A", "B"};
     data.confidence = {0.95, 0.4};
+    data.source_transcript_id = {101ULL, 102ULL};
 
     std::vector<int> assignment = {1, 0};
     std::vector<std::string> ncv_color = {"#ff0000", "#00ff00"};
@@ -340,16 +343,22 @@ TEST_F(Cov4OutputFiles, SaveSegmentedDfParquetWritesAllColumnsIn3D) {
     std::vector<int> cluster = {3, 0};
 
     const std::string out = path("molecules.parquet");
-    baysor::save_segmented_df_parquet(data, assignment, data.gene_names, out,
+    baysor::save_molecule_table(data, assignment, data.gene_names, baysor::OutputStyle::Parquet, out,
                                       &ncv_color, &assign_conf, &cluster);
 
     auto table = read_parquet(out);
     ASSERT_NE(table, nullptr);
     EXPECT_EQ(table->num_rows(), 2);
     EXPECT_EQ(field_names(*table),
-              (std::vector<std::string>{"cell", "gene", "x", "y", "z", "confidence",
-                                        "cluster", "ncv_color", "assignment_confidence",
-                                        "is_noise"}));
+              (std::vector<std::string>{"transcript_id", "cell", "gene", "x", "y", "z",
+                                        "confidence", "cluster", "ncv_color",
+                                        "assignment_confidence", "is_noise"}));
+    // D-15: the transcript ids in both styles, as uint64.
+    const auto tid = std::static_pointer_cast<arrow::UInt64Array>(
+        table->GetColumnByName("transcript_id")->chunk(0));
+    ASSERT_NE(tid, nullptr);
+    EXPECT_EQ(tid->Value(0), 101u);
+    EXPECT_EQ(tid->Value(1), 102u);
     EXPECT_EQ(string_column(*table, "cell"), (std::vector<std::string>{"cell_1", "0"}));
     EXPECT_EQ(string_column(*table, "gene"), (std::vector<std::string>{"A", "B"}));
     EXPECT_EQ(string_column(*table, "ncv_color"),
@@ -372,7 +381,7 @@ TEST_F(Cov4OutputFiles, SaveSegmentedDfParquetMinimal2D) {
 
     std::vector<int> assignment = {0, 2};
     const std::string out = path("molecules_min.parquet");
-    baysor::save_segmented_df_parquet(data, assignment, data.gene_names, out);
+    baysor::save_molecule_table(data, assignment, data.gene_names, baysor::OutputStyle::Parquet, out);
 
     auto table = read_parquet(out);
     ASSERT_NE(table, nullptr);
@@ -401,7 +410,7 @@ TEST_F(Cov4OutputFiles, SaveSegmentedDfParquetWritesPriorSegmentation) {
     std::vector<int> cluster = {3, 0, 3};
 
     const std::string out = path("molecules_prior.parquet");
-    baysor::save_segmented_df_parquet(data, assignment, data.gene_names, out,
+    baysor::save_molecule_table(data, assignment, data.gene_names, baysor::OutputStyle::Parquet, out,
                                       &ncv_color, &assign_conf, &cluster);
 
     auto table = read_parquet(out);
@@ -1038,5 +1047,45 @@ TEST_F(Cov4OutputFiles, ParquetTablesHaveOneRowGroupLength) {
         const std::string streamed = path("streamed_" + std::to_string(n) + ".parquet");
         baysor::save_cell_stats_rows(rows, {"area"}, baysor::OutputStyle::Parquet, streamed);
         EXPECT_EQ(parquet_row_groups(streamed), expected) << n;
+    }
+}
+
+// WRITE-10: the molecule table formats numbers with std::to_chars; the text is the stream's
+// default `<<` (6 significant digits), including exponents, negative zero and NaN.
+TEST_F(Cov4OutputFiles, MoleculeTableNumbersAreTheStreamText) {
+    const std::vector<double> values = {1.19053e-23, 123456789.0, 0.1, -0.0, 1e+06, 999999.5,
+                                        -2.5e-05, 3.0, std::numeric_limits<double>::quiet_NaN(),
+                                        std::numeric_limits<double>::infinity()};
+    baysor::MoleculeData data;
+    data.x = values;
+    data.y = values;
+    data.confidence = values;
+    data.gene.assign(values.size(), 1);
+    data.gene_names = {"A"};
+    const std::vector<int> assignment(values.size(), 1);
+    const std::string out = path("numbers.csv");
+    baysor::save_molecule_table(data, assignment, data.gene_names, baysor::OutputStyle::Legacy, out);
+
+    std::ostringstream expected;
+    expected << "cell,gene,x,y,confidence,is_noise\n";
+    for (double v : values) expected << "cell_1,A," << v << ',' << v << ',' << v << ",false\n";
+    EXPECT_EQ(read_text_file(out), expected.str());
+}
+
+// E-26: the molecule table of both run modes has row groups of kParquetRowGroupRows rows.
+TEST_F(Cov4OutputFiles, MoleculeTableRowGroupsAtTheBoundary) {
+    constexpr std::int64_t k = baysor::kParquetRowGroupRows;
+    for (const std::int64_t n : {k, k + 1}) {
+        baysor::MoleculeData data;
+        data.x.assign(static_cast<std::size_t>(n), 1.0);
+        data.y.assign(static_cast<std::size_t>(n), 2.0);
+        data.gene.assign(static_cast<std::size_t>(n), 1);
+        data.gene_names = {"A"};
+        const std::vector<int> assignment(static_cast<std::size_t>(n), 0);
+        const std::string out = path("rows_" + std::to_string(n) + ".parquet");
+        baysor::save_molecule_table(data, assignment, data.gene_names, baysor::OutputStyle::Parquet, out);
+        const std::vector<std::int64_t> expected =
+            n == k ? std::vector<std::int64_t>{k} : std::vector<std::int64_t>{k, 1};
+        EXPECT_EQ(parquet_row_groups(out), expected);
     }
 }
