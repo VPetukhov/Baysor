@@ -459,4 +459,51 @@ TEST(ChunkCli, SplitChunkedParquetMergesThePolygons) {
     EXPECT_EQ(top->num_rows(), polygons);
 }
 
+/// `write_field` with a z column of 25 distinct values (uniform in [0, 12]).
+std::string write_field_3d(const TempDir& tmp, const std::string& name, unsigned seed) {
+    std::mt19937 rng(seed);
+    std::normal_distribution<double> jitter(0.0, 3.0);
+    std::uniform_real_distribution<double> u(0.0, 1.0);
+    std::ofstream f(tmp.path / name);
+    f.precision(10);
+    f << "x,y,z,gene\n";
+    const auto z = [&]() { return 0.5 * static_cast<int>(25 * u(rng)); };
+    for (int cj = 0; cj < 30; ++cj) {
+        for (int ci = 0; ci < 40; ++ci) {
+            const int g0 = (ci + cj) % 2 == 0 ? 1 : 3;
+            for (int m = 0; m < 40; ++m) {
+                f << ci * 20.0 + 10.0 + jitter(rng) << ',' << cj * 20.0 + 10.0 + jitter(rng) << ','
+                  << z() << ",G" << g0 + (u(rng) < 0.2 ? 1 : 0) << "\n";
+            }
+        }
+    }
+    return tmp.file(name);
+}
+
+TEST(ChunkCli, ThreeDChunksShareTheZLayersOfTheMonolith) {
+    // CHUNKOUT-3: every chunk binned its own rows by its own z quantiles, so the 3D polygon file
+    // of a chunked run had one set of layers per chunk (50 for 5 chunks, a monolith has 10).
+    TempDir tmp("chunk_3d_layers");
+    const std::string f = write_field_3d(tmp, "field3d.csv", 21);
+    const std::string opts = " -z z -m 5 -s 4 --iters 12 -t 1 --skip-ncv-color --n-clusters 2";
+    const std::string mono = tmp.file("mono");
+    const std::string chunked = tmp.file("chunked");
+    auto r = run_cli(tmp, "run '" + f + "'" + opts + " --no-chunks -o '" + mono + "'");
+    ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
+    r = run_cli(tmp, "run '" + f + "'" + opts + " --chunk-size 8000 -o '" + chunked + "'");
+    ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
+    const auto info = nlohmann::json::parse(read_text_file(fs::path(chunked) / "run_info.json"));
+    ASSERT_GE(info["chunks"]["components"][0]["chunks"].size(), 2u);
+    const auto layers = [](const std::string& dir) {
+        const auto stack =
+            nlohmann::json::parse(read_text_file(fs::path(dir) / "segmentation_polygons_3d.json"));
+        std::vector<std::string> names;
+        for (const auto& [name, collection] : stack.items()) names.push_back(name);
+        return names;
+    };
+    const auto expected = layers(mono);
+    EXPECT_GT(expected.size(), 2u);
+    EXPECT_EQ(layers(chunked), expected);
+}
+
 }  // namespace

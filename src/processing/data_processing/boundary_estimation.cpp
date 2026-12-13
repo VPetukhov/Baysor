@@ -1910,7 +1910,8 @@ std::pair<PolygonCollection, PolygonStack> boundary_polygons_auto(
     const std::vector<std::string>* cell_names,
     bool verbose,
     int max_z_slices,
-    PolygonStyle style
+    PolygonStyle style,
+    const std::vector<double>* z_breaks
 ) {
     if (verbose) {
         spdlog::info("Estimating boundary polygons...");
@@ -1937,20 +1938,24 @@ std::pair<PolygonCollection, PolygonStack> boundary_polygons_auto(
     std::vector<int> z_bins(z_vals.size(), 0);
     std::vector<std::string> layer_names;
 
-    if (static_cast<int>(unique_z.size()) > max_z_slices) {
-        if (verbose) {
-            spdlog::warn("Too many z values ({}). Binning z-stack into {} layers for polygon estimation. " // GCOVR_EXCL_LINE: gcov dead block
-                         "Increase the [plotting] max_z_slices option to use more layers.",
-                         unique_z.size(), max_z_slices);
-        }
-        const double clip = std::min(1.0 / max_z_slices / 4.0, 0.025);
-        const double lo = quantile(z_vals, clip);
-        const double hi = quantile(z_vals, 1.0 - clip);
-
-        std::vector<double> breaks(max_z_slices + 1, lo);
-        const double step = (hi - lo) / max_z_slices;
-        for (int i = 0; i <= max_z_slices; ++i) {
-            breaks[i] = lo + step * i;
+    if (z_breaks || static_cast<int>(unique_z.size()) > max_z_slices) {
+        std::vector<double> breaks;
+        if (z_breaks) {
+            breaks = *z_breaks;
+        } else {
+            if (verbose) {
+                spdlog::warn("Too many z values ({}). Binning z-stack into {} layers for polygon estimation. " // GCOVR_EXCL_LINE: gcov dead block
+                             "Increase the [plotting] max_z_slices option to use more layers.",
+                             unique_z.size(), max_z_slices);
+            }
+            const double clip = std::min(1.0 / max_z_slices / 4.0, 0.025);
+            const double lo = quantile(z_vals, clip);
+            const double hi = quantile(z_vals, 1.0 - clip);
+            breaks.assign(max_z_slices + 1, lo);
+            const double step = (hi - lo) / max_z_slices;
+            for (int i = 0; i <= max_z_slices; ++i) {
+                breaks[i] = lo + step * i;
+            }
         }
 
         layer_names.resize(max_z_slices);
@@ -2005,10 +2010,10 @@ template PolygonCollection boundary_polygons<WideMoleculeIndex>(
 template std::pair<PolygonCollection, PolygonStack>
 boundary_polygons_auto<NarrowMoleculeIndex>(
     const Eigen::MatrixXd&, const std::vector<int>&, bool, const std::vector<std::string>*, bool,
-    int, PolygonStyle);
+    int, PolygonStyle, const std::vector<double>*);
 template std::pair<PolygonCollection, PolygonStack>
 boundary_polygons_auto<WideMoleculeIndex>(
     const Eigen::MatrixXd&, const std::vector<int>&, bool, const std::vector<std::string>*, bool,
-    int, PolygonStyle);
+    int, PolygonStyle, const std::vector<double>*);
 
 } // namespace baysor

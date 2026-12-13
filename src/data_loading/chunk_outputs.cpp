@@ -5,6 +5,7 @@
 #include "baysor/data_loading/chunks.h"
 #include "baysor/data_loading/data.h"
 #include "baysor/processing/models/cell_stats.h"
+#include "baysor/processing/utils/stats.h"
 #include "baysor/processing/models/expected_counts.h"
 #include "baysor/processing/models/molecule_index.h"
 #include "baysor/reporting/chunk_report.h"
@@ -29,11 +30,13 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <limits>
 #include <map>
 #include <memory>
 #include <optional>
 #include <queue>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -463,6 +466,84 @@ std::uint64_t final_fingerprint(std::uint64_t stitch_fingerprint, const ChunkSeg
     return hasher.digest();
 }
 
+/// CHUNKOUT-3: the z layers of a 3D piece, so that every chunk bins its rows by the same
+/// breaks. Empty when the piece has at most `max_z_slices` distinct z values (the chunks then
+/// name a layer by its value, as the monolith does); otherwise the `max_z_slices + 1` breaks
+/// the monolith derives from the clip quantiles of the piece's z values. The quantiles are
+/// exact and need no more than a 2^20-bin histogram and the distinct values of its two bins
+/// (three streaming passes over the core rows).
+std::vector<double> piece_z_breaks(const std::string& dir, const std::vector<int>& chunk_ids,
+                                   int max_z_slices) {
+    const auto for_each_z = [&](const std::function<void(double)>& fn) {
+        for (int id : chunk_ids) {
+            ChunkRowStream rows((fs::path(dir) / ("chunk-" + std::to_string(id) + ".mol")).string());
+            while (rows.next()) {
+                if (rows.row().core) fn(rows.row().z);
+            }
+        }
+    };
+    std::set<double> distinct;
+    double z_min = std::numeric_limits<double>::infinity(), z_max = -z_min;
+    std::int64_t n = 0;
+    for_each_z([&](double z) {
+        ++n;
+        z_min = std::min(z_min, z);
+        z_max = std::max(z_max, z);
+        if (static_cast<int>(distinct.size()) <= max_z_slices) distinct.insert(z);
+    });
+    if (static_cast<int>(distinct.size()) <= max_z_slices) return {};
+
+    const double clip = std::min(1.0 / max_z_slices / 4.0, 0.025);
+    const QuantileInterpolation lo_q = quantile_interpolation(n, clip);
+    const QuantileInterpolation hi_q = quantile_interpolation(n, 1.0 - clip);
+    // The order statistics needed: lo_q.lo/hi and hi_q.lo/hi (0-based ranks).
+    constexpr std::int64_t kBins = std::int64_t{1} << 20;
+    const double width = (z_max - z_min) / static_cast<double>(kBins);
+    const auto bin_of = [&](double z) {
+        return width > 0 ? std::min<std::int64_t>(kBins - 1,
+                   static_cast<std::int64_t>((z - z_min) / width)) : std::int64_t{0};
+    };
+    std::vector<std::int64_t> counts(static_cast<std::size_t>(kBins), 0);
+    for_each_z([&](double z) { ++counts[static_cast<std::size_t>(bin_of(z))]; });
+    const std::array<std::int64_t, 4> ranks{lo_q.lo, lo_q.hi, hi_q.lo, hi_q.hi};
+    std::array<std::int64_t, 4> rank_bin{}, below{};
+    for (std::size_t k = 0; k < ranks.size(); ++k) {
+        std::int64_t seen = 0, b = 0;
+        while (b < kBins - 1 && seen + counts[static_cast<std::size_t>(b)] <= ranks[k]) {
+            seen += counts[static_cast<std::size_t>(b++)];
+        }
+        rank_bin[k] = b;
+        below[k] = seen;
+    }
+    // The distinct values (with their multiplicities) of the bins that hold the ranks.
+    std::map<double, std::int64_t> in_bins;
+    for_each_z([&](double z) {
+        const std::int64_t b = bin_of(z);
+        for (std::size_t k = 0; k < ranks.size(); ++k) {
+            if (b == rank_bin[k]) { ++in_bins[z]; return; }
+        }
+    });
+    const auto order_statistic = [&](std::size_t k) {
+        std::int64_t seen = below[k];
+        for (const auto& [z, count] : in_bins) {
+            if (bin_of(z) != rank_bin[k]) continue;
+            seen += count;
+            if (seen > ranks[k]) return z;
+        }
+        throw std::runtime_error("chunk finalize: the z quantile of the piece was not found");
+    };
+    const auto interpolate = [&](const QuantileInterpolation& q, std::size_t k) {
+        const double lo = order_statistic(k);
+        return q.lo == q.hi ? lo : lo * (1.0 - q.frac) + order_statistic(k + 1) * q.frac;
+    };
+    const double lo = interpolate(lo_q, 0);
+    const double hi = interpolate(hi_q, 2);
+    std::vector<double> breaks(static_cast<std::size_t>(max_z_slices) + 1, lo);
+    const double step = (hi - lo) / max_z_slices;
+    for (int i = 0; i <= max_z_slices; ++i) breaks[static_cast<std::size_t>(i)] = lo + step * i;
+    return breaks;
+}
+
 struct FinalChunkStats {
     std::int64_t assigned_rows = 0;
     std::int64_t noise_rows = 0;
@@ -472,6 +553,7 @@ struct FinalChunkStats {
 FinalChunkStats finalize_one_chunk(const std::string& dir, const ChunkStoreChunk& chunk,
                                    int n_genes, int n_chunks, std::uint64_t stitch_fingerprint,
                                    const ChunkFinalizeOptions& options,
+                                   const std::vector<double>& z_breaks,
                                    ChunkFinalizeChunk* out) {
     const auto t0 = std::chrono::steady_clock::now();
     const ChunkSegMeta seg_meta = read_chunk_seg_meta(chunk_seg_path(dir, chunk.id));
@@ -705,7 +787,8 @@ FinalChunkStats finalize_one_chunk(const std::string& dir, const ChunkStoreChunk
         }
         auto polys = boundary_polygons_auto<NarrowMoleculeIndex>(
             pos, poly_assign, /*estimate_per_z=*/is_3d, &cell_names, /*verbose=*/false,
-            options.max_z_slices, options.polygon_style);
+            options.max_z_slices, options.polygon_style,
+            z_breaks.empty() ? nullptr : &z_breaks);
         OutputPaths frag;
         frag.polygons_2d = polygon_fragment_path(dir, chunk.id, /*stack=*/false, parquet);
         frag.polygons_3d = polygon_fragment_path(dir, chunk.id, /*stack=*/true, parquet);
@@ -1639,6 +1722,13 @@ ChunkFinalizeResult finalize_chunks(const std::string& dir, int component,
         // Defensive: a one-chunk piece whose map is not the identity (a store
         // written by another tool) goes through the fragment path.
     }
+    std::vector<double> z_breaks;
+    if (piece->is_3d && (options.output_style == OutputStyle::Parquet ||
+                         options.polygon_format != "none" || options.plot)) {
+        std::vector<int> all_ids;
+        for (const auto& chunk : chunks) all_ids.push_back(chunk.id);
+        z_breaks = piece_z_breaks(dir, all_ids, options.max_z_slices);
+    }
     std::vector<int> chunk_ids;
     std::map<int, long long> prior_totals;
     std::int64_t assigned = 0, noise = 0, molecules = 0;
@@ -1648,7 +1738,8 @@ ChunkFinalizeResult finalize_chunks(const std::string& dir, int component,
                                 chunk.core_rows + chunk.halo_rows);
         const FinalChunkStats stats =
             finalize_one_chunk(dir, chunk, static_cast<int>(piece->gene_names.size()),
-                               static_cast<int>(chunks.size()), stitch_fingerprint, options, &info);
+                               static_cast<int>(chunks.size()), stitch_fingerprint, options, z_breaks,
+                               &info);
         if (options.plot) {
             const std::string summary = chunk_report_summary_path(dir, chunk.id);
             std::error_code ec;

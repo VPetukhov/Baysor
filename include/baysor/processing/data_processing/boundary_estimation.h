@@ -55,6 +55,9 @@ std::vector<Eigen::MatrixXd> boundary_polygons_from_grid(
 /// Auto boundary estimation with optional per-z-slice polygons for 3D data.
 /// When the data has more distinct z values than `max_z_slices`, the z-stack
 /// is binned into `max_z_slices` layers (`max_z_slices` must be >= 1).
+/// `z_breaks` (`max_z_slices + 1` values): the layers of a whole piece, for a
+/// part of it (a chunk of a chunked piece); the rows are binned by them
+/// whatever their own z values are.
 template<class IdxT = NarrowMoleculeIndex>
 std::pair<PolygonCollection, PolygonStack> boundary_polygons_auto(
     const Eigen::MatrixXd& pos_data,
@@ -63,7 +66,8 @@ std::pair<PolygonCollection, PolygonStack> boundary_polygons_auto(
     const std::vector<std::string>* cell_names = nullptr,
     bool verbose = true,
     int max_z_slices = 10,
-    PolygonStyle style = PolygonStyle::Smooth
+    PolygonStyle style = PolygonStyle::Smooth,
+    const std::vector<double>* z_breaks = nullptr
 );
 
 } // namespace baysor
