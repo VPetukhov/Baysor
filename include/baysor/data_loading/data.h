@@ -1,6 +1,8 @@
 #pragma once
 
 #include <functional>
+#include <memory>
+#include <string_view>
 #include <string>
 #include <vector>
 #include <cstdint>
@@ -84,43 +86,46 @@ void filter_genes_by_count(MoleculeData& data, int min_molecules_per_gene);
 std::vector<std::string> read_string_column(const std::string& path, const std::string& col_name);
 
 // ============================================================================
-// Cheap passes over the input (resource estimate, --dry-run, --crop auto)
+// One reader for every pass over the input table
 // ============================================================================
 
-/// Extra columns of a scan (`scan_dataset`). The chunk store and the chunk
-/// tables scan the input with a prior column and the transcript id; the cheap
-/// --dry-run/crop scan asks for neither.
+/// What a pass over a `MoleculeTable` reads besides x, y and the gene (and z
+/// and qv when they are present and used).
 struct ScanColumns {
     bool prior = false;
     std::string prior_column;
     std::string prior_fov_column;
     std::string prior_unassigned_label = "0";
+    /// The optional columns the loader keeps when present (`transcript_id`,
+    /// `confidence`, `cluster`). One value that is not a number anywhere in
+    /// the file makes the whole column absent (issue #189).
     bool transcript_id = false;
-    /// The extra numeric columns the loader preserves when present.
     bool confidence = false;
     bool cluster = false;
+    /// A census pass: optional columns whose type already makes them numbers
+    /// are not decoded; text-typed ones are, to check their values.
+    bool census = false;
 };
 
-/// One row of a scan, passed to the callback. Every field is a copy owned by
-/// the row (the gene and prior names too).
-struct ScannedRow {
+/// One row of a pass, valid during the callback only. Coordinates are scaled
+/// (`coordinate_scale`, `z_coordinate_scale`); z and qv are 0 when absent.
+struct TableRow {
     double x = 0;
     double y = 0;
     double z = 0;
     double qv = 0;
-    bool has_z = false;
-    bool has_qv = false;
-    std::string gene;
-    /// 1-based data row of the input table (the loader's validation numbering).
+    /// 1-based data row of the input table (the validation numbering).
     std::int64_t row = 0;
+    /// Index into `MoleculeTable::gene_names()`.
+    int gene = 0;
     /// A column prior, combined with its FOV column when one is configured.
-    std::string prior;
+    std::string_view prior;
     bool has_prior = false;
-    /// Atera's native prior: the packed cell id (0/unassigned handled by the
-    /// caller; `has_prior_id` distinguishes a real id from an absent column).
+    /// Atera's native prior: the packed cell id (UINT64_MAX = unassigned).
     bool has_prior_id = false;
     std::uint64_t prior_id = 0;
-    /// A numeric transcript id column (or Atera's stored id).
+    /// An optional column, while it holds only numbers (see ScanColumns). A
+    /// null transcript id is UINT64_MAX; a missing confidence is NaN.
     bool has_transcript_id = false;
     std::uint64_t transcript_id = 0;
     bool has_confidence = false;
@@ -129,21 +134,51 @@ struct ScannedRow {
     int cluster = 0;
 };
 
-/// Stream x, y, z (when present), gene and qv (only when a quality filter is
-/// active) through a callback, applying the same static row filters as
-/// `load_molecules`: non-finite coordinates and rows outside --min-qv / the
-/// coordinate bounds are skipped. Rows with an empty gene name are passed
-/// through; the caller decides what to do with them.
-///
-/// Nothing is materialised per molecule, so the decoded x, y and gene columns
-/// (+ z and qv when the filters need them) are the whole cost of
-/// `baysor run --dry-run` on a whole slide.
-/// `rows_out`, when given, receives the number of data rows in the file, counted
-/// while the rows stream (the Parquet footer's count is not read).
-void scan_dataset(const std::string& path, const MoleculeInputOptions& opts,
-                  const std::function<void(const ScannedRow&)>& callback,
-                  std::int64_t* rows_out = nullptr,
-                  const ScanColumns& columns = ScanColumns{});
+/// The optional columns of ScanColumns, for `MoleculeTable::numeric`.
+enum class OptionalColumn { TranscriptId, Confidence, Cluster };
+
+/// A molecule table: CSV or TSV (plain, .gz or .zst), Parquet or an Atera
+/// transcript store. Every pass reads the rows with the loader's rules: CSV
+/// columns are read as text and parsed per value, every row is validated
+/// (invalid rows are counted and dropped), the static filters of the options
+/// are applied, and optional columns follow the #189 rule. `load_molecules`,
+/// the --dry-run and --crop auto passes, the tissue-piece detection, the
+/// chunk tables and the chunk store all read through it.
+class MoleculeTable {
+public:
+    MoleculeTable(const std::string& path, const MoleculeInputOptions& opts);
+    ~MoleculeTable();
+    MoleculeTable(const MoleculeTable&) = delete;
+    MoleculeTable& operator=(const MoleculeTable&) = delete;
+
+    /// One pass over the rows that survive validation and the static filters.
+    /// A required column that is absent throws, naming the columns present.
+    void for_each_row(const ScanColumns& columns,
+                      const std::function<void(const TableRow&)>& callback);
+
+    /// The gene names seen so far, in first-seen order (the native list for
+    /// Atera); indices stay valid across passes.
+    const std::vector<std::string>& gene_names() const;
+    bool is_csv() const;
+    bool is_atera() const;
+    /// A z column is read (present and not --force-2d).
+    bool has_z() const;
+    /// The column is in the file.
+    bool has_column(const std::string& name) const;
+    /// The optional column is present and every value read so far is a number.
+    bool numeric(OptionalColumn column) const;
+    /// Data rows in the file, counted by the last pass.
+    std::int64_t n_rows() const;
+    /// The loader's verdict on the invalid rows of the last pass: throws
+    /// InputValidationError when there are too many (unless
+    /// --ignore-input-errors) or no data rows; otherwise logs the dropped rows
+    /// when `warn` is set.
+    void check_input(bool warn) const;
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
 
 /// Post-filter dataset size, used by `--dry-run` and the resource estimate.
 struct DatasetSummary {
@@ -155,8 +190,8 @@ struct DatasetSummary {
 };
 
 /// Count molecules and genes the way `load_molecules` would, without holding
-/// the molecules in memory. The rows are counted while they stream and only the
-/// columns needed for the active filters are decoded.
+/// the molecules in memory: one pass that decodes only the columns the filters
+/// need. Too many invalid rows throw InputValidationError.
 DatasetSummary summarize_dataset(const std::string& path, const MoleculeInputOptions& opts);
 
 /// Predicate for --exclude-genes (comma-separated names with * and ?

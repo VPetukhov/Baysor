@@ -3356,7 +3356,7 @@ struct LabelSum {
 
 struct ComponentAcc {
     bool active = false;
-    std::unordered_map<std::string, std::int64_t> genes;
+    std::vector<std::int64_t> genes;  ///< by table gene index (kept genes only)
     std::unordered_map<std::string, std::int64_t> prior_counts;
     std::unordered_map<std::uint64_t, std::int64_t> prior_id_counts;
     std::unordered_map<std::string, LabelSum> prior_sums;
@@ -3371,41 +3371,8 @@ struct ComponentAcc {
     }
 };
 
-struct InputColumns {
-    bool z = false;
-    bool prior = false;
-    bool transcript = false;
-    bool confidence = false;
-    bool cluster = false;
-};
-
-InputColumns input_columns(const std::string& path, const ChunkScanSpec& spec) {
-    InputColumns out;
-    if (is_atera_transcripts(path)) {
-        out.z = !spec.molecules.force_2d;
-        out.prior = spec.prior.type == PriorInputType::Column && !spec.prior.column_name.empty();
-        out.transcript = true;
-        return out;
-    }
-    const auto columns = peek_table_columns(path);
-    auto find = [&](const std::string& name) -> const TableColumn* {
-        for (const auto& c : columns) if (c.name == name) return &c;
-        return nullptr;
-    };
-    out.z = !spec.molecules.force_2d && find(spec.molecules.z_col) != nullptr;
-    if (spec.prior.type == PriorInputType::Column && !spec.prior.column_name.empty()) {
-        out.prior = find(spec.prior.column_name) != nullptr;
-    }
-    if (const TableColumn* c = find("transcript_id")) {
-        out.transcript = c->kind == ColumnKind::Integer || c->kind == ColumnKind::Float;
-    }
-    out.confidence = find("confidence") != nullptr;
-    out.cluster = find("cluster") != nullptr;
-    return out;
-}
-
 /// The label of a scanned row's prior, when the row has one.
-bool prior_label(const ScannedRow& row, const PriorInputOptions& prior, std::string& name,
+bool prior_label(const TableRow& row, const PriorInputOptions& prior, std::string& name,
                  std::uint64_t& key, bool& by_id) {
     by_id = false;
     if (row.has_prior_id) {
@@ -3416,7 +3383,7 @@ bool prior_label(const ScannedRow& row, const PriorInputOptions& prior, std::str
         return !is_unassigned_prior_value(name, prior.unassigned_label);
     }
     if (!row.has_prior) return false;
-    name = row.prior;
+    name.assign(row.prior);
     return !is_unassigned_prior_value(name, prior.unassigned_label);
 }
 
@@ -3474,13 +3441,12 @@ ChunkTableResult scan_chunk_tables(const ChunkScanSpec& spec) {
         acc[static_cast<std::size_t>(c)].active = true;
     }
     const auto excluded = gene_exclusion_predicate(spec.molecules.exclude_genes);
-    const InputColumns cols = input_columns(spec.input, spec);
-    if (spec.prior.type == PriorInputType::Column && !spec.prior.column_name.empty() &&
-        !cols.prior) {
+    MoleculeTable input(spec.input, spec.molecules);
+    const bool prior_column = spec.prior.type == PriorInputType::Column && !spec.prior.column_name.empty();
+    if (prior_column && !input.is_atera() && !input.has_column(spec.prior.column_name)) {
         throw std::runtime_error("chunk tables: prior column '" + spec.prior.column_name +
                                  "' not found in '" + spec.input + "'");
     }
-    const bool prior_column = cols.prior;
     const bool want_scale = spec.estimate_scale_from_prior && prior_column;
     const bool need_prior_cells = spec.need_prior_cells && prior_column;
     if (need_prior_cells && spec.plan_grid == nullptr) {
@@ -3498,11 +3464,22 @@ ChunkTableResult scan_chunk_tables(const ChunkScanSpec& spec) {
     scan_cols.prior_column = spec.prior.column_name;
     scan_cols.prior_fov_column = spec.prior.fov_column;
     scan_cols.prior_unassigned_label = spec.prior.unassigned_label;
-    scan_cols.transcript_id = cols.transcript;
-    scan_cols.confidence = cols.confidence;
-    scan_cols.cluster = cols.cluster;
-
-    bool transcript_failure = false;
+    // The optional columns are read only to apply the #189 rule (one text
+    // value makes the whole column absent) before the store pass; Atera's ids
+    // are always numbers.
+    scan_cols.transcript_id = !input.is_atera();
+    scan_cols.confidence = true;
+    scan_cols.cluster = true;
+    scan_cols.census = true;
+    const bool has_z = input.has_z();
+    // Excluded genes by table gene index (-1: not decided yet).
+    std::vector<signed char> gene_excluded;
+    auto is_excluded = [&](int gene) {
+        const auto g = static_cast<std::size_t>(gene);
+        if (g >= gene_excluded.size()) gene_excluded.resize(g + 1, -1);
+        if (gene_excluded[g] < 0) gene_excluded[g] = excluded(input.gene_names()[g]) ? 1 : 0;
+        return gene_excluded[g] == 1;
+    };
     auto add_prior = [&](ComponentAcc& a, const std::string& name, std::uint64_t key,
                          bool by_id) {
         if (by_id) ++a.prior_id_counts[key];
@@ -3512,7 +3489,7 @@ ChunkTableResult scan_chunk_tables(const ChunkScanSpec& spec) {
     // estimate's centroids and, with `need_prior_cells`, the geometry. Rows of
     // excluded genes are not stored and never counted; a row whose gene
     // --min-molecules-per-gene drops is counted only until the rescan below.
-    auto add_centroid = [&](ComponentAcc& a, const ScannedRow& row, const std::string& name,
+    auto add_centroid = [&](ComponentAcc& a, const TableRow& row, const std::string& name,
                             std::uint64_t key, bool by_id) {
         if (!want_scale && !need_prior_cells) return;
         LabelSum& sum = by_id ? a.prior_id_sums[key] : a.prior_sums[name];
@@ -3526,16 +3503,19 @@ ChunkTableResult scan_chunk_tables(const ChunkScanSpec& spec) {
 
     result.n_rows = 0;
     result.passes = 1;
-    scan_dataset(spec.input, spec.molecules, [&](const ScannedRow& row) {
+    std::string name;
+    input.for_each_row(scan_cols, [&](const TableRow& row) {
         const int c = spec.components.component_of(row.x, row.y);
         if (c <= 0 || c > max_component || !acc[static_cast<std::size_t>(c)].active) return;
         ComponentAcc& a = acc[static_cast<std::size_t>(c)];
-        const bool keep_gene = !row.gene.empty() && !excluded(row.gene);
-        if (keep_gene) ++a.genes[row.gene];
-        if (cols.z) a.note_z(row.z);
-        if (scan_cols.transcript_id && !row.has_transcript_id) transcript_failure = true;
+        const bool keep_gene = !is_excluded(row.gene);
+        if (keep_gene) {
+            const auto g = static_cast<std::size_t>(row.gene);
+            if (g >= a.genes.size()) a.genes.resize(g + 1, 0);
+            ++a.genes[g];
+        }
+        if (has_z) a.note_z(row.z);
         if (!need_prior && !need_prior_cells) return;
-        std::string name;
         std::uint64_t key = 0;
         bool by_id = false;
         if (!prior_label(row, spec.prior, name, key, by_id)) {
@@ -3551,7 +3531,8 @@ ChunkTableResult scan_chunk_tables(const ChunkScanSpec& spec) {
             add_prior(a, name, key, by_id);
         }
         if (keep_gene) add_centroid(a, row, name, key, by_id);
-    }, &result.n_rows, scan_cols);
+    });
+    result.n_rows = input.n_rows();
 
     // Gene tables of the chunked components: the monolith loader's gene list
     // after --exclude-genes and --min-molecules-per-gene.
@@ -3562,8 +3543,8 @@ ChunkTableResult scan_chunk_tables(const ChunkScanSpec& spec) {
         ChunkComponentTable table;
         table.component = c;
         std::vector<std::pair<std::string, std::int64_t>> genes;
-        for (const auto& [name, count] : a.genes) {
-            if (count >= min_genes) genes.emplace_back(name, count);
+        for (std::size_t g = 0; g < a.genes.size(); ++g) {
+            if (a.genes[g] > 0 && a.genes[g] >= min_genes) genes.emplace_back(input.gene_names()[g], a.genes[g]);
         }
         std::sort(genes.begin(), genes.end(),
                   [](const auto& l, const auto& r) { return l.first < r.first; });
@@ -3586,8 +3567,8 @@ ChunkTableResult scan_chunk_tables(const ChunkScanSpec& spec) {
     for (int c = 0; c <= max_component; ++c) {
         const ComponentAcc& a = acc[static_cast<std::size_t>(c)];
         if (!a.active) continue;
-        for (const auto& [name, count] : a.genes) {
-            if (count < min_genes) {
+        for (const std::int64_t count : a.genes) {
+            if (count > 0 && count < min_genes) {
                 genes_dropped = true;
                 break;
             }
@@ -3609,21 +3590,26 @@ ChunkTableResult scan_chunk_tables(const ChunkScanSpec& spec) {
                 for (auto& [key, sum] : a.prior_id_sums) sum = LabelSum{};
             }
         }
-        std::vector<std::unordered_map<std::string, int>> gene_ids(
-            static_cast<std::size_t>(max_component) + 1);
-        for (const auto& table : result.components) {
-            auto& map = gene_ids[static_cast<std::size_t>(table.component)];
-            for (std::size_t i = 0; i < table.gene_names.size(); ++i) {
-                map.emplace(table.gene_names[i], static_cast<int>(i) + 1);
-            }
+        // The genes each piece keeps, by table gene index: those its table
+        // lists (counted and above --min-molecules-per-gene).
+        const std::int64_t n_table_genes = static_cast<std::int64_t>(input.gene_names().size());
+        std::vector<std::vector<char>> kept_genes(static_cast<std::size_t>(max_component) + 1);
+        for (int c = 0; c <= max_component; ++c) {
+            const ComponentAcc& a = acc[static_cast<std::size_t>(c)];
+            if (!a.active) continue;
+            auto& kept = kept_genes[static_cast<std::size_t>(c)];
+            kept.assign(static_cast<std::size_t>(n_table_genes), 0);
+            for (std::size_t g = 0; g < a.genes.size(); ++g) kept[g] = a.genes[g] >= min_genes ? 1 : 0;
         }
-        scan_dataset(spec.input, spec.molecules, [&](const ScannedRow& row) {
+        // The optional columns were decided by the first pass.
+        scan_cols.transcript_id = scan_cols.confidence = scan_cols.cluster = false;
+        input.for_each_row(scan_cols, [&](const TableRow& row) {
             const int c = spec.components.component_of(row.x, row.y);
             if (c <= 0 || c > max_component || !acc[static_cast<std::size_t>(c)].active) return;
-            const auto& ids = gene_ids[static_cast<std::size_t>(c)];
-            if (row.gene.empty() || ids.find(row.gene) == ids.end()) return;
+            const auto& kept = kept_genes[static_cast<std::size_t>(c)];
+            const auto g = static_cast<std::size_t>(row.gene);
+            if (g >= kept.size() || !kept[g]) return;
             ComponentAcc& a = acc[static_cast<std::size_t>(c)];
-            std::string name;
             std::uint64_t key = 0;
             bool by_id = false;
             if (!prior_label(row, spec.prior, name, key, by_id)) {
@@ -3634,7 +3620,7 @@ ChunkTableResult scan_chunk_tables(const ChunkScanSpec& spec) {
             }
             if (defer_prior) add_prior(a, name, key, by_id);
             add_centroid(a, row, name, key, by_id);
-        }, nullptr, scan_cols);
+        });
     }
 
     // Prior tables and the scale estimate.
@@ -3748,9 +3734,9 @@ ChunkTableResult scan_chunk_tables(const ChunkScanSpec& spec) {
 
     result.input_has_z = false;
     for (const auto& a : acc) result.input_has_z = result.input_has_z || a.saw_z;
-    result.input_has_transcript_id = cols.transcript && !transcript_failure;
-    result.input_has_confidence = cols.confidence;
-    result.input_has_cluster = cols.cluster;
+    result.input_has_transcript_id = input.numeric(OptionalColumn::TranscriptId);
+    result.input_has_confidence = input.numeric(OptionalColumn::Confidence);
+    result.input_has_cluster = input.numeric(OptionalColumn::Cluster);
     return result;
 }
 
@@ -4051,6 +4037,8 @@ ChunkStoreMeta write_chunk_store(const ChunkPlan& plan, const ChunkScanSpec& spe
     // Gene/prior lookups of every chunked component.
     struct Lookup {
         std::unordered_map<std::string, int> genes;
+        /// The piece's gene id of every table gene index (-1: not looked up).
+        std::vector<int> gene_of_table;
         std::unordered_map<std::string, int> prior_by_name;
         std::unordered_map<std::uint64_t, int> prior_by_id;
         /// The snapped chunk of every prior label, parallel to prior_names
@@ -4204,7 +4192,8 @@ ChunkStoreMeta write_chunk_store(const ChunkPlan& plan, const ChunkScanSpec& spe
     scan_cols.confidence = table_info.input_has_confidence;
     scan_cols.cluster = table_info.input_has_cluster;
 
-    std::int64_t n_input_rows = 0;
+    MoleculeTable input(spec.input, spec.molecules);
+    std::string prior_name;
     std::int64_t unique_molecules = 0;
     // The exact halo: a chunk is written only when the molecule itself is
     // within halo_um of the chunk's territory or of one of its snapped cells'
@@ -4212,10 +4201,10 @@ ChunkStoreMeta write_chunk_store(const ChunkPlan& plan, const ChunkScanSpec& spe
     const ChunkHaloProbe halo_probe(plan);
     std::vector<int> halo_written;
     std::vector<int> halo_candidates;
-    scan_dataset(spec.input, spec.molecules, [&](const ScannedRow& row) {
+    input.for_each_row(scan_cols, [&](const TableRow& row) {
         const int c = spec.components.component_of(row.x, row.y);
         if (c <= 0 || c > max_component) return;
-        const Lookup* lookup = nullptr;
+        Lookup* lookup = nullptr;
         const auto lit = lookups.find(c);
         if (lit != lookups.end()) lookup = &lit->second;
         if (!lookup) return;
@@ -4224,11 +4213,14 @@ ChunkStoreMeta write_chunk_store(const ChunkPlan& plan, const ChunkScanSpec& spe
         // density grid counted only kept genes, so its 16-unit bin may hold no
         // molecule of the plan at all (and belong to no chunk). The gene check
         // therefore comes before the chunk lookup.
-        int gene = 0;
-        if (!row.gene.empty()) {
-            const auto it = lookup->genes.find(row.gene);
-            if (it != lookup->genes.end()) gene = it->second;
+        const auto table_gene = static_cast<std::size_t>(row.gene);
+        if (table_gene >= lookup->gene_of_table.size()) lookup->gene_of_table.resize(table_gene + 1, -1);
+        int& cached = lookup->gene_of_table[table_gene];
+        if (cached < 0) {
+            const auto it = lookup->genes.find(input.gene_names()[table_gene]);
+            cached = it != lookup->genes.end() ? it->second : 0;
         }
+        const int gene = cached;
         if (gene <= 0) return;
         const std::int64_t bin = plan.grid.index_of(row.x, row.y);
         if (bin < 0) {
@@ -4248,9 +4240,10 @@ ChunkStoreMeta write_chunk_store(const ChunkPlan& plan, const ChunkScanSpec& spe
                     if (ix != lookup->prior_index_by_id.end()) prior_index = ix->second;
                 }
             } else if (row.has_prior) {
-                const auto it = lookup->prior_by_name.find(row.prior);
+                prior_name.assign(row.prior);
+                const auto it = lookup->prior_by_name.find(prior_name);
                 if (it != lookup->prior_by_name.end()) prior = it->second;
-                const auto ix = lookup->prior_index_by_name.find(row.prior);
+                const auto ix = lookup->prior_index_by_name.find(prior_name);
                 if (ix != lookup->prior_index_by_name.end()) prior_index = ix->second;
             }
         }
@@ -4315,7 +4308,8 @@ ChunkStoreMeta write_chunk_store(const ChunkPlan& plan, const ChunkScanSpec& spe
             if (meta.chunks[static_cast<std::size_t>(halo_chunk - 1)].component != c) continue;
             write_halo(halo_chunk);
         }
-    }, &n_input_rows, scan_cols);
+    });
+    const std::int64_t n_input_rows = input.n_rows();
     flush_all();
 
     // Per-component z collapse (CSV collapses over all static rows of the

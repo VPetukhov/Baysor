@@ -3120,7 +3120,7 @@ static std::string shell_quote(const std::string& arg) {
 // resource estimate from a cheap pass over the input. Writes nothing to disk.
 
 /// The `.mol` record `write_chunk_store` will write for this input: the
-/// columns of chunks.cpp's `input_columns()` (a schema peek, no scan) through
+/// columns the chunk tables pass finds (here from a schema peek, no scan) through
 /// `record_bytes_of()`'s layout. 72, the previous fixed guess (an upper bound
 /// per record), when the schema cannot be read.
 static std::int64_t store_record_bytes(const std::string& input, const RunOptions& opts,
