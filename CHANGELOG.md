@@ -179,6 +179,13 @@ All notable changes to the C++ line of Baysor are documented here.
   keeps the input's `transcript_id` (uint64, first column) like
   `segmentation.csv`, and `is_noise` in `segmentation.csv` is always `true` /
   `false` (it was `1` / `0` without transcript IDs).
+- **The chunked report's cell-level charts use the exact cell values** (the
+  finalisation's fragments) instead of the 6-significant-digit cell table;
+  `report.html` of a multi-chunk Legacy-style run changes in the last digits of
+  those charts only.
+- **A split run's noise model, clustering convergence and gene manifold** are
+  the fits of the piece with the most molecules (they were the first piece's);
+  the *Split run* section names that piece.
 
 ### Fixed
 

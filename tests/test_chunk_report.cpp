@@ -454,8 +454,21 @@ TEST(ChunkReportCli, TwoPiecesWriteOneReportForTheWholeRun) {
     EXPECT_NE(html.find(" (" + std::to_string(total_core) + ")<"), std::string::npos);
     // The cell table holds both pieces' cells (their ids are offset).
     EXPECT_NE(html.find("Cell statistics</td><td>"), std::string::npos);
-    // The gene manifold of the first piece is drawn (the report has one).
+    // The gene manifold of one piece is drawn (the report has one).
     EXPECT_FALSE(manifold_payload(html).is_null());
+    // E-27 (CHUNKOUT-OD-4): the noise model, the convergence and the manifold
+    // are the fits of the piece with the most molecules, and the split section
+    // names it.
+    std::int64_t per_piece[3] = {0, 0, 0};
+    for (const auto& c : list) {
+        const int component = c.at("component").get<int>();
+        if (component >= 1 && component <= 2) {
+            per_piece[component] += c.at("core_rows").get<std::int64_t>();
+        }
+    }
+    const int largest = per_piece[2] > per_piece[1] ? 2 : 1;
+    const std::string charts = "Charts from</td><td>piece " + std::to_string(largest);
+    EXPECT_NE(html.find(charts, split), std::string::npos) << html.substr(split, 4000);
 }
 
 TEST(ChunkReportCli, ResumeKeepsTheChunksOfTheFinishedPieces) {

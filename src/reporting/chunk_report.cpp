@@ -813,7 +813,8 @@ void write_chunk_report_summary_from_files(const std::string& dir, const ChunkSt
 namespace {
 
 std::string split_section_html(const ChunkStoreMeta& meta, const ChunkedReportInputs& inputs,
-                               std::int64_t total_core, std::size_t sample_rows, double weight) {
+                               std::int64_t total_core, std::size_t sample_rows, double weight,
+                               int charts_piece, std::int64_t charts_molecules) {
     using namespace baysor::report;
     std::string h = section_start("split", "Split run: tissue pieces and chunks");
 
@@ -910,6 +911,16 @@ std::string split_section_html(const ChunkStoreMeta& meta, const ChunkedReportIn
     rows.push_back({"Convergence",
                     "one trace per chunk for the cell counts; the molecule-clustering chart is the "
                     "shared MRF fit's per-iteration share of molecules above the stop tolerance"});
+    if (charts_piece > 0 && meta.components.size() > 1) {
+        // A split run has one set of piece-wide charts: the noise model, the
+        // clustering convergence and the gene manifold are the fits of the
+        // piece with the most molecules.
+        rows.push_back({"Charts from", "piece " + std::to_string(charts_piece) + " (" +
+                                           format_count(charts_molecules) +
+                                           " molecules, the most of the run): its noise model, its "
+                                           "clustering convergence and its gene manifold; the cell "
+                                           "counts and the map samples are the whole run's"});
+    }
     h += "<div class=\"card\">" + kv_table(rows) + "</div>";
     std::vector<Warning> warnings;
     for (const auto& note : inputs.notes) warnings.push_back({1, note});
@@ -1206,16 +1217,20 @@ ChunkedReportOutputs generate_chunked_reports(const ChunkedReportInputs& inputs)
     }
 
     // Noise model, the clustering convergence and the gene manifold are
-    // piece-wide fits (a split run has one set of charts, from its first
-    // piece).
+    // piece-wide fits; a split run has one set of charts, from the piece with
+    // the most molecules (E-27, CHUNKOUT-OD-4), named in the split section.
+    const ChunkComponentFit* main_fit = nullptr;
+    for (const auto& fit : inputs.fits) {
+        if (main_fit == nullptr || fit.n_molecules > main_fit->n_molecules) main_fit = &fit;
+    }
     NoiseFitResult noise;
     bool has_noise = false;
     ClusteringResult clustering;
     bool has_clustering = false;
     NcvReportEmbedding ncv_report;
     bool has_manifold = false;
-    if (!inputs.fits.empty()) {
-        const ChunkComponentFit& fit = inputs.fits.front();
+    if (main_fit != nullptr) {
+        const ChunkComponentFit& fit = *main_fit;
         if (fit.params.noise) {
             noise.signal_mu = fit.params.noise->signal_mu;
             noise.signal_sigma = fit.params.noise->signal_sigma;
@@ -1392,10 +1407,9 @@ ChunkedReportOutputs generate_chunked_reports(const ChunkedReportInputs& inputs)
     if (has_manifold) ri.ncv_report = &ncv_report;
     // The fast colours have no molecule UMAP: the NCV manifold section points
     // to --ncv-method full, as in a monolith report.
-    ri.ncv_fast = !inputs.fits.empty() && inputs.fits.front().params.ncv &&
-                  inputs.fits.front().params.ncv->fast;
+    ri.ncv_fast = main_fit != nullptr && main_fit->params.ncv && main_fit->params.ncv->fast;
     ri.scale = inputs.scale > 0 ? inputs.scale
-                                : (!inputs.fits.empty() ? inputs.fits.front().params.scale : 0.0);
+                                : (main_fit != nullptr ? main_fit->params.scale : 0.0);
     ri.scale_std = inputs.scale_std;
     ri.min_molecules_per_cell = inputs.min_molecules_per_cell;
     ri.qc_flags = &qc;
@@ -1404,7 +1418,10 @@ ChunkedReportOutputs generate_chunked_reports(const ChunkedReportInputs& inputs)
     ri.total_molecules = total_core;
     ri.prefer_polygons = weight != 1.0;
     ri.polygon_style = inputs.polygon_style;
-    ri.extra_sections_html = split_section_html(meta, inputs, total_core, sample_rows, weight);
+    ri.extra_sections_html = split_section_html(
+        meta, inputs, total_core, sample_rows, weight,
+        main_fit != nullptr ? main_fit->component : 0,
+        main_fit != nullptr ? main_fit->n_molecules : 0);
 
     const ReportOutputs reports = generate_reports(ri, /*with_segmentation_report=*/true);
     out.html = reports.html;
