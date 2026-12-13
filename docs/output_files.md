@@ -524,8 +524,11 @@ their values cannot be compared across components.
 
 `max_cell_label` is the largest cell number of the component (the next
 component's cells start after it); `status` is `complete`, `completed with
-errors` (an optional step failed, as for exit code 3) or `kept from an earlier
-run` (`--resume`).
+errors` (an optional step failed, as for exit code 3), `failed: <message>` (a
+check of the piece's input failed, for example the prior covers less than 1 % of
+its molecules; the piece is absent from the merged files, the other pieces are
+merged and the run exits with code 3; `--resume` tries this piece again) or
+`kept from an earlier run` (`--resume`).
 
 ## Parquet bundle
 

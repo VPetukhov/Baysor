@@ -15,6 +15,7 @@
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
@@ -548,6 +549,53 @@ TEST(ComponentSplitCli, SplitRunEqualsSeparateRunsAndMerges) {
     ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
     EXPECT_FALSE(fs::exists(fs::path(single) / "components"));
     EXPECT_EQ(lines_of(read_text_file(fs::path(single) / "segmentation.csv"))[0].find("component"),
+              std::string::npos);
+}
+
+/// The two pieces of write_two_pieces with a prior column: cells on the 12 µm lattice in piece 1, label 0
+/// for every molecule of piece 2 (outside the prior's field of view: coverage 0 %).
+std::string write_two_pieces_prior_in_one(const TempDir& tmp, const std::string& name) {
+    const auto lines = lines_of(read_text_file(write_two_pieces(tmp, "base_" + name)));
+    std::ofstream f(tmp.path / name);
+    f << lines[0] << ",cell\n";
+    for (std::size_t k = 1; k < lines.size(); ++k) {
+        double x, y;
+        char comma;
+        std::istringstream row(lines[k]);
+        row >> x >> comma >> y;
+        const double dx = std::fmod(x, 12) - 6, dy = std::fmod(y, 12) - 6;
+        const bool in_prior = x < 300 && dx * dx + dy * dy <= 25;
+        f << lines[k] << "," << (in_prior ? static_cast<int>(y / 12) * 13 + static_cast<int>(x / 12) + 1 : 0) << "\n";
+    }
+    return tmp.file(name);
+}
+
+// PIECES-1: a piece that fails a check meant for a whole dataset (here the prior coverage) is reported, the
+// other pieces are merged, the exit code is 3, and --resume keeps the finished piece and tries the failed one.
+TEST(ComponentSplitCli, PieceThatFailsADatasetCheckIsReportedAndTheOthersAreMerged) {
+    TempDir tmp("split_cli_failed_piece");
+    const std::string f = write_two_pieces_prior_in_one(tmp, "m.csv");
+    const std::string args = " :cell -m 10 -s 6 --iters 10 -t 1 --skip-ncv-color --unassigned-prior-label 0";
+    const std::string out = tmp.file("out");
+    auto r = run_cli(tmp, "run '" + f + "'" + args + " -o '" + out + "'");
+    ASSERT_EQ(r.exit_code, 3) << r.out << r.err;
+    const fs::path o(out);
+    EXPECT_TRUE(fs::exists(o / "components" / "1" / "component.json"));
+    EXPECT_FALSE(fs::exists(o / "components" / "2" / "component.json"));
+    const auto mol = lines_of(read_text_file(o / "segmentation.csv"));
+    ASSERT_GT(mol.size(), 1u);
+    for (std::size_t k = 1; k < mol.size(); ++k) {
+        EXPECT_NE(mol[k].find(",1,"), std::string::npos) << mol[k];  // the component column
+    }
+    const auto info = nlohmann::json::parse(read_text_file(o / "run_info.json"));
+    ASSERT_EQ(info["components"]["count"], 2);
+    EXPECT_EQ(info["components"]["list"][0]["status"], "complete");
+    EXPECT_EQ(info["components"]["list"][1]["status"].get<std::string>().rfind("failed: Prior segmentation covers only", 0), 0u)
+        << info["components"]["list"][1]["status"];
+
+    r = run_cli(tmp, "run '" + f + "'" + args + " -o '" + out + "' --resume");
+    EXPECT_EQ(r.exit_code, 3) << r.out << r.err;
+    EXPECT_NE(read_text_file(o / "segmentation_log.log").find("Component 1/2: finished by an earlier run"),
               std::string::npos);
 }
 

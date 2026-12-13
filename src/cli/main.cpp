@@ -2072,6 +2072,7 @@ struct ComponentRun {
     std::int64_t cell_offset = 0; ///< added to its cell numbers in the merged outputs
     int exit_code = 0;
     bool kept = false;            ///< finished by an earlier run (--resume)
+    std::string failure;          ///< a check of the input failed for this piece (it is not merged)
     QcFlagSummary qc;             ///< the piece's QC summary, for the run report
 };
 
@@ -2131,6 +2132,12 @@ static std::string relative_link(const std::string& path, const std::string& bas
     return ec ? path : rel.generic_string();
 }
 
+static std::string component_status(const ComponentRun& run) {
+    return !run.failure.empty() ? "failed: " + run.failure
+         : run.kept ? "kept from an earlier run"
+         : run.exit_code == 0 ? "complete" : "completed with errors";
+}
+
 /// Merge the per-component files of one kind into `out`; components without
 /// the file are skipped (and named in a warning when `expected`). Returns
 /// false when no component has it.
@@ -2145,6 +2152,7 @@ static bool merge_component_files(
     std::vector<ComponentFile> files;
     std::string missing;
     for (const auto& run : runs) {
+        if (!run.failure.empty()) continue;
         const std::string& path = run.paths.*member;
         if (!path.empty() && std::filesystem::exists(path)) {
             files.push_back({path, run.id, run.cell_offset});
@@ -2182,9 +2190,10 @@ static int merge_split_runs(
     namespace fs = std::filesystem;
     const ComponentDetection& det = tissue.det;
     const int n_components = static_cast<int>(runs.size());
-    int n_with_errors = 0;
+    int n_with_errors = 0, n_failed = 0;
     for (const auto& run : runs) {
-        if (run.exit_code == kExitCompletedWithErrors) ++n_with_errors;
+        if (!run.failure.empty()) ++n_failed;
+        else if (run.exit_code == kExitCompletedWithErrors) ++n_with_errors;
     }
     // Cells of component c are numbered after those of components 1..c-1.
     std::int64_t offset = 0;
@@ -2257,8 +2266,7 @@ static int merge_split_runs(
         item["id"] = run.id;
         item["directory"] = relative_link(run.dir, args.output);
         item["cell_offset"] = run.cell_offset;
-        item["status"] = run.kept ? "kept from an earlier run"
-                       : run.exit_code == 0 ? "complete" : "completed with errors";
+        item["status"] = component_status(run);
         list.push_back(item);
     }
     write_run_info(out_paths.run_info, cli_cmd, n_threads, coordinates, opts.prior,
@@ -2287,8 +2295,7 @@ static int merge_split_runs(
                 row.scale = run.summary.scale;
                 row.n_iters = run.summary.n_iters;
                 row.seconds = run.summary.seconds;
-                row.status = run.kept ? "kept from an earlier run"
-                           : run.exit_code == 0 ? "complete" : "completed with errors";
+                row.status = component_status(run);
                 if (fs::exists(run.paths.report)) {
                     row.report = relative_link(run.paths.report, args.output);
                 }
@@ -2305,11 +2312,17 @@ static int merge_split_runs(
     spdlog::info("Results of {} components saved to '{}' in {} style ({} cells).", n_components, args.output,
                  to_string(args.output_style), format_count(offset));
     set_stage("finishing");
-    if (n_with_errors > 0 || n_merge_failures > 0) {
-        spdlog::error("The run completed with errors: {} component(s) with failed optional steps, {} failed "
-                      "merge(s) (see above). The molecule table, cell stats and count matrix are complete.",
-                      n_with_errors, n_merge_failures);
-        if (n_with_errors > 0) {
+    if (n_failed > 0 || n_with_errors > 0 || n_merge_failures > 0) {
+        if (n_failed > 0) {
+            spdlog::error("The run completed with errors: {} component(s) failed a check of their input and are "
+                          "not in the merged files (see above); {} component(s) with failed optional steps, "
+                          "{} failed merge(s).", n_failed, n_with_errors, n_merge_failures);
+        } else {
+            spdlog::error("The run completed with errors: {} component(s) with failed optional steps, {} "
+                          "failed merge(s) (see above). The molecule table, cell stats and count matrix are "
+                          "complete.", n_with_errors, n_merge_failures);
+        }
+        if (n_failed > 0 || n_with_errors > 0) {
             spdlog::error("To redo the failed steps without repeating the segmentation, run: {}",
                           checkpoints.resume_command());
         }
@@ -2446,6 +2459,14 @@ static int run_split(
                 throw;
             } catch (const CheckpointMismatch&) {
                 throw;
+            } catch (const InputValidationError& e) {
+                // A check meant for a whole dataset, applied to this piece alone (prior coverage, 0 cells):
+                // the piece is reported, the others are merged.
+                comp_checkpoints.sync();
+                run.failure = e.what();
+                run.exit_code = kExitCompletedWithErrors;
+                spdlog::error("Component {}/{} failed during {}: {} (this check was applied to tissue piece {} "
+                              "alone.)", c, n_components, run_control::stage(), run.failure, c);
             } catch (...) {
                 comp_checkpoints.sync();
                 spdlog::error("Component {}/{} failed during {}.", c, n_components, run_control::stage());
@@ -2459,6 +2480,10 @@ static int run_split(
         }
         run.summary.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
         release_free_heap();
+        if (!run.failure.empty()) {
+            run.summary.n_molecules = info.n_molecules;
+            continue;  // no marker: --resume tries this piece again
+        }
         if (run.exit_code != 0 && run.exit_code != kExitCompletedWithErrors) {
             spdlog::error("Component {}/{} failed (see '{}'); the outputs are not merged.", c, n_components,
                           run.paths.log_file);
@@ -2473,6 +2498,10 @@ static int run_split(
                      format_count(run.summary.n_cells), run.summary.scale, run.summary.seconds);
     }
 
+    if (std::all_of(runs.begin(), runs.end(), [](const ComponentRun& r) { return !r.failure.empty(); })) {
+        spdlog::error("Every component failed a check of its input; nothing is merged.");
+        return 1;
+    }
     return merge_split_runs(coordinates, opts, args, out_paths, cli_cmd, n_threads, tissue,
                             runs, checkpoints);
 }
