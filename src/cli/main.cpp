@@ -2976,6 +2976,7 @@ int cmd_run(
     // validation of the input rows), as in --dry-run and preview.
     fill_and_check_molecule_input_options(opts.molecules);
     fill_and_check_prior_input_options(opts.prior, opts.molecules.min_molecules_per_cell);
+    parse_scale_std(opts.segmentation.scale_std, 1.0);  // throws on an invalid value, before loading
     const auto stain_specs = checked_stain_specs(opts.plotting, plot);
 
     if (!args.crop.empty()) {
@@ -3109,6 +3110,7 @@ static int dry_run(
 ) {
     fill_and_check_molecule_input_options(opts.molecules);
     fill_and_check_prior_input_options(opts.prior, opts.molecules.min_molecules_per_cell);
+    parse_scale_std(opts.segmentation.scale_std, 1.0);  // throws on an invalid value, before loading
     checked_stain_specs(opts.plotting, args.plot);
     if (!args.crop.empty()) {
         apply_auto_crop(coordinates, args.crop, opts);

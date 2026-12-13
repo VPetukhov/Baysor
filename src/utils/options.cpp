@@ -121,14 +121,24 @@ int default_cluster_count(ClusterMethod method) {
 }
 
 double parse_scale_std(const std::string& scale_std_raw, double scale) {
-    std::string s = strip(scale_std_raw);
+    const std::string s = strip(scale_std_raw);
     if (s.empty()) return 0.25 * scale;
 
-    if (s.back() == '%') {
-        double pct = std::stod(s.substr(0, s.size() - 1));
-        return pct * scale / 100.0;
+    const bool percent = s.back() == '%';
+    const std::string number = percent ? s.substr(0, s.size() - 1) : s;
+    std::size_t pos = 0;
+    double value = 0;
+    try {
+        value = std::stod(number, &pos);
+    } catch (const std::exception&) {
+        pos = 0;
     }
-    return std::stod(s);
+    // 0 is what an estimate from a prior of equal cells gives.
+    if (number.empty() || pos != number.size() || !std::isfinite(value) || !(value >= 0)) {
+        throw std::invalid_argument("invalid scale_std '" + scale_std_raw +
+                                    "': expected a non-negative number or a percentage such as 25%");
+    }
+    return percent ? value * scale / 100.0 : value;
 }
 
 std::int64_t parse_memory_size(const std::string& text_raw, const std::string& option) {
