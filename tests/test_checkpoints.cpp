@@ -150,17 +150,28 @@ TEST(CheckpointIo, UnknownFormatVersionIsRefused) {
     std::string bytes = read_text_file(path);
     ASSERT_GE(bytes.size(), 12u);
     // The version is a little-endian uint32 right after the 8-byte magic.
-    EXPECT_EQ(static_cast<unsigned char>(bytes[8]), 7u);
-    bytes[8] = static_cast<char>(6);
-    bytes[9] = bytes[10] = bytes[11] = 0;
-    const std::string older = tmp.file("older.bin");
-    std::ofstream(older, std::ios::binary).write(bytes.data(), bytes.size());
-    try {
-        baysor::CompressedReader r(older);
-        FAIL() << "expected a format-version refusal";
-    } catch (const baysor::CheckpointFormatError& e) {
-        EXPECT_NE(std::string(e.what()).find("format version 6 is not supported"), std::string::npos)
-            << e.what();
+    // Version 8: the component trace as a threshold list and one count row
+    // per iteration (D-11).
+    EXPECT_EQ(static_cast<unsigned char>(bytes[8]), 8u);
+    EXPECT_EQ(bytes[9] | bytes[10] | bytes[11], 0);
+    {
+        baysor::CompressedReader r(path);
+        EXPECT_EQ(r.pod<std::int32_t>(), 1);
+        r.expect_end();
+    }
+    for (int version : {7, 6, 9}) {
+        bytes[8] = static_cast<char>(version);
+        const std::string other = tmp.file("v" + std::to_string(version) + ".bin");
+        std::ofstream(other, std::ios::binary).write(bytes.data(), bytes.size());
+        try {
+            baysor::CompressedReader r(other);
+            FAIL() << "expected a format-version refusal of version " << version;
+        } catch (const baysor::CheckpointFormatError& e) {
+            EXPECT_NE(std::string(e.what()).find("format version " + std::to_string(version) +
+                                                 " is not supported by this Baysor (it reads version 8)"),
+                      std::string::npos)
+                << e.what();
+        }
     }
 }
 
@@ -662,7 +673,7 @@ TEST(BmmCheckpoint, SegmentationResultAndClusteringRoundTrip) {
     s.cluster_per_cell = {1, 2};
     s.n_cells = 2;
     s.cell_lifespan = {3, -1};
-    s.n_components_trace = {{{1, 5}, {2, 3}}, {{1, 4}, {2, 2}}};
+    s.n_components_trace = {{1, 2}, {5, 3, 4, 2}};
     s.stability.history_window = 50;
     s.stability.change_iters = 48;
     s.stability.change_frac = 0.031;

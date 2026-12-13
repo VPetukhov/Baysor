@@ -119,7 +119,7 @@ struct ReportInputs {
                        InsetMolecules& out)> inset_molecule_loader;
     const Eigen::MatrixXd* cell_stats = nullptr;
     const std::vector<std::string>* cell_stat_names = nullptr;
-    const std::vector<std::unordered_map<int, int>>* n_components_trace = nullptr;
+    const ComponentTrace* n_components_trace = nullptr;
     const BmmStabilityStats* stability = nullptr;  ///< end-of-run loop stability
     const ClusteringResult* clustering = nullptr;
     const NcvReportEmbedding* ncv_report = nullptr;

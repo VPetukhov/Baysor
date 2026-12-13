@@ -163,7 +163,7 @@ TEST(ChunkReport, SummaryRoundTrip) {
     s.qc.n_flagged_cells = 1;
     s.qc.per_flag["fragment_prior"] = 1;
     s.has_qc = true;
-    s.trace.n_components = {{{10, 3}, {50, 1}}, {{10, 4}, {50, 1}}};
+    s.trace.n_components = {{10, 50}, {3, 1, 4, 1}};
     s.trace.stability.history_window = 20;
     s.trace.stability.change_frac = 0.125;
     s.trace.stability.cell_drift = 0.02;
@@ -187,7 +187,8 @@ TEST(ChunkReport, SummaryRoundTrip) {
     EXPECT_EQ(r.polygons[0].xy.size(), 8u);
     EXPECT_EQ(r.qc.per_flag.at("fragment_prior"), 1);
     ASSERT_EQ(r.trace.n_components.size(), 2u);
-    EXPECT_EQ(r.trace.n_components[1].at(10), 4);
+    EXPECT_EQ(r.trace.n_components, s.trace.n_components);
+    EXPECT_EQ(r.trace.n_components.count(1, 0), 4);
     EXPECT_DOUBLE_EQ(r.trace.stability.change_frac, 0.125);
     EXPECT_TRUE(r.has_cells());
     EXPECT_TRUE(r.has_polygons());

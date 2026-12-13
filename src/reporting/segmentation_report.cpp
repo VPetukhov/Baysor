@@ -207,16 +207,12 @@ ReportSections segmentation_report_sections(Context& c, const QcPlan& plan) {
         // The trace holds the state before the first iteration and one entry
         // per iteration: iterations + 1 entries.
         n_iters = static_cast<int>(tr.size()) - 1;
-        std::vector<int> thr;
-        for (const auto& [t, _] : tr.back()) thr.push_back(t);
-        std::sort(thr.begin(), thr.end());
+        const std::vector<int>& thr = tr.thresholds;
         for (size_t ti = 0; ti < thr.size(); ++ti) {
             ChartLine L{"≥ " + std::to_string(thr[ti]) + " molecules", to_hex(categorical_color(static_cast<int>(ti))), {}, {}};
             for (int it = 0; it < static_cast<int>(tr.size()); ++it) {
-                auto f = tr[it].find(thr[ti]);
-                if (f == tr[it].end()) continue;
                 L.x.push_back(it);  // 0 is the state before the first iteration
-                L.y.push_back(f->second);
+                L.y.push_back(tr.count(static_cast<std::size_t>(it), ti));
             }
             conv_lines.push_back(std::move(L));
         }

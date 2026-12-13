@@ -979,7 +979,7 @@ BmmHistorySummary bmm(BmmData<N, IdxT>& data, BmmOptions& options)
     } else {
         // Initial maximize to warm-start parameters + trace
         maximize(data);
-        trace_n_components(data, disp_thresh, ws.ids_by_comp);
+        trace_n_components(data.n_components_trace, ws.ids_by_comp.offsets, disp_thresh);
     }
 
     const bool has_segments = !data.segment_per_molecule.empty();
@@ -1109,7 +1109,7 @@ BmmHistorySummary bmm(BmmData<N, IdxT>& data, BmmOptions& options)
         data.expected_counts_active = false;
 
         // Tracing
-        trace_n_components(data, disp_thresh, ws.ids_by_comp);
+        trace_n_components(data.n_components_trace, ws.ids_by_comp.offsets, disp_thresh);
 
         // Fraction of changed assignments (plateau rule)
         change_fracs.push_back(static_cast<double>(n_changed) /

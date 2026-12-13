@@ -43,7 +43,7 @@ namespace {
 namespace fs = std::filesystem;
 
 constexpr char kSummaryMagic[12] = {'B', 'A', 'Y', 'S', 'O', 'R', 'R', 'E', 'P', '\0', '\0', '\0'};
-constexpr std::int32_t kSummaryVersion = 2;
+constexpr std::int32_t kSummaryVersion = 3;
 constexpr char kNcvSumsMagic[12] = {'B', 'A', 'Y', 'S', 'O', 'R', 'N', 'C', 'S', '\0', '\0', '\0'};
 constexpr std::int32_t kNcvSumsVersion = 1;
 constexpr std::int32_t kHasCells = 1 << 0;
@@ -109,50 +109,27 @@ int cell_id_from_name(const std::string& name) {
 }
 
 void write_trace(std::ofstream& out, const ChunkReportTrace& trace) {
-    put<std::int32_t>(out, static_cast<std::int32_t>(trace.n_components.size()));
-    for (const auto& step : trace.n_components) {
-        put<std::int32_t>(out, static_cast<std::int32_t>(step.size()));
-        for (const auto& [threshold, count] : step) {
-            put<std::int32_t>(out, threshold);
-            put<std::int32_t>(out, count);
-        }
+    for (const auto* v : {&trace.n_components.thresholds, &trace.n_components.counts}) {
+        put<std::int32_t>(out, static_cast<std::int32_t>(v->size()));
+        for (int x : *v) put<std::int32_t>(out, x);
     }
-    const BmmStabilityStats& s = trace.stability;
-    put(out, s.history_window);
-    put(out, s.change_iters);
-    put(out, s.change_frac);
-    put(out, s.drift_iters);
-    put(out, s.n_cells_end);
-    put(out, s.cell_drift);
-    put(out, s.plateau_iter);
-    put(out, s.n_iters_run);
-    put(out, s.iters_cap);
+    for_each_stability_field(trace.stability, [&out](const auto& v) { put(out, v); });
 }
 
 ChunkReportTrace read_trace(std::ifstream& in) {
     ChunkReportTrace trace;
-    const std::int32_t n_steps = get<std::int32_t>(in);
-    if (n_steps < 0 || n_steps > (1 << 26)) throw std::runtime_error("chunk report: a trace is invalid");
-    trace.n_components.resize(static_cast<std::size_t>(n_steps));
-    for (auto& step : trace.n_components) {
+    for (auto* v : {&trace.n_components.thresholds, &trace.n_components.counts}) {
         const std::int32_t n = get<std::int32_t>(in);
-        if (n < 0 || n > (1 << 26)) throw std::runtime_error("chunk report: a trace is invalid");
-        for (std::int32_t i = 0; i < n; ++i) {
-            const std::int32_t threshold = get<std::int32_t>(in);
-            const std::int32_t count = get<std::int32_t>(in);
-            step[threshold] = count;
-        }
+        if (n < 0 || n > (1 << 28)) throw std::runtime_error("chunk report: a trace is invalid");
+        v->resize(static_cast<std::size_t>(n));
+        for (int& x : *v) x = get<std::int32_t>(in);
     }
-    BmmStabilityStats& s = trace.stability;
-    s.history_window = get<std::int32_t>(in);
-    s.change_iters = get<std::int32_t>(in);
-    s.change_frac = get<double>(in);
-    s.drift_iters = get<std::int32_t>(in);
-    s.n_cells_end = get<std::int32_t>(in);
-    s.cell_drift = get<double>(in);
-    s.plateau_iter = get<std::int32_t>(in);
-    s.n_iters_run = get<std::int32_t>(in);
-    s.iters_cap = get<std::int32_t>(in);
+    const ComponentTrace& c = trace.n_components;
+    if (c.thresholds.empty() ? !c.counts.empty() : c.counts.size() % c.thresholds.size() != 0) {
+        throw std::runtime_error("chunk report: a trace is invalid");
+    }
+    for_each_stability_field(trace.stability,
+                             [&in](auto& v) { v = get<std::remove_reference_t<decltype(v)>>(in); });
     return trace;
 }
 
@@ -1852,7 +1829,7 @@ ChunkedReportOutputs generate_chunked_reports(const ChunkedReportInputs& inputs)
     // Per-chunk traces: the chart sums the chunks' cell counts per iteration.
     std::vector<const ChunkReportTrace*> traces;
     for (const auto& s : summaries) if (s.has_trace) traces.push_back(&s.trace);
-    std::vector<std::unordered_map<int, int>> combined_trace;
+    ComponentTrace combined_trace;
     // The end-of-run stability of the chunk loops: the change fraction and the
     // cell drift are weighted by the chunk's core molecules, the windows and
     // the iteration counts are the maxima, and the auto-stop line says the
@@ -1887,23 +1864,29 @@ ChunkedReportOutputs generate_chunked_reports(const ChunkedReportInputs& inputs)
     if (change_weight > 0) stability.change_frac = change_sum / change_weight;
     if (drift_weight > 0) stability.cell_drift = drift_sum / drift_weight;
     if (!traces.empty()) {
-        int n_steps = 0;
-        std::set<int> thresholds;
+        // The chunks of a run share the thresholds; their union is used all
+        // the same, and a chunk adds the counts of the thresholds it has.
+        std::size_t n_steps = 0;
+        std::vector<int>& thresholds = combined_trace.thresholds;
         for (const auto* t : traces) {
-            n_steps = std::max(n_steps, static_cast<int>(t->n_components.size()));
-            for (const auto& step : t->n_components) {
-                for (const auto& [thr, count] : step) { (void)count; thresholds.insert(thr); }
-            }
+            n_steps = std::max(n_steps, t->n_components.size());
+            thresholds.insert(thresholds.end(), t->n_components.thresholds.begin(),
+                              t->n_components.thresholds.end());
         }
-        combined_trace.resize(static_cast<std::size_t>(n_steps));
-        for (int it = 0; it < n_steps; ++it) {
-            for (const auto* t : traces) {
-                if (t->n_components.empty()) continue;
-                const auto& step = t->n_components[static_cast<std::size_t>(
-                    std::min(it, static_cast<int>(t->n_components.size()) - 1))];
-                for (int thr : thresholds) {
-                    const auto f = step.find(thr);
-                    if (f != step.end()) combined_trace[static_cast<std::size_t>(it)][thr] += f->second;
+        std::sort(thresholds.begin(), thresholds.end());
+        thresholds.erase(std::unique(thresholds.begin(), thresholds.end()), thresholds.end());
+        combined_trace.counts.assign(n_steps * thresholds.size(), 0);
+        for (const auto* t : traces) {
+            const ComponentTrace& tr = t->n_components;
+            if (tr.empty()) continue;
+            for (std::size_t k = 0; k < tr.thresholds.size(); ++k) {
+                const std::size_t ck = static_cast<std::size_t>(
+                    std::lower_bound(thresholds.begin(), thresholds.end(), tr.thresholds[k]) -
+                    thresholds.begin());
+                // A chunk that stopped earlier holds its last entry.
+                for (std::size_t it = 0; it < n_steps; ++it) {
+                    combined_trace.counts[it * thresholds.size() + ck] +=
+                        tr.count(std::min(it, tr.size() - 1), k);
                 }
             }
         }

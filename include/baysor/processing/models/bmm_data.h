@@ -1,5 +1,6 @@
 #pragma once
 
+#include "baysor/processing/bmm_algorithm/tracing.h"
 #include "baysor/processing/models/component.h"
 #include "baysor/processing/models/adj_list.h"
 #include "baysor/processing/models/molecule_graph.h"
@@ -58,7 +59,7 @@ struct BmmData {
 
     // --- Tracing ---
     AssignmentVoteTable assignment_history;      // votes of the history window (global GUIDs)
-    std::vector<std::unordered_map<int, int>> n_components_trace;
+    ComponentTrace n_components_trace;
     /// Per BMM iteration (index iter - 1): fraction of molecules whose E-step
     /// assignment changed. Read by the plateau rule.
     std::vector<double> change_frac_trace;

@@ -6,7 +6,6 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
-#include <set>
 
 namespace baysor {
 
@@ -17,26 +16,25 @@ int vote_window_depth(int n_iters) {
     return std::max(1, std::min(kFixedVoteWindow, n_iters));
 }
 
-template<int N, class IdxT>
-void trace_n_components(BmmData<N, IdxT>& data, int min_molecules_per_cell,
-                        const IdsByComponent<IdxT>& ids_by_comp) {
-    // Compute unique thresholds: {max(round(0.5*min),1), max(min,1), max(2*min,1), max(5*min,1)}
-    std::set<int> thresh_set;
-    for (double mult : {0.5, 1.0, 2.0, 5.0}) {
-        thresh_set.insert(std::max(static_cast<int>(std::round(mult * min_molecules_per_cell)), 1));
-    }
-
-    const int nc = data.n_components();
-    std::unordered_map<int, int> entry;
-    for (int t : thresh_set) {
-        int cnt = 0;
-        for (int c = 0; c < nc; ++c) {
-            if (ids_by_comp.size(c) >= t) cnt++;
+void trace_n_components(ComponentTrace& trace, const std::vector<std::int64_t>& group_offsets,
+                        int min_molecules_per_cell) {
+    if (trace.thresholds.empty()) {
+        for (double mult : {0.5, 1.0, 2.0, 5.0}) {
+            trace.thresholds.push_back(
+                std::max(static_cast<int>(std::round(mult * min_molecules_per_cell)), 1));
         }
-        entry[t] = cnt;
+        std::sort(trace.thresholds.begin(), trace.thresholds.end());
+        trace.thresholds.erase(std::unique(trace.thresholds.begin(), trace.thresholds.end()),
+                               trace.thresholds.end());
     }
-
-    data.n_components_trace.push_back(std::move(entry));
+    const std::size_t n_thr = trace.thresholds.size();
+    const std::size_t row = trace.counts.size();
+    trace.counts.resize(row + n_thr, 0);
+    int* counts = trace.counts.data() + row;
+    for (std::size_t c = 0; c + 1 < group_offsets.size(); ++c) {
+        const std::int64_t m = group_offsets[c + 1] - group_offsets[c];
+        for (std::size_t k = 0; k < n_thr && m >= trace.thresholds[k]; ++k) ++counts[k];
+    }
 }
 
 // ============================================================================
@@ -59,36 +57,32 @@ double mean_change_frac_period3(const AssignmentVoteTable& history) {
     return static_cast<double>(changed) / (static_cast<double>(use) * static_cast<double>(n));
 }
 
-double cell_count_drift(const std::vector<std::unordered_map<int, int>>& trace,
-                        int min_molecules_display, int lookback, int* n_cells_end) {
+double cell_count_drift(const ComponentTrace& trace, int min_molecules_display, int lookback,
+                        int* n_cells_end) {
     if (n_cells_end) *n_cells_end = 0;
     if (trace.size() < 2) return NAN;
-    const auto& newest = trace.back();
-    if (newest.empty()) return NAN;
 
     // Threshold closest to the requested display threshold (the trace stores a
     // few fixed multiples of it).
-    int thr = newest.begin()->first;
-    for (const auto& [t, _] : newest) {
-        if (std::abs(t - min_molecules_display) < std::abs(thr - min_molecules_display)) thr = t;
+    std::size_t thr = 0;
+    for (std::size_t k = 1; k < trace.thresholds.size(); ++k) {
+        if (std::abs(trace.thresholds[k] - min_molecules_display) <
+            std::abs(trace.thresholds[thr] - min_molecules_display)) {
+            thr = k;
+        }
     }
 
     const std::size_t end = trace.size() - 1;
     const std::size_t look = std::min<std::size_t>(
         lookback > 0 ? static_cast<std::size_t>(lookback) : 0, end);
     if (look == 0) return NAN;
-    auto count_at = [&](std::size_t i) -> int {
-        const auto it = trace[i].find(thr);
-        return it == trace[i].end() ? 0 : it->second;
-    };
-    const int c_end = count_at(end);
-    const int c_start = count_at(end - look);
+    const int c_end = trace.count(end, thr);
+    const int c_start = trace.count(end - look, thr);
     if (n_cells_end) *n_cells_end = c_end;
     return static_cast<double>(std::abs(c_end - c_start)) / std::max(1, c_end);
 }
 
-bool plateau_reached(const std::vector<double>& change_fracs,
-                     const std::vector<std::unordered_map<int, int>>& trace,
+bool plateau_reached(const std::vector<double>& change_fracs, const ComponentTrace& trace,
                      int iter, int min_molecules_display, const PlateauRule& rule) {
     if (iter < rule.min_iter || iter % kSplitPeriod != 0) return false;
     const int w = rule.change_window;
@@ -110,7 +104,7 @@ bool plateau_reached(const std::vector<double>& change_fracs,
 }
 
 BmmStabilityStats estimate_stability(const AssignmentVoteTable& history,
-                                     const std::vector<std::unordered_map<int, int>>& trace,
+                                     const ComponentTrace& trace,
                                      int min_molecules_display, int drift_lookback) {
     BmmStabilityStats s;
     s.history_window = static_cast<int>(history.size());
@@ -153,14 +147,5 @@ std::string format_auto_stop(const BmmStabilityStats& s) {
                        "window at iteration {} of at most {}",
                        s.plateau_iter, s.history_window, s.n_iters_run, s.iters_cap);
 }
-
-template void trace_n_components<2, NarrowMoleculeIndex>(
-    BmmData<2, NarrowMoleculeIndex>&, int, const IdsByComponent<NarrowMoleculeIndex>&);
-template void trace_n_components<3, NarrowMoleculeIndex>(
-    BmmData<3, NarrowMoleculeIndex>&, int, const IdsByComponent<NarrowMoleculeIndex>&);
-template void trace_n_components<2, WideMoleculeIndex>(
-    BmmData<2, WideMoleculeIndex>&, int, const IdsByComponent<WideMoleculeIndex>&);
-template void trace_n_components<3, WideMoleculeIndex>(
-    BmmData<3, WideMoleculeIndex>&, int, const IdsByComponent<WideMoleculeIndex>&);
 
 } // namespace baysor

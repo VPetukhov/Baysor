@@ -41,7 +41,7 @@ struct SegmentationResult {
     /// Per cell: number of trailing history entries the cell survived
     /// (-1 if it is not in the history); empty without history.
     std::vector<int> cell_lifespan;
-    std::vector<std::unordered_map<int, int>> n_components_trace;
+    ComponentTrace n_components_trace;
     /// End-of-run stability of the BMM loop (diagnostics; see tracing.h).
     /// Stored so that a report generated after a BmmFinal resume matches the
     /// uninterrupted run.

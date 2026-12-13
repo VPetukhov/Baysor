@@ -304,7 +304,7 @@ void check_table_against_reference_history(const std::vector<std::pair<int, unsi
             EXPECT_EQ(reassign, ref_reassign);
             EXPECT_EQ(frac, ref_frac);
 
-            std::vector<std::unordered_map<int, int>> trace(30, {{2, 10}});
+            const baysor::ComponentTrace trace{{2}, std::vector<int>(30, 10)};
             const auto s = baysor::estimate_stability(data.assignment_history, trace,
                                                       /*min_molecules_display=*/2);
             EXPECT_EQ(s.history_window, n_rows);
@@ -365,8 +365,8 @@ TEST(BmmStability, ChangeFractionAveragesWholeSplitPeriods) {
 }
 
 TEST(BmmStability, CellCountDriftUsesTheRequestedLookback) {
-    std::vector<std::unordered_map<int, int>> trace;
-    for (int i = 0; i <= 150; ++i) trace.push_back({{1, 1}, {2, i}});
+    baysor::ComponentTrace trace{{1, 2}, {}};
+    for (int i = 0; i <= 150; ++i) trace.counts.insert(trace.counts.end(), {1, i});
     int n_cells_end = -1;
     const double drift = baysor::cell_count_drift(trace, /*min_molecules_display=*/2,
                                                   /*lookback=*/100, &n_cells_end);
@@ -374,15 +374,14 @@ TEST(BmmStability, CellCountDriftUsesTheRequestedLookback) {
     EXPECT_DOUBLE_EQ(drift, 100.0 / 150.0);
     // A negative/zero lookback and a trace without a second entry give no drift.
     EXPECT_TRUE(std::isnan(baysor::cell_count_drift(trace, 2, 0, nullptr)));
-    std::vector<std::unordered_map<int, int>> one;
-    one.push_back({{2, 5}});
+    const baysor::ComponentTrace one{{2}, {5}};
     EXPECT_TRUE(std::isnan(baysor::cell_count_drift(one, 2, 100, nullptr)));
 }
 
 TEST(BmmStability, EstimateCombinesHistoryAndTrace) {
     std::vector<std::vector<int>> rows(11, std::vector<int>(40, 0));
-    std::vector<std::unordered_map<int, int>> trace;
-    for (int i = 0; i < 60; ++i) trace.push_back({{2, 10 + i}});
+    baysor::ComponentTrace trace{{2}, {}};
+    for (int i = 0; i < 60; ++i) trace.counts.push_back(10 + i);
     const auto s = baysor::estimate_stability(AssignmentVoteTable(rows), trace, /*min_molecules_display=*/2,
                                               /*drift_lookback=*/100);
     EXPECT_EQ(s.history_window, 11);
@@ -426,16 +425,21 @@ namespace {
 // one per iteration) at the display threshold 10.
 struct PlateauSeries {
     std::vector<double> change;
-    std::vector<std::unordered_map<int, int>> trace;
+    baysor::ComponentTrace trace{{5, 10}, {}};
 };
+
+// The first `n` entries of `t`.
+baysor::ComponentTrace trace_head(const baysor::ComponentTrace& t, std::size_t n) {
+    return {t.thresholds, std::vector<int>(t.counts.begin(), t.counts.begin() + n * t.thresholds.size())};
+}
 
 PlateauSeries plateau_series(int n, const std::function<double(int)>& change_at,
                              const std::function<int(int)>& cells_at) {
     PlateauSeries s;
-    s.trace.push_back({{5, cells_at(0)}, {10, cells_at(0)}});
+    s.trace.counts = {cells_at(0), cells_at(0)};
     for (int it = 1; it <= n; ++it) {
         s.change.push_back(change_at(it));
-        s.trace.push_back({{5, cells_at(it) + 7}, {10, cells_at(it)}});
+        s.trace.counts.insert(s.trace.counts.end(), {cells_at(it) + 7, cells_at(it)});
     }
     return s;
 }
@@ -443,7 +447,7 @@ PlateauSeries plateau_series(int n, const std::function<double(int)>& change_at,
 bool plateau_at(const PlateauSeries& s, int iter) {
     PlateauSeries cut;
     cut.change.assign(s.change.begin(), s.change.begin() + iter);
-    cut.trace.assign(s.trace.begin(), s.trace.begin() + iter + 1);
+    cut.trace = trace_head(s.trace, static_cast<std::size_t>(iter) + 1);
     return baysor::plateau_reached(cut.change, cut.trace, iter, /*min_molecules_display=*/10);
 }
 
@@ -507,7 +511,7 @@ TEST(BmmPlateau, RejectsInconsistentInputs) {
     quick.cell_window = 9;
     quick.min_iter = 12;
     std::vector<double> ch(s.change.begin(), s.change.begin() + 12);
-    std::vector<std::unordered_map<int, int>> tr(s.trace.begin(), s.trace.begin() + 13);
+    const baysor::ComponentTrace tr = trace_head(s.trace, 13);
     EXPECT_TRUE(baysor::plateau_reached(ch, tr, 12, 10, quick));
 }
 
