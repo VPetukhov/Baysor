@@ -29,7 +29,7 @@ struct MvNormal {
     Vec mu;
     Mat sigma;
     Mat sigma_inv;
-    double pdf_divider;  // 0.5 * log((2*pi)^3 * det(sigma))
+    double pdf_divider;  // 0.5 * log((2*pi)^3 * det(sigma)), exponent 3 in 2D too (as Julia)
 
     MvNormal() : MvNormal(Vec::Zero(), Mat::Identity()) {}
 

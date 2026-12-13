@@ -111,9 +111,8 @@ static void counting_sort_phase(ParallelRegion& region, IdxT* hist, int n_blocks
     });
 }
 
-// Group molecule ids by component into workspace.ids_by_comp (ids ascending
-// inside each group, i.e. the same groups as split_ids(assignment, nc,
-// drop_zero=true)) instead of nc freshly allocated vectors per call.
+// Group molecule ids by component into workspace.ids_by_comp: ascending
+// molecule IDs per component, noise left out.
 // Parallel counting sort: per-block histograms, prefix sums, then each block
 // scatters its molecules in ascending order, so the result does not depend
 // on the number of workers. `after_prefix` runs in the single block of the
@@ -188,9 +187,10 @@ static void maximize_phase(ParallelRegion& region, BmmData<N, IdxT>& data) {
         // cluster_per_cell: mode of cluster_per_molecule for this component
         // (0 for an empty one)
         if (!data.cluster_per_molecule.empty()) {
-            // A std::unordered_map on a per-worker arena instead of the heap:
-            // libstdc++'s hashing, bucket policy and iteration order do not
-            // depend on the allocator, so ties resolve as with the heap.
+            // Ties go to the first maximum in the map's iteration order, so
+            // the map type fixes the result. The per-worker arena does not
+            // change it: libstdc++'s hashing, bucket policy and iteration
+            // order do not depend on the allocator.
             auto& arena = ws.cluster_mode_arena[w];
             std::pmr::monotonic_buffer_resource res(arena.data(), arena.size());
             std::pmr::unordered_map<int, int> cnt(&res);
@@ -847,11 +847,10 @@ estimate_assignment_by_history(const AssignmentVoteTable& votes, const std::vect
 
     // Parallel over fixed blocks of molecules. The vote counts go into a hash
     // map that receives each valid GUID once, in the order in which the
-    // history first showed it, with its final count: the same keys inserted
-    // in the same order as counting entry by entry, so the map, its iteration
-    // order and hence the tie-break are the same. The map lives on a
-    // per-block arena (libstdc++'s iteration order does not depend on the
-    // allocator).
+    // history first showed it, with its final count; ties go to the first
+    // maximum in the map's iteration order, which therefore fixes the result.
+    // The map lives on a per-block arena (libstdc++'s iteration order does
+    // not depend on the allocator).
     constexpr std::int64_t kBlock = 4096;
     parallel_for(0, (n + kBlock - 1) / kBlock, 1, [&](std::int64_t blk) {
         const std::int64_t b = blk * kBlock;

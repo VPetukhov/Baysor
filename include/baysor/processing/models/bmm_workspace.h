@@ -12,8 +12,7 @@
 namespace baysor {
 
 /// Molecule ids grouped by component in CSR form: the ids of component c
-/// (0-based) are ids[offsets[c] .. offsets[c + 1]), in ascending order (the
-/// same content and order as split_ids(assignment, nc, drop_zero=true)).
+/// (0-based) are ids[offsets[c] .. offsets[c + 1]), in ascending order.
 /// Molecules with assignment 0 (noise) are not stored.
 ///
 /// The ids are molecule IDs, so their element type is IdxT (32- or 64-bit by
