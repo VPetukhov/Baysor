@@ -100,6 +100,10 @@ TEST(CliCheckpoints, ResumeGivesTheOutputsOfTheUninterruptedRun) {
         // Graph clustering: its NCV model is not stored but fitted again
         {"clustering", 2, 2, true, " --cluster-method louvain", "Fitting the NCV model of the molecule clustering again"},
         {"bmm_final", 2, 4, false, " --cluster-method leiden -p", "Fitting the NCV model of the molecule clustering again"},
+        // NCV-3: fewer clustering basis anchors than molecules; the fast colours of the resumed run read the
+        // gene vectors of the same model as the uninterrupted run
+        {"bmm_final", 2, 2, true, " --cluster-method leiden --cluster-basis-sample-size 100",
+         "Fitting the NCV model of the molecule clustering again"},
         // 3D
         {"bmm:10", 2, 3, true, "", "continuing with iteration 11", true},
         {"bmm_final", 3, 2, false, " -p", "Segmentation restored from the checkpoint", true},

@@ -739,7 +739,8 @@ std::shared_ptr<NcvProjectedModel> fit_graph_clustering_ncv_model(
     const std::vector<double>& confidence,
     int spatial_k,
     int n_dims,
-    int basis_sample_size
+    int basis_sample_size,
+    bool include_full_projection
 ) {
     const int n_genes = *std::max_element(genes.begin(), genes.end());
     // The same rule as `[plotting] gene_composition_neighborhood`, with the
@@ -749,7 +750,8 @@ std::shared_ptr<NcvProjectedModel> fit_graph_clustering_ncv_model(
                                         : default_param_value("composition_neighborhood", 3, -1,
                                                              n_genes);
     return std::make_shared<NcvProjectedModel>(fit_ncv_projected_model(
-        pos_data, genes, n_genes, confidence, effective_spatial_k, basis_sample_size, n_dims, true
+        pos_data, genes, n_genes, confidence, effective_spatial_k, basis_sample_size, n_dims,
+        include_full_projection
     ));
 }
 

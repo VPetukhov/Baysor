@@ -1845,26 +1845,14 @@ static int segment_dataset(
                 int ncv_graph_k = opts.segmentation.cluster_graph_k;
                 auto pos = data.position_matrix();
                 // Graph clustering shares its NCV model; checkpoints do not
-                // store it, so a resumed run fits it again (the fast colours
-                // read only its gene vectors: no projection of all molecules).
+                // store it, so a resumed run fits the same model again (the
+                // fast colours read only its gene vectors: no projection of
+                // all molecules).
                 if (clustering_result && graph_clustering && !clustering_result->ncv_projected_model) {
                     spdlog::info("Fitting the NCV model of the molecule clustering again...");
-                    if (fast_ncv) {
-                        // Fit what the fast colours fit when they do not reuse
-                        // the clustering model: the fast gene neighbourhood
-                        // (k_g), the pair budget and 20 components.
-                        const int gene_k = std::max(ncv_spatial_k, 1);
-                        const int anchors = fast_ncv_basis_anchors(data.n_molecules(), gene_k);
-                        const int max_gene = *std::max_element(data.gene.begin(), data.gene.end());
-                        clustering_result->ncv_projected_model = std::make_shared<NcvProjectedModel>(
-                            fit_ncv_projected_model(pos, data.gene, max_gene, data.confidence,
-                                                    gene_k, anchors,
-                                                    /*n_components=*/20, /*include_full_projection=*/false));
-                    } else {
-                        clustering_result->ncv_projected_model = fit_graph_clustering_ncv_model(
-                            pos, data.gene, data.confidence, clustering_opts.spatial_k,
-                            clustering_opts.n_dims, clustering_opts.basis_sample_size);
-                    }
+                    clustering_result->ncv_projected_model = fit_graph_clustering_ncv_model(
+                        pos, data.gene, data.confidence, clustering_opts.spatial_k, clustering_opts.n_dims,
+                        clustering_opts.basis_sample_size, /*include_full_projection=*/!fast_ncv);
                 }
                 const NcvProjectedModel* shared_ncv_model =
                     (clustering_result && clustering_result->ncv_projected_model)
