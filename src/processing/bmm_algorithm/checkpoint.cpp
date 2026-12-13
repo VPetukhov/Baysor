@@ -118,15 +118,22 @@ CheckpointStage parse_stage(const std::string& s) {
     return CheckpointStage::None;
 }
 
-// "section.key" -> value of a parameter dump. The CLI comment, `threads` and
-// the prior path are not compared: the thread count may change (the results
-// do not) and the prior labels are part of the data fingerprint. The
+// "section.key" -> value of a parameter dump. The CLI comment, `threads`, the
+// prior path and the `[chunks]` and `[components]` keys are not compared: the
+// thread count may change (the results do not), the prior labels are part of
+// the data fingerprint, and a checkpoint belongs to one monolith run (the
+// whole dataset or one tissue piece), which the chunk options do not reach
+// and whose molecules (what the component options choose) are in the data
+// fingerprint and, for a split run, in the partition hash of its marker. The
 // `[plotting]` keys (the NCV colour method and the stain images among them)
 // are compared as output-only keys (output_only_param).
 std::map<std::string, std::string> parse_params(const std::string& text) {
     auto out = parse_section_values(text);
     out.erase("threads");
     out.erase("prior.path");
+    std::erase_if(out, [](const auto& kv) {
+        return kv.first.rfind("chunks.", 0) == 0 || kv.first.rfind("components.", 0) == 0;
+    });
     return out;
 }
 
@@ -144,6 +151,26 @@ bool output_only_param(const std::string& key) {
 }
 
 } // namespace
+
+ParamDiffs compare_run_params(const std::string& saved_dump, const std::string& current_dump,
+                              const std::string& where) {
+    const auto saved = parse_params(saved_dump);
+    const auto now = parse_params(current_dump);
+    ParamDiffs d;
+    auto record = [&](const std::string& key, const std::string& old, const std::string& value) {
+        (output_only_param(key) ? d.output : d.result).push_back(key + " = " + old + " " + where + ", " +
+                                                                 value + " now");
+    };
+    for (const auto& [key, value] : now) {
+        const auto it = saved.find(key);
+        const std::string old = (it == saved.end()) ? "(not set)" : it->second;
+        if (old != value) record(key, old, value);
+    }
+    for (const auto& [key, value] : saved) {
+        if (!now.count(key)) record(key, value, "not set");
+    }
+    return d;
+}
 
 std::string to_string(CheckpointStage stage) {
     switch (stage) {
@@ -616,23 +643,7 @@ void RunCheckpoints::start(const MoleculeData& data, const std::string& params_t
     }
 
     // Parameters that affect the results
-    const auto saved = parse_params(m.value("params", std::string()));
-    const auto now = parse_params(params_text_);
-    std::vector<std::string> diffs, output_diffs;
-    auto record = [](std::vector<std::string>& into, const std::string& key, const std::string& old,
-                     const std::string& value) {
-        into.push_back(key + " = " + old + " in the checkpoint, " + value + " now");
-    };
-    for (const auto& [key, value] : now) {
-        const auto it = saved.find(key);
-        const std::string old = (it == saved.end()) ? "(not set)" : it->second;
-        if (old != value) record(output_only_param(key) ? output_diffs : diffs, key, old, value);
-    }
-    for (const auto& [key, value] : saved) {
-        if (!now.count(key)) {
-            record(output_only_param(key) ? output_diffs : diffs, key, value, "not set");
-        }
-    }
+    const auto [diffs, output_diffs] = compare_run_params(m.value("params", std::string()), params_text_);
     if (!diffs.empty()) {
         std::string msg = "the parameters differ: ";
         for (std::size_t i = 0; i < diffs.size(); ++i) msg += (i ? "; " : "") + diffs[i];

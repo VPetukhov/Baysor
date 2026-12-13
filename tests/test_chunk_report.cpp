@@ -377,6 +377,11 @@ TEST(ChunkReportCli, TwoPiecesWriteOneReportForTheWholeRun) {
     EXPECT_NE(html.find("<td><b>1</b></td>", split), std::string::npos);
     EXPECT_NE(html.find("<td><b>2</b></td>", split), std::string::npos);
     EXPECT_NE(html.find("Tissue pieces and chunks"), std::string::npos);
+    // PIECES-2: run_info.json of the chunked run of two pieces has the chunk block and the process peak.
+    const auto info = nlohmann::json::parse(read_text_file(o / "run_info.json"));
+    EXPECT_TRUE(info.contains("chunks") && info["chunks"].is_object()) << info.dump();
+    EXPECT_GT(info.value("peak_rss_bytes", std::int64_t{0}), 0) << info.dump();
+    EXPECT_EQ(info["components"]["count"], 2);
     // Every chunk of both pieces left a summary and a trace, and the report's
     // total is the whole run's core-molecule count.
     const nlohmann::json chunks =

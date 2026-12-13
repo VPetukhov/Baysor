@@ -292,6 +292,12 @@ TEST(Cov5Cli, InvalidInvocationsFailWithMessage) {
         {"run -m 10 -s 2.5", -1, {"coordinates"}},
         {"run " + csv + " -m 10 -s 2.5 --iters abc", -1, {"iters"}},
         {"run " + csv + " -m 10 -s 2.5 --polygon-format geo -o '" + dir + "/seg_poly'", -1, {"polygon-format"}},
+        // RUNCTL-7: scale_std is checked with the other options, before loading.
+        {"run " + csv + " -m 10 -s 2.5 --scale-std abc --dry-run", 1, {"invalid scale_std 'abc'"}},
+        {"run " + csv + " -m 10 -s 2.5 --scale-std 5x -o '" + dir + "/seg_std'", 1, {"invalid scale_std '5x'"}},
+        // MAIN-18: an unknown count-matrix format is a parse error, not a Loom file.
+        {"run " + csv + " -m 10 -s 2.5 --count-matrix-format foo -o '" + dir + "/seg_counts'", -1,
+         {"count-matrix-format"}},
         {"run " + csv + " -m 10 -s 2.5 --output-style xml", 1, {"Unknown output style: xml"}},
         {"run " + csv + " -m 10 -s 2.5 --cluster-method kmeans", 1, {"cluster_method must be one of"}},
         {"run " + csv + " -m 10", 1, {"Either prior_segmentation or --scale must be provided."}},
@@ -324,6 +330,7 @@ TEST(Cov5Cli, InvalidInvocationsFailWithMessage) {
         }
     }
     EXPECT_FALSE(fs::exists(tmp.path / "seg_poly"));
+    EXPECT_FALSE(fs::exists(tmp.path / "seg_counts"));
 }
 
 // ============================================================================

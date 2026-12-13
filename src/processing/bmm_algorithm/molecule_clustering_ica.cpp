@@ -505,7 +505,7 @@ ClusteringResult cluster_molecules_ica(
     return cluster_molecules_on_mrf(
         genes, adj_list, confidence,
         n_clusters, tolerance, mrf_weight, max_iters, verbose,
-        exprs_init_ptr.get(), /*fixed_trajectory=*/nullptr, recorded_trajectory
+        exprs_init_ptr.get(), recorded_trajectory
     );
 }
 

@@ -15,6 +15,7 @@
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
@@ -549,6 +550,130 @@ TEST(ComponentSplitCli, SplitRunEqualsSeparateRunsAndMerges) {
     EXPECT_FALSE(fs::exists(fs::path(single) / "components"));
     EXPECT_EQ(lines_of(read_text_file(fs::path(single) / "segmentation.csv"))[0].find("component"),
               std::string::npos);
+
+    // PIECES-4: a run that is not split, into the directory of the split run, removes the stale pieces.
+    fs::create_directories(o / "components" / "notes");
+    r = run_cli(tmp, "run '" + f + "'" + opts + " --no-components -o '" + out + "'");
+    ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
+    EXPECT_FALSE(fs::exists(o / "components" / "1"));
+    EXPECT_FALSE(fs::exists(o / "components" / "2"));
+    EXPECT_TRUE(fs::exists(o / "components" / "notes"));  // not named by a number: not Baysor's
+}
+
+/// The two pieces of write_two_pieces with a prior column: cells on the 12 µm lattice in piece 1, label 0
+/// for every molecule of piece 2 (outside the prior's field of view: coverage 0 %).
+std::string write_two_pieces_prior_in_one(const TempDir& tmp, const std::string& name) {
+    const auto lines = lines_of(read_text_file(write_two_pieces(tmp, "base_" + name)));
+    std::ofstream f(tmp.path / name);
+    f << lines[0] << ",cell\n";
+    for (std::size_t k = 1; k < lines.size(); ++k) {
+        double x, y;
+        char comma;
+        std::istringstream row(lines[k]);
+        row >> x >> comma >> y;
+        const double dx = std::fmod(x, 12) - 6, dy = std::fmod(y, 12) - 6;
+        const bool in_prior = x < 300 && dx * dx + dy * dy <= 25;
+        f << lines[k] << "," << (in_prior ? static_cast<int>(y / 12) * 13 + static_cast<int>(x / 12) + 1 : 0) << "\n";
+    }
+    return tmp.file(name);
+}
+
+// PIECES-1: a piece that fails a check meant for a whole dataset (here the prior coverage) is reported, the
+// other pieces are merged, the exit code is 3, and --resume keeps the finished piece and tries the failed one.
+TEST(ComponentSplitCli, PieceThatFailsADatasetCheckIsReportedAndTheOthersAreMerged) {
+    TempDir tmp("split_cli_failed_piece");
+    const std::string f = write_two_pieces_prior_in_one(tmp, "m.csv");
+    const std::string args = " :cell -m 10 -s 6 --iters 10 -t 1 --skip-ncv-color --unassigned-prior-label 0";
+    const std::string out = tmp.file("out");
+    auto r = run_cli(tmp, "run '" + f + "'" + args + " -o '" + out + "'");
+    ASSERT_EQ(r.exit_code, 3) << r.out << r.err;
+    const fs::path o(out);
+    EXPECT_TRUE(fs::exists(o / "components" / "1" / "component.json"));
+    EXPECT_FALSE(fs::exists(o / "components" / "2" / "component.json"));
+    const auto mol = lines_of(read_text_file(o / "segmentation.csv"));
+    ASSERT_GT(mol.size(), 1u);
+    for (std::size_t k = 1; k < mol.size(); ++k) {
+        EXPECT_NE(mol[k].find(",1,"), std::string::npos) << mol[k];  // the component column
+    }
+    const auto info = nlohmann::json::parse(read_text_file(o / "run_info.json"));
+    ASSERT_EQ(info["components"]["count"], 2);
+    EXPECT_EQ(info["components"]["list"][0]["status"], "complete");
+    EXPECT_EQ(info["components"]["list"][1]["status"].get<std::string>().rfind("failed: Prior segmentation covers only", 0), 0u)
+        << info["components"]["list"][1]["status"];
+
+    r = run_cli(tmp, "run '" + f + "'" + args + " -o '" + out + "' --resume");
+    EXPECT_EQ(r.exit_code, 3) << r.out << r.err;
+    EXPECT_NE(read_text_file(o / "segmentation_log.log").find("Component 1/2: finished by an earlier run"),
+              std::string::npos);
+}
+
+// PIECES-3 (E-17): --resume of a finished split run keeps the pieces with another thread count, segments
+// them again when an output option changed (in the parameter dump or not) and refuses other parameters,
+// naming them.
+TEST(ComponentSplitCli, ResumeOfAFinishedRunComparesParametersLikeACheckpoint) {
+    TempDir tmp("split_cli_resume_params");
+    const std::string f = write_two_pieces(tmp, "m.csv");
+    const std::string args = " -m 10 -s 6 --iters 10 --n-clusters 2";
+    const std::string out = tmp.file("out");
+    const fs::path o(out);
+    auto r = run_cli(tmp, "run '" + f + "'" + args + " -t 1 -o '" + out + "'");
+    ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
+    const std::string merged = read_text_file(o / "segmentation.csv");
+    std::size_t log_seen = read_text_file(o / "segmentation_log.log").size();
+    auto log_of_last_run = [&]() {
+        const std::string log = read_text_file(o / "segmentation_log.log");
+        const std::string last = log.substr(std::min(log_seen, log.size()));
+        log_seen = log.size();
+        return last;
+    };
+
+    r = run_cli(tmp, "run '" + f + "'" + args + " -t 2 --resume -o '" + out + "'");
+    ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
+    EXPECT_EQ(read_text_file(o / "segmentation.csv"), merged);
+    EXPECT_NE(log_of_last_run().find("Component 2/2: finished by an earlier run"), std::string::npos);
+
+    r = run_cli(tmp, "run '" + f + "'" + args + " -t 1 --ncv-method no --resume -o '" + out + "'");
+    ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
+    EXPECT_EQ(lines_of(read_text_file(o / "segmentation.csv"))[0].find("ncv_color"), std::string::npos);
+    const std::string ncv_log = log_of_last_run();
+    EXPECT_NE(ncv_log.find("plotting.ncv_method = \"fast\" in component 1, \"no\" now"), std::string::npos)
+        << ncv_log;
+
+    r = run_cli(tmp, "run '" + f + "'" + args + " -t 1 --ncv-method no -p --resume -o '" + out + "'");
+    ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
+    EXPECT_TRUE(fs::exists(o / "components" / "2" / "report.html"));
+    EXPECT_EQ(log_of_last_run().find("finished by an earlier run ("), std::string::npos);
+
+    r = run_cli(tmp, "run '" + f + "' -m 10 -s 7 --iters 10 --n-clusters 2 -t 1 --ncv-method no -p --resume -o '" +
+                     out + "'");
+    EXPECT_EQ(r.exit_code, 1);
+    EXPECT_NE(r.all().find("segmentation.scale = 6 in component 1, 7 now"), std::string::npos) << r.all();
+}
+
+// MAIN-2: pieces whose NCV colours failed (exit code 3) are not finished: --resume redoes the colours from
+// their post-segmentation checkpoints, exits 0 and removes the checkpoints.
+TEST(ComponentSplitCli, ResumeAfterFailedOptionalStepsRedoesThem) {
+    TempDir tmp("split_cli_resume_exit3");
+    const std::string f = write_two_pieces(tmp, "m.csv");
+    const std::string args = " -m 10 -s 6 --iters 10 -t 1 --n-clusters 2";
+    const std::string out = tmp.file("out");
+    const fs::path o(out);
+    auto r = run_cli(tmp, "run '" + f + "'" + args + " -o '" + out + "'", "BAYSOR_TEST_FAIL_AT=ncv");
+    ASSERT_EQ(r.exit_code, 3) << r.out << r.err;
+    for (const char* c : {"1", "2"}) {
+        EXPECT_FALSE(fs::exists(o / "components" / c / "component.json")) << c;
+        EXPECT_TRUE(fs::exists(o / "components" / c / "checkpoint" / "checkpoint.bin")) << c;
+    }
+    EXPECT_EQ(lines_of(read_text_file(o / "segmentation.csv"))[0].find("ncv_color"), std::string::npos);
+
+    r = run_cli(tmp, "run '" + f + "'" + args + " -o '" + out + "' --resume");
+    ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
+    EXPECT_NE(lines_of(read_text_file(o / "segmentation.csv"))[0].find("ncv_color"), std::string::npos);
+    for (const char* c : {"1", "2"}) {
+        EXPECT_TRUE(fs::exists(o / "components" / c / "component.json")) << c;
+        EXPECT_FALSE(fs::exists(o / "components" / c / "checkpoint" / "checkpoint.bin")) << c;
+    }
+    EXPECT_EQ(read_text_file(o / "segmentation_log.log").find("finished by an earlier run"), std::string::npos);
 }
 
 /// Separate runs of `args` on tables of each component's rows (filtered with
@@ -647,9 +772,18 @@ TEST(ComponentSplitCli, ParquetStyleTsvAndReport) {
     EXPECT_FALSE(fs::exists(o / "segmentation_report.html"));
 
     const std::string tsv = tmp.file("tsv");
-    r = run_cli(tmp, "run '" + f + "'" + opts + " --count-matrix-format tsv --polygon-format none -o '" + tsv + "'");
+    r = run_cli(tmp, "run '" + f + "'" + opts + " --count-matrix-format TSV --polygon-format none -p -o '" + tsv +
+                     "'");
     ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
     EXPECT_EQ(count_matrix_gene_names((fs::path(tsv) / "segmentation_counts.tsv").string()).size(), 8u);
+    // PIECES-5: the cell names of the overview report's last row end at the largest merged cell name.
+    int max_cell = 0;
+    const auto tsv_cells = lines_of(read_text_file(fs::path(tsv) / "segmentation_cell_stats.csv"));
+    for (std::size_t k = 1; k < tsv_cells.size(); ++k) max_cell = std::max(max_cell, std::stoi(tsv_cells[k].substr(5)));
+    const std::string tsv_html = read_text_file(fs::path(tsv) / "report.html");
+    const std::size_t last_range = tsv_html.rfind("&ndash; cell_");
+    ASSERT_NE(last_range, std::string::npos);
+    EXPECT_EQ(std::stoi(tsv_html.substr(last_range + 13)), max_cell);
     EXPECT_TRUE(fs::exists(fs::path(tsv) / "segmentation_counts_expected.tsv"));
     EXPECT_FALSE(fs::exists(fs::path(tsv) / "segmentation_polygons_2d.json"));
 

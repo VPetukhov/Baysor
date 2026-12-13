@@ -1,13 +1,12 @@
-// Global parameters: the noise posterior, graph thresholds and the MRF
-// profile trajectory are reproducible from the file another run writes.
+// Global parameters of a tissue piece (the chunked run's fit files): the noise
+// posterior and the graph thresholds are reproducible from the file, which
+// also stores the MRF profile trajectory.
 #include <gtest/gtest.h>
 
 #include "baysor/processing/global_params.h"
 #include "baysor/processing/data_processing/initialization.h"
 #include "baysor/processing/data_processing/noise_estimation.h"
 #include "baysor/processing/data_processing/triangulation.h"
-#include "baysor/processing/bmm_algorithm/molecule_clustering.h"
-#include "baysor/utils/thread_pool.h"
 
 #include "test_cov_helpers.h"
 
@@ -28,18 +27,6 @@ namespace {
 using baysor::AdjList;
 using baysor::AdjacencyResult;
 
-class PoolGuard {
-public:
-    explicit PoolGuard(int n) : old_(baysor::thread_pool_size()) { baysor::set_thread_pool_size(n); }
-    ~PoolGuard() { baysor::set_thread_pool_size(old_); }
-
-    PoolGuard(const PoolGuard&) = delete;
-    PoolGuard& operator=(const PoolGuard&) = delete;
-
-private:
-    int old_;
-};
-
 AdjList<> chain_adj(int n) {
     std::vector<int> src, dst;
     std::vector<double> weights;
@@ -52,51 +39,11 @@ AdjList<> chain_adj(int n) {
                                      static_cast<int>(src.size()), n);
 }
 
-struct GridInput {
-    std::vector<int> genes;
-    std::vector<double> confidence;
-    AdjList<> adj;
-};
-
-GridInput make_grid(int side, int n_genes, unsigned seed) {
-    std::mt19937 rng(seed);
-    std::uniform_real_distribution<double> unif(0.0, 1.0);
-    GridInput in;
-    for (int i = 0; i < side * side; ++i) {
-        int g = 1 + static_cast<int>(unif(rng) * n_genes);
-        if (i % side >= side / 2) g = 1 + (g + n_genes / 2 - 1) % n_genes;
-        in.genes.push_back(std::min(g, n_genes));
-        in.confidence.push_back(0.25 + 0.75 * unif(rng));
-    }
-    in.genes[0] = n_genes;
-
-    std::vector<int> src, dst;
-    std::vector<double> weights;
-    for (int i = 0; i < side * side; ++i) {
-        if (i % side + 1 < side) {
-            src.push_back(i); dst.push_back(i + 1); weights.push_back(0.5 + unif(rng));
-        }
-        if (i + side < side * side) {
-            src.push_back(i); dst.push_back(i + side); weights.push_back(0.5 + unif(rng));
-        }
-    }
-    in.adj = AdjList<>::from_edge_list(src.data(), dst.data(), weights.data(),
-                                       static_cast<int>(src.size()), side * side);
-    return in;
-}
-
 void expect_probs_bitwise(const Eigen::MatrixXd& a, const Eigen::MatrixXd& b) {
     ASSERT_EQ(a.rows(), b.rows());
     ASSERT_EQ(a.cols(), b.cols());
     EXPECT_EQ(std::memcmp(a.data(), b.data(),
                           static_cast<std::size_t>(a.size()) * sizeof(double)), 0);
-}
-
-void expect_float_probs_bitwise(const Eigen::MatrixXf& a, const Eigen::MatrixXf& b) {
-    ASSERT_EQ(a.rows(), b.rows());
-    ASSERT_EQ(a.cols(), b.cols());
-    EXPECT_EQ(std::memcmp(a.data(), b.data(),
-                          static_cast<std::size_t>(a.size()) * sizeof(float)), 0);
 }
 
 std::vector<std::tuple<int, int, std::uint64_t>> graph_entries(
@@ -175,66 +122,6 @@ TEST(GlobalParamsGraph, RecordedThresholdsRebuildTheSameGraphBitwise) {
             replay_edges, n, filter ? &recorded : nullptr, nullptr);
         EXPECT_EQ(graph_entries(got), graph_entries(expected));
     }
-}
-
-TEST(GlobalParamsClustering, ReplayingTheRecordedTrajectoryEqualsTheEmBitwise) {
-    const GridInput in = make_grid(32, 24, 7u);
-    const int n_clusters = 3;
-    Eigen::MatrixXd init(n_clusters, 24);
-    for (int k = 0; k < n_clusters; ++k)
-        for (int g = 0; g < 24; ++g)
-            init(k, g) = 0.02 + 0.04 * (1 + (k * 24 + g) % 17);
-
-    baysor::ClusteringResult full;
-    std::vector<Eigen::MatrixXd> recorded;
-    {
-        PoolGuard pool(1);
-        full = baysor::cluster_molecules_on_mrf(
-            in.genes, baysor_test::as_graph(in.adj), in.confidence, n_clusters,
-            /*tolerance=*/0.01, /*mrf_weight=*/1.0, /*max_iters=*/600,
-            /*verbose=*/false, &init, /*fixed_trajectory=*/nullptr, &recorded);
-    }
-    ASSERT_FALSE(recorded.empty());
-    ASSERT_GT(full.assignment.size(), 0u);
-
-    for (int threads : {1, 2, 6}) {
-        PoolGuard pool(threads);
-        std::vector<Eigen::MatrixXd> replayed;
-        const auto got = baysor::cluster_molecules_on_mrf(
-            in.genes, baysor_test::as_graph(in.adj), in.confidence, n_clusters,
-            /*tolerance=*/0.01, /*mrf_weight=*/1.0, /*max_iters=*/1,
-            /*verbose=*/false, /*exprs_init=*/nullptr, &recorded, &replayed);
-        SCOPED_TRACE(threads);
-        EXPECT_EQ(got.assignment, full.assignment);
-        expect_float_probs_bitwise(got.assignment_probs, full.assignment_probs);
-        EXPECT_EQ(got.diffs, full.diffs);
-        EXPECT_EQ(got.change_fracs, full.change_fracs);
-        EXPECT_EQ(got.above_tol_fracs, full.above_tol_fracs);
-        ASSERT_EQ(replayed.size(), recorded.size());
-    }
-}
-
-TEST(GlobalParamsClustering, IcaRunRecordsAReplayableTrajectory) {
-    const GridInput in = make_grid(24, 16, 31u);
-    baysor::ClusteringResult full;
-    std::vector<Eigen::MatrixXd> recorded;
-    {
-        PoolGuard pool(2);
-        full = baysor::cluster_molecules_ica(
-            in.genes, baysor_test::as_graph(in.adj), in.confidence, /*n_clusters=*/4,
-            /*tolerance=*/0.01, /*mrf_weight=*/1.0, /*max_iters=*/300,
-            /*verbose=*/false, baysor::ica_dense_whitening_max_genes,
-            /*recorded_trajectory=*/&recorded);
-    }
-    ASSERT_FALSE(recorded.empty());
-
-    PoolGuard pool(6);
-    const auto replay = baysor::cluster_molecules_on_mrf(
-        in.genes, baysor_test::as_graph(in.adj), in.confidence, /*n_clusters=*/4,
-        /*tolerance=*/0.01, /*mrf_weight=*/1.0, /*max_iters=*/300,
-        /*verbose=*/false, /*exprs_init=*/nullptr, &recorded);
-    EXPECT_EQ(replay.assignment, full.assignment);
-    expect_float_probs_bitwise(replay.assignment_probs, full.assignment_probs);
 }
 
 TEST(GlobalParamsIo, JsonAndTrajectoryRoundTripIncludesTheVersion) {

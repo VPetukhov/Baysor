@@ -83,8 +83,6 @@ also apply to `preview` and `segfree`.
 | `--scale-std` | `25%` | Scale variation across cells: absolute value or percentage of scale. Replaced by the prior estimate when scale is estimated from a prior. |
 | `--iters` | `auto` | Stop at the plateau, capped at 500 iterations; `auto:N` sets cap *N*. An explicit number *N* runs exactly *N* iterations (`--iters 500` reproduces the previous default segmentation). See [Choosing `--iters`](run.md#choosing-iters). The final vote uses the last 50 iterations, or all iterations for shorter runs. |
 | `--n-cells-init` | auto | Initial cell count; derived from molecule count and `-m`, reduced when a prior is available. |
-| `--global-params` | — | Use the global parameters written by `--save-global-params` instead of estimating them: scale, `n_cells_init` (scaled to this run's molecule count), the noise model, the graph thresholds and the MRF profile trajectory. |
-| `--save-global-params` | — | Write the estimated (or injected) global parameters to this JSON file, plus `<name>.profiles.bin` with the MRF profile trajectory. See [global parameters](output_files.md#global-parameter-files). |
 
 ### Resources and cropping
 

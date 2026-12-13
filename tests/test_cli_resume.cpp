@@ -100,6 +100,10 @@ TEST(CliCheckpoints, ResumeGivesTheOutputsOfTheUninterruptedRun) {
         // Graph clustering: its NCV model is not stored but fitted again
         {"clustering", 2, 2, true, " --cluster-method louvain", "Fitting the NCV model of the molecule clustering again"},
         {"bmm_final", 2, 4, false, " --cluster-method leiden -p", "Fitting the NCV model of the molecule clustering again"},
+        // NCV-3: fewer clustering basis anchors than molecules; the fast colours of the resumed run read the
+        // gene vectors of the same model as the uninterrupted run
+        {"bmm_final", 2, 2, true, " --cluster-method leiden --cluster-basis-sample-size 100",
+         "Fitting the NCV model of the molecule clustering again"},
         // 3D
         {"bmm:10", 2, 3, true, "", "continuing with iteration 11", true},
         {"bmm_final", 3, 2, false, " -p", "Segmentation restored from the checkpoint", true},
@@ -189,6 +193,15 @@ TEST(CliCheckpoints, ResumeRefusesChangedParametersOrInput) {
     ASSERT_EQ(none.exit_code, 0) << none.all();
     EXPECT_NE(none.all().find("no checkpoint found"), std::string::npos) << none.all();
     expect_same_outputs(out, tmp.path / "new");
+
+    // RUNCTL-3: the [chunks] and [components] keys do not reach a monolith run; changing them keeps the
+    // checkpoint (only the parameter dump shows them).
+    const fs::path out2 = tmp.path / "out2";
+    ASSERT_EQ(run_cli(tmp, resume_run_args(csv, out2, "", 2), "BAYSOR_TEST_INTERRUPT_AT=bmm:10").exit_code, 143);
+    const auto chunk_keys = run_cli(tmp, resume_run_args(csv, out2, " --resume --keep-scratch --memory-limit 8G", 2));
+    ASSERT_EQ(chunk_keys.exit_code, 0) << chunk_keys.all();
+    EXPECT_NE(chunk_keys.all().find("continuing with iteration 11"), std::string::npos) << chunk_keys.all();
+    expect_same_outputs(out, out2, {{std::regex("\n\\[chunks\\][^\\[]*"), ""}});
 }
 
 // Output-only options cannot change the segmentation: resuming after such a

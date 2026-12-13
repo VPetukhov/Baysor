@@ -19,7 +19,6 @@
 #include "baysor/data_loading/atera.h"
 #include "baysor/data_loading/prior_segmentation.h"
 #include "baysor/processing/data_processing/noise_estimation.h"
-#include "baysor/processing/global_params.h"
 #include "baysor/processing/data_processing/neighborhood_composition.h"
 #include "baysor/processing/data_processing/initialization.h"
 #include "baysor/processing/data_processing/molecule_order.h"
@@ -342,15 +341,9 @@ static std::optional<TissueComponents> report_tissue_components(
 // ============================================================================
 
 /// The scale a chunk plan can use before the molecules are loaded: --scale,
-/// the scale of --global-params, or -1 (it must then be estimated from a
-/// column prior).
+/// or -1 (it must then be estimated from a column prior).
 static double chunk_scale_from_options(const RunOptions& opts) {
-    if (opts.segmentation.scale > 0) return opts.segmentation.scale;
-    if (!opts.segmentation.global_params.empty()) {
-        const GlobalParams gp = read_global_params(opts.segmentation.global_params);
-        if (gp.scale > 0) return gp.scale;
-    }
-    return -1.0;
+    return opts.segmentation.scale > 0 ? opts.segmentation.scale : -1.0;
 }
 
 /// The planner of --chunks-force: every region stays one chunk, whatever its
@@ -510,7 +503,7 @@ static ChunkPreparation prepare_chunks(
     if (halo_from_scale && scale <= 0) {
         throw std::runtime_error(
             "the chunk halo is h = 6 x scale, but the scale is not known before loading: pass "
-            "--scale, a --global-params file with a scale, or a column prior (the scale is then "
+            "--scale or a column prior (the scale is then "
             "estimated from the prior segments).");
     }
     // The initial cells per core molecule of the chunked pieces: the planner's
@@ -1013,56 +1006,6 @@ struct SegmentationSummary {
     double seconds = 0;
 };
 
-/// Reorder a recorded profile trajectory from the source run's gene names to
-/// this run's gene ids. A gene that the source file does not contain gets a
-/// uniform profile column, so a chunk with a smaller gene list can still use
-/// the tissue piece's parameters.
-static std::vector<Eigen::MatrixXd> remap_profile_trajectory(
-    const ProfileTrajectory& trajectory,
-    const std::vector<std::string>& run_gene_names,
-    int n_clusters
-) {
-    if (trajectory.steps.empty())
-        throw std::invalid_argument("global params: the cluster-profile trajectory is empty");
-    std::unordered_map<std::string, int> source_index;
-    source_index.reserve(trajectory.gene_names.size());
-    for (int i = 0; i < static_cast<int>(trajectory.gene_names.size()); ++i)
-        source_index.emplace(trajectory.gene_names[static_cast<std::size_t>(i)], i);
-
-    const int n_genes = static_cast<int>(run_gene_names.size());
-    const double fallback = 1.0 / std::max(1, n_genes);
-    std::vector<int> source_column(static_cast<std::size_t>(n_genes), -1);
-    for (int g = 0; g < n_genes; ++g) {
-        const auto it = source_index.find(run_gene_names[static_cast<std::size_t>(g)]);
-        if (it != source_index.end()) source_column[static_cast<std::size_t>(g)] = it->second;
-    }
-
-    std::vector<Eigen::MatrixXd> mapped;
-    mapped.reserve(trajectory.steps.size());
-    for (const auto& step : trajectory.steps) {
-        if (step.rows() != n_clusters) {
-            throw std::invalid_argument(
-                "global params: the cluster-profile trajectory has " +
-                std::to_string(step.rows()) + " clusters, this run uses " +
-                std::to_string(n_clusters) + " (--n-clusters)");
-        }
-        if (step.cols() != static_cast<Eigen::Index>(trajectory.gene_names.size())) {
-            throw std::invalid_argument(
-                "global params: a cluster-profile step has " + std::to_string(step.cols()) +
-                " genes, the file lists " + std::to_string(trajectory.gene_names.size()));
-        }
-        Eigen::MatrixXd out(n_clusters, n_genes);
-        for (int g = 0; g < n_genes; ++g) {
-            const int src = source_column[static_cast<std::size_t>(g)];
-            for (int k = 0; k < n_clusters; ++k) {
-                out(k, g) = src >= 0 ? step(k, src) : fallback;
-            }
-        }
-        mapped.push_back(std::move(out));
-    }
-    return mapped;
-}
-
 /// Load the molecules of `coordinates` (with the row filters of
 /// opts.molecules), segment them and write all outputs into out_paths: the
 /// whole run when the dataset is one piece, one component of a split run
@@ -1100,20 +1043,6 @@ static int segment_dataset(
     if (opts.molecules.keep_xy) release_reader_memory();
 
     fill_and_check_plotting_options(opts.plotting, opts.molecules.min_molecules_per_cell, data.n_genes());
-
-    std::optional<GlobalParams> injected_global_params;
-    if (!opts.segmentation.global_params.empty()) {
-        injected_global_params = read_global_params(opts.segmentation.global_params);
-        const GlobalParams& gp = *injected_global_params;
-        spdlog::info("Read global parameters from '{}' (format version {}): {} genes, scale={}, "
-                     "n_cells_init={} for {} molecules, noise model: {}, graph thresholds: {}, "
-                     "cluster profiles: {} E-step(s).",
-                     opts.segmentation.global_params, gp.version, gp.genes.size(), gp.scale,
-                     gp.n_cells_init, gp.molecule_count,
-                     gp.noise ? "yes" : "no", gp.graph ? "yes" : "no",
-                     gp.cluster_profiles ? gp.cluster_profiles->steps.size() : 0);
-    }
-    const bool have_global_params = injected_global_params.has_value();
 
     const bool infer_n_cells_init = opts.segmentation.n_cells_init <= 0;
 
@@ -1205,70 +1134,25 @@ static int segment_dataset(
         }
     }
 
-    if (have_global_params) {
-        const GlobalParams& gp = *injected_global_params;
-        if (gp.scale > 0) {
-            opts.segmentation.scale = gp.scale;
-            opts.segmentation.scale_std = gp.scale_std;
-        }
-        if (gp.n_cells_init > 0 && gp.molecule_count > 0) {
-            const long double scaled =
-                static_cast<long double>(gp.n_cells_init) *
-                static_cast<long double>(data.n_molecules()) /
-                static_cast<long double>(gp.molecule_count);
-            opts.segmentation.n_cells_init =
-                std::max(1, static_cast<int>(std::llround(scaled)));
-        } else if (gp.n_cells_init > 0) {
-            opts.segmentation.n_cells_init = gp.n_cells_init;
-        }
-        spdlog::info("Injecting global parameters: gene list ({} genes, min_molecules_per_gene={}), "
-                     "scale={}, scale_std={}, n_cells_init={} (file: {} for {} molecules; this run: {} "
-                     "molecules), noise model={}, graph thresholds={}, MRF profile trajectory={}.",
-                     gp.genes.size(), gp.min_molecules_per_gene, opts.segmentation.scale,
-                     opts.segmentation.scale_std, opts.segmentation.n_cells_init,
-                     gp.n_cells_init, gp.molecule_count, data.n_molecules(),
-                     gp.noise ? "injected" : "estimated",
-                     gp.graph ? "injected" : "estimated",
-                     gp.cluster_profiles ? "injected" : "estimated");
-    }
-
     if (infer_n_cells_init && opts.segmentation.n_cells_init <= 0) {
         int inferred_n_cells_init = default_param_value(
             "n_cells_init", opts.molecules.min_molecules_per_cell, data.n_molecules());
 
         if (!data.prior_segmentation.empty()) {
-            int max_label = *std::max_element(data.prior_segmentation.begin(), data.prior_segmentation.end());
+            const int max_label = *std::max_element(data.prior_segmentation.begin(), data.prior_segmentation.end());
             if (max_label > 0) {
-                std::vector<int> seg_counts(max_label + 1, 0);
-                int n_unassigned = 0;
-                for (int lab : data.prior_segmentation) {
-                    if (lab > 0) {
-                        seg_counts[lab]++;
-                    } else {
-                        ++n_unassigned;
-                    }
-                }
-
-                int n_active_prior_segments = 0;
-                for (int lab = 1; lab <= max_label; ++lab) {
-                    if (seg_counts[lab] > 0) ++n_active_prior_segments;
-                }
-
+                // 64-bit molecule counts per prior label; [0]: the unassigned molecules.
+                std::vector<std::int64_t> counts(static_cast<std::size_t>(max_label) + 1, 0);
+                for (int lab : data.prior_segmentation) ++counts[static_cast<std::size_t>(std::max(lab, 0))];
+                const auto n_active_prior_segments =
+                    std::count_if(counts.begin() + 1, counts.end(), [](std::int64_t c) { return c > 0; });
                 if (n_active_prior_segments > 0) {
-                    constexpr double prior_segment_multiplier = 2.25;
-                    constexpr double unassigned_multiplier = 2.0;
-                    int prior_based_n_cells_init = static_cast<int>(std::ceil(
-                        prior_segment_multiplier * static_cast<double>(n_active_prior_segments) +
-                        unassigned_multiplier * static_cast<double>(n_unassigned) /
-                            std::max(opts.molecules.min_molecules_per_cell, 1)
-                    ));
-                    prior_based_n_cells_init = std::max(prior_based_n_cells_init, n_active_prior_segments);
-                    inferred_n_cells_init = std::min(inferred_n_cells_init, prior_based_n_cells_init);
-
+                    inferred_n_cells_init = piece_n_cells_init(data.n_molecules(), counts,
+                                                               opts.molecules.min_molecules_per_cell);
                     spdlog::info( // GCOVR_EXCL_LINE: gcov artifact
                         "Using prior-aware n_cells_init={} (active prior segments={}, unassigned molecules={}, "
                         "default without prior would be {}).",
-                        inferred_n_cells_init, n_active_prior_segments, n_unassigned,
+                        inferred_n_cells_init, n_active_prior_segments, counts[0],
                         default_param_value("n_cells_init", opts.molecules.min_molecules_per_cell, data.n_molecules())
                     );
                 }
@@ -1359,16 +1243,8 @@ static int segment_dataset(
         }
 
         set_stage("confidence estimation");
-        const NoiseParams* fixed_noise =
-            (have_global_params && injected_global_params->noise)
-                ? &*injected_global_params->noise : nullptr;
-        if (fixed_noise) {
-            spdlog::info("Estimating confidence with the injected noise model...");
-        } else {
-            spdlog::info("Estimating confidence...");
-        }
-        auto conf_details = estimate_confidence_details<IdxT>(
-            data, opts.molecules.confidence_nn_id, psc, fixed_noise);
+        spdlog::info("Estimating confidence...");
+        auto conf_details = estimate_confidence_details<IdxT>(data, opts.molecules.confidence_nn_id, psc);
         data.confidence.resize(static_cast<std::size_t>(data.n_molecules()));
         for (std::int64_t i = 0; i < data.n_molecules(); ++i) {
             data.confidence[static_cast<std::size_t>(i)] =
@@ -1459,48 +1335,11 @@ static int segment_dataset(
         // Build molecule adjacency graph (MRF), reusing the Delaunay edges of the
         // confidence step. Not needed when the segmentation is restored.
         MoleculeGraph<IdxT> adj_list;
-        GraphParams graph_params;  // the thresholds this run used (for --save-global-params)
-        bool have_graph_params = false;
         if (resume_stage != CheckpointStage::BmmFinal) {
             set_stage("building the molecule graph");
-            const GraphParams* fixed_graph =
-                (have_global_params && injected_global_params->graph)
-                    ? &*injected_global_params->graph : nullptr;
-            if (fixed_graph) {
-                spdlog::info("Building molecule graph with the injected thresholds...");
-                if (fixed_noise) {
-                    // The confidence stage did not build its unfiltered
-                    // adjacency, so consume the duplicate-point jitter draws
-                    // it would have made: a dataset with duplicate
-                    // coordinates then gets exactly the graph of the run that
-                    // wrote the parameters.
-                    replay_confidence_jitter_rng(data.position_matrix());
-                    adj_list = build_molecule_graph_compact<IdxT>(
-                        data, /*filter=*/true, AdjacencyType::Auto,
-                        std::nullopt, fixed_graph, &graph_params);
-                } else {
-                    // The confidence stage already built (and paid for) the
-                    // adjacency; filter it with the injected thresholds.
-                    adj_list = build_molecule_graph_compact<IdxT>(
-                        data, /*filter=*/true, AdjacencyType::Auto,
-                        std::move(conf_details.adjacency), fixed_graph, &graph_params);
-                }
-            } else if (fixed_noise) {
-                // Injected noise but no graph thresholds in the file: build
-                // the graph from this run's coordinates, after the RNG draws
-                // the skipped confidence adjacency would have made.
-                spdlog::info("Building molecule graph...");
-                replay_confidence_jitter_rng(data.position_matrix());
-                adj_list = build_molecule_graph_compact<IdxT>(
-                    data, /*filter=*/true, AdjacencyType::Auto,
-                    std::nullopt, nullptr, &graph_params);
-            } else {
-                spdlog::info("Building molecule graph...");
-                adj_list = build_molecule_graph_compact<IdxT>(
-                    data, /*filter=*/true, AdjacencyType::Auto,
-                    std::move(conf_details.adjacency), nullptr, &graph_params);
-            }
-            have_graph_params = true;
+            spdlog::info("Building molecule graph...");
+            adj_list = build_molecule_graph_compact<IdxT>(
+                data, /*filter=*/true, AdjacencyType::Auto, std::move(conf_details.adjacency));
             // The graph build frees a second adjacency, a position matrix and the
             // edge temporaries of the filter; hand those pages back before the
             // segmentation allocates its own.
@@ -1529,24 +1368,6 @@ static int segment_dataset(
         const bool graph_clustering =
             clustering_opts.method == ClusterMethod::Louvain ||
             clustering_opts.method == ClusterMethod::Leiden;
-
-        // A recorded MRF trajectory is replayed exactly; without one the EM
-        // estimates its own profiles. The trajectory is recorded only when a
-        // parameters file is written.
-        std::vector<Eigen::MatrixXd> injected_trajectory;
-        std::vector<Eigen::MatrixXd> recorded_trajectory;
-        if (!graph_clustering &&
-            clustering_opts.method == ClusterMethod::Mrf &&
-            have_global_params && injected_global_params->cluster_profiles) {
-            injected_trajectory = remap_profile_trajectory(
-                *injected_global_params->cluster_profiles, data.gene_names,
-                clustering_opts.n_clusters);
-            clustering_opts.fixed_trajectory = &injected_trajectory;
-        }
-        if (!opts.segmentation.save_global_params.empty() &&
-            !graph_clustering && clustering_opts.method == ClusterMethod::Mrf) {
-            clustering_opts.recorded_trajectory = &recorded_trajectory;
-        }
 
         if (resume_stage != CheckpointStage::None) {
             clustering_result = read_clustering_section(checkpoints.reader(), data.n_molecules());
@@ -1587,49 +1408,6 @@ static int segment_dataset(
             }
         }
         if (run_control::stop_requested()) throw RunInterrupted{run_control::stop_signal()};
-
-        // Write the global parameters before the segmentation: everything a
-        // later run needs is known here, and a failed segmentation keeps the
-        // file of the parameters that were actually used.
-        if (!opts.segmentation.save_global_params.empty()) {
-            GlobalParams out;
-            out.version = kGlobalParamsVersion;
-            out.genes = data.gene_names;
-            out.gene_counts.assign(static_cast<std::size_t>(data.n_genes()), 0);
-            for (int g : data.gene) {
-                if (g >= 1) ++out.gene_counts[static_cast<std::size_t>(g - 1)];
-            }
-            out.min_molecules_per_gene = opts.molecules.min_molecules_per_gene;
-            out.scale = opts.segmentation.scale;
-            out.scale_std = opts.segmentation.scale_std;
-            out.n_cells_init = opts.segmentation.n_cells_init;
-            out.molecule_count = data.n_molecules();
-            if (conf_details.fit_result.molecule_count > 0)
-                out.noise = conf_details.fit_result.noise_params();
-            if (have_graph_params) {
-                out.graph = graph_params;
-            } else if (have_global_params && injected_global_params->graph) {
-                out.graph = injected_global_params->graph;
-            }
-            if (!recorded_trajectory.empty()) {
-                out.cluster_profiles = ProfileTrajectory{data.gene_names, recorded_trajectory};
-            } else if (have_global_params && injected_global_params->cluster_profiles) {
-                out.cluster_profiles = injected_global_params->cluster_profiles;
-            }
-            write_global_params(opts.segmentation.save_global_params, out);
-            spdlog::info("Saved global parameters to '{}'{} ({} genes, noise model: {}, graph: {}, "
-                         "MRF profile steps: {}).",
-                         opts.segmentation.save_global_params,
-                         out.cluster_profiles ? " and '" +
-                             global_params_trajectory_path(opts.segmentation.save_global_params) + "'" : "",
-                         out.genes.size(), out.noise ? "yes" : "no", out.graph ? "yes" : "no",
-                         out.cluster_profiles ? out.cluster_profiles->steps.size() : 0);
-            if (!out.noise || !out.graph ||
-                (!out.cluster_profiles && clustering_opts.method == ClusterMethod::Mrf)) {
-                spdlog::warn("Some global parameters were not available in this run (restored from a "
-                             "checkpoint or a stage that did not run); the file omits them.");
-            }
-        }
 
         // The soft assignment matrix (n_clusters x n_molecules) is only read by
         // the clustering itself; the labels and the convergence traces are what
@@ -1894,26 +1672,14 @@ static int segment_dataset(
                 int ncv_graph_k = opts.segmentation.cluster_graph_k;
                 auto pos = data.position_matrix();
                 // Graph clustering shares its NCV model; checkpoints do not
-                // store it, so a resumed run fits it again (the fast colours
-                // read only its gene vectors: no projection of all molecules).
+                // store it, so a resumed run fits the same model again (the
+                // fast colours read only its gene vectors: no projection of
+                // all molecules).
                 if (clustering_result && graph_clustering && !clustering_result->ncv_projected_model) {
                     spdlog::info("Fitting the NCV model of the molecule clustering again...");
-                    if (fast_ncv) {
-                        // Fit what the fast colours fit when they do not reuse
-                        // the clustering model: the fast gene neighbourhood
-                        // (k_g), the pair budget and 20 components.
-                        const int gene_k = std::max(ncv_spatial_k, 1);
-                        const int anchors = fast_ncv_basis_anchors(data.n_molecules(), gene_k);
-                        const int max_gene = *std::max_element(data.gene.begin(), data.gene.end());
-                        clustering_result->ncv_projected_model = std::make_shared<NcvProjectedModel>(
-                            fit_ncv_projected_model(pos, data.gene, max_gene, data.confidence,
-                                                    gene_k, anchors,
-                                                    /*n_components=*/20, /*include_full_projection=*/false));
-                    } else {
-                        clustering_result->ncv_projected_model = fit_graph_clustering_ncv_model(
-                            pos, data.gene, data.confidence, clustering_opts.spatial_k,
-                            clustering_opts.n_dims, clustering_opts.basis_sample_size);
-                    }
+                    clustering_result->ncv_projected_model = fit_graph_clustering_ncv_model(
+                        pos, data.gene, data.confidence, clustering_opts.spatial_k, clustering_opts.n_dims,
+                        clustering_opts.basis_sample_size, /*include_full_projection=*/!fast_ncv);
                 }
                 const NcvProjectedModel* shared_ncv_model =
                     (clustering_result && clustering_result->ncv_projected_model)
@@ -2121,6 +1887,7 @@ struct ComponentRun {
     std::int64_t cell_offset = 0; ///< added to its cell numbers in the merged outputs
     int exit_code = 0;
     bool kept = false;            ///< finished by an earlier run (--resume)
+    std::string failure;          ///< a check of the input failed for this piece (it is not merged)
     QcFlagSummary qc;             ///< the piece's QC summary, for the run report
 };
 
@@ -2180,6 +1947,18 @@ static std::string relative_link(const std::string& path, const std::string& bas
     return ec ? path : rel.generic_string();
 }
 
+static std::string joined(const std::vector<std::string>& items) {
+    std::string s;
+    for (const auto& item : items) s += (s.empty() ? "" : "; ") + item;
+    return s;
+}
+
+static std::string component_status(const ComponentRun& run) {
+    return !run.failure.empty() ? "failed: " + run.failure
+         : run.kept ? "kept from an earlier run"
+         : run.exit_code == 0 ? "complete" : "completed with errors";
+}
+
 /// Merge the per-component files of one kind into `out`; components without
 /// the file are skipped (and named in a warning when `expected`). Returns
 /// false when no component has it.
@@ -2194,6 +1973,7 @@ static bool merge_component_files(
     std::vector<ComponentFile> files;
     std::string missing;
     for (const auto& run : runs) {
+        if (!run.failure.empty()) continue;
         const std::string& path = run.paths.*member;
         if (!path.empty() && std::filesystem::exists(path)) {
             files.push_back({path, run.id, run.cell_offset});
@@ -2231,9 +2011,10 @@ static int merge_split_runs(
     namespace fs = std::filesystem;
     const ComponentDetection& det = tissue.det;
     const int n_components = static_cast<int>(runs.size());
-    int n_with_errors = 0;
+    int n_with_errors = 0, n_failed = 0;
     for (const auto& run : runs) {
-        if (run.exit_code == kExitCompletedWithErrors) ++n_with_errors;
+        if (!run.failure.empty()) ++n_failed;
+        else if (run.exit_code == kExitCompletedWithErrors) ++n_with_errors;
     }
     // Cells of component c are numbered after those of components 1..c-1.
     std::int64_t offset = 0;
@@ -2306,14 +2087,17 @@ static int merge_split_runs(
         item["id"] = run.id;
         item["directory"] = relative_link(run.dir, args.output);
         item["cell_offset"] = run.cell_offset;
-        item["status"] = run.kept ? "kept from an earlier run"
-                       : run.exit_code == 0 ? "complete" : "completed with errors";
+        item["status"] = component_status(run);
         list.push_back(item);
     }
-    write_run_info(out_paths.run_info, cli_cmd, n_threads, coordinates, opts.prior,
-                   {{"components", {{"count", n_components},
-                                    {"molecule_order", "grouped by component, input order within each"},
-                                    {"list", list}}}});
+    nlohmann::json extra = {{"components", {{"count", n_components},
+                                             {"molecule_order", "grouped by component, input order within each"},
+                                             {"list", list}}}};
+    if (!chunks_block.empty()) {  // a chunked run: its plan and the process peak, merges included
+        extra["chunks"] = chunks_block;
+        extra["peak_rss_bytes"] = process_peak_rss_bytes();
+    }
+    write_run_info(out_paths.run_info, cli_cmd, n_threads, coordinates, opts.prior, extra);
 
     if (args.plot && chunks_block.empty()) {
         optional_merge("overview report", [&]() {
@@ -2332,12 +2116,11 @@ static int merge_split_runs(
                 row.n_genes = run.summary.n_genes;
                 row.n_cells = run.summary.n_cells;
                 row.first_cell = run.cell_offset + 1;
-                row.last_cell = run.cell_offset + run.summary.n_cells;
+                row.last_cell = run.cell_offset + run.summary.max_cell_label;
                 row.scale = run.summary.scale;
                 row.n_iters = run.summary.n_iters;
                 row.seconds = run.summary.seconds;
-                row.status = run.kept ? "kept from an earlier run"
-                           : run.exit_code == 0 ? "complete" : "completed with errors";
+                row.status = component_status(run);
                 if (fs::exists(run.paths.report)) {
                     row.report = relative_link(run.paths.report, args.output);
                 }
@@ -2354,11 +2137,17 @@ static int merge_split_runs(
     spdlog::info("Results of {} components saved to '{}' in {} style ({} cells).", n_components, args.output,
                  to_string(args.output_style), format_count(offset));
     set_stage("finishing");
-    if (n_with_errors > 0 || n_merge_failures > 0) {
-        spdlog::error("The run completed with errors: {} component(s) with failed optional steps, {} failed "
-                      "merge(s) (see above). The molecule table, cell stats and count matrix are complete.",
-                      n_with_errors, n_merge_failures);
-        if (n_with_errors > 0) {
+    if (n_failed > 0 || n_with_errors > 0 || n_merge_failures > 0) {
+        if (n_failed > 0) {
+            spdlog::error("The run completed with errors: {} component(s) failed a check of their input and are "
+                          "not in the merged files (see above); {} component(s) with failed optional steps, "
+                          "{} failed merge(s).", n_failed, n_with_errors, n_merge_failures);
+        } else {
+            spdlog::error("The run completed with errors: {} component(s) with failed optional steps, {} "
+                          "failed merge(s) (see above). The molecule table, cell stats and count matrix are "
+                          "complete.", n_with_errors, n_merge_failures);
+        }
+        if (n_failed > 0 || n_with_errors > 0) {
             spdlog::error("To redo the failed steps without repeating the segmentation, run: {}",
                           checkpoints.resume_command());
         }
@@ -2390,9 +2179,13 @@ static int run_split(
     const int n_components = static_cast<int>(det.components.size());
     const auto map = std::make_shared<const ComponentMap>(det.map);
     const bool resume = checkpoints.options().resume;
-    // A finished component is kept by --resume only for the same parameters
-    // and the same partition.
+    // A finished component is kept by --resume only for the same partition and
+    // the same parameters, as a checkpoint is; with other output options (in
+    // the dump or not) it is segmented again.
     const std::string params_text = params_toml_string(opts, "");
+    const std::string outputs_text = fmt::format(
+        "style={} plot={} skip_ncv_color={} polygon_format={} count_matrix_format={}", to_string(args.output_style),
+        args.plot, args.skip_ncv_color, args.polygon_format, args.count_matrix_format);
     Hasher64 map_hasher;
     map_hasher.update_string(det.map.to_json());
     char map_hash[17];
@@ -2427,16 +2220,28 @@ static int run_split(
                 throw CheckpointMismatch("cannot read '" + marker.string() + "': " + e.what() +
                                          ". Remove it to segment component " + std::to_string(c) + " again.");
             }
-            if (done.value("params", "") != params_text || done.value("map", "") != map_hash) {
-                throw CheckpointMismatch(
-                    "component " + std::to_string(c) + " in '" + run.dir + "' was segmented with other "
-                    "parameters or another partition into tissue pieces; run without --resume to start "
-                    "again.");
+            if (done.value("map", "") != map_hash) {
+                throw CheckpointMismatch("component " + std::to_string(c) + " in '" + run.dir + "' was segmented "
+                                         "with another partition into tissue pieces; run without --resume to "
+                                         "start again.");
             }
-            run.kept = true;
-            spdlog::info("Component {}/{}: finished by an earlier run ({} molecules, {} cells), kept.", c,
-                         n_components, format_count(run.summary.n_molecules), format_count(run.summary.n_cells));
-            continue;
+            const auto diffs = compare_run_params(done.value("params", ""), params_text,
+                                                  "in component " + std::to_string(c));
+            if (!diffs.result.empty()) {
+                throw CheckpointMismatch("component " + std::to_string(c) + " in '" + run.dir + "' was segmented "
+                                         "with other parameters: " + joined(diffs.result) +
+                                         ". Rerun with its parameters, or without --resume to start again.");
+            }
+            if (diffs.output.empty() && done.value("outputs", "") == outputs_text) {
+                run.kept = true;
+                spdlog::info("Component {}/{}: finished by an earlier run ({} molecules, {} cells), kept.", c,
+                             n_components, format_count(run.summary.n_molecules),
+                             format_count(run.summary.n_cells));
+                continue;
+            }
+            spdlog::info("Component {}/{}: finished by an earlier run with other output options{}; it is "
+                         "segmented again to write its outputs.", c, n_components,
+                         diffs.output.empty() ? "" : " (" + joined(diffs.output) + ")");
         }
 
         std::error_code ec;
@@ -2495,6 +2300,14 @@ static int run_split(
                 throw;
             } catch (const CheckpointMismatch&) {
                 throw;
+            } catch (const InputValidationError& e) {
+                // A check meant for a whole dataset, applied to this piece alone (prior coverage, 0 cells):
+                // the piece is reported, the others are merged.
+                comp_checkpoints.sync();
+                run.failure = e.what();
+                run.exit_code = kExitCompletedWithErrors;
+                spdlog::error("Component {}/{} failed during {}: {} (this check was applied to tissue piece {} "
+                              "alone.)", c, n_components, run_control::stage(), run.failure, c);
             } catch (...) {
                 comp_checkpoints.sync();
                 spdlog::error("Component {}/{} failed during {}.", c, n_components, run_control::stage());
@@ -2508,13 +2321,19 @@ static int run_split(
         }
         run.summary.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
         release_free_heap();
+        if (!run.failure.empty()) {
+            run.summary.n_molecules = info.n_molecules;
+            continue;  // no marker: --resume tries this piece again
+        }
         if (run.exit_code != 0 && run.exit_code != kExitCompletedWithErrors) {
             spdlog::error("Component {}/{} failed (see '{}'); the outputs are not merged.", c, n_components,
                           run.paths.log_file);
             return run.exit_code;
-        } else {
-            nlohmann::json done = {{"component", c}, {"params", params_text}, {"map", map_hash},
-                                   {"summary", summary_to_json(run.summary)}};
+        } else if (run.exit_code == 0) {
+            // With failed optional steps (exit code 3) no marker: --resume
+            // redoes them from the component's post-segmentation checkpoint.
+            nlohmann::json done = {{"component", c}, {"params", params_text}, {"outputs", outputs_text},
+                                   {"map", map_hash}, {"summary", summary_to_json(run.summary)}};
             write_text_file_atomically(marker.string(), done.dump(2) + "\n");
         }
         spdlog::info("Component {}/{} done: {} molecules, {} genes, {} cells, scale {:.2f} ({:.0f} s).", c,
@@ -2522,6 +2341,10 @@ static int run_split(
                      format_count(run.summary.n_cells), run.summary.scale, run.summary.seconds);
     }
 
+    if (std::all_of(runs.begin(), runs.end(), [](const ComponentRun& r) { return !r.failure.empty(); })) {
+        spdlog::error("Every component failed a check of its input; nothing is merged.");
+        return 1;
+    }
     return merge_split_runs(coordinates, opts, args, out_paths, cli_cmd, n_threads, tissue,
                             runs, checkpoints);
 }
@@ -3011,6 +2834,25 @@ static bool fall_back_to_the_monolith(const TissueComponents& tissue, const std:
     return true;
 }
 
+/// Removes <output>/components/<id> for every id above `n_pieces` (all of
+/// them for a run that is not split): what an earlier run with more tissue
+/// pieces left in the output directory. Only directories named by a number.
+static void remove_stale_component_dirs(const std::string& output, std::size_t n_pieces) {
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::path(output) / "components";
+    std::error_code ec;
+    std::vector<fs::path> stale;
+    for (const auto& entry : fs::directory_iterator(dir, ec)) {
+        const std::string name = entry.path().filename().string();
+        if (!name.empty() && name.size() < 10 && name.find_first_not_of("0123456789") == std::string::npos &&
+            std::stoul(name) > n_pieces && entry.is_directory(ec)) {
+            stale.push_back(entry.path());
+        }
+    }
+    for (const auto& path : stale) fs::remove_all(path, ec);
+    if (!stale.empty() && fs::is_empty(dir, ec)) fs::remove(dir, ec);
+}
+
 int cmd_run(
     const std::string& coordinates,
     RunOptions& opts,
@@ -3032,6 +2874,7 @@ int cmd_run(
     // validation of the input rows), as in --dry-run and preview.
     fill_and_check_molecule_input_options(opts.molecules);
     fill_and_check_prior_input_options(opts.prior, opts.molecules.min_molecules_per_cell);
+    parse_scale_std(opts.segmentation.scale_std, 1.0);  // throws on an invalid value, before loading
     const auto stain_specs = checked_stain_specs(opts.plotting, plot);
 
     if (!args.crop.empty()) {
@@ -3067,6 +2910,12 @@ int cmd_run(
     if (chunk_work && !chunk_work->monolith_reason.empty() &&
         !fall_back_to_the_monolith(*components, chunk_work->monolith_reason)) {
         return 1;
+    }
+
+    if (!checkpoints.options().resume) {
+        const bool split = components && components->det.components.size() >= 2 &&
+                           !(chunk_work && chunk_work->needed && opts.chunks.run_monolith);
+        remove_stale_component_dirs(args.output, split ? components->det.components.size() : 0);
     }
     if (chunk_work && chunk_work->needed) {
         if (!opts.chunks.run_monolith) {
@@ -3163,6 +3012,7 @@ static int dry_run(
 ) {
     fill_and_check_molecule_input_options(opts.molecules);
     fill_and_check_prior_input_options(opts.prior, opts.molecules.min_molecules_per_cell);
+    parse_scale_std(opts.segmentation.scale_std, 1.0);  // throws on an invalid value, before loading
     checked_stain_specs(opts.plotting, args.plot);
     if (!args.crop.empty()) {
         apply_auto_crop(coordinates, args.crop, opts);
@@ -3942,7 +3792,9 @@ int main(int argc, char* argv[]) {
                 {"none", "none"}},
             CLI::ignore_case));
     run->add_option("--count-matrix-format", run_count_format,
-        "Count matrix format: loom or tsv (default: loom)");
+        "Count matrix format: loom or tsv (default: loom)")
+        ->transform(CLI::CheckedTransformer(std::map<std::string, std::string>{{"loom", "loom"}, {"tsv", "tsv"}},
+                                            CLI::ignore_case));
     run->add_flag("-p,--plot", run_plot,
         "Write the offline HTML report report.html (statistics, dataset and QC tabs)");
     run->add_flag("--no-expected-counts", run_no_expected_counts,
@@ -3968,12 +3820,6 @@ int main(int argc, char* argv[]) {
         });
     run->add_option("--n-cells-init", opts.segmentation.n_cells_init,
         "Initial number of cells (default: auto)");
-    run->add_option("--global-params", opts.segmentation.global_params,
-        "Use the global parameters written by --save-global-params instead of estimating them "
-        "(scale, n_cells_init, noise model, graph thresholds and the MRF profile trajectory)");
-    run->add_option("--save-global-params", opts.segmentation.save_global_params,
-        "Write the estimated (or injected) global parameters to this JSON file, plus "
-        "<name>.profiles.bin for the MRF profile trajectory");
     auto* unassigned_label_opt = run->add_option("--unassigned-prior-label", opts.prior.unassigned_label,
         "Label for unassigned cells in prior segmentation (default: 0)");
     auto* prior_fov_opt = run->add_option("--prior-fov-column", opts.prior.fov_column,

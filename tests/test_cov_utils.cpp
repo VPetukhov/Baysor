@@ -432,6 +432,23 @@ TEST(Cov1Utils_Options, LoadConfigDataSectionAndTypedValues) {
     EXPECT_EQ(opts.plotting.ncv_method, "full");
 }
 
+// RUNCTL-6: a '#' inside a quoted value is part of the value; a comment after it is not; a value with an
+// opening quote and no closing one is an error.
+TEST(Cov1Utils_Options, LoadConfigHashInsideQuotes) {
+    TempDir dir("cov1_utils");
+    const auto opts = baysor::load_config(dir.write("hash.toml",
+        "[data]\n"
+        "exclude_genes = \"BLANK#1,Neg*\"  # controls\n"
+        "[prior]\n"
+        "type = 'image' # a mask\n"
+        "path = \"/data/run#2/cells.tif\"\n"));
+    EXPECT_EQ(opts.molecules.exclude_genes, "BLANK#1,Neg*");
+    EXPECT_EQ(opts.prior.type, baysor::PriorInputType::Image);
+    EXPECT_EQ(opts.prior.path, "/data/run#2/cells.tif");
+    EXPECT_THROW_MSG(baysor::load_config(dir.write("open.toml", "[prior]\npath = \"/data/run\n")),
+                     std::runtime_error, "no closing quote");
+}
+
 TEST(Cov1Utils_Options, LoadConfigPriorTypes) {
     TempDir dir("cov1_utils");
     const auto img = baysor::load_config(dir.write("img.toml", "[prior]\ntype = \"IMAGE\"\npath = \"mask.tiff\"\n"));

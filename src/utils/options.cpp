@@ -121,14 +121,24 @@ int default_cluster_count(ClusterMethod method) {
 }
 
 double parse_scale_std(const std::string& scale_std_raw, double scale) {
-    std::string s = strip(scale_std_raw);
+    const std::string s = strip(scale_std_raw);
     if (s.empty()) return 0.25 * scale;
 
-    if (s.back() == '%') {
-        double pct = std::stod(s.substr(0, s.size() - 1));
-        return pct * scale / 100.0;
+    const bool percent = s.back() == '%';
+    const std::string number = percent ? s.substr(0, s.size() - 1) : s;
+    std::size_t pos = 0;
+    double value = 0;
+    try {
+        value = std::stod(number, &pos);
+    } catch (const std::exception&) {
+        pos = 0;
     }
-    return std::stod(s);
+    // 0 is what an estimate from a prior of equal cells gives.
+    if (number.empty() || pos != number.size() || !std::isfinite(value) || !(value >= 0)) {
+        throw std::invalid_argument("invalid scale_std '" + scale_std_raw +
+                                    "': expected a non-negative number or a percentage such as 25%");
+    }
+    return percent ? value * scale / 100.0 : value;
 }
 
 std::int64_t parse_memory_size(const std::string& text_raw, const std::string& option) {
@@ -336,9 +346,19 @@ TomlDoc parse_toml_simple(const std::string& path) {
     std::string current_section;
     std::string line;
     while (std::getline(f, line)) {
-        // Strip comment
-        auto comment_pos = line.find('#');
-        if (comment_pos != std::string::npos) line = line.substr(0, comment_pos);
+        // Strip the comment: from the first '#' outside a quoted string.
+        char quote = 0;
+        for (std::size_t i = 0; i < line.size(); ++i) {
+            if (quote) {
+                if (line[i] == '\\' && quote == '"') ++i;
+                else if (line[i] == quote) quote = 0;
+            } else if (line[i] == '"' || line[i] == '\'') {
+                quote = line[i];
+            } else if (line[i] == '#') {
+                line.resize(i);
+                break;
+            }
+        }
         line = strip(line);
         if (line.empty()) continue;
 
@@ -356,9 +376,11 @@ TomlDoc parse_toml_simple(const std::string& path) {
         std::string val = strip(line.substr(eq_pos + 1));
 
         // Remove quotes from string values
-        if (val.size() >= 2 &&
-            ((val.front() == '"' && val.back() == '"') ||
-             (val.front() == '\'' && val.back() == '\''))) {
+        if (!val.empty() && (val.front() == '"' || val.front() == '\'')) {
+            if (val.size() < 2 || val.back() != val.front()) {
+                throw std::runtime_error("Invalid value " + val + " for config key '" + key +
+                                         "': the string has no closing quote");
+            }
             val = val.substr(1, val.size() - 2);
         }
 
@@ -471,7 +493,6 @@ const std::unordered_map<std::string, std::unordered_set<std::string>>& known_co
             "cluster_resolution", "cluster_graph_k", "cluster_n_dims",
             "cluster_basis_sample_size", "prior_segmentation_confidence",
             "iters", "n_cells_init", "expected_counts",
-            "global_params", "save_global_params",
             "estimate_scale_from_centers", "unassigned_prior_label",
         }},
         {"prior", {
@@ -673,10 +694,6 @@ RunOptions load_config(const std::string& path, const RunOptions& base) {
         opts.segmentation.n_cells_init = toml_get_int(sec, "n_cells_init", opts.segmentation.n_cells_init);
         opts.segmentation.expected_counts = toml_get_bool(
             sec, "expected_counts", opts.segmentation.expected_counts);
-        opts.segmentation.global_params = toml_get(
-            sec, "global_params", opts.segmentation.global_params);
-        opts.segmentation.save_global_params = toml_get(
-            sec, "save_global_params", opts.segmentation.save_global_params);
         // Backward-compatible prior keys formerly stored under [segmentation]
         opts.prior.estimate_scale_from_prior = toml_get_bool(
             sec, "estimate_scale_from_centers", opts.prior.estimate_scale_from_prior);
@@ -858,12 +875,6 @@ std::string params_toml_string(const RunOptions& opts, const std::string& cli_cm
     f << "n_cells_init = " << opts.segmentation.n_cells_init << "\n";
     // Written only when disabled, so that default dumps stay unchanged
     if (!opts.segmentation.expected_counts) f << "expected_counts = false\n";
-    if (!opts.segmentation.global_params.empty()) {
-        f << "global_params = \"" << opts.segmentation.global_params << "\"\n";
-    }
-    if (!opts.segmentation.save_global_params.empty()) {
-        f << "save_global_params = \"" << opts.segmentation.save_global_params << "\"\n";
-    }
 
     f << "\n[plotting]\n";
     f << "gene_composition_neigborhood = " << opts.plotting.gene_composition_neighborhood << "\n";

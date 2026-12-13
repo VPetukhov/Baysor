@@ -1437,6 +1437,11 @@ TEST(Options, ParseScaleStd) {
     EXPECT_DOUBLE_EQ(baysor::parse_scale_std("50%", 10.0), 5.0);
     EXPECT_DOUBLE_EQ(baysor::parse_scale_std("3.0", 10.0), 3.0);
     EXPECT_DOUBLE_EQ(baysor::parse_scale_std("", 10.0), 2.5);  // default 25%
+    EXPECT_DOUBLE_EQ(baysor::parse_scale_std(" 0.000000", 10.0), 0.0);  // estimated from equal prior cells
+    // RUNCTL-7: the whole text is a non-negative number or percentage.
+    for (const char* bad : {"abc", "-5", "5x", "25%%", "%", "-10%", "inf", "nan"}) {
+        EXPECT_THROW(baysor::parse_scale_std(bad, 10.0), std::invalid_argument) << bad;
+    }
 }
 
 TEST(Options, DefaultParamValues) {

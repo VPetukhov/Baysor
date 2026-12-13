@@ -194,6 +194,12 @@ struct CompressedWriter::Impl {
     std::uint64_t n_out = 0;
     std::uint64_t n_in = 0;
 
+    // Also when the constructor throws: the class destructor does not run then.
+    ~Impl() {
+        if (cctx) blosc2_free_ctx(cctx);
+        if (f) std::fclose(f);
+    }
+
     [[noreturn]] void fail(const std::string& what) const {
         throw std::runtime_error("Could not write checkpoint '" + path + "': " + what);
     }
@@ -249,10 +255,7 @@ CompressedWriter::CompressedWriter(const std::string& path, const std::string& m
     impl_->put("\n", 1);
 }
 
-CompressedWriter::~CompressedWriter() {
-    if (impl_->cctx) blosc2_free_ctx(impl_->cctx);
-    if (impl_->f) std::fclose(impl_->f);
-}
+CompressedWriter::~CompressedWriter() = default;
 
 void CompressedWriter::write(const void* data, std::size_t n_bytes) {
     const auto* p = static_cast<const unsigned char*>(data);
@@ -267,7 +270,7 @@ void CompressedWriter::write(const void* data, std::size_t n_bytes) {
 }
 
 void CompressedWriter::finish(bool sync) {
-    impl_->flush_block();  // the last, partially filled block
+    if (!impl_->block.empty()) impl_->flush_block();  // the last, partially filled block
     impl_->flush_block();  // the end marker
     blosc2_free_ctx(impl_->cctx);
     impl_->cctx = nullptr;
@@ -299,6 +302,12 @@ struct CompressedReader::Impl {
     std::size_t block_len = 0;
     std::size_t block_pos = 0;
     bool ended = false;
+
+    // Also when the constructor throws: the class destructor does not run then.
+    ~Impl() {
+        if (dctx) blosc2_free_ctx(dctx);
+        if (f) std::fclose(f);
+    }
 
     [[noreturn]] void fail(const std::string& what) const {
         throw CheckpointFormatError("Could not read checkpoint '" + path + "': " + what);
@@ -366,10 +375,7 @@ CompressedReader::CompressedReader(const std::string& path) : impl_(std::make_un
     impl_->block.resize(kBlockBytes);
 }
 
-CompressedReader::~CompressedReader() {
-    if (impl_->dctx) blosc2_free_ctx(impl_->dctx);
-    if (impl_->f) std::fclose(impl_->f);
-}
+CompressedReader::~CompressedReader() = default;
 
 const std::string& CompressedReader::manifest_json() const { return impl_->manifest; }
 
@@ -402,13 +408,7 @@ std::string CompressedReader::read_manifest(const std::string& path) {
     impl.path = path;
     impl.f = std::fopen(path.c_str(), "rb");
     if (!impl.f) impl.fail(errno_text());
-    try {
-        impl.read_header();
-    } catch (...) {
-        std::fclose(impl.f);
-        throw;
-    }
-    std::fclose(impl.f);
+    impl.read_header();
     return impl.manifest;
 }
 
