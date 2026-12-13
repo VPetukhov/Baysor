@@ -1849,7 +1849,7 @@ PolygonCollection build_partition_polygons(
         if (poly.cols() < 3) {
             if (offset < 0.0) {
                 const std::vector<double> nn_dists = knn_kth_distances(pos2d, 2, 1);
-                offset = std::accumulate(nn_dists.begin(), nn_dists.end(), 0.0) / n * offset_rel;
+                offset = std::accumulate(nn_dists.begin(), nn_dists.end(), 0.0) / static_cast<double>(n) * offset_rel;
             }
             const Eigen::MatrixXd pts = subset_columns(pos2d, mids_per_cell[cid - 1]);
             const double pad = std::max(offset, 1e-6);
@@ -1967,8 +1967,11 @@ std::pair<PolygonCollection, PolygonStack> boundary_polygons_auto(
     poly_stack.push_back({"2d", poly_joined});
     if (pos_data.rows() == 2) return {std::move(poly_joined), std::move(poly_stack)};
 
-    std::vector<double> z_vals(pos_data.cols());
-    for (int i = 0; i < pos_data.cols(); ++i) z_vals[i] = pos_data(2, i);
+    const std::int64_t n_molecules = pos_data.cols();
+    std::vector<double> z_vals(static_cast<std::size_t>(n_molecules));
+    for (std::int64_t i = 0; i < n_molecules; ++i) {
+        z_vals[static_cast<std::size_t>(i)] = pos_data(2, i);
+    }
 
     std::vector<double> unique_z = z_vals;
     std::sort(unique_z.begin(), unique_z.end());
@@ -1998,18 +2001,22 @@ std::pair<PolygonCollection, PolygonStack> boundary_polygons_auto(
             layer_names[i] = "[" + format_double(breaks[i]) + "," + format_double(breaks[i + 1]) + "]";
         }
 
-        for (int i = 0; i < static_cast<int>(z_vals.size()); ++i) {
-            int bin = static_cast<int>(std::upper_bound(breaks.begin() + 1, breaks.end() - 1, z_vals[i]) - (breaks.begin() + 1));
+        for (std::int64_t i = 0; i < n_molecules; ++i) {
+            int bin = static_cast<int>(std::upper_bound(breaks.begin() + 1, breaks.end() - 1,
+                                                        z_vals[static_cast<std::size_t>(i)]) -
+                                       (breaks.begin() + 1));
             bin = std::max(0, std::min(max_z_slices - 1, bin));
-            z_bins[i] = bin;
+            z_bins[static_cast<std::size_t>(i)] = bin;
         }
     } else {
         layer_names.resize(unique_z.size());
         for (int i = 0; i < static_cast<int>(unique_z.size()); ++i) {
             layer_names[i] = format_double(unique_z[i]);
         }
-        for (int i = 0; i < static_cast<int>(z_vals.size()); ++i) {
-            z_bins[i] = static_cast<int>(std::lower_bound(unique_z.begin(), unique_z.end(), z_vals[i]) - unique_z.begin());
+        for (std::int64_t i = 0; i < n_molecules; ++i) {
+            z_bins[static_cast<std::size_t>(i)] =
+                static_cast<int>(std::lower_bound(unique_z.begin(), unique_z.end(),
+                                                  z_vals[static_cast<std::size_t>(i)]) - unique_z.begin());
         }
     }
 
@@ -2019,15 +2026,17 @@ std::pair<PolygonCollection, PolygonStack> boundary_polygons_auto(
     // The chunk line's outputs must be reproducible (and identical to the
     // sequential monolith), so the layers keep the sequential order.
     std::vector<std::vector<IdxT>> layer_ids(layer_names.size());
-    for (int i = 0; i < static_cast<int>(z_bins.size()); ++i)
-        layer_ids[z_bins[i]].push_back(static_cast<IdxT>(i));
+    for (std::int64_t i = 0; i < n_molecules; ++i) {
+        layer_ids[static_cast<std::size_t>(z_bins[static_cast<std::size_t>(i)])].push_back(static_cast<IdxT>(i));
+    }
     for (int layer = 0; layer < static_cast<int>(layer_names.size()); ++layer) {
         const auto& ids = layer_ids[static_cast<std::size_t>(layer)];
         if (ids.empty()) continue;
         const Eigen::MatrixXd pos_layer = subset_columns<IdxT>(pos_data, ids);
         std::vector<int> ass_layer(ids.size());
-        for (int i = 0; i < static_cast<int>(ids.size()); ++i)
-            ass_layer[i] = assignment[static_cast<std::size_t>(ids[i])];
+        for (std::int64_t i = 0; i < static_cast<std::int64_t>(ids.size()); ++i) {
+            ass_layer[static_cast<std::size_t>(i)] = assignment[static_cast<std::size_t>(ids[static_cast<std::size_t>(i)])];
+        }
         poly_stack.push_back(
             {layer_names[static_cast<std::size_t>(layer)],
              boundary_polygons<IdxT>(pos_layer, ass_layer, cell_names, 0.01, style)});
