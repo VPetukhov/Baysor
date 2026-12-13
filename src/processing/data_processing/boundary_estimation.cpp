@@ -201,6 +201,9 @@ std::vector<Edge> find_border_without_admixture(
     }
 
     std::vector<char> excluded(triangles.size(), 0);
+    // The admixture test of a triangle depends only on the triangle's corners,
+    // which do not move between the iterations: compute it once per triangle.
+    std::vector<signed char> n_admix_per_tri(triangles.size(), -1);
     for (int iter = 0; iter < max_iters; ++iter) {
         bool converged = true;
         for (int i = 0; i < static_cast<int>(triangles.size()); ++i) {
@@ -213,12 +216,16 @@ std::vector<Edge> find_border_without_admixture(
             if (n_borders == 0) continue;
             if (n_borders > 1) continue;
 
-            Eigen::Matrix<double, 2, 3> tri_pts;
-            tri_pts.col(0) = pos_data.col(triangles[i][0]);
-            tri_pts.col(1) = pos_data.col(triangles[i][1]);
-            tri_pts.col(2) = pos_data.col(triangles[i][2]);
-            const int n_admix = get_n_points_in_triangle(non_cell_pos, tri_pts);
-            if (n_admix <= 0) continue;
+            if (n_admix_per_tri[static_cast<std::size_t>(i)] < 0) {
+                Eigen::Matrix<double, 2, 3> tri_pts;
+                tri_pts.col(0) = pos_data.col(triangles[i][0]);
+                tri_pts.col(1) = pos_data.col(triangles[i][1]);
+                tri_pts.col(2) = pos_data.col(triangles[i][2]);
+                const int n_admix = get_n_points_in_triangle(non_cell_pos, tri_pts);
+                n_admix_per_tri[static_cast<std::size_t>(i)] = static_cast<signed char>(
+                    std::min(n_admix, 127));
+            }
+            if (n_admix_per_tri[static_cast<std::size_t>(i)] <= 0) continue;
 
             bool skip = false;
             for (const auto& e : edges_per_tri[i]) {
