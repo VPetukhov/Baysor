@@ -267,7 +267,7 @@ void CompressedWriter::write(const void* data, std::size_t n_bytes) {
 }
 
 void CompressedWriter::finish(bool sync) {
-    impl_->flush_block();  // the last, partially filled block
+    if (!impl_->block.empty()) impl_->flush_block();  // the last, partially filled block
     impl_->flush_block();  // the end marker
     blosc2_free_ctx(impl_->cctx);
     impl_->cctx = nullptr;

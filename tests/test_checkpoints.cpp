@@ -270,6 +270,41 @@ baysor::BmmData<2> init_bmm(const baysor::MoleculeData& mols, double prior_confi
     return data;
 }
 
+// RUNCTL-5: payloads around k x 4 MiB (the compression block) for k = 1, 2, and an empty one, written by
+// RunCheckpoints::save() and read back by the --resume side (start, reader, finish_reading), which
+// requires exactly one end marker followed by the end of the file.
+TEST(CheckpointIo, PayloadsAtTheBlockBoundaryAreResumed) {
+    TempDir tmp("ckpt_block_boundary");
+    const auto mols = make_molecules(10, false);
+    constexpr std::size_t kBlock = 4u << 20;
+    std::vector<std::size_t> sizes = {0};
+    for (std::size_t k : {1, 2}) {
+        for (std::size_t n : {k * kBlock - 1, k * kBlock, k * kBlock + 1}) sizes.push_back(n);
+    }
+    for (const std::size_t n : sizes) {
+        SCOPED_TRACE(n);
+        std::vector<unsigned char> payload(n);
+        for (std::size_t i = 0; i < n; ++i) payload[i] = static_cast<unsigned char>((i * 131) ^ (i >> 13));
+        baysor::CheckpointOptions opts;
+        opts.dir = tmp.file("ckpt_" + std::to_string(n));
+        {
+            baysor::RunCheckpoints writer(opts, "resume", "in.csv", "test");
+            writer.start(mols, "", 1);
+            ASSERT_TRUE(writer.save(baysor::CheckpointStage::BmmFinal, 0, 0, [&](baysor::CompressedWriter& w) {
+                w.write(payload.data(), payload.size());
+            }));
+        }
+        opts.resume = true;
+        baysor::RunCheckpoints reader(opts, "resume", "in.csv", "test");
+        reader.start(mols, "", 1);
+        ASSERT_EQ(reader.resume_stage(), baysor::CheckpointStage::BmmFinal);
+        std::vector<unsigned char> back(n);
+        reader.reader().read(back.data(), back.size());
+        EXPECT_TRUE(back == payload);
+        EXPECT_NO_THROW(reader.finish_reading());
+    }
+}
+
 constexpr int kIters = 40;
 constexpr int kDepth = 4;
 
