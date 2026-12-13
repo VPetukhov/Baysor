@@ -1,5 +1,6 @@
 #pragma once
 
+#include "baysor/processing/bmm_algorithm/tracing.h"
 #include "baysor/processing/models/component.h"
 #include "baysor/processing/models/adj_list.h"
 #include "baysor/processing/models/molecule_graph.h"
@@ -37,7 +38,6 @@ struct BmmData {
     // --- Components (cells) ---
     std::vector<Component<N>> components;
     std::vector<int> assignment;                     // molecule -> component index (0 = noise)
-    int max_component_guid = 0;
 
     // --- Noise model ---
     double noise_position_density = 0.0;
@@ -58,7 +58,7 @@ struct BmmData {
 
     // --- Tracing ---
     AssignmentVoteTable assignment_history;      // votes of the history window (global GUIDs)
-    std::vector<std::unordered_map<int, int>> n_components_trace;
+    ComponentTrace n_components_trace;
     /// Per BMM iteration (index iter - 1): fraction of molecules whose E-step
     /// assignment changed. Read by the plateau rule.
     std::vector<double> change_frac_trace;
@@ -81,6 +81,9 @@ struct BmmData {
     }
     int n_components() const { return static_cast<int>(components.size()); }
     int n_genes() const { return components.empty() ? 0 : components[0].composition_params.size(); }
+    /// GUID -> 1-based component index, indexed by GUID (0: no component;
+    /// GUIDs are 1..n_cells_init).
+    std::vector<int> cell_of_guid() const;
 
     /// Assign molecule to component, updating segment bookkeeping
     void assign(std::int64_t mol_id, int component_id);

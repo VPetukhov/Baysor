@@ -6,13 +6,13 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <utility>
 #include <vector>
 
 namespace baysor {
 
 /// Molecule ids grouped by component in CSR form: the ids of component c
-/// (0-based) are ids[offsets[c] .. offsets[c + 1]), in ascending order (the
-/// same content and order as split_ids(assignment, nc, drop_zero=true)).
+/// (0-based) are ids[offsets[c] .. offsets[c + 1]), in ascending order.
 /// Molecules with assignment 0 (noise) are not stored.
 ///
 /// The ids are molecule IDs, so their element type is IdxT (32- or 64-bit by
@@ -23,9 +23,6 @@ struct IdsByComponent {
     std::vector<std::int64_t> offsets;  // size n_groups + 1
     std::vector<IdxT> ids;
 
-    int n_groups() const {
-        return offsets.empty() ? 0 : static_cast<int>(offsets.size()) - 1;
-    }
     const IdxT* begin(int c) const { return ids.data() + offsets[c]; }
     std::int64_t size(int c) const { return offsets[c + 1] - offsets[c]; }
 };
@@ -52,21 +49,6 @@ inline void counting_sort_positions(HistT* hist, int n_blocks, int n_groups, int
     }
 }
 
-/// counting_sort_positions() over all groups, then `offsets` (n_groups + 1
-/// entries, 64-bit) gets the group starts (the last one is the total). The
-/// scatter is
-///
-///     out[offsets[c] + hist[blk * n_groups + c]++] = element;
-///
-/// which is the same stable order as storing absolute positions.
-template<class HistT>
-inline void counting_sort_offsets(HistT* hist, int n_blocks, int n_groups,
-                                  std::int64_t* offsets) {
-    counting_sort_positions(hist, n_blocks, n_groups, 0, n_groups, offsets + 1);
-    offsets[0] = 0;
-    for (int c = 0; c < n_groups; ++c) offsets[c + 1] += offsets[c];
-}
-
 /// Per-worker (per-block) scratch sits on its own cache lines: the vectors'
 /// headers are written on every push_back, and adjacent headers written by
 /// different workers would otherwise share a line (false sharing).
@@ -84,6 +66,7 @@ struct BmmWorkspace {
         std::vector<int>    adj_classes;
         std::vector<double> adj_weights;
         std::vector<double> denses;
+        std::vector<std::pair<int, int>> seg_info;  // prior segments: main segment, molecules
     };
     std::vector<EstepScratch> estep;
 
@@ -122,10 +105,9 @@ struct BmmWorkspace {
     std::vector<int> id_map;
     bool dropping = false;
 
-    // Connected-component split: position of each molecule inside its
-    // cell's id list (molecule-indexed, written per cell), and per-worker
-    // BFS scratch plus the molecules to reset to noise.
-    std::vector<IdxT> mol_pos;
+    // Connected-component split: per-worker BFS scratch plus the molecules
+    // to reset to noise (the positions inside a cell's id list reuse
+    // new_assignment).
     struct alignas(kCacheLine) SplitScratch {
         std::vector<IdxT> label;
         std::vector<IdxT> queue;

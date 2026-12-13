@@ -1,5 +1,7 @@
 #include "baysor/processing/models/bmm_data.h"
 
+#include <algorithm>
+
 namespace baysor {
 
 // main_segment_per_cell[ci]: the segment with the highest fraction of its
@@ -25,6 +27,17 @@ static void update_main_segment(BmmData<N, IdxT>& data, int ci) {
         }
     }
     data.main_segment_per_cell[ci] = best_seg;
+}
+
+template<int N, class IdxT>
+std::vector<int> BmmData<N, IdxT>::cell_of_guid() const {
+    int max_guid = 0;
+    for (const auto& c : components) max_guid = std::max(max_guid, c.guid);
+    std::vector<int> out(static_cast<std::size_t>(max_guid) + 1, 0);
+    for (int ci = 0; ci < n_components(); ++ci) {
+        if (components[ci].guid > 0) out[static_cast<std::size_t>(components[ci].guid)] = ci + 1;
+    }
+    return out;
 }
 
 template<int N, class IdxT>

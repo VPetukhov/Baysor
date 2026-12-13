@@ -21,8 +21,7 @@ struct Component {
     double prior_probability = 1.0;
     int guid = -1;
 
-    /// Owned shape prior for covariance regularization (optional).
-    /// Stored by value to avoid pointer lifetime issues.
+    /// Shape prior for covariance regularization (optional).
     std::optional<ShapePrior<N>> shape_prior = std::nullopt;
 
     // Per-segment molecule counts (for prior segmentation adjustment)
@@ -30,7 +29,7 @@ struct Component {
 
     Component(const MvNormal<N>& pos, const CategoricalSmoothed& comp,
               std::optional<ShapePrior<N>> prior = std::nullopt, int guid = -1)
-        : position_params(pos), composition_params(comp), shape_prior(std::move(prior)), guid(guid) {}
+        : position_params(pos), composition_params(comp), guid(guid), shape_prior(std::move(prior)) {}
 
     /// M-step from the molecules `mol_ids` (molecule-ID element type IdxT:
     /// 32- or 64-bit by data size, see molecule_index.h). n_points is the
@@ -39,9 +38,7 @@ struct Component {
     template<class IdxT>
     void maximize_indexed(const Eigen::MatrixXd& pos_data,
                           const std::vector<int>& gene_ids,
-                          const IdxT* mol_ids, std::int64_t n_points,
-                          bool freeze_position = false,
-                          bool freeze_composition = false);
+                          const IdxT* mol_ids, std::int64_t n_points);
 };
 
 extern template struct Component<2>;

@@ -29,6 +29,7 @@
 #include "baysor/processing/utils/utils.h"
 #include "baysor/utils/checkpoint_io.h"
 #include "baysor/utils/resource_estimate.h"
+#include "baysor/processing/utils/stats.h"
 
 namespace baysor {
 
@@ -2495,26 +2496,13 @@ std::pair<double, double> scale_from_centres(const std::vector<std::array<double
         mat(1, i) = centres[idx(i)][1];
         if (n_dims >= 3) mat(2, i) = centres[idx(i)][2];
     }
-    const auto knn = knn_parallel(mat, mat, std::min(8, n), true);
+    const auto knn = knn_parallel(mat, mat, std::min(8, n));
     std::vector<double> radii(idx(n));
     for (int i = 0; i < n; ++i) {
         const int nn = (knn.idx_row(i)[0] == i) ? 1 : 0;
         radii[idx(i)] = knn.dist_row(i)[nn] / 2.0;
     }
-    std::sort(radii.begin(), radii.end());
-    const double median = n % 2 == 0 ? 0.5 * (radii[idx(n / 2 - 1)] +
-                                              radii[idx(n / 2)])
-                                     : radii[idx(n / 2)];
-    std::vector<double> deviations(idx(n));
-    for (int i = 0; i < n; ++i) {
-        deviations[idx(i)] = std::abs(radii[idx(i)] - median);
-    }
-    std::sort(deviations.begin(), deviations.end());
-    const double mad = n % 2 == 0
-        ? 0.5 * (deviations[idx(n / 2 - 1)] +
-                 deviations[idx(n / 2)])
-        : deviations[idx(n / 2)];
-    return {median, 1.4826 * mad};
+    return median_and_mad(std::move(radii));
 }
 
 /// The columns of an input pass that read the column prior of `spec`.

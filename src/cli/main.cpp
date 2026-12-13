@@ -47,6 +47,7 @@
 #include "baysor/utils/xenium.h"
 #include "baysor/data_loading/platform.h"
 #include "baysor/utils/progress.h"
+#include "baysor/processing/utils/stats.h"
 
 #include <Eigen/Dense>
 #include <nlohmann/json.hpp>
@@ -1078,15 +1079,7 @@ static int segment_dataset(
             }
             double median_signal_nn = 0.0;
             if (!signal_dists.empty()) {
-                const std::size_t mid = signal_dists.size() / 2;
-                std::nth_element(signal_dists.begin(), signal_dists.begin() + mid, signal_dists.end());
-                median_signal_nn = signal_dists[mid];
-                if (signal_dists.size() % 2 == 0) {
-                    const double upper = median_signal_nn;
-                    std::nth_element(signal_dists.begin(), signal_dists.begin() + mid - 1,
-                                     signal_dists.begin() + mid);
-                    median_signal_nn = 0.5 * (upper + signal_dists[mid - 1]);
-                }
+                median_signal_nn = median(std::move(signal_dists));
             } else if (conf_details.fit_result.signal_mu > 0) {
                 median_signal_nn = conf_details.fit_result.signal_mu;
             }
@@ -1418,7 +1411,7 @@ static int segment_dataset(
             seg = make_segmentation_result(bm_data, history_summary.cell_lifespan);
             seg.stability = stability;
 
-            // The BMM state is not read again after the result is copied out.
+            // The BMM state is not read again after the result is moved out.
             // Release the per-molecule arrays the result stage does not use
             // before the expected-count matrix is built, so that they do not
             // sit under the result stage peak.
@@ -1429,8 +1422,6 @@ static int segment_dataset(
             // accumulator is released before the output stage. It is part of
             // the post-segmentation checkpoint.
             if (expected_acc) {
-                std::unordered_map<int, int> guid_to_cell;
-                for (int c = 0; c < seg.n_cells; ++c) guid_to_cell[bm_data.components[c].guid] = c + 1;
                 ExpectedCountsParams ec_params;
                 // The prior labels were handed back to MoleculeData after the
                 // loop; bmm() never modifies them, so this is the loop's copy.
@@ -1440,7 +1431,7 @@ static int segment_dataset(
                                        && !prior_labels.empty();
                 const size_t acc_mb = expected_acc->memory_bytes() >> 20;
                 seg.expected_counts = expected_count_matrix(
-                    *expected_acc, guid_to_cell, bm_data.assignment, bm_data.composition_data,
+                    *expected_acc, bm_data.cell_of_guid(), seg.assignment, bm_data.composition_data,
                     prior_labels, seg.n_cells, data.n_genes(), ec_params);
                 bm_data.expected_counts = nullptr;
                 expected_acc.reset();
