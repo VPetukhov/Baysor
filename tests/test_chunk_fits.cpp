@@ -45,6 +45,7 @@
 #include "baysor/processing/bmm_algorithm/molecule_clustering.h"
 #include "baysor/processing/data_processing/triangulation.h"
 #include "baysor/processing/global_params.h"
+#include "baysor/processing/models/molecule_index.h"
 #include "baysor/processing/utils/utils.h"
 #include "baysor/reporting/gene_structure.h"
 #include "baysor/utils/options.h"
@@ -683,8 +684,12 @@ TEST(ChunkFits, NoiseCacheStorageModesAgreeAndReportTheirIo) {
     // 49 B/row a v2 cache of the same image stored, and above the crop's
     // 28 B/row, where the weight indices pay for themselves 2.5 times over.
     ASSERT_GT(rows, 0);
+    // The cache stores the graph builder's image, so the test switch that
+    // forces the builder's wide record layout (208 B per 16 rows against 64)
+    // adds 9 B/row here: the bound follows the layout the builder made.
+    const double forced_layout = force_wide_indices() ? 9.0 : 0.0;
     const double bytes_per_row = static_cast<double>(cache_bytes) / static_cast<double>(rows);
-    EXPECT_LT(bytes_per_row, 55.0) << "cache bytes/row: " << bytes_per_row;
+    EXPECT_LT(bytes_per_row, 55.0 + forced_layout) << "cache bytes/row: " << bytes_per_row;
     std::int64_t nbr_bytes = 0;
     for (const auto& chunk : file_fit.chunks) {
         std::error_code ec;
@@ -1171,12 +1176,23 @@ TEST(MrfChunks, TheImageCacheIsSmallerThanThePlainGraph) {
         edges += info.edges;
     }
     ASSERT_GT(rows, 0);
+    // The image is the builder's, so a forced wide record layout (see
+    // NoiseCacheStorageModesAgreeAndReportTheirIo) costs 9 B/row; the
+    // comparison against the plain CSR allows exactly that layout overhead.
+    const double forced_layout = force_wide_indices() ? 9.0 : 0.0;
     const double bytes_per_row = static_cast<double>(cache_bytes) / static_cast<double>(rows);
-    EXPECT_LT(bytes_per_row, 55.0) << "cache bytes/row: " << bytes_per_row;
+    EXPECT_LT(bytes_per_row, 55.0 + forced_layout) << "cache bytes/row: " << bytes_per_row;
+    std::int64_t forced_bytes = 0;
+    if (force_wide_indices()) {
+        for (const auto& info : phase1)
+            forced_bytes += (info.rows + 15) / 16 * (208 - 64);
+    }
     const std::int64_t plain_bytes = (rows + phase1.size()) *
             static_cast<std::int64_t>(sizeof(std::int64_t)) +
         edges * static_cast<std::int64_t>(sizeof(std::int32_t) + sizeof(double));
-    EXPECT_LT(cache_bytes, plain_bytes) << "encoded " << cache_bytes << " vs plain " << plain_bytes;
+    EXPECT_LT(cache_bytes, plain_bytes + forced_bytes)
+        << "encoded " << cache_bytes << " vs plain " << plain_bytes << " (+ " << forced_bytes
+        << " forced layout)";
 }
 
 TEST(MrfChunks, TheCacheStoresTheImageAndItsCounts) {
