@@ -870,6 +870,18 @@ void store_case(const TempDir& dir, const Table& t, bool parquet,
     write_chunk_store(plan, spec, info.components, info, store_dir, 257, 2000);
 
     ChunkStore store(store_dir);
+    // STORE-5: the territory boxes of the plan survive a reopen of the store (a
+    // store read from disk had all zeros, so the report's inset reader skipped
+    // every chunk).
+    ASSERT_EQ(store.meta().chunks.size(), plan.chunks.size());
+    for (const auto& c : store.meta().chunks) {
+        const ChunkInfo& info = plan.chunks[static_cast<std::size_t>(c.id - 1)];
+        EXPECT_EQ(c.x_min, info.x_min) << c.id;
+        EXPECT_EQ(c.x_max, info.x_max) << c.id;
+        EXPECT_EQ(c.y_min, info.y_min) << c.id;
+        EXPECT_EQ(c.y_max, info.y_max) << c.id;
+        EXPECT_GT(c.x_max, c.x_min) << c.id;
+    }
     const MoleculeData all = load_molecules(path, mol, prior);
     std::vector<std::uint8_t> core;
     std::vector<std::int64_t> core_rows;

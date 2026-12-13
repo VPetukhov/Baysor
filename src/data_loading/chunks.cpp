@@ -4367,6 +4367,7 @@ nlohmann::ordered_json store_json(const ChunkStoreMeta& m) {
             {"id", c.id}, {"component", c.component}, {"local_id", c.local_id},
             {"core_rows", c.core_rows}, {"halo_rows", c.halo_rows},
             {"scratch_bytes", c.scratch_bytes},
+            {"box", {c.x_min, c.y_min, c.x_max, c.y_max}},
         });
     }
     nlohmann::ordered_json grid = {
@@ -4465,6 +4466,13 @@ ChunkStoreMeta read_store_json(const nlohmann::json& j) {
         chunk.core_rows = c.value("core_rows", std::int64_t{0});
         chunk.halo_rows = c.value("halo_rows", std::int64_t{0});
         chunk.scratch_bytes = c.value("scratch_bytes", std::int64_t{0});
+        if (c.contains("box") && c.at("box").size() == 4) {
+            const auto& box = c.at("box");
+            chunk.x_min = box.at(0).get<double>();
+            chunk.y_min = box.at(1).get<double>();
+            chunk.x_max = box.at(2).get<double>();
+            chunk.y_max = box.at(3).get<double>();
+        }
         m.chunks.push_back(chunk);
     }
     return m;
