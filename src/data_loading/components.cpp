@@ -734,6 +734,21 @@ std::vector<std::int32_t> nearest_source(const std::vector<std::uint8_t>& source
     return result;
 }
 
+/// Rectangle that grows over the bins added to it: the extremes of the bins'
+/// lower-left corners and of their upper-right ones (empty: x_min > x_max).
+struct Box {
+    double x_min = std::numeric_limits<double>::infinity(), y_min = std::numeric_limits<double>::infinity();
+    double x_max = -std::numeric_limits<double>::infinity(), y_max = -std::numeric_limits<double>::infinity();
+
+    void add(double x, double y, double bin) {
+        x_min = std::min(x_min, x);
+        y_min = std::min(y_min, y);
+        x_max = std::max(x_max, x + bin);
+        y_max = std::max(y_max, y + bin);
+    }
+    bool empty() const { return x_min > x_max; }
+};
+
 /// Tissue bins of a grid at a density threshold, joined into pieces.
 struct TissuePieces {
     std::vector<std::int32_t> piece;        ///< per bin: piece (raster order of its first bin), -1 not tissue
@@ -957,60 +972,48 @@ ComponentDetection detect_components(const DensityGrid& grid_all, const FineGrid
         }
     }
 
-    // No tissue at all (e.g. a handful of molecules, or every piece demoted):
-    // one component.
-    if (largest == 0) {
+    // No tissue at all (a handful of molecules, or every piece demoted): one
+    // component holding every bin; the statistics below give it the box of its
+    // molecules, since it has no tissue.
+    const bool single = largest == 0;
+    std::vector<std::int32_t> nearest;
+    if (single) {
         det.map.n_components = 1;
         det.map.labels.assign(n, 1);
-        ComponentInfo c;
-        c.id = 1;
-        c.n_molecules = grid_all.n_molecules();
-        bool first = true;
-        for (std::int64_t j = 0; j < ny; ++j) for (std::int64_t i = 0; i < nx; ++i) {
-            if (counts[static_cast<std::size_t>(j * nx + i)] == 0) continue;
-            const double x0 = static_cast<double>(grid_all.origin_x + i) * bin;
-            const double y0 = static_cast<double>(grid_all.origin_y + j) * bin;
-            if (first) { c.mol_x_min = x0; c.mol_x_max = x0 + bin; c.mol_y_min = y0; c.mol_y_max = y0 + bin; first = false; }
-            c.mol_x_min = std::min(c.mol_x_min, x0); c.mol_x_max = std::max(c.mol_x_max, x0 + bin);
-            c.mol_y_min = std::min(c.mol_y_min, y0); c.mol_y_max = std::max(c.mol_y_max, y0 + bin);
+    } else {
+        // Every bin goes to the component of its nearest significant tissue bin.
+        nearest = nearest_source(source, nx, ny);
+        std::vector<std::int32_t> raw_label(n);
+        for (std::size_t b = 0; b < n; ++b) {
+            raw_label[b] = piece[static_cast<std::size_t>(nearest[b])];
         }
-        c.x_min = c.mol_x_min; c.x_max = c.mol_x_max; c.y_min = c.mol_y_min; c.y_max = c.mol_y_max;
-        c.label_x = 0.5 * (c.x_min + c.x_max);
-        c.label_y = 0.5 * (c.y_min + c.y_max);
-        det.components.push_back(c);
-        return det;
+        // Number the components by decreasing molecules (ties: raster order).
+        std::vector<std::int64_t> assigned(piece_molecules.size(), 0);
+        for (std::size_t b = 0; b < n; ++b) assigned[static_cast<std::size_t>(raw_label[b])] += counts[b];
+        std::vector<std::int32_t> order;
+        for (std::size_t p = 0; p < piece_molecules.size(); ++p) {
+            if (significant[p]) order.push_back(static_cast<std::int32_t>(p));
+        }
+        std::stable_sort(order.begin(), order.end(), [&](std::int32_t a, std::int32_t b) {
+            return assigned[static_cast<std::size_t>(a)] > assigned[static_cast<std::size_t>(b)];
+        });
+        std::vector<std::int32_t> id_of(piece_molecules.size(), 0);
+        for (std::size_t k = 0; k < order.size(); ++k) {
+            id_of[static_cast<std::size_t>(order[k])] = static_cast<std::int32_t>(k + 1);
+        }
+        det.map.n_components = static_cast<int>(order.size());
+        det.map.labels.resize(n);
+        for (std::size_t b = 0; b < n; ++b) det.map.labels[b] = id_of[static_cast<std::size_t>(raw_label[b])];
     }
 
-    // Every bin goes to the component of its nearest significant tissue bin.
-    const std::vector<std::int32_t> nearest = nearest_source(source, nx, ny);
-    std::vector<std::int32_t> raw_label(n);
-    for (std::size_t b = 0; b < n; ++b) {
-        raw_label[b] = piece[static_cast<std::size_t>(nearest[b])];
-    }
-
-    // Number the components by decreasing molecules (ties: raster order).
-    std::vector<std::int64_t> assigned(piece_molecules.size(), 0);
-    for (std::size_t b = 0; b < n; ++b) assigned[static_cast<std::size_t>(raw_label[b])] += counts[b];
-    std::vector<std::int32_t> order;
-    for (std::size_t p = 0; p < piece_molecules.size(); ++p) {
-        if (significant[p]) order.push_back(static_cast<std::int32_t>(p));
-    }
-    std::stable_sort(order.begin(), order.end(), [&](std::int32_t a, std::int32_t b) {
-        return assigned[static_cast<std::size_t>(a)] > assigned[static_cast<std::size_t>(b)];
-    });
-    std::vector<std::int32_t> id_of(piece_molecules.size(), 0);
-    for (std::size_t k = 0; k < order.size(); ++k) id_of[static_cast<std::size_t>(order[k])] = static_cast<std::int32_t>(k + 1);
-    const int n_comp = static_cast<int>(order.size());
-    det.map.n_components = n_comp;
-    det.map.labels.resize(n);
-    for (std::size_t b = 0; b < n; ++b) det.map.labels[b] = id_of[static_cast<std::size_t>(raw_label[b])];
-
-    // Statistics.
-    det.components.resize(static_cast<std::size_t>(n_comp));
-    std::vector<double> sum_i(static_cast<std::size_t>(n_comp), 0), sum_j(static_cast<std::size_t>(n_comp), 0);
-    std::vector<std::int64_t> n_bins(static_cast<std::size_t>(n_comp), 0);
-    std::vector<char> has_tissue(static_cast<std::size_t>(n_comp), 0), has_mol(static_cast<std::size_t>(n_comp), 0);
-    for (int k = 0; k < n_comp; ++k) det.components[static_cast<std::size_t>(k)].id = k + 1;
+    // Statistics: molecule counts, the boxes of the occupied and of the tissue
+    // bins, and the centroid of the tissue (for the label position).
+    const std::size_t n_comp = static_cast<std::size_t>(det.map.n_components);
+    det.components.resize(n_comp);
+    std::vector<double> sum_i(n_comp, 0), sum_j(n_comp, 0);
+    std::vector<std::int64_t> n_bins(n_comp, 0);
+    std::vector<Box> mol_box(n_comp), tissue_box(n_comp);
+    for (std::size_t k = 0; k < n_comp; ++k) det.components[k].id = static_cast<int>(k + 1);
     for (std::int64_t j = 0; j < ny; ++j) {
         for (std::int64_t i = 0; i < nx; ++i) {
             const std::size_t b = static_cast<std::size_t>(j * nx + i);
@@ -1019,33 +1022,30 @@ ComponentDetection detect_components(const DensityGrid& grid_all, const FineGrid
             const double x0 = static_cast<double>(grid_all.origin_x + i) * bin;
             const double y0 = static_cast<double>(grid_all.origin_y + j) * bin;
             c.n_molecules += counts[b];
-            if (counts[b] > 0) {
-                if (!has_mol[k]) {
-                    c.mol_x_min = x0; c.mol_x_max = x0 + bin; c.mol_y_min = y0; c.mol_y_max = y0 + bin;
-                    has_mol[k] = 1;
-                }
-                c.mol_x_min = std::min(c.mol_x_min, x0); c.mol_x_max = std::max(c.mol_x_max, x0 + bin);
-                c.mol_y_min = std::min(c.mol_y_min, y0); c.mol_y_max = std::max(c.mol_y_max, y0 + bin);
-            }
+            if (counts[b] > 0) mol_box[k].add(x0, y0, bin);
             if (det.tissue[b] != 1) continue;
             c.n_tissue_molecules += counts[b];
             c.tissue_area += bin * bin;
-            if (!has_tissue[k]) {
-                c.x_min = x0; c.x_max = x0 + bin; c.y_min = y0; c.y_max = y0 + bin;
-                has_tissue[k] = 1;
-            }
-            c.x_min = std::min(c.x_min, x0); c.x_max = std::max(c.x_max, x0 + bin);
-            c.y_min = std::min(c.y_min, y0); c.y_max = std::max(c.y_max, y0 + bin);
+            tissue_box[k].add(x0, y0, bin);
             sum_i[k] += static_cast<double>(i);
             sum_j[k] += static_cast<double>(j);
             ++n_bins[k];
         }
     }
+    for (std::size_t k = 0; k < n_comp; ++k) {
+        ComponentInfo& c = det.components[k];
+        c.mol_x_min = mol_box[k].x_min; c.mol_x_max = mol_box[k].x_max;
+        c.mol_y_min = mol_box[k].y_min; c.mol_y_max = mol_box[k].y_max;
+        // Without tissue the box of the component is the box of its molecules.
+        const Box& box = tissue_box[k].empty() ? mol_box[k] : tissue_box[k];
+        c.x_min = box.x_min; c.x_max = box.x_max;
+        c.y_min = box.y_min; c.y_max = box.y_max;
+    }
     // Stability: the pieces at a higher density threshold. Several of them in
     // one component are dense tissue joined by sparse tissue, which is not
     // split (a split through tissue would change the segmentation of the
     // cells there); they are reported instead.
-    {
+    if (!single) {
         std::vector<char> counted(dense.bins.size(), 0);
         for (std::size_t b = 0; b < n; ++b) {
             const std::int32_t p = dense.piece[b];
@@ -1055,9 +1055,10 @@ ComponentDetection detect_components(const DensityGrid& grid_all, const FineGrid
         }
     }
 
-    // Label position: the component's tissue bin nearest to its centroid.
+    // Label position: the component's tissue bin nearest to its centroid; a
+    // component without tissue (the single one) is labelled at its centre.
     {
-        std::vector<double> best(static_cast<std::size_t>(n_comp), std::numeric_limits<double>::infinity());
+        std::vector<double> best(n_comp, std::numeric_limits<double>::infinity());
         for (std::int64_t j = 0; j < ny; ++j) {
             for (std::int64_t i = 0; i < nx; ++i) {
                 const std::size_t b = static_cast<std::size_t>(j * nx + i);
@@ -1074,8 +1075,14 @@ ComponentDetection detect_components(const DensityGrid& grid_all, const FineGrid
                 }
             }
         }
+        if (single) {
+            ComponentInfo& c = det.components[0];
+            c.label_x = 0.5 * (c.x_min + c.x_max);
+            c.label_y = 0.5 * (c.y_min + c.y_max);
+        }
     }
 
+    if (single) return det;
     // Distances between components: across every edge of the partition, the
     // distance between the two bins' nearest tissue bins. The closest pair of
     // two components always meets on such an edge.
@@ -1113,7 +1120,6 @@ ComponentDetection detect_components(const DensityGrid& grid_all, const FineGrid
         }
         if (d < 2.0 * params.gap) det.close_pairs.push_back({key.first, key.second, d});
     }
-    det.grid = grid_all;
     return det;
 }
 
