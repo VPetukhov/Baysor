@@ -781,10 +781,11 @@ struct RowValues {
 
 /// Validate row `i` (data row `row`) and apply the static filters. Problems
 /// are recorded under the column names; a hard one (x, y, z, qv, gene) counts
-/// the row as bad, soft ones (confidence, prior) keep it. Returns true when
-/// the row is kept, with its numbers in `v`.
+/// the row as bad, a soft one (confidence) keeps it. A null or empty prior
+/// label is no problem: it means "unassigned". Returns true when the row is
+/// kept, with its numbers in `v`.
 bool read_row(InputValidator& validator, const RowViews& views, const MoleculeInputOptions& opts,
-              const std::string& prior_name, int64_t i, int64_t row, RowValues& v) {
+              int64_t i, int64_t row, RowValues& v) {
     ProblemKind kind;
     bool hard = false;
     auto number = [&](const NumericArrayView& view, const std::string& name, bool is_hard, double& value) {
@@ -802,7 +803,6 @@ bool read_row(InputValidator& validator, const RowViews& views, const MoleculeIn
         hard = true;
     }
     number(views.confidence, "confidence", false, v.confidence);
-    if (views.prior.arr && string_problem(views.prior, i, kind)) validator.record(prior_name, kind, row);
     if (hard) {
         ++validator.bad_rows;
         return false;
@@ -1267,7 +1267,7 @@ void MoleculeTable::for_each_row(const ScanColumns& columns,
         for (int64_t i = 0; i < batch->num_rows(); ++i) {
             const int64_t n = ++t.validator.total_rows;
             RowValues v;
-            if (!read_row(t.validator, views, t.opts, columns.prior_column, i, n, v)) continue;
+            if (!read_row(t.validator, views, t.opts, i, n, v)) continue;
             row.x = v.x;
             row.y = v.y;
             row.z = v.z;
@@ -1489,7 +1489,8 @@ MoleculeData load_molecules(
     // is read once and compacted by filter_genes_by_count at the end.
     const bool census = !table.is_csv();
     if (census) {
-        ScanColumns census_columns = columns;  // the prior is decoded for its validation
+        ScanColumns census_columns = columns;
+        census_columns.prior = false;
         census_columns.census = true;
         std::vector<std::int64_t> counts;
         table.for_each_row(census_columns, [&](const TableRow& r) {

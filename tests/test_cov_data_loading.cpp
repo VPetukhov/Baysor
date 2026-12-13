@@ -1078,13 +1078,20 @@ TEST_F(Cov1Data_Validation, ParquetPriorColumnNullsKeptAsUnassigned) {
 
     auto data = baysor::load_molecules(path, baysor::MoleculeInputOptions{}, prior);
 
-    // The null label is a soft problem: reported, but the molecule is kept and
-    // treated as unassigned.
+    // A null label means "unassigned" (LOAD-OD-2, E-20): the molecule is kept
+    // and counted as unassigned, and it is not reported as an input problem.
     EXPECT_EQ(data.n_molecules(), 4);
     ASSERT_EQ(data.prior_segmentation.size(), 4u);
     EXPECT_EQ(data.prior_segmentation[1], 0);
-    EXPECT_NE(log_text().find("cell_id: 1 null (row 2)"), std::string::npos) << log_text();
-    EXPECT_NE(log_text().find("Input problems (rows kept)"), std::string::npos) << log_text();
+    EXPECT_NE(log_text().find("Parsed 2 prior segments (1 unassigned molecules)"), std::string::npos) << log_text();
+    EXPECT_EQ(log_text().find("cell_id: 1 null"), std::string::npos) << log_text();
+    EXPECT_EQ(log_text().find("Input problems (rows kept)"), std::string::npos) << log_text();
+
+    // The same in CSV, with an empty label.
+    const std::string csv = dir.write("prior_empty.csv", "x,y,gene,cell_id\n1,1,A,c1\n2,2,A,\n3,3,B,c2\n4,4,B,c2\n");
+    data = baysor::load_molecules(csv, baysor::MoleculeInputOptions{}, prior);
+    EXPECT_EQ(data.prior_segmentation, (std::vector<int>{1, 0, 2, 2}));
+    EXPECT_EQ(log_text().find("Input problems (rows kept)"), std::string::npos) << log_text();
 }
 
 // ---------------------------------------------------------------------------

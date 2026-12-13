@@ -88,8 +88,7 @@ full dataset for [Xenium Ranger import](xenium.md#xenium-explorer-handoff).
 ## Validation and error handling
 
 Baysor checks every column it uses (`x`, `y`, `z` when used, `gene`, the
-quality column when `--min-qv` is enabled, a prior-label column and
-`confidence`) for missing (null) values, `NaN` / `inf` numbers, unparsable
+quality column when `--min-qv` is enabled and `confidence`) for missing (null) values, `NaN` / `inf` numbers, unparsable
 values and empty gene names. The same checks run for CSV and Parquet, and in
 every pass over the input: `--dry-run`, `--crop auto`, the tissue-piece
 detection and the chunk store of a chunked run read the rows by the same rules
@@ -106,9 +105,9 @@ continue with the warning instead. The 0.1 % default keeps isolated dropouts
 manageable while stopping structurally broken files, and the floor of 10 means
 a handful of bad rows in a small file still counts as "few".
 
-The prior-label column is treated differently: a missing label means "not
-assigned to any prior cell" and the molecules are still used, so null or empty
-prior values are reported but the rows are kept and counted as unassigned. Use
+The prior-label column is not checked: a missing (null or empty) label means
+"not assigned to any prior cell", so those molecules are kept and counted as
+unassigned (the log line `Parsed N prior segments (M unassigned molecules)`). Use
 `--unassigned-prior-label` for a non-empty sentinel such as `UNASSIGNED`; the
 default is `0`.
 
