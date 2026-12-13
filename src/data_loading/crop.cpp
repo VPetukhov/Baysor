@@ -99,6 +99,9 @@ AutoCropResult select_auto_crop(const std::string& path, const MoleculeInputOpti
         throw std::runtime_error("--crop auto requires a positive target molecule count");
     }
 
+    MoleculeTable table(path, opts);
+    const bool table_has_z = table.has_z();
+
     // ---- Pass 1: bounding box, molecule count and gene frequencies --------
     double min_x = std::numeric_limits<double>::infinity();
     double max_x = -std::numeric_limits<double>::infinity();
@@ -107,27 +110,30 @@ AutoCropResult select_auto_crop(const std::string& path, const MoleculeInputOpti
     double min_z = std::numeric_limits<double>::infinity();
     double max_z = -std::numeric_limits<double>::infinity();
     std::int64_t n_total = 0;
-    bool any_z = false;
-    std::unordered_map<std::string, std::int64_t> gene_counts;
+    const bool any_z = table_has_z;
+    std::vector<std::int64_t> gene_counts;  // by table gene index
 
-    scan_dataset(path, opts, [&](const ScannedRow& row) {
+    table.for_each_row(ScanColumns{}, [&](const TableRow& row) {
         min_x = std::min(min_x, row.x);
         max_x = std::max(max_x, row.x);
         min_y = std::min(min_y, row.y);
         max_y = std::max(max_y, row.y);
-        if (row.has_z) {
-            any_z = true;
+        if (any_z) {
             min_z = std::min(min_z, row.z);
             max_z = std::max(max_z, row.z);
         }
         ++n_total;
-        if (!row.gene.empty()) gene_counts[row.gene]++;
+        if (static_cast<std::size_t>(row.gene) >= gene_counts.size()) {
+            gene_counts.resize(static_cast<std::size_t>(row.gene) + 1, 0);
+        }
+        ++gene_counts[static_cast<std::size_t>(row.gene)];
     });
 
     AutoCropResult result;
     if (n_total == 0) {
         throw std::runtime_error("--crop auto: no molecules pass the input filters");
     }
+    table.check_input(false);  // too many invalid rows stop here; the loader reports the few
     result.n_total = n_total;
     result.target_molecules = request.target_molecules;
     result.is_3d = any_z && (max_z > min_z);
@@ -195,17 +201,22 @@ AutoCropResult select_auto_crop(const std::string& path, const MoleculeInputOpti
     }
 
     // ---- Top genes for the composition check ------------------------------
-    std::vector<std::pair<std::string, std::int64_t>> genes(gene_counts.begin(), gene_counts.end());
-    std::sort(genes.begin(), genes.end(), [](const auto& a, const auto& b) {
+    const std::vector<std::string>& names = table.gene_names();
+    std::vector<std::pair<int, std::int64_t>> genes;  // table gene index, count
+    for (std::size_t g = 0; g < gene_counts.size(); ++g) {
+        if (gene_counts[g] > 0) genes.emplace_back(static_cast<int>(g), gene_counts[g]);
+    }
+    std::sort(genes.begin(), genes.end(), [&](const auto& a, const auto& b) {
         if (a.second != b.second) return a.second > b.second;
-        return a.first < b.first;
+        return names[static_cast<std::size_t>(a.first)] < names[static_cast<std::size_t>(b.first)];
     });
     const int n_channels = static_cast<int>(
         std::min<std::size_t>(genes.size(), static_cast<std::size_t>(
             std::max(request.composition_genes, 1)))) + 1;   // + "other"
-    std::unordered_map<std::string, int> top_gene_channel;
+    // The channel of every table gene: a top gene's own, "other" for the rest.
+    std::vector<int> top_gene_channel(gene_counts.size(), n_channels - 1);
     for (int i = 0; i + 1 < n_channels; ++i) {
-        top_gene_channel.emplace(genes[static_cast<std::size_t>(i)].first, i);
+        top_gene_channel[static_cast<std::size_t>(genes[static_cast<std::size_t>(i)].first)] = i;
     }
     std::vector<double> global_freq(static_cast<std::size_t>(n_channels), 0.0);
     std::int64_t top_total = 0;
@@ -225,17 +236,14 @@ AutoCropResult select_auto_crop(const std::string& path, const MoleculeInputOpti
     std::vector<std::int32_t> gene_bins(
         static_cast<std::size_t>(n_bins * n_channels), 0);
 
-    scan_dataset(path, opts, [&](const ScannedRow& row) {
+    table.for_each_row(ScanColumns{}, [&](const TableRow& row) {
         const std::int64_t ix = grid.bin_of(row.x, grid.origin_x, grid.nx);
         const std::int64_t iy = grid.bin_of(row.y, grid.origin_y, grid.ny);
         const std::int64_t iz = grid.is_3d ? grid.bin_of(row.z, grid.origin_z, grid.nz) : 0;
         const std::int64_t b = grid.index(ix, iy, iz);
         counts[static_cast<std::size_t>(b)]++;
-        int channel = n_channels - 1;
-        if (!row.gene.empty()) {
-            auto it = top_gene_channel.find(row.gene);
-            if (it != top_gene_channel.end()) channel = it->second;
-        }
+        const int channel = static_cast<std::size_t>(row.gene) < top_gene_channel.size()
+            ? top_gene_channel[static_cast<std::size_t>(row.gene)] : n_channels - 1;
         gene_bins[static_cast<std::size_t>(b * n_channels + channel)]++;
     });
 

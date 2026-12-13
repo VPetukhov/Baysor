@@ -248,6 +248,23 @@ TEST(Cov5Cli, ThreadCountFromOmpNumThreads) {
               std::string::npos) << r.out;
 }
 
+// MAIN-6: a failed tissue-piece detection stops the run with one error (it
+// was logged as "The run goes on without them", and the loader then printed
+// the same input error a second time).
+TEST(Cov5Cli, FailedPieceDetectionStopsTheRunWithOneError) {
+    TempDir tmp("detect_fail");
+    const auto r = run_cli(tmp, "run -s 5 -m 10 -o '" + (tmp.path / "seg").string() + "' '" +
+                                    (tmp.path / "missing.csv").string() + "'");
+    EXPECT_NE(r.exit_code, 0);
+    const std::string all = r.out + r.err;
+    EXPECT_EQ(all.find("goes on without them"), std::string::npos) << all;
+    std::size_t reports = 0;
+    for (auto at = all.find("No such file"); at != std::string::npos; at = all.find("No such file", at + 1)) {
+        ++reports;
+    }
+    EXPECT_EQ(reports, 1u) << all;
+}
+
 // `-c FILE`, `-cFILE` and `--config=FILE` all load the config: its thread
 // count reaches the "Using N threads" line of the run.
 TEST(Cov5Cli, ConfigFlagValueFormsLoadTheConfig) {

@@ -20,6 +20,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <sstream>
@@ -467,11 +468,14 @@ TEST(Cov1Data_LoadParquet, MissingRequiredColumn) {
 // ============================================================================
 
 TEST(Cov1Data_Prior, SpecParsingEdgeCases) {
-    // Boundary detection covers .csv/.parquet/.pq; everything else is an image.
+    // Boundary detection covers the molecule-table formats (LOAD-8: .csv.gz,
+    // .tsv and .zst were taken for TIFF masks); everything else is an image.
     EXPECT_EQ(baysor::parse_prior_input_spec("/x/mask.tiff").type,
               baysor::PriorInputType::Image);
-    EXPECT_EQ(baysor::parse_prior_input_spec("/x/boundaries.pq").type,
-              baysor::PriorInputType::Boundary);
+    for (const char* table : {"/x/boundaries.pq", "/x/b.parquet", "/x/b.csv", "/x/b.CSV.GZ", "/x/b.tsv",
+                              "/x/b.tsv.gz", "/x/b.csv.zst"}) {
+        EXPECT_EQ(baysor::parse_prior_input_spec(table).type, baysor::PriorInputType::Boundary) << table;
+    }
     EXPECT_EQ(baysor::parse_prior_input_spec(":col").column_name, "col");
     EXPECT_EQ(baysor::parse_prior_input_spec("").type, baysor::PriorInputType::None);
 }
@@ -775,24 +779,31 @@ TEST(StreamingCsv, BatchBoundaryValidationProjectionAndPriorOrdering) {
     m.x_max = 20; m.min_qv = 20; m.exclude_genes = "Blank-*"; m.min_molecules_per_gene = 2;
     baysor::PriorInputOptions p;
     p.type = baysor::PriorInputType::Column; p.column_name = "cell"; p.fov_column = "fov";
-    p.min_molecules_per_segment = 4; // count includes the excluded/rare genes
+    // The prior labels are counted over the kept molecules (D-13 O1): "2_10"
+    // has two of them (its excluded and rare-gene rows do not count) and "2_2"
+    // none, so "2_10" is label 1 with a threshold of 2 and dropped with 3.
+    p.min_molecules_per_segment = 2;
     const auto d = baysor::load_molecules(tmp.file("t.csv"), m, p);
     EXPECT_EQ(d.x, (std::vector<double>{10, 15}));
     EXPECT_EQ(d.z, (std::vector<double>{1, 6}));
     EXPECT_EQ(d.gene_names, (std::vector<std::string>{"A"}));
-    EXPECT_EQ(d.prior_segmentation, (std::vector<int>{1, 1})); // sorted "2_10" before "2_2"
+    EXPECT_EQ(d.prior_segmentation, (std::vector<int>{1, 1}));
     EXPECT_EQ(d.cluster, (std::vector<int>{2, 2}));
     EXPECT_EQ(d.confidence, (std::vector<double>{0.7, 0.7}));
+    p.min_molecules_per_segment = 3;
+    EXPECT_EQ(baysor::load_molecules(tmp.file("t.csv"), m, p).prior_segmentation, (std::vector<int>{0, 0}));
 }
 
-TEST(StreamingCsv, GeneFilteringKeepsLegacyZCollapseOrder) {
+// LOAD-6 (D-13 O1): CSV decides 3D after the gene filter, as Parquet does: a
+// z that varies only on excluded genes makes the data 2D.
+TEST(StreamingCsv, GeneFilteringPrecedesZCollapse) {
     TempDir tmp("csv_z_order");
     const auto path = tmp.write("t.csv", "x,y,z,gene\n1,1,0,A\n2,2,0,A\n3,3,1,Blank-1\n");
     baysor::MoleculeInputOptions m;
     m.exclude_genes = "Blank-*";
     m.min_molecules_per_gene = 1;
     const auto d = baysor::load_molecules(path, m);
-    EXPECT_EQ(d.z, (std::vector<double>{0, 0})); // collapse precedes gene filtering, as before
+    EXPECT_TRUE(d.z.empty());
 }
 
 TEST(StreamingCsv, LateTextTranscriptIdsAreIgnoredEvenOutsideCrop) {
@@ -1070,13 +1081,20 @@ TEST_F(Cov1Data_Validation, ParquetPriorColumnNullsKeptAsUnassigned) {
 
     auto data = baysor::load_molecules(path, baysor::MoleculeInputOptions{}, prior);
 
-    // The null label is a soft problem: reported, but the molecule is kept and
-    // treated as unassigned.
+    // A null label means "unassigned" (LOAD-OD-2, E-20): the molecule is kept
+    // and counted as unassigned, and it is not reported as an input problem.
     EXPECT_EQ(data.n_molecules(), 4);
     ASSERT_EQ(data.prior_segmentation.size(), 4u);
     EXPECT_EQ(data.prior_segmentation[1], 0);
-    EXPECT_NE(log_text().find("cell_id: 1 null (row 2)"), std::string::npos) << log_text();
-    EXPECT_NE(log_text().find("Input problems (rows kept)"), std::string::npos) << log_text();
+    EXPECT_NE(log_text().find("Parsed 2 prior segments (1 unassigned molecules)"), std::string::npos) << log_text();
+    EXPECT_EQ(log_text().find("cell_id: 1 null"), std::string::npos) << log_text();
+    EXPECT_EQ(log_text().find("Input problems (rows kept)"), std::string::npos) << log_text();
+
+    // The same in CSV, with an empty label.
+    const std::string csv = dir.write("prior_empty.csv", "x,y,gene,cell_id\n1,1,A,c1\n2,2,A,\n3,3,B,c2\n4,4,B,c2\n");
+    data = baysor::load_molecules(csv, baysor::MoleculeInputOptions{}, prior);
+    EXPECT_EQ(data.prior_segmentation, (std::vector<int>{1, 0, 2, 2}));
+    EXPECT_EQ(log_text().find("Input problems (rows kept)"), std::string::npos) << log_text();
 }
 
 // ---------------------------------------------------------------------------
@@ -1359,6 +1377,250 @@ TEST_F(Cov1Data_Validation, TsvIsTabSeparated) {
     EXPECT_EQ(summary.n_rows, 12);
     EXPECT_EQ(summary.n_molecules, 12);
     EXPECT_EQ(summary.n_genes, 2);
+}
+
+
+// LOAD-5: transcript ids are parsed exactly in every format: ids above 2^53
+// and above 2^63 stay distinct (CSV went through double: 43,418 ids became
+// 171), and a null id is UINT64_MAX in CSV as in Parquet.
+TEST(TranscriptIds, ExactAbove2To53And2To63InCsvGzAndParquet) {
+    TempDir dir("exact_ids");
+    const std::vector<std::uint64_t> ids = {(1ULL << 53) + 1, (1ULL << 53) + 2, (1ULL << 60) + 3,
+                                            (1ULL << 63) + 7, 18446744073709551000ULL};
+    constexpr std::uint64_t kNoId = std::numeric_limits<std::uint64_t>::max();
+    std::string csv = "x,y,gene,transcript_id\n";
+    for (std::size_t i = 0; i < ids.size(); ++i) {
+        csv += std::to_string(i) + ",1,A," + std::to_string(ids[i]) + "\n";
+    }
+    csv += "9,1,A,\n";  // a null id
+    const std::string plain = dir.write("ids.csv", csv);
+    write_gzip(dir.path / "ids.csv.gz", csv);
+    std::vector<std::string> text_ids;
+    for (auto id : ids) text_ids.push_back(std::to_string(id));
+    text_ids.push_back("NA");
+    std::vector<double> xs = {0, 1, 2, 3, 4, 9};
+    const std::string parquet_u64 = write_parquet(dir, "ids.parquet",
+        {{"x", arr_f64(xs)}, {"y", arr_f64(std::vector<double>(6, 1.0))},
+         {"gene", arr_str(std::vector<std::string>(6, "A"))},
+         {"transcript_id", build<arrow::UInt64Builder>(std::vector<std::optional<std::uint64_t>>{
+             ids[0], ids[1], ids[2], ids[3], ids[4], std::nullopt})}});
+    const std::string parquet_text = write_parquet(dir, "ids_text.parquet",
+        {{"x", arr_f64(xs)}, {"y", arr_f64(std::vector<double>(6, 1.0))},
+         {"gene", arr_str(std::vector<std::string>(6, "A"))}, {"transcript_id", arr_str(text_ids)}});
+    std::vector<std::uint64_t> expected = ids;
+    expected.push_back(kNoId);
+    baysor::MoleculeInputOptions opts;
+    opts.min_molecules_per_gene = 1;
+    for (const std::string& path : {plain, (dir.path / "ids.csv.gz").string(), parquet_u64, parquet_text}) {
+        const auto d = baysor::load_molecules(path, opts);
+        EXPECT_EQ(d.source_transcript_id, expected) << path;
+    }
+}
+
+
+// LOAD-4: CSV text columns are read as text, whatever their first block holds:
+// a prior column that is empty for the first 8 MiB (unassigned molecules
+// first) failed with "CSV conversion error to null", and a gene column of
+// integers followed by "G14" failed too.
+TEST(StreamingCsv, TextColumnsDoNotKeepTheFirstBlockType) {
+    TempDir dir("csv_first_block");
+    std::ofstream f(dir.file("t.csv"));
+    f << "x,y,gene,cell_id\n";
+    const int n_empty = 500000;  // about 10 MB: more than one 8 MiB block
+    for (int i = 0; i < n_empty; ++i) f << i % 1000 << ".5," << i % 977 << ".25," << 1 + i % 13 << ",\n";
+    for (int i = 0; i < 30; ++i) f << i << ",1,G14," << 583 + i % 3 << "\n";
+    f.close();
+    baysor::MoleculeInputOptions m;
+    m.min_molecules_per_gene = 1;
+    baysor::PriorInputOptions p;
+    p.type = baysor::PriorInputType::Column;
+    p.column_name = "cell_id";
+    p.min_molecules_per_segment = 1;
+    const auto d = baysor::load_molecules(dir.file("t.csv"), m, p);
+    EXPECT_EQ(d.n_molecules(), n_empty + 30);
+    EXPECT_EQ(d.n_genes(), 14);
+    EXPECT_EQ(d.gene_names.back(), "G14");
+    EXPECT_EQ(*std::max_element(d.prior_segmentation.begin(), d.prior_segmentation.end()), 3);
+    EXPECT_EQ(std::count(d.prior_segmentation.begin(), d.prior_segmentation.end(), 0), n_empty);
+}
+
+
+// LOAD-11: a missing column gives one message for CSV and Parquet, in the
+// loader and in the scans (CSV gave a raw Arrow key error, the scan "Cannot
+// read ..." after up to 32 attempts).
+TEST(MissingColumn, SameMessageForCsvAndParquetLoaderAndScan) {
+    TempDir dir("missing_column");
+    const std::string csv = dir.write("m.csv", "x,y,gene\n1,2,A\n3,4,B\n");
+    const std::string parquet = write_parquet(dir, "m.parquet",
+        {{"x", arr_f64({1, 3})}, {"y", arr_f64({2, 4})}, {"gene", arr_str({"A", "B"})}});
+    for (const std::string& path : {csv, parquet}) {
+        baysor::MoleculeInputOptions m;
+        m.x_col = "xx";
+        EXPECT_THROW_MSG(baysor::load_molecules(path, m), std::runtime_error,
+                         "Column 'xx' not found in the data. Available columns: x:");
+        EXPECT_THROW_MSG(baysor::summarize_dataset(path, m), std::runtime_error,
+                         "Column 'xx' not found in the data. Available columns: x:");
+        baysor::PriorInputOptions p;
+        p.type = baysor::PriorInputType::Column;
+        p.column_name = "nope";
+        EXPECT_THROW_MSG(baysor::load_molecules(path, baysor::MoleculeInputOptions{}, p), std::runtime_error,
+                         "Column 'nope' not found in the data.");
+    }
+}
+
+// LOAD-6 (D-13 O1): one loading rule for every format. The same table as CSV,
+// TSV, CSV.gz and Parquet gives the same molecules, prior labels (a label near
+// the size threshold, a label only on an excluded gene) and dimensionality.
+TEST(StreamingCsv, SameRulesForCsvTsvGzAndParquet) {
+    TempDir tmp("csv_rules");
+    const std::vector<std::string> genes = {"A", "A", "A", "Blank-1", "Blank-1", "B", "B", "B", "A", "Rare"};
+    const std::vector<std::string> cells = {"c1", "c1", "c2", "c1", "c3", "c2", "c2", "0", "0", "c2"};
+    const std::vector<double> zs = {1, 1, 1, 5, 5, 1, 1, 1, 1, 7};
+    std::string csv = "x,y,z,gene,cell\n", tsv = "x\ty\tz\tgene\tcell\n";
+    std::vector<double> xs, ys;
+    for (std::size_t i = 0; i < genes.size(); ++i) {
+        xs.push_back(static_cast<double>(i));
+        ys.push_back(static_cast<double>(i % 3));
+        const std::string row[] = {std::to_string(i), std::to_string(i % 3), std::to_string(zs[i]), genes[i], cells[i]};
+        csv += row[0] + "," + row[1] + "," + row[2] + "," + row[3] + "," + row[4] + "\n";
+        tsv += row[0] + "\t" + row[1] + "\t" + row[2] + "\t" + row[3] + "\t" + row[4] + "\n";
+    }
+    const std::string plain = tmp.write("m.csv", csv);
+    const std::string tab = tmp.write("m.tsv", tsv);
+    write_gzip(tmp.path / "m.csv.gz", csv);
+    const std::string parquet = write_parquet(tmp, "m.parquet",
+        {{"x", arr_f64(xs)}, {"y", arr_f64(ys)}, {"z", arr_f64(zs)}, {"gene", arr_str(genes)}, {"cell", arr_str(cells)}});
+    baysor::MoleculeInputOptions m;
+    m.exclude_genes = "Blank-*";
+    m.min_molecules_per_gene = 2;
+    baysor::PriorInputOptions p;
+    p.type = baysor::PriorInputType::Column;
+    p.column_name = "cell";
+    p.min_molecules_per_segment = 3;
+    const auto ref = baysor::load_molecules(parquet, m, p);
+    EXPECT_TRUE(ref.z.empty());  // z varies only on excluded and dropped genes
+    // c1: two kept rows (< 3, dropped); c2: three kept rows ("c2" is label 2:
+    // the numbering counts c1, which is present); c3 only on an excluded gene.
+    EXPECT_EQ(ref.prior_segmentation, (std::vector<int>{0, 0, 2, 2, 2, 0, 0}));
+    for (const std::string& path : {plain, tab, (tmp.path / "m.csv.gz").string()}) {
+        const auto d = baysor::load_molecules(path, m, p);
+        EXPECT_EQ(d.x, ref.x) << path;
+        EXPECT_EQ(d.z, ref.z) << path;
+        EXPECT_EQ(d.gene, ref.gene) << path;
+        EXPECT_EQ(d.gene_names, ref.gene_names) << path;
+        EXPECT_EQ(d.prior_segmentation, ref.prior_segmentation) << path;
+    }
+}
+
+
+// LOAD-7: the dry-run summary is 3D only when z varies over the kept molecules,
+// as the loader decides (a constant z was reported and sized as 3D).
+TEST(DatasetSummaryZ, ConstantZIs2DLikeTheLoader) {
+    TempDir dir("summary_z");
+    const std::string constant = dir.write("c.csv", "x,y,z,gene\n1,1,5,A\n2,2,5,A\n3,3,5,B\n");
+    const std::string varied = dir.write("v.csv", "x,y,z,gene\n1,1,5,A\n2,2,5,A\n3,3,6,B\n");
+    const std::string parquet = write_parquet(dir, "c.parquet",
+        {{"x", arr_f64({1, 2, 3})}, {"y", arr_f64({1, 2, 3})}, {"z", arr_f64({5, 5, 5})},
+         {"gene", arr_str({"A", "A", "B"})}});
+    baysor::MoleculeInputOptions m;
+    m.min_molecules_per_gene = 1;
+    EXPECT_FALSE(baysor::summarize_dataset(constant, m).has_z);
+    EXPECT_FALSE(baysor::summarize_dataset(parquet, m).has_z);
+    EXPECT_TRUE(baysor::summarize_dataset(varied, m).has_z);
+    // z varies only on a gene the loader drops.
+    m.exclude_genes = "B";
+    EXPECT_FALSE(baysor::summarize_dataset(varied, m).has_z);
+    EXPECT_TRUE(baysor::load_molecules(varied, m).z.empty());
+    m.exclude_genes.clear();
+    m.min_molecules_per_gene = 2;
+    EXPECT_FALSE(baysor::summarize_dataset(varied, m).has_z);
+    EXPECT_TRUE(baysor::load_molecules(varied, m).z.empty());
+}
+
+
+// LOAD-8: a compressed or tab-separated boundary table is read as a table
+// ("Cannot open TIFF mask file: bounds.csv.gz" before).
+TEST(Cov1Data_Prior, CompressedAndTabSeparatedBoundaryTables) {
+    TempDir dir("boundary_gz");
+    const std::string csv = baysor_test::read_text_file(write_boundary_csv(dir, "b.csv", "label_id", false));
+    write_gzip(dir.path / "b.csv.gz", csv);
+    std::string tsv = csv;
+    std::replace(tsv.begin(), tsv.end(), ',', '\t');
+    dir.write("b.tsv", tsv);
+    for (const std::string name : {"b.csv.gz", "b.tsv"}) {
+        auto data = make_molecules({1, 1.5, 2, 6, 6.5, 7}, {1, 1.5, 2, 1, 1.5, 2});
+        auto prior = baysor::parse_prior_input_spec(dir.file(name));
+        ASSERT_EQ(prior.type, baysor::PriorInputType::Boundary) << name;
+        prior.min_molecules_per_segment = 1;
+        baysor::load_prior_segmentation(data, prior, 1);
+        EXPECT_EQ(data.prior_segmentation, (std::vector<int>{1, 1, 1, 2, 2, 2})) << name;
+    }
+}
+
+
+// LOAD-9 (E-20): a tiled TIFF mask is refused with a clear message (libtiff
+// cannot read it by scanlines: "Error reading TIFF scanline N" before).
+TEST(Cov1Data_Prior, TiledTiffMaskIsRefusedWithAMessage) {
+    TempDir dir("tiled_tiff");
+    const std::string path = dir.file("tiled.tif");
+    TIFF* tif = TIFFOpen(path.c_str(), "w");
+    ASSERT_NE(tif, nullptr);
+    const uint32_t side = 32, tile = 16;
+    TIFFSetField(tif, TIFFTAG_IMAGEWIDTH, side);
+    TIFFSetField(tif, TIFFTAG_IMAGELENGTH, side);
+    TIFFSetField(tif, TIFFTAG_SAMPLESPERPIXEL, 1);
+    TIFFSetField(tif, TIFFTAG_BITSPERSAMPLE, 16);
+    TIFFSetField(tif, TIFFTAG_PLANARCONFIG, PLANARCONFIG_CONTIG);
+    TIFFSetField(tif, TIFFTAG_PHOTOMETRIC, PHOTOMETRIC_MINISBLACK);
+    TIFFSetField(tif, TIFFTAG_TILEWIDTH, tile);
+    TIFFSetField(tif, TIFFTAG_TILELENGTH, tile);
+    std::vector<uint16_t> data(tile * tile, 0);
+    for (uint32_t ty = 0; ty < side; ty += tile) {
+        for (uint32_t tx = 0; tx < side; tx += tile) {
+            std::fill(data.begin(), data.end(), static_cast<uint16_t>(1 + tx / tile + 2 * (ty / tile)));
+            ASSERT_GE(TIFFWriteTile(tif, data.data(), tx, ty, 0, 0), 0);
+        }
+    }
+    TIFFClose(tif);
+    auto molecules = make_molecules({2, 20, 2, 20}, {2, 2, 20, 20});
+    baysor::PriorInputOptions prior = baysor::parse_prior_input_spec(path);
+    ASSERT_EQ(prior.type, baysor::PriorInputType::Image);
+    prior.min_molecules_per_segment = 1;
+    EXPECT_THROW_MSG(baysor::load_prior_segmentation(molecules, prior, 1), std::runtime_error,
+                     "Tiled TIFF masks are not supported");
+}
+
+
+// LOAD-10: boundary label_id values are read as exact integers and numbered
+// 1..n in ascending order: an id above 2^31 no longer wraps, adjacent 19-digit
+// ids stay distinct, and the counting arrays are sized by the number of
+// segments, not by the largest id. A read error is no longer taken for "no
+// label_id column".
+TEST(Cov1Data_Prior, BoundaryLabelIdsAreExactAndNumberedDensely) {
+    TempDir dir("boundary_ids");
+    std::ostringstream ss;
+    ss << "vertex_x,vertex_y,label_id\n";
+    auto square = [&](double x0, const std::string& lab) {
+        ss << x0 << ",0," << lab << "\n" << x0 + 3 << ",0," << lab << "\n"
+           << x0 + 3 << ",3," << lab << "\n" << x0 << ",3," << lab << "\n";
+    };
+    square(0, "1007090637102200036");
+    square(5, "1000000000000");
+    square(10, "1007090637102200035");
+    square(15, "5");
+    const std::string path = dir.write("b.csv", ss.str());
+    auto data = make_molecules({1, 1.5, 6, 6.5, 11, 11.5, 16, 16.5}, {1, 1.5, 1, 1.5, 1, 1.5, 1, 1.5});
+    auto prior = baysor::parse_prior_input_spec(path);
+    prior.min_molecules_per_segment = 1;
+    baysor::load_prior_segmentation(data, prior, 1);
+    // Ascending ids: 5 -> 1, 10^12 -> 2, ...035 -> 3, ...036 -> 4.
+    EXPECT_EQ(data.prior_segmentation, (std::vector<int>{4, 4, 2, 2, 3, 3, 1, 1}));
+
+    // A label_id that is not an integer is an error, not "use cell_id".
+    const std::string bad = dir.write("bad.csv", "vertex_x,vertex_y,label_id,cell_id\n0,0,abc,c1\n3,0,abc,c1\n3,3,abc,c1\n");
+    auto bad_prior = baysor::parse_prior_input_spec(bad);
+    EXPECT_THROW_MSG(baysor::load_prior_segmentation(data, bad_prior, 1), std::runtime_error,
+                     "label_id value 'abc' is not an integer id");
 }
 
 }  // namespace

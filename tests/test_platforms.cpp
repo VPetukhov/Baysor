@@ -276,10 +276,10 @@ TEST(PlatformCosmx, IntegerCoordinatesWithExponentLaterInTheFile) {
     const auto data = baysor::load_molecules(path, mol);
     ASSERT_EQ(data.n_molecules(), 800001);
     EXPECT_EQ(data.x.back(), 100000.0);
-    int64_t rows = 0;
     double max_x = 0.0;
-    baysor::scan_dataset(path, mol, [&](const baysor::ScannedRow& r) { max_x = std::max(max_x, r.x); }, &rows);
-    EXPECT_EQ(rows, 800001);
+    baysor::MoleculeTable table(path, mol);
+    table.for_each_row({}, [&](const baysor::TableRow& r) { max_x = std::max(max_x, r.x); });
+    EXPECT_EQ(table.n_rows(), 800001);
     EXPECT_EQ(max_x, 100000.0);
 }
 

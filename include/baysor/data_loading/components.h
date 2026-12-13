@@ -267,7 +267,7 @@ ComponentDetection detect_components(const DensityGrid& grid, const FineGrid* fi
 DensityGrid density_grid_from_points(const std::vector<double>& x, const std::vector<double>& y,
                                      const ComponentParams& params);
 
-/// One streaming pass over the input (`scan_dataset`): the density grid of the
+/// One streaming pass over the input (a `MoleculeTable` pass): the density grid of the
 /// molecules `load_molecules` keeps (row filters, gene exclusion patterns and
 /// --min-molecules-per-gene) and, in the same pass, the dataset summary that
 /// `summarize_dataset` gives.

@@ -148,9 +148,10 @@ entirely. `[molecules] coordinate_scale` continues to affect x/y only.
 CSV, CSV.gz and CSV.zst are loaded in bounded batches with only the needed
 columns decoded. Coordinate/QV/control filters run during reading, so a
 small crop of a multi-billion-row slide does not materialise the whole
-slide. The minimum-gene-count filter is finalised over the crop; row order,
-gene encoding and CSV prior-label semantics are preserved. Input validation
-still checks the entire table, including rows outside the crop.
+slide. The minimum-gene-count filter is finalised over the crop, and the
+prior-label sizes and the 2D/3D decision are taken over the kept molecules, the
+same rule as for Parquet and Atera. Input validation still checks the entire
+table, including rows outside the crop.
 
 ```bash
 baysor run --cosmx S0_tx_file.csv.gz --crop auto:100000 -t 4 -o crop

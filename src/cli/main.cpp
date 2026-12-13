@@ -288,8 +288,9 @@ struct TissueComponents {
 /// `baysor run`: find the disconnected tissue pieces with one streaming pass
 /// over the input, log the table and write components.png / components.json
 /// into the output directory. With two or more components the run is split
-/// (run_split); a failure is logged and the run goes on as one run.
-static std::optional<TissueComponents> report_tissue_components(
+/// (run_split). A failure stops the run (`--no-components` runs without the
+/// detection): going on as one run would ignore --memory-limit.
+static TissueComponents report_tissue_components(
     const std::string& coordinates,
     const RunOptions& opts,
     const std::string& output,
@@ -297,43 +298,36 @@ static std::optional<TissueComponents> report_tissue_components(
     bool plot,
     int n_threads
 ) {
-    try {
-        const auto t0 = std::chrono::steady_clock::now();
-        spdlog::info("Finding the tissue pieces (one pass over the input)...");
-        DatasetSummary summary;
-        const ComponentParams params = component_params(opts.components);
-        FineGrid fine;
-        DensityGrid density16;
-        const DensityGrid grid = scan_density_grid(
-            coordinates, opts.molecules, params, &summary, params.mask ? &fine : nullptr,
-            opts.chunks.enabled ? &density16 : nullptr);
-        const ComponentDetection det = detect_components(grid, params.mask ? &fine : nullptr, params);
-        const ComponentPeaks peaks = component_peaks(det, summary, n_threads, ncv_method, plot,
-                                                     opts.segmentation);
-        const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
-        for (const auto& line : format_component_table(det, peaks)) spdlog::info("{}", line);
-        const MemoryBudget budget = query_memory_budget();
-        for (const auto& m : component_messages(det, peaks, budget.known ? budget.available_bytes : -1.0)) {
-            if (m.warning) spdlog::warn("{}", m.text); else spdlog::info("{}", m.text);
-        }
-        const std::filesystem::path dir(output);
-        write_text_file_atomically((dir / "components.json").string(), components_json(det, peaks));
-        const std::vector<std::uint8_t> png = components_png(det);
-        write_text_file_atomically((dir / "components.png").string(),
-                                   std::string(png.begin(), png.end()));
-        spdlog::info("Tissue pieces: components.png and components.json written ({:.1f} s).", seconds);
-        ChunkGrid plan_grid;
-        if (opts.chunks.enabled) {
-            plan_grid = chunk_grid_from_detection(density16, fine, det);
-        }
-        return TissueComponents{det, peaks, std::move(plan_grid), summary.has_z ? 3 : 2,
-                                summary.n_genes};
-    } catch (const std::bad_alloc&) {
-        spdlog::error("Out of memory while finding the tissue pieces; the run goes on without them.");
-    } catch (const std::exception& e) {
-        spdlog::error("Finding the tissue pieces failed: {}. The run goes on without them.", e.what());
+    const auto t0 = std::chrono::steady_clock::now();
+    spdlog::info("Finding the tissue pieces (one pass over the input)...");
+    DatasetSummary summary;
+    const ComponentParams params = component_params(opts.components);
+    FineGrid fine;
+    DensityGrid density16;
+    const DensityGrid grid = scan_density_grid(
+        coordinates, opts.molecules, params, &summary, params.mask ? &fine : nullptr,
+        opts.chunks.enabled ? &density16 : nullptr);
+    const ComponentDetection det = detect_components(grid, params.mask ? &fine : nullptr, params);
+    const ComponentPeaks peaks = component_peaks(det, summary, n_threads, ncv_method, plot,
+                                                 opts.segmentation);
+    const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+    for (const auto& line : format_component_table(det, peaks)) spdlog::info("{}", line);
+    const MemoryBudget budget = query_memory_budget();
+    for (const auto& m : component_messages(det, peaks, budget.known ? budget.available_bytes : -1.0)) {
+        if (m.warning) spdlog::warn("{}", m.text); else spdlog::info("{}", m.text);
     }
-    return std::nullopt;
+    const std::filesystem::path dir(output);
+    write_text_file_atomically((dir / "components.json").string(), components_json(det, peaks));
+    const std::vector<std::uint8_t> png = components_png(det);
+    write_text_file_atomically((dir / "components.png").string(),
+                               std::string(png.begin(), png.end()));
+    spdlog::info("Tissue pieces: components.png and components.json written ({:.1f} s).", seconds);
+    ChunkGrid plan_grid;
+    if (opts.chunks.enabled) {
+        plan_grid = chunk_grid_from_detection(density16, fine, det);
+    }
+    return TissueComponents{det, peaks, std::move(plan_grid), summary.has_z ? 3 : 2,
+                            summary.n_genes};
 }
 
 // ============================================================================
@@ -2969,7 +2963,7 @@ static std::string shell_quote(const std::string& arg) {
 // resource estimate from a cheap pass over the input. Writes nothing to disk.
 
 /// The `.mol` record `write_chunk_store` will write for this input: the
-/// columns of chunks.cpp's `input_columns()` (a schema peek, no scan) through
+/// columns the chunk tables pass finds (here from a schema peek, no scan) through
 /// `record_bytes_of()`'s layout. 72, the previous fixed guess (an upper bound
 /// per record), when the schema cannot be read.
 static std::int64_t store_record_bytes(const std::string& input, const RunOptions& opts,

@@ -398,7 +398,7 @@ TEST(ComponentSplit, RowFilterParquetAndAtera) {
     EXPECT_EQ(a.gene_names, (std::vector<std::string>{"A", "B"}));
     // The detection pass (scan) applies the same filter.
     std::int64_t n_scanned = 0;
-    scan_dataset(tmp.file("all.parquet"), filtered, [&](const ScannedRow&) { ++n_scanned; });
+    MoleculeTable(tmp.file("all.parquet"), filtered).for_each_row({}, [&](const TableRow&) { ++n_scanned; });
     EXPECT_EQ(n_scanned, static_cast<std::int64_t>(px.size()));
 
     // Atera: the filtered load is the subset of the full load in its order,
