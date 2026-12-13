@@ -849,3 +849,94 @@ TEST_F(Cov4OutputFiles, ParquetMidStreamWriteFailureThrowsRuntimeError) {
     }
 }
 #endif  // !_WIN32
+
+namespace {
+
+/// Rows of a cells x genes matrix as a streaming source.
+class MatrixRows : public baysor::CountMatrixRowSource {
+public:
+    explicit MatrixRows(const Eigen::SparseMatrix<float, Eigen::RowMajor>& m) : m_(m) {}
+    bool next() override {
+        if (at_ >= m_.rows()) return false;
+        row_.cell = static_cast<std::int32_t>(at_) + 1;
+        row_.genes.clear();
+        row_.values.clear();
+        for (Eigen::SparseMatrix<float, Eigen::RowMajor>::InnerIterator it(m_, at_); it; ++it) {
+            row_.genes.push_back(static_cast<std::int32_t>(it.col()));
+            row_.values.push_back(it.value());
+        }
+        ++at_;
+        return true;
+    }
+    const baysor::CountMatrixRow& row() const override { return row_; }
+
+private:
+    const Eigen::SparseMatrix<float, Eigen::RowMajor>& m_;
+    Eigen::Index at_ = 0;
+    baysor::CountMatrixRow row_;
+};
+
+template <class T>
+std::vector<T> read_h5_dataset(hid_t file, const char* name, hid_t type) {
+    hid_t ds = H5Dopen2(file, name, H5P_DEFAULT);
+    EXPECT_GE(ds, 0) << name;
+    hid_t space = H5Dget_space(ds);
+    std::vector<T> values(static_cast<std::size_t>(H5Sget_simple_extent_npoints(space)));
+    EXPECT_GE(H5Dread(ds, type, H5S_ALL, H5S_ALL, H5P_DEFAULT, values.data()), 0) << name;
+    H5Sclose(space);
+    H5Dclose(ds);
+    return values;
+}
+
+}  // namespace
+
+// WRITE-1 / WRITE-18: the streaming 10x writer gives the arrays of the in-memory writer, with
+// empty rows at the start, in the middle and at the end, and cell counts around the 65,536
+// entries of its `indptr` block.
+TEST_F(Cov4OutputFiles, StreamedTenXMatrixEqualsTheInMemoryWriter) {
+    for (const int n_cells : {3, 65535, 65536, 70001}) {
+        const int n_genes = 5;
+        std::vector<Eigen::Triplet<float>> triplets;
+        for (int cell = 0; cell < n_cells; ++cell) {
+            const bool empty = cell == 0 || cell == n_cells - 1 || cell == n_cells / 2;
+            if (empty) continue;
+            triplets.emplace_back(cell, cell % n_genes, static_cast<float>(1 + cell % 7));
+            if (cell % 3 == 0) triplets.emplace_back(cell, (cell + 2) % n_genes, 2.0f);
+        }
+        Eigen::SparseMatrix<float, Eigen::RowMajor> matrix(n_cells, n_genes);
+        matrix.setFromTriplets(triplets.begin(), triplets.end());
+        matrix.makeCompressed();
+        std::vector<std::string> genes, cells;
+        for (int g = 0; g < n_genes; ++g) genes.push_back("G" + std::to_string(g));
+        for (int c = 0; c < n_cells; ++c) cells.push_back("cell_" + std::to_string(c + 1));
+
+        const std::string dense = path("memory_" + std::to_string(n_cells) + ".h5");
+        const std::string streamed = path("streamed_" + std::to_string(n_cells) + ".h5");
+        baysor::save_matrix_to_10x_h5(matrix, genes, cells, dense);
+        MatrixRows rows(matrix);
+        baysor::save_matrix_rows_to_10x_h5(rows, matrix.nonZeros(), n_cells, n_genes, genes, cells,
+                                           streamed);
+
+        hid_t a = H5Fopen(dense.c_str(), H5F_ACC_RDONLY, H5P_DEFAULT);
+        hid_t b = H5Fopen(streamed.c_str(), H5F_ACC_RDONLY, H5P_DEFAULT);
+        ASSERT_GE(a, 0);
+        ASSERT_GE(b, 0);
+        const auto indptr = read_h5_dataset<std::int64_t>(b, "matrix/indptr", H5T_NATIVE_INT64);
+        ASSERT_EQ(indptr.size(), static_cast<std::size_t>(n_cells) + 1) << n_cells;
+        EXPECT_EQ(indptr.front(), 0) << n_cells;
+        EXPECT_EQ(indptr.back(), matrix.nonZeros()) << n_cells;
+        EXPECT_EQ(indptr, read_h5_dataset<std::int64_t>(a, "matrix/indptr", H5T_NATIVE_INT64))
+            << n_cells;
+        EXPECT_EQ(read_h5_dataset<std::int32_t>(a, "matrix/indices", H5T_NATIVE_INT32),
+                  read_h5_dataset<std::int32_t>(b, "matrix/indices", H5T_NATIVE_INT32))
+            << n_cells;
+        EXPECT_EQ(read_h5_dataset<std::int32_t>(a, "matrix/data", H5T_NATIVE_INT32),
+                  read_h5_dataset<std::int32_t>(b, "matrix/data", H5T_NATIVE_INT32))
+            << n_cells;
+        EXPECT_EQ(read_h5_dataset<std::int64_t>(a, "matrix/shape", H5T_NATIVE_INT64),
+                  read_h5_dataset<std::int64_t>(b, "matrix/shape", H5T_NATIVE_INT64))
+            << n_cells;
+        H5Fclose(a);
+        H5Fclose(b);
+    }
+}
