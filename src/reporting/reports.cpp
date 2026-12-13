@@ -618,9 +618,7 @@ PriorStats prior_stats(const Context& c, std::vector<float>* agree, std::vector<
 void build_molecule_maps(Context& c) {
     const MoleculeData& d = c.d;
     const MapRaster& mr = *c.mr;
-    const std::int64_t n = d.n_molecules();
-    if (n == 0) return;
-    const std::size_t nm = static_cast<std::size_t>(n);
+    const std::size_t nm = static_cast<std::size_t>(d.n_molecules());
     {
         std::vector<std::vector<float>> weights;
         if (c.has_assignment) {
@@ -770,6 +768,11 @@ std::vector<StainImageSpec> stain_specs_from_options(const PlottingOptions& opts
 
 ReportOutputs generate_reports(const ReportInputs& inputs, bool with_segmentation_report) {
     if (!inputs.data) throw std::invalid_argument("generate_reports: molecule data is required");
+    // Zero molecules leave the map channels unset (-1): there is no report to
+    // draw, and indexing them would read the last element.
+    if (inputs.data->n_molecules() == 0) {
+        throw std::invalid_argument("generate_reports: the molecule data has no molecules");
+    }
     using clock = std::chrono::steady_clock;
     const auto t0 = clock::now();
     ReportOutputs out;

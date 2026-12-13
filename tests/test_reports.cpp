@@ -1990,6 +1990,19 @@ TEST(Reports, TextsFollowTheFiguresTheyDescribe) {
     }
 }
 
+TEST(Reports, EmptyMoleculeDataThrows) {
+    // Zero molecules leave the map channels unset; the report must say so
+    // instead of indexing the maps at -1.
+    baysor::MoleculeData empty;
+    empty.gene_names = {"G1"};
+    baysor::ReportInputs in;
+    in.data = &empty;
+    EXPECT_THROW(baysor::generate_reports(in, false), std::invalid_argument);
+    EXPECT_THROW(baysor::generate_reports(in, true), std::invalid_argument);
+    baysor::ReportInputs none;
+    EXPECT_THROW(baysor::generate_reports(none, false), std::invalid_argument);
+}
+
 TEST(Reports, StainKeysIgnoreReservedAndDuplicateNames) {
     // `--image` accepts any stain name, including the fixed radio values `none`
     // and `all`, and two stains may share one name. The layers and their radio
