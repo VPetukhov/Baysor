@@ -70,15 +70,16 @@ std::string polygon_to_wkb(const std::vector<std::array<double, 2>>& vertices) {
 // named cells `C<run_id>-<n>` and kept the part after the first dash; the C++
 // line names them `cell_<n>`.
 int legacy_polygon_cell_id(const std::string& cell_name) {
-    std::string digits = cell_name;
-    if (digits.rfind("cell_", 0) == 0) digits.erase(0, 5);
-    if (const auto dash = digits.find('-'); dash != std::string::npos) digits.erase(0, dash + 1);
-    try {
-        std::size_t consumed = 0;
-        const int id = std::stoi(digits, &consumed);
-        if (consumed == digits.size()) return id;
-    } catch (const std::exception&) {}
-    throw std::runtime_error("GeometryCollectionLegacy requires integer cell ids, got: " + cell_name);
+    // Baysor v0.7.1 named cells `C<run_id>-<n>`; the C++ line names them
+    // `cell_<n>`. Take the id of either.
+    std::string name = cell_name;
+    if (const auto dash = name.find('-'); dash != std::string::npos) name.erase(0, dash + 1);
+    const std::int64_t id = cell_id_from_name(name);
+    if (id <= 0) {
+        throw std::runtime_error("GeometryCollectionLegacy requires integer cell ids, got: " +
+                                 cell_name);
+    }
+    return static_cast<int>(id);
 }
 
 void write_parquet_table(const std::shared_ptr<arrow::Schema>& schema,
@@ -685,6 +686,17 @@ OutputPaths get_output_paths(const std::string& base_path,
 
 std::string cell_name(std::int64_t id) {
     return id > 0 ? "cell_" + std::to_string(id) : "0";
+}
+
+std::int64_t cell_id_from_name(const std::string& name) {
+    const std::size_t at = name.find_last_of('_');
+    const std::string digits = at == std::string::npos ? name : name.substr(at + 1);
+    if (digits.empty() || digits.find_first_not_of("0123456789") != std::string::npos) return 0;
+    try {
+        return std::stoll(digits);
+    } catch (const std::exception&) {
+        return 0;
+    }
 }
 
 namespace {

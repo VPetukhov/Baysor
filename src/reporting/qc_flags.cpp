@@ -99,6 +99,12 @@ std::string qc_flag_string(const std::vector<const char*>& flags) {
     return joined;
 }
 
+void add_to_summary(QcFlagSummary* summary, const std::vector<const char*>& flags) {
+    if (summary == nullptr) return;
+    if (!flags.empty()) ++summary->n_flagged_cells;
+    for (const char* flag : flags) ++summary->per_flag[flag];
+}
+
 std::vector<std::string> compute_qc_flags(
     const std::vector<QcCellStats>& cells,
     const std::map<int, long long>& prior_totals,
@@ -115,11 +121,7 @@ std::vector<std::string> compute_qc_flags(
     for (size_t i = 0; i < cells.size(); ++i) {
         const std::vector<const char*> cell_flags = qc_flags_of_cell(cells[i], totals);
         flags[i] = qc_flag_string(cell_flags);
-
-        if (summary) {
-            if (!cell_flags.empty()) ++summary->n_flagged_cells;
-            for (const char* flag : cell_flags) ++summary->per_flag[flag];
-        }
+        add_to_summary(summary, cell_flags);
     }
 
     return flags;

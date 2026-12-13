@@ -275,18 +275,11 @@ void copy_loom_matrix(std::vector<LoomInput>& inputs, const std::string& in_name
 
 std::string offset_cell_name(const std::string& name, std::int64_t offset) {
     if (name.empty() || name == "0") return name;
-    if (name.size() > 5 && name.compare(0, 5, "cell_") == 0) {
-        std::int64_t n = 0;
-        for (std::size_t i = 5; i < name.size(); ++i) {
-            const char c = name[i];
-            if (c < '0' || c > '9') {
-                throw std::runtime_error("unexpected cell name '" + name + "' in a component output");
-            }
-            n = n * 10 + (c - '0');
-        }
-        return "cell_" + std::to_string(n + offset);
+    const std::int64_t id = cell_id_from_name(name);
+    if (id <= 0 || name.compare(0, 5, "cell_") != 0) {
+        throw std::runtime_error("unexpected cell name '" + name + "' in a component output");
     }
-    throw std::runtime_error("unexpected cell name '" + name + "' in a component output");
+    return cell_name(id + offset);
 }
 
 std::vector<std::string> union_gene_names(const std::vector<std::vector<std::string>>& lists) {

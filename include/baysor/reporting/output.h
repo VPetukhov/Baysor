@@ -133,6 +133,10 @@ void save_molecule_table(const MoleculeData& data,
 /// `cell_<id>`, or `0` for noise (id 0): the cell names of every output.
 std::string cell_name(std::int64_t id);
 
+/// The id of a cell name (`cell_<id>`: the digits after the last '_'), 0 for
+/// `0` and for anything that is not a cell name.
+std::int64_t cell_id_from_name(const std::string& name);
+
 /// One cell of the table: the `cell` name, the values of `col_names` in their
 /// order and the `qc_flags` string.
 struct CellStatsTableRow {

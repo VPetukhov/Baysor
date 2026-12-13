@@ -112,33 +112,6 @@ void check_header(std::ifstream& in, const FileKind& kind, const std::string& pa
     }
 }
 
-std::uint32_t ncv_rgb(const std::array<char, 7>& hex) {
-    if (hex[0] != '#') return 0;
-    auto digit = [](char c) {
-        if (c >= '0' && c <= '9') return c - '0';
-        if (c >= 'a' && c <= 'f') return c - 'a' + 10;
-        if (c >= 'A' && c <= 'F') return c - 'A' + 10;
-        return 0;
-    };
-    return (static_cast<std::uint32_t>(digit(hex[1])) << 20) |
-           (static_cast<std::uint32_t>(digit(hex[2])) << 16) |
-           (static_cast<std::uint32_t>(digit(hex[3])) << 12) |
-           (static_cast<std::uint32_t>(digit(hex[4])) << 8) |
-           (static_cast<std::uint32_t>(digit(hex[5])) << 4) |
-           static_cast<std::uint32_t>(digit(hex[6]));
-}
-
-int cell_id_from_name(const std::string& name) {
-    const std::size_t at = name.find_last_of('_');
-    const std::string digits = at == std::string::npos ? name : name.substr(at + 1);
-    if (digits.empty() || digits.find_first_not_of("0123456789") != std::string::npos) return 0;
-    try {
-        return std::stoi(digits);
-    } catch (...) {
-        return 0;
-    }
-}
-
 void write_trace(std::ofstream& out, const ChunkReportTrace& trace) {
     put<std::int32_t>(out, static_cast<std::int32_t>(trace.n_components.size()));
     for (const auto& step : trace.n_components) {
@@ -366,8 +339,7 @@ std::size_t read_chunk_outlines_in_windows(const std::string& path, const std::v
             m(0, k) = xy[static_cast<std::size_t>(2 * k)];
             m(1, k) = xy[static_cast<std::size_t>(2 * k) + 1];
         }
-        (*out)["cell_" + std::to_string(static_cast<std::int64_t>(cell) + cell_offset)] =
-            std::move(m);
+        (*out)[cell_name(static_cast<std::int64_t>(cell) + cell_offset)] = std::move(m);
         ++kept;
     }
     return kept;
@@ -482,7 +454,10 @@ std::size_t read_store_insets(const std::string& dir, const ChunkStoreMeta& meta
                 const int gene = options.gene_of ? options.gene_of(chunk.component, row.gene) : 0;
                 const std::size_t before = out->x.size();
                 acc->add(row.x, row.y, gene, mol.cluster, cell == 0,
-                         options.want_ncv ? ncv_rgb(mol.ncv_color) : 0);
+                         options.want_ncv
+                             ? packed_hex_color(std::string_view(mol.ncv_color.data(),
+                                                                 mol.ncv_color.size()))
+                             : 0);
                 kept += out->x.size() - before;
             }
             ++i;
@@ -490,13 +465,6 @@ std::size_t read_store_insets(const std::string& dir, const ChunkStoreMeta& meta
         if (i != n_rows) throw std::runtime_error("chunk report: a chunk store is truncated");
     }
     return kept;
-}
-
-std::uint32_t ncv_hex(std::string_view s) {
-    if (s.size() < 7 || s[0] != '#') return 0;
-    std::array<char, 7> hex{};
-    std::memcpy(hex.data(), s.data(), 7);
-    return ncv_rgb(hex);
 }
 
 /// A string column as UTF-8: parquet may return it dictionary-encoded.
@@ -645,7 +613,7 @@ std::size_t read_table_insets(const std::string& path, const std::vector<BBox>& 
                 ? static_cast<const arrow::BooleanArray&>(*noise_arr).Value(ii) : false;
             const std::size_t before = acc->rows();
             acc->add(x->Value(ii), y->Value(ii), g, cluster, noise,
-                     ncv ? ncv_hex(ncv->GetString(ii)) : 0);
+                     ncv ? packed_hex_color(ncv->GetString(ii)) : 0);
             kept += acc->rows() - before;
         }
     }
@@ -803,7 +771,8 @@ void write_chunk_report_summary_from_files(const std::string& dir, const ChunkSt
                 m.prior = row.prior;
                 m.cell = i < static_cast<std::int64_t>(fin.size())
                              ? fin[static_cast<std::size_t>(i)] : 0;
-                m.ncv_rgb = ncv_rgb(mol.ncv_color);
+                m.ncv_rgb = packed_hex_color(
+                    std::string_view(mol.ncv_color.data(), mol.ncv_color.size()));
                 m.input_row = row.input_row;
                 s.molecules.push_back(m);
                 if (i < static_cast<std::int64_t>(distances.size())) {

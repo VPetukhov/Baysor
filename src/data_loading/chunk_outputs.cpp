@@ -594,7 +594,7 @@ FinalChunkStats finalize_one_chunk(const std::string& dir, const ChunkStoreChunk
             "polygons", "cell polygons", "The polygon files are not written.", [&]() {
         std::vector<std::string> cell_names(static_cast<std::size_t>(g_last));
         for (int g = 1; g <= g_last; ++g) {
-            cell_names[static_cast<std::size_t>(g - 1)] = "cell_" + std::to_string(g);
+            cell_names[static_cast<std::size_t>(g - 1)] = cell_name(g);
         }
         auto polys = boundary_polygons_auto<NarrowMoleculeIndex>(
             pos, poly_assign, /*estimate_per_z=*/is_3d, &cell_names, /*verbose=*/false,
@@ -958,15 +958,16 @@ public:
                 rows_.finish();
                 return !out->empty();
             }
-            out->push_back(make_row(cell));
-            if (qc_) count_flags(out->back().qc_flags);
+            std::vector<const char*> cell_flags;
+            out->push_back(make_row(cell, &cell_flags));
+            add_to_summary(qc_, cell_flags);
             if (flags_) flags_->push_back(out->back().qc_flags);
         }
         return true;
     }
 
 private:
-    CellStatsTableRow make_row(const FinalCell& cell) const {
+    CellStatsTableRow make_row(const FinalCell& cell, std::vector<const char*>* cell_flags) const {
         CellStatsTableRow row;
         row.name = cell_name(cell.global);
         const CellStatsRow values = final_cell_row(cell);
@@ -978,22 +979,9 @@ private:
             qc.avg_assignment_confidence = cell.avg_assignment_confidence;
         }
         qc.prior_counts = values.prior_counts;
-        row.qc_flags = qc_flag_string(qc_flags_of_cell(qc, totals_));
+        *cell_flags = qc_flags_of_cell(qc, totals_);
+        row.qc_flags = qc_flag_string(*cell_flags);
         return row;
-    }
-
-    void count_flags(const std::string& flags) {
-        if (flags.empty()) return;
-        ++qc_->n_flagged_cells;
-        std::size_t from = 0;
-        while (from <= flags.size()) {
-            const std::size_t at = flags.find(kQcSeparator, from);
-            const std::string flag = flags.substr(
-                from, at == std::string::npos ? std::string::npos : at - from);
-            if (!flag.empty()) ++qc_->per_flag[flag];
-            if (at == std::string::npos) break;
-            from = at + 1;
-        }
     }
 
     const CellStatsColumns& columns_;
@@ -1190,7 +1178,7 @@ void write_count_matrices(const std::string& dir, const ChunkStoreComponent& com
     };
     std::vector<std::string> names(static_cast<std::size_t>(n_cells));
     for (int i = 0; i < n_cells; ++i) {
-        names[static_cast<std::size_t>(i)] = "cell_" + std::to_string(i + 1);
+        names[static_cast<std::size_t>(i)] = cell_name(i + 1);
     }
     if (options.output_style == OutputStyle::Parquet) {
         if (has_expected) {
