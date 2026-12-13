@@ -755,27 +755,65 @@ TissuePieces find_tissue_pieces(const DensityGrid& grid, const ComponentParams& 
         }
     }
 
-    // Link tissue bins whose centres are at most `gap` apart (always the 8
-    // neighbours): forward half of the disc, union-find.
+    // Link the tissue bins whose centres are at most `gap` apart (always the 8
+    // neighbours) with union-find. The bins of one run of a row are neighbours,
+    // so a run stands for all of them: one union per pair of runs with a bin of
+    // the other within the disc is enough. The cost follows the tissue runs of
+    // the rows within the gap, not every bin of a half disc (it grew with
+    // gap^2 and --component-gap has no upper bound).
     const double r = std::max(params.gap / bin, std::sqrt(2.0));
     const std::int64_t ri = static_cast<std::int64_t>(std::floor(r));
-    std::vector<std::pair<std::int64_t, std::int64_t>> offsets;
-    for (std::int64_t dy = 0; dy <= ri; ++dy) {
-        for (std::int64_t dx = -ri; dx <= ri; ++dx) {
-            if (dy == 0 && dx <= 0) continue;
-            if (static_cast<double>(dx * dx + dy * dy) <= r * r + 1e-9) offsets.emplace_back(dx, dy);
+    UnionFind uf(n);
+    // The tissue runs of every row (first and last column) and where each row's
+    // runs start; the bins of a run are united here, once.
+    std::vector<std::pair<std::int32_t, std::int32_t>> runs;
+    std::vector<std::int64_t> row_runs(static_cast<std::size_t>(ny) + 1, 0);
+    for (std::int64_t j = 0; j < ny; ++j) {
+        row_runs[static_cast<std::size_t>(j)] = static_cast<std::int64_t>(runs.size());
+        const auto row = static_cast<std::int32_t>(j * nx);
+        for (std::int64_t i = 0; i < nx; ++i) {
+            if (!tissue[static_cast<std::size_t>(j * nx + i)]) continue;
+            const auto first = static_cast<std::int32_t>(i);
+            while (i + 1 < nx && tissue[static_cast<std::size_t>(j * nx + i + 1)]) {
+                uf.unite(row + static_cast<std::int32_t>(i), row + static_cast<std::int32_t>(i + 1));
+                ++i;
+            }
+            runs.emplace_back(first, static_cast<std::int32_t>(i));
         }
     }
-    UnionFind uf(n);
+    row_runs[static_cast<std::size_t>(ny)] = static_cast<std::int64_t>(runs.size());
+    auto unite_runs = [&](std::int64_t row_a, const std::pair<std::int32_t, std::int32_t>& a,
+                          std::int64_t row_b, const std::pair<std::int32_t, std::int32_t>& b) {
+        uf.unite(static_cast<std::int32_t>(row_a * nx + a.first),
+                 static_cast<std::int32_t>(row_b * nx + b.first));
+    };
+    // The same row: runs whose nearest bins are at most `ri` columns apart.
     for (std::int64_t j = 0; j < ny; ++j) {
-        for (std::int64_t i = 0; i < nx; ++i) {
-            const std::size_t b = static_cast<std::size_t>(j * nx + i);
-            if (!tissue[b]) continue;
-            for (const auto& [dx, dy] : offsets) {
-                const std::int64_t i2 = i + dx, j2 = j + dy;
-                if (i2 < 0 || i2 >= nx || j2 >= ny) continue;
-                const std::size_t b2 = static_cast<std::size_t>(j2 * nx + i2);
-                if (tissue[b2]) uf.unite(static_cast<std::int32_t>(b), static_cast<std::int32_t>(b2));
+        const std::int64_t r0 = row_runs[static_cast<std::size_t>(j)];
+        const std::int64_t r1 = row_runs[static_cast<std::size_t>(j) + 1];
+        for (std::int64_t k = r0; k + 1 < r1; ++k) {
+            const auto& a = runs[static_cast<std::size_t>(k)];
+            const auto& b = runs[static_cast<std::size_t>(k) + 1];
+            if (b.first - a.second <= ri) unite_runs(j, a, j, b);
+        }
+    }
+    // Two rows within the gap: a run of the upper row joins every run of the
+    // lower one whose columns are within the half width of the disc there.
+    for (std::int64_t dy = 1; dy <= std::min(ri, ny - 1); ++dy) {
+        const double reach = r * r - static_cast<double>(dy * dy);
+        if (reach < -1e-9) break;
+        const auto w = static_cast<std::int64_t>(std::floor(std::sqrt(std::max(reach, 0.0) + 1e-9)));
+        for (std::int64_t j = 0; j + dy < ny; ++j) {
+            const std::int64_t b0 = row_runs[static_cast<std::size_t>(j + dy)];
+            const std::int64_t b1 = row_runs[static_cast<std::size_t>(j + dy) + 1];
+            std::int64_t c = b0;  // the lower row's runs are sorted by their first column
+            for (std::int64_t k = row_runs[static_cast<std::size_t>(j)];
+                 k < row_runs[static_cast<std::size_t>(j) + 1]; ++k) {
+                const auto& run = runs[static_cast<std::size_t>(k)];
+                while (c < b1 && runs[static_cast<std::size_t>(c)].second + w < run.first) ++c;
+                for (std::int64_t m = c; m < b1 && runs[static_cast<std::size_t>(m)].first <= run.second + w; ++m) {
+                    unite_runs(j, run, j + dy, runs[static_cast<std::size_t>(m)]);
+                }
             }
         }
     }

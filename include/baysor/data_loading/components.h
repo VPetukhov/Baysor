@@ -111,6 +111,8 @@ public:
     /// Add a molecule by its base-cell indices (floor(x / base_bin)).
     void add_binned(std::int64_t i0, std::int64_t j0);
     std::int64_t base_index(double v) const;
+    /// The grid of the molecules added so far. The counts are moved out of the
+    /// builder (they are compacted in place), so the builder is spent after it.
     CountGrid<Count> finish();
 
 private:

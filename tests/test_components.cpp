@@ -925,6 +925,103 @@ TEST(ComponentsMask, PieceWithoutDenseTissueIsDebris) {
     EXPECT_TRUE(reported);
 }
 
+TEST(Components, GapLinkingMatchesTheBruteForcePartition) {
+    // Only the tissue runs of the rows are linked, not every bin of a half
+    // disc: the partition must equal a union of every pair of tissue bins
+    // within the gap. Sixteen 15 x 15-bin clusters of 100 molecules per bin with
+    // holes, so that the runs have their own boundaries.
+    const std::int64_t kC = 15, kSide = 120;
+    std::mt19937 rng(41);
+    const auto occupied = [&](std::int64_t i, std::int64_t j) {
+        return (i / 30) % 2 == 0 && (j / 30) % 2 == 0 && (i % 30) < kC && (j % 30) < kC;
+    };
+    std::vector<std::int64_t> holes(static_cast<std::size_t>(kSide * kSide), 0);
+    for (auto& h : holes) h = static_cast<std::int64_t>(rng() % 5 == 0);
+    const DensityGrid grid = coarse_grid(kSide, kSide, [&](std::int64_t i, std::int64_t j) {
+        return occupied(i, j) && !holes[static_cast<std::size_t>(j * kSide + i)] ? std::int64_t{100}
+                                                                                : std::int64_t{0};
+    });
+    std::vector<std::size_t> bins;  // the occupied bins
+    for (std::int64_t j = 0; j < kSide; ++j) {
+        for (std::int64_t i = 0; i < kSide; ++i) {
+            if (grid.counts[static_cast<std::size_t>(j * kSide + i)] == 0) continue;
+            bins.push_back(static_cast<std::size_t>(j * kSide + i));
+        }
+    }
+    for (double gap_bins : {0.5, 3.0, 16.0, 40.0}) {
+        ComponentParams params;
+        params.gap = gap_bins * grid.bin_size();
+        const ComponentDetection det = detect_components(grid, nullptr, params);
+        // The reference: every pair of tissue bins within the gap, union-find.
+        std::map<std::size_t, std::size_t> parent;
+        for (auto b : bins) parent[b] = b;
+        std::function<std::size_t(std::size_t)> find = [&](std::size_t a) {
+            while (parent[a] != a) a = parent[a] = parent[parent[a]];
+            return a;
+        };
+        const double r = std::max(gap_bins, std::sqrt(2.0));
+        const auto ri = static_cast<std::int64_t>(std::floor(r));
+        for (auto a : bins) {
+            const std::int64_t ai = static_cast<std::int64_t>(a % kSide), aj = static_cast<std::int64_t>(a / kSide);
+            for (std::int64_t dj = 0; dj <= ri; ++dj) {
+                for (std::int64_t di = -ri; di <= ri; ++di) {
+                    if (dj == 0 && di <= 0) continue;
+                    if (static_cast<double>(di * di + dj * dj) > r * r + 1e-9) continue;
+                    const std::int64_t i2 = ai + di, j2 = aj + dj;
+                    if (i2 < 0 || i2 >= kSide || j2 >= kSide) continue;
+                    const auto b2 = static_cast<std::size_t>(j2 * kSide + i2);
+                    if (grid.counts[b2] == 0) continue;
+                    parent[find(a)] = find(b2);
+                }
+            }
+        }
+        std::map<std::size_t, int> reference;  // group -> component of the detection
+        for (auto b : bins) {
+            const std::size_t root = find(b);
+            const int label = det.map.labels[b];
+            const auto it = reference.find(root);
+            if (it == reference.end()) reference.emplace(root, label);
+            else EXPECT_EQ(it->second, label) << "gap " << gap_bins << " bin " << b;
+        }
+        std::set<int> labels;
+        for (auto b : bins) labels.insert(det.map.labels[b]);
+        EXPECT_EQ(labels.size(), reference.size()) << "gap " << gap_bins;
+    }
+}
+
+TEST(Components, LargeGapLinksTheRunsOfTheRows) {
+    // 25 blobs of 20 x 20 bins over a 2000 x 2000-bin extent (32 mm at 16 um),
+    // 400 bins apart: with --component-gap 5000 um (312 bins) the neighbours
+    // stay separate; the linking walks the runs of the rows, so the cost does
+    // not grow with the square of the gap.
+    const std::int64_t kBlob = 20, kPitch = 400;
+    std::vector<double> x, y;
+    for (std::int64_t bj = 0; bj < 5; ++bj) {
+        for (std::int64_t bi = 0; bi < 5; ++bi) {
+            for (std::int64_t j = 0; j < kBlob; ++j) {
+                for (std::int64_t i = 0; i < kBlob; ++i) {
+                    for (int m = 0; m < 8; ++m) {
+                        x.push_back((static_cast<double>(bi * kPitch + i) + 0.5 * (m % 2 + 0.5)) * 16.0);
+                        y.push_back((static_cast<double>(bj * kPitch + j) + 0.5 * (m / 2 + 0.5)) * 16.0);
+                    }
+                }
+            }
+        }
+    }
+    ComponentParams params;
+    params.gap = 5000.0;
+    const auto t0 = std::chrono::steady_clock::now();
+    const auto det = detect_components(density_grid_from_points(x, y, params), nullptr, params);
+    const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+    EXPECT_EQ(det.map.n_components, 25);
+    EXPECT_LT(seconds, 10.0);
+    // A gap that reaches the next blob joins the row of blobs.
+    ComponentParams wide = params;
+    wide.gap = 1.1 * 16.0 * static_cast<double>(kPitch - kBlob);  // reaches the next blob
+    const auto joined = detect_components(density_grid_from_points(x, y, wide), nullptr, wide);
+    EXPECT_LT(joined.map.n_components, det.map.n_components);
+}
+
 TEST(ComponentsMask, GridCapAndDeterminism) {
     // The fine grid never exceeds the cap; a coarsened grid still gives a cut in
     // coordinate units, and the mask does not depend on the row order.
