@@ -136,8 +136,9 @@ template <class Count>
 void CountGridBuilder<Count>::grow(std::int64_t i, std::int64_t j) {
     // New allocated rectangle: the union with (i, j), with slack on the sides
     // that grew so that a growing bounding box costs few reallocations. The
-    // slack is dropped when it would make the rectangle much larger than the
-    // grid may become.
+    // slack is dropped when it would make the rectangle larger than the grid
+    // may become: the bounding box always fits, so the counts of the detection
+    // pass stay at one grid, however far apart the molecules are.
     std::int64_t x0, x1, y0, y1;
     if (cap_w_ == 0) {
         x0 = i - 32; x1 = i + 32; y0 = j - 32; y1 = j + 32;
@@ -150,11 +151,17 @@ void CountGridBuilder<Count>::grow(std::int64_t i, std::int64_t j) {
         if (j < y0) y0 = j - sy;
         if (j > y1) y1 = j + sy;
     }
-    if ((x1 - x0 + 1) * (y1 - y0 + 1) > 2 * max_bins_ + 4096) {
+    if ((x1 - x0 + 1) * (y1 - y0 + 1) > max_bins_ + 4096) {
         x0 = std::min(cap_w_ ? cap_ox_ : i, i);
         x1 = std::max(cap_w_ ? cap_ox_ + cap_w_ - 1 : i, i);
         y0 = std::min(cap_h_ ? cap_oy_ : j, j);
         y1 = std::max(cap_h_ ? cap_oy_ + cap_h_ - 1 : j, j);
+        // The bounding box, widened in the wider room to the grid cap: the
+        // rectangle then holds every bin the box can reach without another
+        // copy, and stays at the size of one grid.
+        const std::int64_t bw = x1 - x0 + 1, bh = y1 - y0 + 1;
+        if (max_bins_ / bh > bw) x1 = x0 + max_bins_ / bh - 1;
+        else if (max_bins_ / bw > bh) y1 = y0 + max_bins_ / bw - 1;
     }
     const std::int64_t w = x1 - x0 + 1, h = y1 - y0 + 1;
     std::vector<Count> counts(static_cast<std::size_t>(w * h), 0);
@@ -176,11 +183,16 @@ CountGrid<Count> CountGridBuilder<Count>::finish() {
     g.origin_y = shift_down(min_j0_, level_);
     g.nx = shift_down(max_i0_, level_) - g.origin_x + 1;
     g.ny = shift_down(max_j0_, level_) - g.origin_y + 1;
-    g.counts.assign(static_cast<std::size_t>(g.nx * g.ny), 0);
+    // The allocated rectangle holds the box with some slack: compact the rows
+    // in place (the destination is never to the right of its source) and drop
+    // the tail, rather than allocating the grid next to the rectangle.
+    const std::int64_t ox = g.origin_x - cap_ox_, oy = g.origin_y - cap_oy_;
     for (std::int64_t j = 0; j < g.ny; ++j) {
-        std::copy_n(cap_counts_.begin() + (g.origin_y + j - cap_oy_) * cap_w_ + (g.origin_x - cap_ox_),
-                    g.nx, g.counts.begin() + j * g.nx);
+        std::copy_n(cap_counts_.begin() + (oy + j) * cap_w_ + ox, g.nx,
+                    cap_counts_.begin() + j * g.nx);
     }
+    cap_counts_.resize(static_cast<std::size_t>(g.nx * g.ny));
+    g.counts = std::move(cap_counts_);
     return g;
 }
 
@@ -349,15 +361,23 @@ WeightedTwoNormal fit_two_normals(std::vector<std::pair<double, double>> values)
     return result;
 }
 
-} // namespace
+/// Side of the local-count window in fine cells (odd).
+int mask_window(const ComponentParams& params) { return std::max(params.mask_window, 1) | 1; }
 
-MaskCut mask_cut(const FineGrid& fine, const ComponentParams& params) {
+/// The cut, on the local sums of the fine grid (`local` empty: computed here).
+MaskCut mask_cut_with(const FineGrid& fine, const ComponentParams& params,
+                      const std::vector<std::uint32_t>* given) {
     MaskCut cut;
     cut.factor = params.mask_cut_factor;
-    cut.window = std::max(params.mask_window, 1) | 1;
+    cut.window = mask_window(params);
     cut.bin_um = fine.bin_size();
     if (fine.counts.empty() || fine.n_molecules() == 0) return cut;
-    const std::vector<std::uint32_t> local = local_count_sums(fine, cut.window);
+    std::vector<std::uint32_t> own;
+    if (given == nullptr) {
+        own = local_count_sums(fine, cut.window);
+        given = &own;
+    }
+    const std::vector<std::uint32_t>& local = *given;
     // The molecule-weighted distribution of the local counts: every molecule
     // contributes its cell's local count.
     std::vector<std::pair<std::uint32_t, std::uint64_t>> hist;
@@ -404,12 +424,25 @@ MaskCut mask_cut(const FineGrid& fine, const ComponentParams& params) {
     return cut;
 }
 
-DensityGrid masked_grid(const DensityGrid& all_molecules, const FineGrid& fine,
-                        const MaskCut& cut) {
-    DensityGrid g = all_molecules;
+/// The masked grid, on the local sums of the fine grid (`given` empty: computed
+/// here). The all-molecule counts are not copied: only the geometry is.
+DensityGrid masked_grid_with(const DensityGrid& all_molecules, const FineGrid& fine,
+                             const MaskCut& cut, const std::vector<std::uint32_t>* given) {
+    DensityGrid g;
+    g.base_bin = all_molecules.base_bin;
+    g.level = all_molecules.level;
+    g.origin_x = all_molecules.origin_x;
+    g.origin_y = all_molecules.origin_y;
+    g.nx = all_molecules.nx;
+    g.ny = all_molecules.ny;
     g.counts.assign(all_molecules.counts.size(), 0);
     if (!cut.applied || cut.local_cut < 1 || fine.counts.empty()) return g;
-    const std::vector<std::uint32_t> local = local_count_sums(fine, cut.window);
+    std::vector<std::uint32_t> own;
+    if (given == nullptr) {
+        own = local_count_sums(fine, cut.window);
+        given = &own;
+    }
+    const std::vector<std::uint32_t>& local = *given;
     const double fine_bin = fine.bin_size(), coarse_bin = all_molecules.bin_size();
     const std::int64_t cells_per_coarse = static_cast<std::int64_t>(
         std::llround(coarse_bin / fine_bin));
@@ -431,6 +464,17 @@ DensityGrid masked_grid(const DensityGrid& all_molecules, const FineGrid& fine,
         }
     }
     return g;
+}
+
+} // namespace
+
+MaskCut mask_cut(const FineGrid& fine, const ComponentParams& params) {
+    return mask_cut_with(fine, params, nullptr);
+}
+
+DensityGrid masked_grid(const DensityGrid& all_molecules, const FineGrid& fine,
+                        const MaskCut& cut) {
+    return masked_grid_with(all_molecules, fine, cut, nullptr);
 }
 
 DensityGrid scan_density_grid(const std::string& path, const MoleculeInputOptions& opts,
@@ -830,10 +874,11 @@ ComponentDetection detect_components(const DensityGrid& grid_all, const FineGrid
     DensityGrid masked;
     const DensityGrid* signal = &grid_all;
     if (fine != nullptr && params.mask && !fine->counts.empty()) {
-        det.mask = mask_cut(*fine, params);
+        const std::vector<std::uint32_t> local = local_count_sums(*fine, mask_window(params));
+        det.mask = mask_cut_with(*fine, params, &local);
         det.mask.computed = true;
         if (det.mask.applied) {
-            masked = masked_grid(grid_all, *fine, det.mask);
+            masked = masked_grid_with(grid_all, *fine, det.mask, &local);
             if (masked.counts.size() == counts.size()) {
                 signal = &masked;
                 det.mask.dropped_molecules = grid_all.n_molecules() - masked.n_molecules();
