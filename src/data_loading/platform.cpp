@@ -223,15 +223,10 @@ PlatformPreset detect_xenium(const fs::path& path) {
     p.platform = platform;
 
     BundlePaths bundle;
-    if (is_file(path) && ends_with(to_lower(path.filename().string()), ".xenium")) {
+    if (is_file(path) && is_xenium_manifest(path.string())) {
         // A manifest passed directly locates the transcript table beside it.
         const fs::path dir = path.parent_path().empty() ? fs::path(".") : path.parent_path();
-        const auto table = xenium_transcripts_in(dir);
-        if (table.empty()) {
-            fail(platform, "no transcripts.parquet, transcripts.csv.gz or transcripts.csv next to '" +
-                               path.string() + "'.");
-        }
-        bundle = {dir, table};
+        bundle = {dir, xenium_transcripts_beside(path.string())};
     } else {
         bundle = resolve_bundle(platform, path, [&](const fs::path& root) {
             fs::path dir = root;
@@ -599,6 +594,20 @@ PlatformPreset detect_cosmx(const fs::path& path) {
 }
 
 }  // namespace
+
+bool is_xenium_manifest(const std::string& path) {
+    return ends_with(to_lower(path), ".xenium");
+}
+
+std::string xenium_transcripts_beside(const std::string& manifest) {
+    const fs::path parent = fs::path(manifest).parent_path();
+    const fs::path table = xenium_transcripts_in(parent.empty() ? fs::path(".") : parent);
+    if (table.empty()) {
+        throw std::runtime_error("Could not locate transcripts.parquet, transcripts.csv.gz or "
+                                 "transcripts.csv next to Xenium manifest '" + manifest + "'");
+    }
+    return table.string();
+}
 
 std::string platform_flag(Platform platform) {
     switch (platform) {

@@ -4,11 +4,11 @@
 #include <arrow/io/api.h>
 #include <parquet/file_reader.h>
 #include <parquet/arrow/reader.h>
+#include "baysor/data_loading/platform.h"
 #include "baysor/data_loading/data.h"
 #include "baysor/data_loading/prior_segmentation.h"
 #include "baysor/utils/general.h"
 #include "baysor/utils/options.h"
-#include "baysor/utils/xenium.h"
 #include "baysor/processing/utils/utils.h"
 #include "baysor/processing/data_processing/triangulation.h"
 #include "baysor/processing/data_processing/boundary_estimation.h"
@@ -2112,8 +2112,8 @@ TEST(Output, SaveMatrixToLoomRejectsMismatchedColAttrLength) {
 }
 
 TEST(Xenium, ManifestHelpers) {
-    EXPECT_TRUE(baysor::is_xenium_manifest_path("experiment.xenium"));
-    EXPECT_FALSE(baysor::is_xenium_manifest_path("transcripts.parquet"));
+    EXPECT_TRUE(baysor::is_xenium_manifest("experiment.xenium"));
+    EXPECT_FALSE(baysor::is_xenium_manifest("transcripts.parquet"));
 
     std::string tmpl = temp_template("xenium_manifest");
     const char* created = mkdtemp(tmpl.data());
@@ -2131,10 +2131,8 @@ TEST(Xenium, ManifestHelpers) {
         ASSERT_TRUE(static_cast<bool>(transcripts));
     }
 
-    auto ctx = baysor::load_xenium_manifest_context(manifest_path);
-    EXPECT_EQ(ctx.manifest_path, manifest_path);
-    EXPECT_EQ(ctx.dataset_dir, dataset_dir.string());
-    EXPECT_EQ(ctx.transcripts_path, (dataset_dir / "transcripts.parquet").string());
+    EXPECT_EQ(baysor::xenium_transcripts_beside(manifest_path),
+              (dataset_dir / "transcripts.parquet").string());
 
     std::error_code ec;
     std::filesystem::remove_all(dataset_dir, ec);

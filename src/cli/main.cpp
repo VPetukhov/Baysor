@@ -44,7 +44,6 @@
 #include "baysor/utils/general.h"
 #include "baysor/utils/run_control.h"
 #include "baysor/utils/thread_pool.h"
-#include "baysor/utils/xenium.h"
 #include "baysor/data_loading/platform.h"
 #include "baysor/utils/progress.h"
 
@@ -3617,12 +3616,9 @@ int main(int argc, char* argv[]) {
         cli_cmd += argv[i];
     }
 
+    // A Xenium manifest as the input names its bundle's transcript table.
     auto resolve_xenium_input = [](const std::string& coordinates) -> std::string {
-        if (!is_xenium_manifest_path(coordinates)) {
-            return coordinates;
-        }
-        auto xenium_ctx = load_xenium_manifest_context(coordinates);
-        return xenium_ctx.transcripts_path;
+        return is_xenium_manifest(coordinates) ? xenium_transcripts_beside(coordinates) : coordinates;
     };
 
     // With a platform flag: the detection summary, the equivalent explicit

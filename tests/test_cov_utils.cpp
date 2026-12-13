@@ -1,13 +1,13 @@
-// Tests for src/utils/{general,options,xenium}.cpp and
+// Tests for src/utils/{general,options}.cpp and
 // include/baysor/utils/{general,julia_int_dict,xoshiro}.h.
 
 #include <gtest/gtest.h>
 
+#include "baysor/data_loading/platform.h"
 #include "baysor/utils/general.h"
 #include "baysor/utils/julia_int_dict.h"
 #include "baysor/utils/options.h"
 #include "baysor/utils/strings.h"
-#include "baysor/utils/xenium.h"
 #include "baysor/utils/xoshiro.h"
 #include "baysor/processing/bmm_algorithm/bmm_algorithm.h"
 #include "baysor/processing/models/adj_list.h"
@@ -590,32 +590,32 @@ TEST(Cov1Utils_Options, SaveParamsTomlRoundtripAndError) {
 }
 
 // ============================================================================
-// src/utils/xenium.cpp
+// Xenium manifests (src/data_loading/platform.cpp)
 // ============================================================================
 
 TEST(Cov1Utils_Xenium, ManifestResolution) {
     TempDir dir("cov1_utils");
+    EXPECT_TRUE(baysor::is_xenium_manifest(dir.file("experiment.xenium")));
+    EXPECT_FALSE(baysor::is_xenium_manifest(dir.file("transcripts.parquet")));
 
-    // Missing manifest -> open error.
-    EXPECT_THROW_MSG(baysor::load_xenium_manifest_context(dir.file("experiment.xenium")),
-                     std::runtime_error, "Could not open Xenium manifest");
-
-    // Manifest exists but no transcripts file next to it.
-    dir.write("experiment.xenium", "{}\n");
-    EXPECT_THROW_MSG(baysor::load_xenium_manifest_context(dir.file("experiment.xenium")),
+    // No transcripts file next to the manifest -> error.
+    EXPECT_THROW_MSG(baysor::xenium_transcripts_beside(dir.file("experiment.xenium")),
                      std::runtime_error, "Could not locate transcripts.parquet");
 
     // Only transcripts.csv.gz present -> fallback is used.
     dir.write("transcripts.csv.gz", "stub");
-    auto ctx = baysor::load_xenium_manifest_context(dir.file("experiment.xenium"));
-    EXPECT_EQ(ctx.manifest_path, dir.file("experiment.xenium"));
-    EXPECT_EQ(ctx.dataset_dir, dir.path.string());
-    EXPECT_EQ(ctx.transcripts_path, dir.file("transcripts.csv.gz"));
+    EXPECT_EQ(baysor::xenium_transcripts_beside(dir.file("experiment.xenium")),
+              dir.file("transcripts.csv.gz"));
 
-    // transcripts.parquet wins when both exist.
+    // transcripts.parquet wins when both exist; an uncompressed table is found too.
     dir.write("transcripts.parquet", "stub");
-    auto ctx2 = baysor::load_xenium_manifest_context(dir.file("experiment.xenium"));
-    EXPECT_EQ(ctx2.transcripts_path, dir.file("transcripts.parquet"));
+    EXPECT_EQ(baysor::xenium_transcripts_beside(dir.file("experiment.xenium")),
+              dir.file("transcripts.parquet"));
+    std::filesystem::remove(dir.file("transcripts.parquet"));
+    std::filesystem::remove(dir.file("transcripts.csv.gz"));
+    dir.write("transcripts.csv", "x,y,gene\n");
+    EXPECT_EQ(baysor::xenium_transcripts_beside(dir.file("experiment.xenium")),
+              dir.file("transcripts.csv"));
 }
 
 // ============================================================================
