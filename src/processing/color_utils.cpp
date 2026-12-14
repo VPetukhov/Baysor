@@ -636,13 +636,11 @@ NcvBasisModel fit_ncv_basis_model(
     NcvBasisModel model;
     model.spatial_k = k_neighbors;
     // One dispatch on the molecule-ID type (the candidate list is O(n)).
-    if (use_wide_molecule_ids(static_cast<std::int64_t>(confidence.size()))) {
-        model.basis_ids = select_basis_anchor_ids<WideMoleculeIndex>(
-            pos_data, confidence, basis_sample_size);
-    } else {
-        model.basis_ids = select_basis_anchor_ids<NarrowMoleculeIndex>(
-            pos_data, confidence, basis_sample_size);
-    }
+    model.basis_ids = with_molecule_index(static_cast<std::int64_t>(confidence.size()),
+        [&](auto tag) {
+            using IdxT = typename decltype(tag)::type;
+            return select_basis_anchor_ids<IdxT>(pos_data, confidence, basis_sample_size);
+        });
     if (static_cast<std::int64_t>(model.basis_ids.size()) <= 1) return model;
 
     spdlog::info("NCV basis anchors: selected {} molecules for basis learning.", model.basis_ids.size());

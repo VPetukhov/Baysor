@@ -771,8 +771,7 @@ int segment_dataset(
         if (data.is_3d()) run_with_dims(std::integral_constant<int, 3>{}, idx_tag);
         else run_with_dims(std::integral_constant<int, 2>{}, idx_tag);
     };
-    if (use_wide_molecule_ids(data.n_molecules())) run_pipeline(TypeTag<WideMoleculeIndex>{});
-    else run_pipeline(TypeTag<NarrowMoleculeIndex>{});
+    with_molecule_index(data.n_molecules(), [&](auto tag) { run_pipeline(tag); });
 
     set_stage("finishing");
     if (n_optional_failures > 0) {

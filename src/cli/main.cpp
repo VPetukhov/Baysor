@@ -157,11 +157,7 @@ int cmd_preview(
                          "the scatter can label.", data.n_genes(), kGeneStructureScatterMaxGenes);
         }
     };
-    if (use_wide_molecule_ids(data.n_molecules())) {
-        preview_with_ids(TypeTag<WideMoleculeIndex>{});
-    } else {
-        preview_with_ids(TypeTag<NarrowMoleculeIndex>{});
-    }
+    with_molecule_index(data.n_molecules(), [&](auto tag) { preview_with_ids(tag); });
     // Generate HTML report
     spdlog::info("Generating HTML report...");
     ReportInputs ri;
