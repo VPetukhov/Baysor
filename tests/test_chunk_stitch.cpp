@@ -508,9 +508,8 @@ TEST(ChunkStitch, AnUnmatchedVersionWhoseHomeIsItsOwnChunkIsKept) {
     for (int m = 20; m < 25; ++m) EXPECT_EQ(qlabels[static_cast<std::size_t>(m)], 1);
 }
 
-// The version groups of a large field: the group loop was O(versions x groups)
-// before (a 58-minute share of the whole-kidney stitch), it now walks one
-// bucket list and runs the per-group work in parallel. The result must not
+// The version groups of a large field: the group loop is O(versions) over
+// one bucket list, with the per-group work in parallel. The result must not
 // depend on the thread count, and every version must end in its group's
 // representative.
 // CHUNKOUT-2: a kept version none of whose molecules ends in it (here all its rows are halo

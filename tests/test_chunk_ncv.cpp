@@ -175,7 +175,7 @@ TEST(ChunkNcv, ModelRoundTripsThroughGlobalParams) {
 }
 
 
-// The fast colours' model fields survive the parameters file (version 2).
+// The fast colours' model fields survive the parameters file (format version 1).
 TEST(ChunkNcv, FastModelRoundTripsThroughGlobalParams) {
     baysor::GlobalParams params;
     params.genes = {"A", "B"};

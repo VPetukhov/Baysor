@@ -389,7 +389,7 @@ TEST(ChunkReportCli, SeveralChunksWriteOneReportWithTheSchematic) {
     EXPECT_NE(html.find("Tissue pieces and chunks"), std::string::npos);
     EXPECT_NE(html.find("data:image/png;base64,"), std::string::npos);
     EXPECT_NE(html.find("Report sample"), std::string::npos);
-    // The ui-v2 layout: one page with the three tabs and their sections.
+    // One page with the three tabs and their sections.
     for (const char* tab : {"tab-stats", "tab-dataset", "tab-qc"}) {
         EXPECT_NE(html.find(std::string("id=\"") + tab + "\""), std::string::npos) << tab;
     }

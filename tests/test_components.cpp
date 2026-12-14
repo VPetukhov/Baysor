@@ -690,7 +690,7 @@ TEST(Components, OptionsConfigAndDump) {
 }
 
 // ---------------------------------------------------------------------------
-// Grid-only tissue mask (REPORT-2 §3)
+// Grid-only tissue mask
 // ---------------------------------------------------------------------------
 
 /// The 16 µm grid and the mask's 2 µm grid of the same molecules, from the same

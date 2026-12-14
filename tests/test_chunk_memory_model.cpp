@@ -193,7 +193,7 @@ TEST(ChunkMemoryModel, RowCapFitsEveryStageOfTheModel) {
     EXPECT_THROW(chunk_stage_model("no such stage"), std::invalid_argument);
 }
 
-// The corrected model: every stage of a chunk adds its per-cell term to the
+// The model: every stage of a chunk adds its per-cell term to the
 // rows and the fixed base. A piece with more initial cells per molecule has a
 // smaller row cap, and at that cap no stage exceeds the limit; the predicted
 // peak is the binding stage's.
@@ -291,8 +291,8 @@ TEST(ChunkMemoryModel, PredictChunkPeaksScalesTheCellsWithTheRows) {
     }
 }
 
-// The report stage's model against the traces it was fitted on and the one it
-// used to be checked on: the report's fixed block (base + raster state) and
+// The report stage's model against the traces of four measured runs: the
+// report's fixed block (base + raster state) and
 // its per-sample-row and per-cell terms reproduce the measured peaks
 // (predicted/measured >= 0.95), and the report sample stride at the tested
 // limits is the documented one. Sources: notes/limited-memory/chunks/

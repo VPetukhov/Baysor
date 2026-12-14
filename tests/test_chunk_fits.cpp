@@ -245,7 +245,7 @@ struct MonolithRun {
     GraphParams graph;
     std::vector<NarrowMoleculeIndex> order;
     MoleculeData data;
-    /// The filtered graph today's clustering receives.
+    /// The filtered graph the clustering receives.
     MoleculeGraph<NarrowMoleculeIndex> molecule_graph;
     /// The unfiltered graph's edge lengths (the noise model's graph scale is
     /// their 30 % quantile).
@@ -406,10 +406,10 @@ FitOutputs collect_outputs(const std::string& dir, const ChunkStore& store,
 // The block-list noise EM
 // ===========================================================================
 
-TEST(NoiseBlocks, OneBlockEqualsTheHistoricalFitBitwise) {
+TEST(NoiseBlocks, OneBlockEqualsTheMonolithFitBitwise) {
     const BlockData block = make_block(4000, 11u, /*nn_id=*/7);
     for (int threads : {1, 6}) {
-        // The historical fit's class-size sum depends on the thread count; the
+        // The monolith fit's class-size sum depends on the thread count; the
         // block fit must reproduce it at the same count.
         PoolSizeGuard guard(threads);
         const auto reference = fit_noise_probabilities(
@@ -670,9 +670,9 @@ TEST(ChunkFits, NoiseCacheStorageModesAgreeAndReportTheirIo) {
     // core and prior bitmaps, far below the phase-1 file the fit used to
     // re-read. This fixture's graph is all unit weights and its distances are
     // nearly all distinct, so the weight table saves nothing and the three
-    // per-row counts are pure overhead here: the cache is a little above the
-    // 49 B/row a v2 cache of the same image stored, and above the crop's
-    // 28 B/row, where the weight indices pay for themselves 2.5 times over.
+    // per-row counts are pure overhead here: the cache is a little above
+    // 49 B/row and above the crop's 28 B/row, where the weight indices pay
+    // for themselves 2.5 times over.
     ASSERT_GT(rows, 0);
     // The cache stores the graph builder's image, so the test switch that
     // forces the builder's wide record layout (208 B per 16 rows against 64)
@@ -733,7 +733,7 @@ void expect_monolith_initial_cells(double quantum) {
     ASSERT_GT(fit.centres, 1);
 
     // The monolith's selection on the piece: its processing order, the stored
-    // (piece) confidence of every molecule, today's cell_centers_uniformly().
+    // (piece) confidence of every molecule, cell_centers_uniformly().
     ChunkStore store(fixture.store);
     MoleculeData piece;
     std::vector<double> piece_conf;
@@ -975,7 +975,7 @@ TEST(MrfChunks, SeveralChunksDoNotDependOnThreadsOrProbabilityStorage) {
     }
 }
 
-TEST(MrfChunks, GraphStorageModesMatchAndReportTheNewIo) {
+TEST(MrfChunks, GraphStorageModesMatchAndReportTheirIo) {
     TempDir dir("mrf_graph_modes");
     const StoreFixture fixture = build_store(dir, 3, 60.0, /*single_chunk=*/false,
                                              /*halo_um=*/40.0, /*budget=*/300);
@@ -1031,7 +1031,7 @@ TEST(MrfChunks, GraphStorageModesMatchAndReportTheNewIo) {
 }
 
 TEST(MrfChunks, MrfInputStoresTheExactGenesAndConfidences) {
-    TempDir dir("mrf_input_v2");
+    TempDir dir("mrf_input");
     const StoreFixture fixture = build_store(dir, 3, 60.0, /*single_chunk=*/false,
                                              /*halo_um=*/40.0, /*budget=*/300);
     ChunkStore store(fixture.store);

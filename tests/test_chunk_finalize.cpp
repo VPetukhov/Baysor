@@ -418,9 +418,8 @@ TEST(ChunkCli, SeveralChunksWriteOneSetOfOutputsAndResume) {
     }
     std::int64_t assigned = 0;
     for (const auto& kv : cell_rows) assigned += kv.second;
-    // The Loom matrix holds exactly those molecules (a bug once left it
-    // empty: the fragment merge filled the sparse matrix with the low-level
-    // API of the wrong storage mode).
+    // The Loom matrix holds exactly those molecules: the fragment merge
+    // writes the sparse matrix through its own API.
     {
         hid_t f = H5Fopen((o / "segmentation_counts.loom").c_str(), H5F_ACC_RDONLY, H5P_DEFAULT);
         ASSERT_GE(f, 0);
