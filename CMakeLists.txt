@@ -353,6 +353,7 @@ endif()
 # --- Executable ---
 add_executable(baysor
     src/cli/main.cpp
+    src/cli/run_driver.cpp
 )
 
 target_link_libraries(baysor PRIVATE baysor_lib)
