@@ -41,12 +41,94 @@ constexpr int kMaxMembers = 16;
 constexpr char kLabelMagic[12] = {'B', 'A', 'Y', 'S', 'O', 'R', 'L', 'A', 'B', 'E', 'L', '\0'};
 constexpr std::int64_t kLabelHeaderBytes = 32;
 
+/// The 32-byte header of a `.fin`/`.map` file.
 struct LabelHeader {
     std::int32_t version = kStitchVersion;
     std::int64_t count = 0;
     std::uint64_t fingerprint = 0;
 };
 
+/// Writes the header (the one place that lays it out).
+void write_label_header(std::ostream& out, const LabelHeader& h) {
+    std::array<char, kLabelHeaderBytes> bytes{};
+    std::memcpy(bytes.data(), kLabelMagic, sizeof(kLabelMagic));
+    std::size_t off = sizeof(kLabelMagic);
+    std::memcpy(bytes.data() + off, &h.version, sizeof(h.version)); off += 4;
+    std::memcpy(bytes.data() + off, &h.count, sizeof(h.count)); off += 8;
+    std::memcpy(bytes.data() + off, &h.fingerprint, sizeof(h.fingerprint));
+    out.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+}
+
+/// Reads a header (the one place that parses it). False, with `why`, on a
+/// truncated file, a foreign magic or another version.
+bool read_label_header(std::istream& in, LabelHeader* h, std::string* why) {
+    std::array<char, kLabelHeaderBytes> bytes{};
+    in.read(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+    if (!in || std::memcmp(bytes.data(), kLabelMagic, sizeof(kLabelMagic)) != 0) {
+        if (why) *why = "not a label file";
+        return false;
+    }
+    std::size_t off = sizeof(kLabelMagic);
+    std::memcpy(&h->version, bytes.data() + off, sizeof(h->version)); off += 4;
+    std::memcpy(&h->count, bytes.data() + off, sizeof(h->count)); off += 8;
+    std::memcpy(&h->fingerprint, bytes.data() + off, sizeof(h->fingerprint));
+    if (h->version != kStitchVersion) {
+        if (why) *why = "another format version";
+        return false;
+    }
+    return true;
+}
+
+/// Checks a label file's header and size without reading its values: the
+/// stitch's resume check (whole `.fin` files are 4 B per molecule of the
+/// piece, 4.5 GB on the kidney).
+bool check_label_file(const std::string& path, std::int64_t expected_count,
+                      std::uint64_t expected_fingerprint, std::string* why) {
+    std::ifstream in(path, std::ios::binary);
+    if (!in) {
+        if (why) *why = "missing";
+        return false;
+    }
+    LabelHeader h;
+    if (!read_label_header(in, &h, why)) return false;
+    if (h.count != expected_count) {
+        if (why) *why = "another row count";
+        return false;
+    }
+    if (expected_fingerprint != 0 && h.fingerprint != expected_fingerprint) {
+        if (why) *why = "another stitch";
+        return false;
+    }
+    std::error_code ec;
+    const std::int64_t file_bytes = static_cast<std::int64_t>(fs::file_size(path, ec));
+    if (ec || file_bytes != kLabelHeaderBytes + expected_count * 4) {
+        if (why) *why = "truncated";
+        return false;
+    }
+    return true;
+}
+
+/// Reads a label file whole (the finalisation).
+bool read_label_file(const std::string& path, std::int64_t expected_count,
+                     std::uint64_t expected_fingerprint, std::vector<std::int32_t>* values,
+                     std::string* why) {
+    if (!check_label_file(path, expected_count, expected_fingerprint, why)) return false;
+    values->assign(static_cast<std::size_t>(expected_count), 0);
+    if (expected_count > 0) {
+        std::ifstream in(path, std::ios::binary);
+        in.seekg(kLabelHeaderBytes);
+        in.read(reinterpret_cast<char*>(values->data()),
+                static_cast<std::streamsize>(values->size() * sizeof(std::int32_t)));
+        if (!in) {
+            if (why) *why = "truncated";
+            values->clear();
+            return false;
+        }
+    }
+    return true;
+}
+
+/// Writes a label file whole (the `.map` of a chunk).
 void write_label_file(const std::string& path, std::int64_t count, std::uint64_t fingerprint,
                       const std::vector<std::int32_t>& values) {
     if (static_cast<std::int64_t>(values.size()) != count) {
@@ -56,16 +138,10 @@ void write_label_file(const std::string& path, std::int64_t count, std::uint64_t
     {
         std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
         if (!out) throw std::runtime_error("chunk stitch: cannot write '" + tmp + "'");
-        std::array<char, kLabelHeaderBytes> header{};
-        std::memcpy(header.data(), kLabelMagic, sizeof(kLabelMagic));
         LabelHeader h;
         h.count = count;
         h.fingerprint = fingerprint;
-        std::size_t off = sizeof(kLabelMagic);
-        std::memcpy(header.data() + off, &h.version, sizeof(h.version)); off += 4;
-        std::memcpy(header.data() + off, &h.count, sizeof(h.count)); off += 8;
-        std::memcpy(header.data() + off, &h.fingerprint, sizeof(h.fingerprint)); off += 8;
-        out.write(header.data(), static_cast<std::streamsize>(header.size()));
+        write_label_header(out, h);
         if (!values.empty()) {
             out.write(reinterpret_cast<const char*>(values.data()),
                       static_cast<std::streamsize>(values.size() * sizeof(std::int32_t)));
@@ -84,21 +160,17 @@ void write_label_file(const std::string& path, std::int64_t count, std::uint64_t
 
 /// A streaming `.fin` writer: the pass writes the rows of every chunk in the
 /// chunk's own order, so one buffered writer per chunk needs no whole array.
+/// The header holds the count the caller knows from the store.
 class LabelWriter {
 public:
-    LabelWriter(const std::string& path, std::uint64_t fingerprint)
-        : path_(path), tmp_(path + ".tmp"), fingerprint_(fingerprint) {
+    LabelWriter(const std::string& path, std::int64_t count, std::uint64_t fingerprint)
+        : path_(path), tmp_(path + ".tmp"), count_expected_(count) {
         out_.open(tmp_, std::ios::binary | std::ios::trunc);
         if (!out_) throw std::runtime_error("chunk stitch: cannot write '" + tmp_ + "'");
-        std::array<char, kLabelHeaderBytes> header{};
-        std::memcpy(header.data(), kLabelMagic, sizeof(kLabelMagic));
-        std::size_t off = sizeof(kLabelMagic);
-        std::int32_t version = kStitchVersion;
-        std::int64_t count = 0;
-        std::memcpy(header.data() + off, &version, sizeof(version)); off += 4;
-        std::memcpy(header.data() + off, &count, sizeof(count)); off += 8;
-        std::memcpy(header.data() + off, &fingerprint_, sizeof(fingerprint_)); off += 8;
-        out_.write(header.data(), static_cast<std::streamsize>(header.size()));
+        LabelHeader h;
+        h.count = count;
+        h.fingerprint = fingerprint;
+        write_label_header(out_, h);
         buffer_.reserve(1 << 16);
     }
 
@@ -107,23 +179,15 @@ public:
         if (buffer_.size() >= (1u << 16)) flush();
     }
 
-    void finish(std::int64_t expected_count) {
+    void finish() {
         flush();
-        if (count_ != expected_count) {
+        if (count_ != count_expected_) {
             throw std::runtime_error("chunk stitch: '" + tmp_ + "' got " + std::to_string(count_) +
-                                     " values, expected " + std::to_string(expected_count));
+                                     " values, expected " + std::to_string(count_expected_));
         }
         out_.flush();
         if (!out_) throw std::runtime_error("chunk stitch: cannot write '" + tmp_ + "'");
         out_.close();
-        // Rewrite the count in the header.
-        {
-            std::fstream patch(tmp_, std::ios::binary | std::ios::in | std::ios::out);
-            if (!patch) throw std::runtime_error("chunk stitch: cannot rewrite '" + tmp_ + "'");
-            patch.seekp(static_cast<std::streamoff>(sizeof(kLabelMagic) + 4));
-            patch.write(reinterpret_cast<const char*>(&count_), sizeof(count_));
-            if (!patch) throw std::runtime_error("chunk stitch: cannot rewrite '" + tmp_ + "'");
-        }
         std::error_code ec;
         fs::rename(tmp_, path_, ec);
         if (ec) {
@@ -148,45 +212,8 @@ private:
     std::ofstream out_;
     std::vector<std::int32_t> buffer_;
     std::int64_t count_ = 0;
-    std::uint64_t fingerprint_ = 0;
+    std::int64_t count_expected_ = 0;
 };
-
-bool read_label_file(const std::string& path, std::int64_t expected_count,
-                     std::uint64_t expected_fingerprint, std::vector<std::int32_t>* values,
-                     std::string* why) {
-    std::ifstream in(path, std::ios::binary);
-    if (!in) { if (why) *why = "missing"; return false; }
-    std::array<char, kLabelHeaderBytes> header{};
-    in.read(header.data(), static_cast<std::streamsize>(header.size()));
-    if (!in || std::memcmp(header.data(), kLabelMagic, sizeof(kLabelMagic)) != 0) {
-        if (why) *why = "not a label file";
-        return false;
-    }
-    LabelHeader h;
-    std::size_t off = sizeof(kLabelMagic);
-    std::memcpy(&h.version, header.data() + off, sizeof(h.version)); off += 4;
-    std::memcpy(&h.count, header.data() + off, sizeof(h.count)); off += 8;
-    std::memcpy(&h.fingerprint, header.data() + off, sizeof(h.fingerprint)); off += 8;
-    if (h.version != kStitchVersion) { if (why) *why = "another format version"; return false; }
-    if (h.count != expected_count) { if (why) *why = "another row count"; return false; }
-    if (expected_fingerprint != 0 && h.fingerprint != expected_fingerprint) {
-        if (why) *why = "another stitch";
-        return false;
-    }
-    std::error_code ec;
-    const std::int64_t file_bytes = static_cast<std::int64_t>(fs::file_size(path, ec));
-    if (ec || file_bytes != kLabelHeaderBytes + expected_count * 4) {
-        if (why) *why = "truncated";
-        return false;
-    }
-    values->assign(static_cast<std::size_t>(expected_count), 0);
-    if (expected_count > 0) {
-        in.read(reinterpret_cast<char*>(values->data()),
-                static_cast<std::streamsize>(values->size() * sizeof(std::int32_t)));
-        if (!in) { if (why) *why = "truncated"; values->clear(); return false; }
-    }
-    return true;
-}
 
 // ============================================================================
 // The merge of the chunks' rows
@@ -820,18 +847,10 @@ std::vector<std::int32_t> read_chunk_map(const std::string& dir, int chunk_id, i
 ChunkFinStream::ChunkFinStream(const std::string& path, std::uint64_t fingerprint) {
     in_.open(path, std::ios::binary);
     if (!in_) throw std::runtime_error("chunk stitch: no '" + path + "'");
-    std::array<char, kLabelHeaderBytes> header{};
-    in_.read(header.data(), static_cast<std::streamsize>(header.size()));
-    if (!in_ || std::memcmp(header.data(), kLabelMagic, sizeof(kLabelMagic)) != 0) {
-        throw std::runtime_error("chunk stitch: '" + path + "' is not a label file");
-    }
     LabelHeader h;
-    std::size_t off = sizeof(kLabelMagic);
-    std::memcpy(&h.version, header.data() + off, sizeof(h.version)); off += 4;
-    std::memcpy(&h.count, header.data() + off, sizeof(h.count)); off += 8;
-    std::memcpy(&h.fingerprint, header.data() + off, sizeof(h.fingerprint)); off += 8;
-    if (h.version != kStitchVersion) {
-        throw std::runtime_error("chunk stitch: '" + path + "' has another format version");
+    std::string why;
+    if (!read_label_header(in_, &h, &why)) {
+        throw std::runtime_error("chunk stitch: '" + path + "' is " + why);
     }
     if (h.count < 0) {
         throw std::runtime_error("chunk stitch: '" + path + "' has a negative row count");
@@ -962,14 +981,11 @@ ChunkStitchResult stitch_chunks(const std::string& dir, int component,
                 bool complete = true;
                 std::string why;
                 for (const auto& info : result.chunks) {
-                    std::vector<std::int32_t> values;
-                    if (!read_label_file(chunk_fin_path(dir, info.chunk_id), info.rows,
-                                         result.fingerprint, &values, &why)) {
-                        complete = false;
-                        break;
-                    }
-                    if (!read_label_file(chunk_map_path(dir, info.chunk_id), info.n_cells,
-                                         result.fingerprint, &values, &why)) {
+                    // Headers and sizes only: a whole .fin is 4 B per row.
+                    if (!check_label_file(chunk_fin_path(dir, info.chunk_id), info.rows,
+                                          result.fingerprint, &why) ||
+                        !check_label_file(chunk_map_path(dir, info.chunk_id), info.n_cells,
+                                          result.fingerprint, &why)) {
                         complete = false;
                         break;
                     }
@@ -1039,7 +1055,7 @@ ChunkStitchResult stitch_chunks(const std::string& dir, int component,
         std::vector<std::unique_ptr<LabelWriter>> fin_writers(chunks.size());
         for (std::size_t c = 0; c < chunks.size(); ++c) {
             fin_writers[c] = std::make_unique<LabelWriter>(chunk_fin_path(dir, chunks[c].id),
-                                                           result.fingerprint);
+                                                           chunk_rows[c], result.fingerprint);
         }
         ChunkRowMerger merger(dir, chunk_ids);
         MoleculeGroup group;
@@ -1087,7 +1103,7 @@ ChunkStitchResult stitch_chunks(const std::string& dir, int component,
         // Every row of a chunk is in exactly one group: the writers must have
         // the chunk's row count.
         for (std::size_t c = 0; c < chunks.size(); ++c) {
-            fin_writers[c]->finish(chunk_rows[c]);
+            fin_writers[c]->finish();
             std::vector<std::int32_t> map_values(
                 static_cast<std::size_t>(result.chunks[c].n_cells), 0);
             for (int ci = 0; ci < result.chunks[c].n_cells; ++ci) {
