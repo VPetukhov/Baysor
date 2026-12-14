@@ -1356,6 +1356,11 @@ TEST(Reports, GeneManifoldHasOnePointPerGeneAndBothViews) {
     EXPECT_NE(ds.find("\"k\":[1,2,1]"), std::string::npos);
     EXPECT_NE(ds.find("3 of 12 genes have molecules"), std::string::npos);
     EXPECT_NE(ds.find("9 genes without molecules"), std::string::npos);
+    // One tooltip element, one CSS rule and one shared tooltip API (HTML-24).
+    EXPECT_EQ(out.find("mf-tip"), std::string::npos);
+    EXPECT_EQ(out.find("#ctip"), std::string::npos);
+    EXPECT_NE(out.find("window.__baysorTip"), std::string::npos);
+    EXPECT_EQ(occurrences(out, "#tip{"), 1u);
     EXPECT_FALSE(loads_from_network(out));
 }
 

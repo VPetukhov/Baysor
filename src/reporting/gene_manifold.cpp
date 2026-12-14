@@ -142,7 +142,7 @@ std::string gene_manifold_figure(const Context& c) {
         body += "<label><input type=\"radio\" name=\"mf-view\" value=\"cluster\"> Molecule cluster</label>";
     }
     body += "</div><button type=\"button\" class=\"mf-reset\">reset view</button></div>";
-    body += "<div class=\"mf-wrap\"><canvas class=\"mf-canvas\" role=\"img\" aria-label=\"Gene manifold: one dot per gene in the NCV UMAP\"></canvas><div class=\"mf-tip\" role=\"status\" aria-live=\"polite\"></div></div>";
+    body += "<div class=\"mf-wrap\"><canvas class=\"mf-canvas\" role=\"img\" aria-label=\"Gene manifold: one dot per gene in the NCV UMAP\"></canvas></div>";
     if (has_cluster_view) body += "<div class=\"mf-legend\" hidden></div>";
     body += "<script type=\"application/json\" class=\"mf-data\">" + j.str() + "</script>";
     body += R"JS(<script>(function(){
@@ -155,6 +155,7 @@ function init(root){
   var xs=D.x||[], ys=D.y||[], names=D.g||[], cols=D.c||[], counts=D.q||[], clusters=D.k||[];
   var n=xs.length; if(!n) return;
   var ctx=canvas.getContext('2d');
+  var tipApi=window.__baysorTip;
   var dpr=1,W=0,H=0,pad=18,scale=1,tx=0,ty=0,fitS=1,fitX=0,fitY=0;
   var mode='ncv', hasCluster=(+D.kn>0);
   var baseRadius=Math.max(0.75,Math.min(6.5,60/Math.sqrt(Math.max(1,+D.n||n))));
@@ -182,7 +183,7 @@ function init(root){
     fitS=Math.min((W-2*pad)/(dx>0?dx:1),(H-2*pad)/(dy>0?dy:1));
     if(!isFinite(fitS)||fitS<=0) fitS=1;
     fitX=(W-dx*fitS)/2-xmin*fitS; fitY=(H-dy*fitS)/2-ymin*fitS;
-    scale=fitS; tx=fitX; ty=fitY; draw(); hideTip();
+    scale=fitS; tx=fitX; ty=fitY; draw(); dismissTip();
   }
   function draw(){
     if(W<=0||H<=0) return;
@@ -208,7 +209,7 @@ function init(root){
   }
   function zoomAt(f,mx,my){
     var ns=Math.min(Math.max(scale*f,fitS*0.01),fitS*1000);
-    tx=mx-(mx-tx)*ns/scale; ty=my-(my-ty)*ns/scale; scale=ns; draw(); hideTip();
+    tx=mx-(mx-tx)*ns/scale; ty=my-(my-ty)*ns/scale; scale=ns; draw(); dismissTip();
   }
   var grid=null,gx0=0,gy0=0,gcw=1,gch=1,gnx=1,gny=1;
   function buildIndex(){
@@ -239,16 +240,12 @@ function init(root){
     }
     return best;
   }
-  var tip=root.querySelector('.mf-tip');
-  function hideTip(){ if(tip) tip.classList.remove('on'); }
-  function showTip(i,mx,my){
-    if(!tip||i<0){ hideTip(); return; }
-    var lines=[names[i],(+counts[i]).toLocaleString()+' molecule'+((+counts[i])===1?'':'s')];
-    if(hasCluster) lines.push((+clusters[i])>0?'cluster '+clusters[i]:'cluster unknown');
-    tip.textContent=lines.join('\n'); tip.classList.add('on');
-    var l=Math.max(4,Math.min(W-tip.offsetWidth-4,mx+12));
-    var t=my+12; if(t+tip.offsetHeight>H-4) t=my-tip.offsetHeight-12;
-    tip.style.left=l+'px'; tip.style.top=Math.max(4,t)+'px';
+  function dismissTip(){ if(tipApi) tipApi.hide(); }
+  function showTip(i,cx,cy){
+    if(!tipApi||i<0){ dismissTip(); return; }
+    var rows=[{n:'molecules',v:(+counts[i]).toLocaleString()}];
+    if(hasCluster) rows.push({n:'cluster',v:(+clusters[i])>0?String(clusters[i]):'unknown'});
+    tipApi.show(cx,cy,names[i],rows);
   }
   var ptrs=new Map(), drag=null, pinch=null;
   canvas.addEventListener('pointerdown',function(e){
@@ -262,12 +259,12 @@ function init(root){
       pinch={d:Math.max(1,Math.hypot(a.x-b.x,a.y-b.y)),s:scale,tx:tx,ty:ty,mid:mid,wx:(mid.x-tx)/scale,wy:(mid.y-ty)/scale};
       drag=null;
     }
-    hideTip();
+    dismissTip();
   });
   canvas.addEventListener('pointermove',function(e){
     var r=canvas.getBoundingClientRect();
     if(!ptrs.has(e.pointerId)){
-      if(e.pointerType==='mouse') showTip(pick(e.clientX-r.left,e.clientY-r.top),e.clientX-r.left,e.clientY-r.top);
+      if(e.pointerType==='mouse') showTip(pick(e.clientX-r.left,e.clientY-r.top),e.clientX,e.clientY);
       return;
     }
     ptrs.set(e.pointerId,{x:e.clientX,y:e.clientY});
@@ -275,11 +272,11 @@ function init(root){
       var p=Array.from(ptrs.values()), a=p[0],b=p[1];
       var mid={x:(a.x+b.x)/2-r.left,y:(a.y+b.y)/2-r.top};
       var ns=Math.min(Math.max(pinch.s*Math.hypot(a.x-b.x,a.y-b.y)/pinch.d,fitS*0.01),fitS*1000);
-      scale=ns; tx=mid.x-pinch.wx*scale; ty=mid.y-pinch.wy*scale; draw(); hideTip();
+      scale=ns; tx=mid.x-pinch.wx*scale; ty=mid.y-pinch.wy*scale; draw(); dismissTip();
     } else if(drag&&ptrs.size===1){
       var ddx=e.clientX-drag.x, ddy=e.clientY-drag.y;
       if(Math.abs(ddx)+Math.abs(ddy)>4) drag.moved=true;
-      if(drag.moved){ tx=drag.tx+ddx; ty=drag.ty+ddy; draw(); hideTip(); }
+      if(drag.moved){ tx=drag.tx+ddx; ty=drag.ty+ddy; draw(); dismissTip(); }
     }
   });
   function up(e){
@@ -291,12 +288,12 @@ function init(root){
     var wasDrag=drag.moved; drag=null;
     if(!wasDrag&&e.type!=='pointercancel'){
       var r=canvas.getBoundingClientRect(), mx=e.clientX-r.left, my=e.clientY-r.top;
-      showTip(pick(mx,my),mx,my);
+      showTip(pick(mx,my),e.clientX,e.clientY);
     }
   }
   canvas.addEventListener('pointerup',up);
   canvas.addEventListener('pointercancel',up);
-  canvas.addEventListener('pointerleave',function(e){ if(e.pointerType==='mouse'&&!drag&&!pinch) hideTip(); });
+  canvas.addEventListener('pointerleave',function(e){ if(e.pointerType==='mouse'&&!drag&&!pinch) dismissTip(); });
   canvas.addEventListener('wheel',function(e){
     if(!e.deltaY) return; e.preventDefault();
     var r=canvas.getBoundingClientRect(), dy=e.deltaMode===1?e.deltaY*16:e.deltaY;
@@ -306,7 +303,7 @@ function init(root){
   var reset=root.querySelector('.mf-reset');
   if(reset) reset.addEventListener('click',function(){ fit(); });
   root.querySelectorAll('input[name="mf-view"]').forEach(function(inp){
-    inp.addEventListener('change',function(){ if(inp.checked){ mode=inp.value; root.classList.toggle('cluster',mode==='cluster'); draw(); hideTip(); } });
+    inp.addEventListener('change',function(){ if(inp.checked){ mode=inp.value; root.classList.toggle('cluster',mode==='cluster'); draw(); dismissTip(); } });
   });
   if(window.ResizeObserver){ root._mfObs=new ResizeObserver(function(){ resize(); }); root._mfObs.observe(canvas); }
   else addEventListener('resize',resize);
@@ -314,7 +311,10 @@ function init(root){
   root._mf={resize:resize};
 }
 var root=document.currentScript&&document.currentScript.closest('.gene-manifold');
-if(root) init(root);
+if(root){
+  if(document.readyState==='loading') document.addEventListener('DOMContentLoaded',function(){ init(root); });
+  else init(root);
+}
 })();</script>)JS";
     body += "</div>";
 
