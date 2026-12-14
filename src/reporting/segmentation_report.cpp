@@ -627,13 +627,13 @@ std::string convergence_section(const Context& c, const SegStats& st) {
         ChartLine threshold{"0.1 % threshold", "#d62728", {1.0, static_cast<double>(n)}, {0.1, 0.1}};
         const int window = std::max(1, cr.stop_window);
         int quantile_stop = 0;
-        for (int end = window; end <= n && quantile_stop == 0; ++end) {
-            bool all_below = true;
-            for (int t = end - window; t < end; ++t) {
-                if (fr[static_cast<size_t>(t)] > 0.001) { all_below = false; break; }
+        if (!cr.converged)
+            for (int end = window; end <= n && quantile_stop == 0; ++end) {
+                bool all_below = true;
+                for (int t = end - window; t < end; ++t)
+                    if (fr[static_cast<size_t>(t)] > 0.001) { all_below = false; break; }
+                if (all_below) quantile_stop = end;
             }
-            if (all_below) quantile_stop = end;
-        }
         const int stop_iter = cr.stop_iteration > 0 ? cr.stop_iteration : n;
         const int band_end = std::max(1, std::min(n, stop_iter));
         const int band_start = std::max(1, band_end - window + 1);
@@ -655,20 +655,19 @@ std::string convergence_section(const Context& c, const SegStats& st) {
             cap += "The run stopped after " + std::to_string(stop_iter) + " iterations: in each of the "
                    "last " + std::to_string(window) + " iterations the share of molecules that changed "
                    "by at least the tolerance was at most 0.1 % (the 0.1 % / " + std::to_string(window) +
-                   "-iteration quantile rule of this build). ";
+                   "-iteration quantile rule). ";
         } else if (cr.stopped_at_max_iters) {
             cap += "The run reached its iteration cap after " + std::to_string(stop_iter) + " iterations "
                    "without the stop rule firing. ";
         } else {
             cap += "The run stopped after " + std::to_string(stop_iter) + " iterations. ";
         }
-        if (quantile_stop > 0) {
+        if (!cr.converged && quantile_stop > 0)
             cap += "The quantile criterion (at most 0.1 % changed for " + std::to_string(window) +
                    " consecutive iterations) was first met at iteration " + std::to_string(quantile_stop) + ".";
-        } else {
+        else if (!cr.converged)
             cap += "The quantile criterion (at most 0.1 % changed for " + std::to_string(window) +
                    " consecutive iterations) was not met in this run.";
-        }
         cap += "</p>";
         h += "<div class=\"card\">" + svg_line_chart({share, threshold}, o) + cap + "</div>";
     }

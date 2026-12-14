@@ -171,7 +171,8 @@ every third iteration), and molecule-clustering convergence. The clustering
 chart plots the share of molecules whose confidence-weighted probability
 changed by at least the stop tolerance (0.01) on a logarithmic axis. The red
 line is the 0.1 % threshold, the shaded band is the last 21 iterations, and the
-caption says why the run stopped and when the quantile criterion was first met.
+caption says why the run stopped; when the stop rule did not fire, it says
+whether and when the quantile criterion was met.
 The old "max probability difference" and "molecules changed above 1e-7" lines
 are gone: the first is dominated by a few molecules and the second sits near
 100 % from floating-point noise. The note gives end-of-run reassignment

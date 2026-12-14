@@ -1416,7 +1416,18 @@ TEST(Reports, ConvergenceChartUsesTheQuantileShareAndStopWindow) {
     EXPECT_NE(stats.find("% molecules (log)"), std::string::npos);
     EXPECT_NE(stats.find("stop window"), std::string::npos);
     EXPECT_NE(stats.find("The run stopped after 9 iterations"), std::string::npos);
-    EXPECT_NE(stats.find("quantile criterion"), std::string::npos);
+    EXPECT_EQ(stats.find("of this build"), std::string::npos);
+    // A run that stopped by the rule does not repeat the fact with the scan.
+    EXPECT_EQ(stats.find("quantile criterion"), std::string::npos);
+    EXPECT_EQ(stats.find("was first met"), std::string::npos);
+    // Without the rule's stop, the caption says whether the criterion was met.
+    clustering.converged = false;
+    clustering.stopped_at_max_iters = true;
+    in.clustering = &clustering;
+    const auto out2 = baysor::generate_report(in);
+    const std::string stats2 = report_tab(out2, "tab-stats");
+    EXPECT_NE(stats2.find("reached its iteration cap after 9 iterations"), std::string::npos);
+    EXPECT_NE(stats2.find("was first met at iteration 9"), std::string::npos);
 }
 
 TEST(Reports, PreviewReportIsOfflineAndHasTheViews) {
