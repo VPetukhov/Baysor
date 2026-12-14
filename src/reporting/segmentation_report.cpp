@@ -345,8 +345,8 @@ ReportSections segmentation_report_sections(Context& c) {
         std::string v = std::to_string(q.n_flagged_cells) + " of " + std::to_string(q.n_cells) + " cells (" +
                         fmt("%.1f", 100.0 * q.n_flagged_cells / q.n_cells) + "%)";
         std::string per_flag;
-        for (const char* name : {QC_FLAG_FRAGMENT_PRIOR, QC_FLAG_FRAGMENT_UNSTABLE, QC_FLAG_MERGED_PRIOR,
-                                 QC_FLAG_ADMIXED}) {
+        for (const char* name : {kQcFlagFragmentPrior, kQcFlagFragmentUnstable, kQcFlagMergedPrior,
+                                 kQcFlagAdmixed}) {
             const auto it = q.per_flag.find(name);
             if (it == q.per_flag.end() || it->second == 0) continue;
             per_flag += (per_flag.empty() ? "" : ", ") + std::string("<code>") + name + "</code> " +
@@ -361,14 +361,14 @@ ReportSections segmentation_report_sections(Context& c) {
         // molecules each.
         int n_merged_prior = 0;
         if (c.in.qc_flags) {
-            const auto it = c.in.qc_flags->per_flag.find(QC_FLAG_MERGED_PRIOR);
+            const auto it = c.in.qc_flags->per_flag.find(kQcFlagMergedPrior);
             if (it != c.in.qc_flags->per_flag.end()) n_merged_prior = it->second;
         }
         rows.push_back({"Prior", fmt("%.1f", 100 * ps.agreement) + "% of prior-labelled molecules agree; " +
                                      std::to_string(ps.n_split) + " of " + std::to_string(ps.n_prior) +
                                      " prior cells split (≥ 2 Baysor cells with ≥ 20% each); " +
                                      std::to_string(n_merged_prior) + " Baysor cells flagged <code>" +
-                                     QC_FLAG_MERGED_PRIOR + "</code> (≥ 2 prior cells with ≥ 20% of the cell each)"});
+                                     kQcFlagMergedPrior + "</code> (≥ 2 prior cells with ≥ 20% of the cell each)"});
     }
     if (c.in.scale > 0) rows.push_back({"Scale", fmt("%.3g", c.in.scale) + " µm (scale_std " + esc(c.in.scale_std) + ")"});
     if (n_iters > 0) {

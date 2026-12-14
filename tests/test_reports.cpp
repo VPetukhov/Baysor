@@ -1491,15 +1491,15 @@ TEST(Reports, PriorRowCountsTheMergedPriorFlag) {
     baysor::QcFlagSummary qc;
     qc.n_cells = 40;
     qc.n_flagged_cells = 3;
-    qc.per_flag[baysor::QC_FLAG_MERGED_PRIOR] = 3;
-    qc.per_flag[baysor::QC_FLAG_ADMIXED] = 7;
+    qc.per_flag[baysor::kQcFlagMergedPrior] = 3;
+    qc.per_flag[baysor::kQcFlagAdmixed] = 7;
     auto in = run_inputs(s);
     in.qc_flags = &qc;
     const auto out = baysor::generate_reports(in, true);
     EXPECT_NE(out.html.find("3 Baysor cells flagged <code>merged_prior</code>"), std::string::npos);
     EXPECT_EQ(out.html.find("Baysor cells merge ≥ 2 prior cells"), std::string::npos);
     // The row equals the flag count: another count changes the row.
-    qc.per_flag[baysor::QC_FLAG_MERGED_PRIOR] = 11;
+    qc.per_flag[baysor::kQcFlagMergedPrior] = 11;
     const auto out2 = baysor::generate_reports(in, true);
     EXPECT_NE(out2.html.find("11 Baysor cells flagged <code>merged_prior</code>"), std::string::npos);
     EXPECT_NE(out2.html.find("<td>QC flags</td><td>3 of 40 cells"), std::string::npos);
