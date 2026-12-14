@@ -315,8 +315,16 @@ TEST(Cov5Cli, InvalidInvocationsFailWithMessage) {
         // MAIN-18: an unknown count-matrix format is a parse error, not a Loom file.
         {"run " + csv + " -m 10 -s 2.5 --count-matrix-format foo -o '" + dir + "/seg_counts'", -1,
          {"count-matrix-format"}},
-        {"run " + csv + " -m 10 -s 2.5 --output-style xml", 1, {"Unknown output style: xml"}},
-        {"run " + csv + " -m 10 -s 2.5 --cluster-method kmeans", 1, {"cluster_method must be one of"}},
+        // E-19: these five values are checked while parsing, so a bad one is a
+        // parse error (exit code 105) with the parser's message.
+        {"run " + csv + " -m 10 -s 2.5 --output-style xml", 105, {"Unknown output style: xml"}},
+        {"run " + csv + " -m 10 -s 2.5 --cluster-method kmeans", 105, {"cluster_method must be one of"}},
+        {"run " + csv + " -m 10 -s 2.5 --memory-limit 6X", 105, {"unknown memory size suffix"}},
+        {"run " + csv + " -m 10 -s 2.5 --memory-limit 0G", 105, {"expected a positive memory size"}},
+        {"run " + csv + " -m 10 -s 2.5 --checkpoint-interval 5q", 105, {"invalid duration"}},
+        {"run " + csv + " -m 10 -s 2.5 --checkpoint-interval -5", 105, {"invalid duration"}},
+        {"run " + csv + " -m 10 -s 2.5 --crop dense", 105, {"Invalid --crop value"}},
+        {"run " + csv + " -m 10 -s 2.5 --crop auto:0", 105, {"positive integer"}},
         {"run " + csv + " -m 10", 1, {"Either prior_segmentation or --scale must be provided."}},
         {"run " + csv + " -c '" + dir + "/missing.toml' -m 10 -s 2.5", 1, {"Failed to load config"}},
         {"run " + csv + " --config='" + dir + "/missing.toml' -m 10 -s 2.5", 1, {"Failed to load config"}},

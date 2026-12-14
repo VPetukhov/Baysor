@@ -2,6 +2,7 @@
 #include "baysor/processing/utils/utils.h"
 #include "baysor/utils/general.h"
 #include "baysor/utils/strings.h"
+#include "baysor/processing/utils/stats.h"
 #include "baysor/utils/thread_pool.h"
 
 #include <algorithm>
@@ -180,9 +181,7 @@ double choose_boundary_grid_size(const std::vector<BoundaryPolygon>& polygons) {
     for (const auto& poly : polygons) {
         dims.push_back(std::max(poly.max_x - poly.min_x, poly.max_y - poly.min_y));
     }
-    std::sort(dims.begin(), dims.end());
-    double median = dims[dims.size() / 2];
-    return std::max(10.0, median * 2.0);
+    return std::max(10.0, upper_median(std::move(dims)) * 2.0);
 }
 
 long long boundary_grid_key(int gx, int gy) {
@@ -413,23 +412,11 @@ std::pair<double, double> estimate_scale_from_assignment(
     return scale_from_centres(centers);
 }
 
-std::pair<double, double> median_and_mad(std::vector<double> values) {
-    const int n = static_cast<int>(values.size());
-    std::sort(values.begin(), values.end());
-    const double median = n % 2 == 0 ? (values[n / 2 - 1] + values[n / 2]) / 2.0 : values[n / 2];
-    // MAD with normalization factor 1.4826 (for consistency with normal distribution)
-    std::vector<double> abs_devs(values.size());
-    for (int i = 0; i < n; ++i) abs_devs[static_cast<std::size_t>(i)] = std::abs(values[static_cast<std::size_t>(i)] - median);
-    std::sort(abs_devs.begin(), abs_devs.end());
-    const double mad = n % 2 == 0 ? (abs_devs[n / 2 - 1] + abs_devs[n / 2]) / 2.0 : abs_devs[n / 2];
-    return {median, 1.4826 * mad};  // the normalised MAD
-}
-
 std::pair<double, double> scale_from_centres(const Eigen::MatrixXd& centres) {
     const int n_centers = static_cast<int>(centres.cols());
     // For each center, find distance to nearest neighbor, then take radius = dist / 2.
     // With k >= 3 the kNN rows always hold a non-self neighbour.
-    auto knn = knn_parallel(centres, centres, std::min(8, n_centers), true);
+    const auto knn = knn_parallel(centres, centres, std::min(8, n_centers));
     std::vector<double> radii(static_cast<std::size_t>(n_centers));
     for (int i = 0; i < n_centers; ++i) {
         const int nn = (knn.idx_row(i)[0] == i) ? 1 : 0;  // first non-self neighbour
@@ -452,7 +439,7 @@ std::pair<double, double> estimate_scale_from_image_areas(
         if (a > 0) radii.push_back(std::sqrt(static_cast<double>(a) / kPi));
     }
 
-    const int n = static_cast<int>(radii.size());
+    int n = static_cast<int>(radii.size());
     if (n < 3) {
         throw std::runtime_error(
             "Not enough prior cells for scale estimation from image areas (" +
@@ -616,7 +603,8 @@ static std::vector<uint8_t> read_tiff_mask_uint8_window(
     std::vector<uint8_t> mask;
     // Reserved, not touched: only the rows read count, and a binary window
     // is not reallocated while it grows.
-    mask.reserve(image_pixel_count(w, window.height()));
+    mask.reserve(checked_mul(static_cast<std::size_t>(w),
+                                 static_cast<std::size_t>(window.height()), "image pixels"));
 
     for (uint32_t row = window.row0; row <= window.row1; ++row) {
         if (TIFFReadScanline(tif, row_buf.data(), row, 0) < 0) {

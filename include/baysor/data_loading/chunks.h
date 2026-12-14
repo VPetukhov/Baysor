@@ -896,11 +896,15 @@ constexpr std::int32_t kChunkGeneVersion = 1;
 void ensure_scratch_space(const std::string& dir, std::int64_t need_bytes,
                           std::int64_t available_override = -1);
 
-/// The estimated scratch bytes of a plan: the full component-wise estimate of
-/// `chunk_scratch_bytes()` (the store, the phase-1 and fit files, the
-/// segmentation and the finalisation streams) for every core and halo row of
-/// the conservative grid halo. The free-space check before the store and the
-/// dry run therefore quote the same number.
+/// Bytes a chunked run writes under `--chunk-scratch`: the `.mol` store
+/// (`rows` x `record_bytes`), the phase-1 `.nbr` files (17 B per row and per
+/// edge), the `.mgraph` clustering adjacencies (16 B per edge), the per-row
+/// intermediates of the fits and the segmentation (confidence, MRF input,
+/// probabilities, labels: 40 B per row) and the finalisation fragments
+/// (expected counts, counts, cells: 20 B per row with the expected counts
+/// on, a few bytes without). The rows are every core and halo row of the
+/// plan's conservative grid halo, so the free-space check before the store,
+/// the dry run and the chunk report quote the same number.
 std::int64_t estimated_scratch_bytes(const ChunkPlan& plan, std::int64_t record_bytes,
                                      bool expected_counts);
 

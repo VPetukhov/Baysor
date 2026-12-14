@@ -7,10 +7,10 @@
 #include "baysor/utils/run_control.h"
 
 #include <nlohmann/json.hpp>
+#include <spdlog/fmt/chrono.h>
 #include <spdlog/spdlog.h>
 
 #include <algorithm>
-#include <cstdio>
 #include <ctime>
 #include <filesystem>
 #include <limits>
@@ -55,29 +55,18 @@ void read_matrix(CompressedReader& r, M& m) {
     r.read(m.data(), sizeof(double) * static_cast<std::size_t>(m.size()));
 }
 
-std::vector<KeyValue> sorted_entries(const std::unordered_map<int, int>& map) {
-    std::vector<KeyValue> out;
-    out.reserve(map.size());
-    for (const auto& [k, v] : map) out.push_back({k, v});
-    std::sort(out.begin(), out.end(), [](const KeyValue& a, const KeyValue& b) { return a.key < b.key; });
-    return out;
+void write_trace(CompressedWriter& w, const ComponentTrace& trace) {
+    w.vec(trace.thresholds);
+    w.vec(trace.counts);
 }
 
-void write_trace(CompressedWriter& w, const std::vector<std::unordered_map<int, int>>& trace) {
-    w.pod(static_cast<std::uint64_t>(trace.size()));
-    for (const auto& entry : trace) w.vec(sorted_entries(entry));
-}
-
-// trace_n_components inserts the thresholds in ascending order into a fresh
-// map; inserting in the same order gives the same map (and iteration order).
-std::vector<std::unordered_map<int, int>> read_trace(CompressedReader& r) {
-    const auto n = r.pod<std::uint64_t>();
-    if (n > (1U << 30)) throw CheckpointFormatError("checkpoint is corrupted (trace)");
-    std::vector<std::unordered_map<int, int>> trace(static_cast<std::size_t>(n));
-    std::vector<KeyValue> sorted;
-    for (auto& entry : trace) {
-        r.vec(sorted, 1U << 20);
-        for (const auto& kv : sorted) entry[kv.key] = kv.value;
+ComponentTrace read_trace(CompressedReader& r) {
+    ComponentTrace trace;
+    r.vec(trace.thresholds, 64);
+    r.vec(trace.counts, std::uint64_t{1} << 32);
+    if (trace.thresholds.empty() ? !trace.counts.empty()
+                                 : trace.counts.size() % trace.thresholds.size() != 0) {
+        throw CheckpointFormatError("checkpoint is corrupted (trace)");
     }
     return trace;
 }
@@ -90,15 +79,19 @@ std::string iso_time_now() {
 #else
     localtime_r(&t, &tm);
 #endif
-    char buf[64];
-    std::strftime(buf, sizeof(buf), "%Y-%m-%d %H:%M:%S", &tm);
-    return buf;
+    return fmt::format("{:%Y-%m-%d %H:%M:%S}", tm);
 }
 
-std::string hex64(std::uint64_t v) {
-    char buf[32];
-    std::snprintf(buf, sizeof(buf), "%016llx", static_cast<unsigned long long>(v));
-    return buf;
+std::string hex64(std::uint64_t v) { return fmt::format("{:016x}", v); }
+
+/// The manifest of the checkpoint at `path`, or an empty object when there is
+/// no readable header (a missing or damaged one is start()'s to report).
+nlohmann::json read_manifest_json(const std::string& path) {
+    try {
+        return nlohmann::json::parse(CompressedReader::read_manifest(path));
+    } catch (const std::exception&) {
+        return nlohmann::json();
+    }
 }
 
 std::string stage_description(CheckpointStage stage, int iteration, int n_iters) {
@@ -139,15 +132,14 @@ std::map<std::string, std::string> parse_params(const std::string& text) {
 
 // Keys that only the outputs read, never the segmentation. A change in one of
 // them resumes instead of refusing (docs/checkpoints.md#resume lists them):
-//  - `[plotting]`: `max_z_slices` shapes the polygon outputs, `ncv_method`
-//    the NCV colours, `polygon_style`
-//    the polygons and `gene_composition_neigborhood` the NCV colours and the
-//    molecule clustering. The clustering is stored in every checkpoint, and
-//    the NCV colours, polygons and HTML reports are written after the restored
-//    segmentation, so none of them can change the cell assignment.
-//  - `[qc]`: the `qc_flags` column is computed from the restored segmentation.
+// `[plotting]` holds `max_z_slices`, which shapes the polygon outputs;
+// `ncv_method`, which picks the NCV colours; `polygon_style`; and
+// `gene_composition_neigborhood`, which shapes the NCV colours and the
+// molecule clustering. The clustering is stored in every checkpoint, and the
+// colours, the polygons and the HTML reports are written after the restored
+// segmentation, so none of them can change the cell assignment.
 bool output_only_param(const std::string& key) {
-    return key.rfind("plotting.", 0) == 0 || key.rfind("qc.", 0) == 0;
+    return key.rfind("plotting.", 0) == 0;
 }
 
 } // namespace
@@ -185,19 +177,6 @@ std::string to_string(CheckpointStage stage) {
 // Sections
 // ============================================================================
 
-template<int N, class IdxT>
-SegmentationResult make_segmentation_result(BmmData<N, IdxT>& data,
-                                            const std::vector<int>& cell_lifespan) {
-    SegmentationResult r;
-    r.n_cells = data.n_components();
-    r.assignment = data.assignment;
-    r.assignment_confidence = data.assignment_confidence;
-    r.cluster_per_cell = data.cluster_per_cell;
-    r.cell_lifespan = cell_lifespan;
-    r.n_components_trace = data.n_components_trace;
-    return r;
-}
-
 void write_segmentation_result(CompressedWriter& w, const SegmentationResult& r) {
     w.pod(static_cast<std::int32_t>(r.n_cells));
     w.vec(r.assignment);
@@ -205,15 +184,7 @@ void write_segmentation_result(CompressedWriter& w, const SegmentationResult& r)
     w.vec(r.cluster_per_cell);
     w.vec(r.cell_lifespan);
     write_trace(w, r.n_components_trace);
-    w.pod(static_cast<std::int32_t>(r.stability.history_window));
-    w.pod(static_cast<std::int32_t>(r.stability.change_iters));
-    w.pod(r.stability.change_frac);
-    w.pod(static_cast<std::int32_t>(r.stability.drift_iters));
-    w.pod(static_cast<std::int32_t>(r.stability.n_cells_end));
-    w.pod(r.stability.cell_drift);
-    w.pod(static_cast<std::int32_t>(r.stability.plateau_iter));
-    w.pod(static_cast<std::int32_t>(r.stability.n_iters_run));
-    w.pod(static_cast<std::int32_t>(r.stability.iters_cap));
+    for_each_stability_field(r.stability, [&w](const auto& v) { w.pod(v); });
     // Expected counts: 0 = absent, 1 = int32 sparse indices, 2 = int64 sparse
     // indices (wide: beyond 2^31 - 1 non-zeros, or a forced-wide run).
     if (!r.expected_counts.has_value()) {
@@ -282,15 +253,7 @@ SegmentationResult read_segmentation_result(CompressedReader& r, std::int64_t n_
     r.vec(s.cluster_per_cell);
     r.vec(s.cell_lifespan);
     s.n_components_trace = read_trace(r);
-    s.stability.history_window = r.pod<std::int32_t>();
-    s.stability.change_iters = r.pod<std::int32_t>();
-    s.stability.change_frac = r.pod<double>();
-    s.stability.drift_iters = r.pod<std::int32_t>();
-    s.stability.n_cells_end = r.pod<std::int32_t>();
-    s.stability.cell_drift = r.pod<double>();
-    s.stability.plateau_iter = r.pod<std::int32_t>();
-    s.stability.n_iters_run = r.pod<std::int32_t>();
-    s.stability.iters_cap = r.pod<std::int32_t>();
+    for_each_stability_field(s.stability, [&r](auto& v) { r.pod(v); });
     const std::uint8_t expected_format = r.pod<std::uint8_t>();
     if (expected_format != 0) {
         if (expected_format != 1 && expected_format != 2) {
@@ -347,9 +310,8 @@ std::optional<ClusteringResult> read_clustering_section(CompressedReader& r, std
         }
         r.vec(c.diffs);
         r.vec(c.change_fracs);
-        std::uint64_t expr_rows = 0, expr_cols = 0;
-        r.pod(expr_rows);
-        r.pod(expr_cols);
+        const auto expr_rows = r.pod<std::uint64_t>();
+        const auto expr_cols = r.pod<std::uint64_t>();
         if (expr_rows > (1U << 20) || expr_cols > (1U << 20)) {
             throw CheckpointFormatError("checkpoint is corrupted (clustering profiles)");
         }
@@ -357,18 +319,10 @@ std::optional<ClusteringResult> read_clustering_section(CompressedReader& r, std
         if (c.exprs.size() > 0) read_matrix(r, c.exprs);
         r.vec(c.above_tol_fracs);
         r.pod(c.stop_tolerance);
-        std::int32_t stop_window = 0;
-        r.pod(stop_window);
-        c.stop_window = static_cast<int>(stop_window);
-        std::uint8_t converged = 0;
-        r.pod(converged);
-        c.converged = converged != 0;
-        std::int32_t stop_iteration = 0;
-        r.pod(stop_iteration);
-        c.stop_iteration = static_cast<int>(stop_iteration);
-        std::uint8_t stopped_at_max_iters = 0;
-        r.pod(stopped_at_max_iters);
-        c.stopped_at_max_iters = stopped_at_max_iters != 0;
+        c.stop_window = r.pod<std::int32_t>();
+        c.converged = r.pod<std::uint8_t>() != 0;
+        c.stop_iteration = r.pod<std::int32_t>();
+        c.stopped_at_max_iters = r.pod<std::uint8_t>() != 0;
         out = std::move(c);
     }
     read_end_marker(r);
@@ -383,7 +337,6 @@ void write_bmm_state(CompressedWriter& w, const BmmData<N, IdxT>& d) {
     w.pod(static_cast<std::int32_t>(N));
     w.pod(global_xoshiro_rng().state());
     w.vec(d.assignment);
-    w.pod(d.max_component_guid);
     w.pod(d.noise_position_density);
     w.pod(d.noise_density);
     w.vec(d.cluster_per_cell);
@@ -435,7 +388,6 @@ void read_bmm_state(CompressedReader& r, BmmData<N, IdxT>& d) {
     const std::uint64_t max_mols = static_cast<std::uint64_t>(d.n_molecules());
     r.vec(d.assignment, max_mols);
     check_size(d.assignment.size(), static_cast<std::size_t>(d.n_molecules()), "number of molecules");
-    r.pod(d.max_component_guid);
     r.pod(d.noise_position_density);
     r.pod(d.noise_density);
     r.vec(d.cluster_per_cell);
@@ -515,17 +467,20 @@ std::uint64_t molecule_data_fingerprint(const MoleculeData& data) {
 // ============================================================================
 
 RunCheckpoints::RunCheckpoints(CheckpointOptions options, std::string resume_command,
-                               std::string input_path, std::string version)
+                               std::string version)
     : opts_(std::move(options)), resume_command_(std::move(resume_command)),
-      input_path_(std::move(input_path)), version_(std::move(version)),
-      run_start_(std::chrono::steady_clock::now()), last_save_(run_start_) {
-    // An exit on a signal waits for a checkpoint being flushed to disk.
-    run_control::set_before_exit([this]() { sync(); });
+      version_(std::move(version)), last_save_(std::chrono::steady_clock::now()) {
+    // An exit on a signal waits for a checkpoint being flushed to disk and then
+    // says how to resume.
+    run_control::set_exit_handler([this]() {
+        sync();
+        return resume_hint();
+    });
 }
 
 RunCheckpoints::~RunCheckpoints() {
     sync();
-    run_control::set_before_exit(nullptr);
+    run_control::set_exit_handler(nullptr);
 }
 
 void RunCheckpoints::sync() {
@@ -575,18 +530,29 @@ void RunCheckpoints::start(const MoleculeData& data, const std::string& params_t
     std::error_code ec;
     fs::remove(path + ".tmp", ec);
     const bool exists = fs::exists(path, ec);
-    // " after segmentation iteration 200/500 (written ...)", for the warnings
-    std::string desc;
-    if (exists) {
+    // The header is read here, once: a resume opens the checkpoint through its
+    // reader and takes the manifest from it (a damaged header is refused), the
+    // warnings of a run that does not resume read the manifest only.
+    nlohmann::json m;
+    if (exists && opts_.enabled && opts_.resume) {
         try {
-            const auto m = nlohmann::json::parse(CompressedReader::read_manifest(path));
-            desc = " " + stage_description(parse_stage(m.value("stage", "")), m.value("iteration", 0),
-                                           m.value("n_iters", 0)) +
-                   " (written " + m.value("created", std::string("?")) + ")";
-        } catch (const std::exception&) {
-            desc = "";
+            reader_ = std::make_unique<CompressedReader>(path);
+        } catch (const CheckpointFormatError& e) {
+            throw refuse(std::string(e.what()) + ".");
         }
+        try {
+            m = nlohmann::json::parse(reader_->manifest_json());
+        } catch (const std::exception&) {
+            throw refuse("its header is corrupted.");
+        }
+    } else if (exists) {
+        m = read_manifest_json(path);
     }
+    // " after segmentation iteration 200/500 (written ...)", for the warnings
+    const std::string desc = m.is_null() ? std::string()
+        : " " + stage_description(parse_stage(m.value("stage", "")), m.value("iteration", 0),
+                                  m.value("n_iters", 0)) +
+              " (written " + m.value("created", std::string("?")) + ")";
 
     if (!opts_.enabled) {  // --no-checkpoints; --resume excludes it
         if (exists) {
@@ -609,18 +575,6 @@ void RunCheckpoints::start(const MoleculeData& data, const std::string& params_t
     if (!exists) {
         spdlog::warn("--resume: no checkpoint found in '{}'; starting from the beginning.", opts_.dir);
         return;
-    }
-
-    try {
-        reader_ = std::make_unique<CompressedReader>(path);
-    } catch (const CheckpointFormatError& e) {
-        throw refuse(std::string(e.what()) + ".");
-    }
-    nlohmann::json m;
-    try {
-        m = nlohmann::json::parse(reader_->manifest_json());
-    } catch (const std::exception&) {
-        throw refuse("its header is corrupted.");
     }
 
     const std::string ckpt_version = m.value("baysor_version", std::string("?"));
@@ -677,7 +631,6 @@ void RunCheckpoints::start(const MoleculeData& data, const std::string& params_t
     last_save_ = std::chrono::steady_clock::now();
     spdlog::info("Resuming from the checkpoint {} (written {}): '{}'", checkpoint_desc_,
                  m.value("created", std::string("?")), path);
-    update_exit_hint();
 }
 
 bool RunCheckpoints::save(CheckpointStage stage, int iteration, int n_iters,
@@ -699,9 +652,6 @@ bool RunCheckpoints::save(CheckpointStage stage, int iteration, int n_iters,
     m["dim"] = dim_;
     m["threads"] = n_threads_;
     m["data_hash"] = hex64(data_hash_);
-    m["input"] = input_path_;
-    m["command"] = resume_command_;
-    m["run_seconds"] = std::chrono::duration<double>(t0 - run_start_).count();
     m["params"] = params_text_;
 
     std::uint64_t size = 0, raw = 0;
@@ -714,7 +664,7 @@ bool RunCheckpoints::save(CheckpointStage stage, int iteration, int n_iters,
         fs::remove(tmp, ec);
         CompressedWriter w(tmp, m.dump(1), n_threads_);
         write_payload(w);
-        w.finish(/*sync=*/false);
+        w.finish();
         size = w.bytes_written();
         raw = w.bytes_uncompressed();
     } catch (const std::bad_alloc&) {
@@ -763,7 +713,6 @@ void RunCheckpoints::commit(const std::string& tmp, const std::string& desc, dou
             spdlog::info("If the run stops, continue it with: {}", resume_command_);
             announced_ = true;
         }
-        update_exit_hint();
     } else {
         std::error_code ec;
         fs::remove(tmp, ec);
@@ -780,10 +729,6 @@ std::string RunCheckpoints::resume_hint() const {
     if (!have_checkpoint_) return "";
     return "A checkpoint " + checkpoint_desc_ + " is saved in '" + opts_.dir +
            "'. To continue the run from it, run: " + resume_command_;
-}
-
-void RunCheckpoints::update_exit_hint() const {
-    run_control::set_exit_hint(resume_hint());
 }
 
 void RunCheckpoints::finish(bool keep) {
@@ -803,14 +748,9 @@ void RunCheckpoints::finish(bool keep) {
         std::lock_guard<std::mutex> lock(mutex_);
         have_checkpoint_ = false;
     }
-    update_exit_hint();
 }
 
 #define BAYSOR_INSTANTIATE_CHECKPOINT(IDXT)                                          \
-    template SegmentationResult make_segmentation_result<2, IDXT>(BmmData<2, IDXT>&,    \
-                                                                 const std::vector<int>&); \
-    template SegmentationResult make_segmentation_result<3, IDXT>(BmmData<3, IDXT>&,    \
-                                                                 const std::vector<int>&); \
     template void write_bmm_state<2, IDXT>(CompressedWriter&, const BmmData<2, IDXT>&); \
     template void write_bmm_state<3, IDXT>(CompressedWriter&, const BmmData<3, IDXT>&); \
     template void read_bmm_state<2, IDXT>(CompressedReader&, BmmData<2, IDXT>&);       \

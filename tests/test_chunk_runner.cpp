@@ -237,12 +237,10 @@ MonolithReference run_monolith(MoleculeData data, int nn_id, double psc, int n_c
     const BmmHistorySummary history = bmm(bm_data, bmm_options);
     out.seg = make_segmentation_result(bm_data, history.cell_lifespan);
     {
-        std::unordered_map<int, int> guid_to_cell;
-        for (int c = 0; c < out.seg.n_cells; ++c) guid_to_cell[bm_data.components[c].guid] = c + 1;
         ExpectedCountsParams ec_params;
         ec_params.hard_prior = bm_data.prior_seg_confidence >= 1.0 && !data.prior_segmentation.empty();
         out.seg.expected_counts = expected_count_matrix(
-            *expected_acc, guid_to_cell, bm_data.assignment, bm_data.composition_data,
+            *expected_acc, bm_data.cell_of_guid(), out.seg.assignment, bm_data.composition_data,
             data.prior_segmentation, out.seg.n_cells, data.n_genes(), ec_params);
     }
 
@@ -258,7 +256,7 @@ MonolithReference run_monolith(MoleculeData data, int nn_id, double psc, int n_c
     const std::vector<double>* ac = out.seg.assignment_confidence.empty()
         ? nullptr : &out.seg.assignment_confidence;
     const std::vector<std::vector<NarrowMoleculeIndex>> ids =
-        split_ids<NarrowMoleculeIndex>(out.seg.assignment, out.seg.n_cells, /*drop_zero=*/true);
+        split_ids<NarrowMoleculeIndex>(out.seg.assignment, out.seg.n_cells);
     out.stats = compute_cell_stats_rows<NarrowMoleculeIndex>(
         data, ids, ac, clustering.assignment, out.seg.cluster_per_cell, out.seg.cell_lifespan);
     return out;

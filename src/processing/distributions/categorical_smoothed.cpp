@@ -1,7 +1,6 @@
 #include "baysor/processing/distributions/categorical_smoothed.h"
 #include <algorithm>
 #include <cmath>
-#include <stdexcept>
 
 namespace baysor {
 
@@ -20,45 +19,6 @@ struct SparseCountScratch {
 };
 
 thread_local SparseCountScratch g_sparse_count_scratch;
-
-template <typename GeneAccessor>
-void rebuild_sparse_counts(
-    CategoricalSmoothed& params,
-    std::int64_t n_points,
-    GeneAccessor gene_at
-) {
-    auto& scratch = g_sparse_count_scratch;
-    scratch.ensure_size(params.total_genes);
-
-    params.gene_ids.clear();
-    params.counts.clear();
-    params.base_count = 0.0f;
-    params.sum_counts = 0.0;
-    params.n_genes = 0;
-
-    for (std::int64_t i = 0; i < n_points; ++i) {
-        const int g = gene_at(i);
-        if (g < 0 || g >= params.total_genes) continue;
-
-        if (scratch.dense[g] < 1e-10f) scratch.touched.push_back(g);
-        scratch.dense[g] += 1.0f;
-        params.sum_counts += 1.0;
-    }
-
-    std::sort(scratch.touched.begin(), scratch.touched.end());
-    params.gene_ids.reserve(scratch.touched.size());
-    params.counts.reserve(scratch.touched.size());
-
-    for (int g : scratch.touched) {
-        const float cnt = scratch.dense[g];
-        if (cnt >= 1e-10f) {
-            params.gene_ids.push_back(g);
-            params.counts.push_back(cnt);
-        }
-        scratch.dense[g] = 0.0f;
-    }
-    params.n_genes = static_cast<int>(params.gene_ids.size());
-}
 
 } // namespace
 
@@ -89,36 +49,6 @@ void CategoricalSmoothed::set_uniform_counts(float value) {
     }
 }
 
-void CategoricalSmoothed::set_dense_counts(const std::vector<float>& dense_counts) {
-    if (static_cast<int>(dense_counts.size()) != total_genes) {
-        throw std::runtime_error("CategoricalSmoothed::set_dense_counts size mismatch");
-    }
-
-    gene_ids.clear();
-    counts.clear();
-    base_count = 0.0f;
-    sum_counts = 0.0;
-    n_genes = 0;
-
-    for (int g = 0; g < total_genes; ++g) {
-        const float cnt = dense_counts[g];
-        if (cnt >= 1e-10f) {
-            gene_ids.push_back(g);
-            counts.push_back(cnt);
-            ++n_genes;
-            sum_counts += static_cast<double>(cnt);
-        }
-    }
-}
-
-std::vector<float> CategoricalSmoothed::dense_counts() const {
-    std::vector<float> dense(static_cast<size_t>(total_genes), base_count);
-    for (size_t i = 0; i < gene_ids.size(); ++i) {
-        dense[static_cast<size_t>(gene_ids[i])] += counts[i];
-    }
-    return dense;
-}
-
 double CategoricalSmoothed::pdf(int gene_id, bool use_smoothing) const {
     if (gene_id < 0) return 1.0;  // missing gene — no composition term
 
@@ -139,18 +69,39 @@ double CategoricalSmoothed::pdf(int gene_id, bool use_smoothing) const {
 }
 
 template<class IdxT>
-void CategoricalSmoothed::maximize_indexed(const std::vector<int>& gene_ids, const IdxT* ids,
+void CategoricalSmoothed::maximize_indexed(const std::vector<int>& genes, const IdxT* ids,
                                            std::int64_t n) {
-    rebuild_sparse_counts(
-        *this, n, [&](std::int64_t i) { return gene_ids[static_cast<std::size_t>(ids[i])]; });
-}
+    auto& scratch = g_sparse_count_scratch;
+    scratch.ensure_size(total_genes);
 
-void CategoricalSmoothed::reset() {
     gene_ids.clear();
     counts.clear();
     base_count = 0.0f;
     sum_counts = 0.0;
     n_genes = 0;
+
+    for (std::int64_t i = 0; i < n; ++i) {
+        const int g = genes[static_cast<std::size_t>(ids[i])];
+        if (g < 0 || g >= total_genes) continue;
+
+        if (scratch.dense[g] < 1e-10f) scratch.touched.push_back(g);
+        scratch.dense[g] += 1.0f;
+        sum_counts += 1.0;
+    }
+
+    std::sort(scratch.touched.begin(), scratch.touched.end());
+    gene_ids.reserve(scratch.touched.size());
+    counts.reserve(scratch.touched.size());
+
+    for (int g : scratch.touched) {
+        const float cnt = scratch.dense[g];
+        if (cnt >= 1e-10f) {
+            gene_ids.push_back(g);
+            counts.push_back(cnt);
+        }
+        scratch.dense[g] = 0.0f;
+    }
+    n_genes = static_cast<int>(gene_ids.size());
 }
 
 // Explicit instantiations of the molecule-ID-typed M-step

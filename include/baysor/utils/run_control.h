@@ -5,6 +5,7 @@
 // and failures at given points.
 
 #include <functional>
+#include <optional>
 #include <string>
 
 namespace baysor {
@@ -31,12 +32,15 @@ void install_signal_handling();
 /// Whether a signal should wait for the next safe point (true only in stages
 /// that reach a safe point within seconds and write a checkpoint there).
 void set_deferrable(bool deferrable);
-bool deferrable();
 
 bool stop_requested();
 int stop_signal();
 
-/// Logs the interruption and exit_hint(), then exits with 128 + signal
+/// Throws RunInterrupted when a signal asked the run to stop at the next safe
+/// point (see set_deferrable()).
+void throw_if_stopped();
+
+/// Logs the interruption and the handler's hint, then exits with 128 + signal
 /// without running destructors.
 [[noreturn]] void exit_now(int signal);
 
@@ -44,14 +48,11 @@ int stop_signal();
 void set_stage(const std::string& name);
 std::string stage();
 
-/// Called by exit_now before it logs and exits (e.g. to wait for a
-/// checkpoint being flushed to disk); nullptr to remove. Removing it waits
-/// for a call in progress.
-void set_before_exit(std::function<void()> fn);
-
-/// Text logged when the process exits on a signal (how to resume).
-void set_exit_hint(const std::string& hint);
-std::string exit_hint();
+/// Called by exit_now before it logs and exits: returns the line to log under
+/// the interruption message (empty for none). A checkpointed run waits here
+/// for the checkpoint being flushed to disk and says how to resume. nullptr to
+/// remove; removing it waits for a call in progress.
+void set_exit_handler(std::function<std::string()> handler);
 /// A second line logged after the exit hint (empty: none), for what the
 /// checkpoint hint does not know: a split run sets which of its components
 /// are complete, a chunked run that its finished chunks are kept.
@@ -60,12 +61,18 @@ std::string exit_note();
 
 std::string signal_name(int signal);
 
-/// Test hook: if the environment variable BAYSOR_TEST_INTERRUPT_AT equals
-/// `point`, simulates SIGTERM there (the first-signal path).
+/// A test-only switch: the value of `name` in the `BAYSOR_TEST` list (a
+/// comma-separated list of `name` or `name=value`, parsed once), nullopt when
+/// the list does not set it. The switches are not a supported interface; they
+/// are documented in docs/development.md.
+std::optional<std::string> test_option(const std::string& name);
+
+/// Test hook: with `BAYSOR_TEST=interrupt_at=<point>`, simulates SIGTERM at
+/// that point (the first-signal path).
 void test_interrupt_point(const std::string& point);
 
-/// Test hook: if BAYSOR_TEST_FAIL_AT equals `point`, throws
-/// std::runtime_error; if it equals `point` + ":oom", throws std::bad_alloc.
+/// Test hook: with `BAYSOR_TEST=fail_at=<point>`, throws std::runtime_error;
+/// with `fail_at=<point>:oom`, throws std::bad_alloc.
 void test_fail_point(const std::string& point);
 
 /// Parses a duration: a number with an optional unit s, m (minutes) or h,

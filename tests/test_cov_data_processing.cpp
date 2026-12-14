@@ -250,7 +250,7 @@ TEST(Cov3Data_Utils, KnnParallelReturnsEmptyOnEmptyInputs) {
     Eigen::MatrixXd empty_tree(2, 0);
     Eigen::MatrixXd queries(2, 3);
     queries.setZero();
-    auto r1 = baysor::knn_parallel(empty_tree, queries, 3, true);
+    auto r1 = baysor::knn_parallel(empty_tree, queries, 3);
     EXPECT_TRUE(r1.indices.empty());
     EXPECT_TRUE(r1.distances.empty());
     EXPECT_EQ(r1.n, 0);
@@ -259,12 +259,12 @@ TEST(Cov3Data_Utils, KnnParallelReturnsEmptyOnEmptyInputs) {
     Eigen::MatrixXd tree(2, 3);
     tree.setZero();
     Eigen::MatrixXd empty_query(2, 0);
-    auto r2 = baysor::knn_parallel(tree, empty_query, 2, true);
+    auto r2 = baysor::knn_parallel(tree, empty_query, 2);
     EXPECT_TRUE(r2.indices.empty());
     EXPECT_EQ(r2.n, 0);
 
     // k <= 0 is rejected as well.
-    auto r3 = baysor::knn_parallel(tree, queries, 0, true);
+    auto r3 = baysor::knn_parallel(tree, queries, 0);
     EXPECT_TRUE(r3.indices.empty());
     EXPECT_EQ(r3.n, 0);
 }
@@ -274,14 +274,14 @@ TEST(Cov3Data_Utils, KnnParallelRowsAreContiguousAndKIsClamped) {
     for (int i = 0; i < 20; ++i) {
         pts.col(i) << static_cast<double>(i % 5), static_cast<double>(i / 5);
     }
-    auto result = baysor::knn_parallel(pts, pts, 4, true);
+    auto result = baysor::knn_parallel(pts, pts, 4);
     ASSERT_EQ(result.n, 20);
     ASSERT_EQ(result.k, 4);
     ASSERT_EQ(result.indices.size(), 80u);
     ASSERT_EQ(result.distances.size(), 80u);
     EXPECT_EQ(result.idx_row(19), result.indices.data() + 76);
     EXPECT_EQ(result.dist_row(19), result.distances.data() + 76);
-    EXPECT_EQ(baysor::knn_parallel(pts, pts, 50, true).k, 20);
+    EXPECT_EQ(baysor::knn_parallel(pts, pts, 50).k, 20);
 }
 
 TEST(Cov3Data_Utils, KnnKthDistancesMatchesFullKnnResult) {
@@ -303,7 +303,7 @@ TEST(Cov3Data_Utils, KnnKthDistancesMatchesFullKnnResult) {
     }
 
     for (int k : {1, 2, 7, 40, 300, 400}) {
-        auto full = baysor::knn_parallel(pts, pts, k, /*sorted=*/true);
+        auto full = baysor::knn_parallel(pts, pts, k);
         const int k_eff = std::min(k, 300);
         for (int kth : {0, 1, k_eff / 2, k_eff - 1, k_eff, 2 * k_eff}) {
             auto streamed = baysor::knn_kth_distances(pts, k, kth);
@@ -749,7 +749,7 @@ TEST(Cov3Data_Initialization, InitializeBmmData2DWithoutPriorAndDefaultConfidenc
 
     EXPECT_EQ(bm.n_molecules(), 6);
     EXPECT_EQ(bm.n_components(), 6);           // n_cells_init clamped to n_mols
-    EXPECT_EQ(bm.max_component_guid, 6);
+    EXPECT_EQ(bm.cell_of_guid(), (std::vector<int>{0, 1, 2, 3, 4, 5, 6}));  // GUIDs 1..6
     ASSERT_EQ(bm.position_data.rows(), 2);
     ASSERT_EQ(bm.position_data.cols(), 6);
     EXPECT_DOUBLE_EQ(bm.position_data(0, 5), 4.0);
@@ -785,7 +785,7 @@ TEST(Cov3Data_Initialization, InitializeBmmData2DWithoutPriorAndDefaultConfidenc
         EXPECT_EQ(comp.guid, ci + 1);
         EXPECT_EQ(comp.n_samples, 1);
         EXPECT_EQ(comp.composition_params.size(), 2);
-        const auto counts = comp.composition_params.dense_counts();
+        const auto counts = baysor_test::dense_counts(comp.composition_params);
         ASSERT_EQ(counts.size(), 2u);
         for (float c : counts) EXPECT_FLOAT_EQ(c, 1.0f);
         ASSERT_TRUE(comp.shape_prior.has_value());
@@ -814,7 +814,7 @@ TEST(Cov3Data_Initialization, InitializeBmmData3DWithPriorSegmentationAndConfide
 
     EXPECT_EQ(bm.n_molecules(), 9);
     EXPECT_EQ(bm.n_components(), 3);
-    EXPECT_EQ(bm.max_component_guid, 3);
+    EXPECT_EQ(bm.cell_of_guid(), (std::vector<int>{0, 1, 2, 3}));
     ASSERT_EQ(bm.position_data.rows(), 3);
 
     // Provided confidence is copied verbatim.
@@ -858,7 +858,7 @@ TEST(Cov3Data_Initialization, InitializeBmmData3DWithPriorSegmentationAndConfide
         EXPECT_TRUE(comp.position_params.sigma.isApprox(expected_cov, 1e-15));
         EXPECT_EQ(comp.composition_params.size(), 3);
         EXPECT_EQ(comp.guid > 0, true);
-        const auto counts = comp.composition_params.dense_counts();
+        const auto counts = baysor_test::dense_counts(comp.composition_params);
         ASSERT_EQ(counts.size(), 3u);
         for (float c : counts) EXPECT_FLOAT_EQ(c, 1.0f);
     }

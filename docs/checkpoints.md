@@ -89,10 +89,11 @@ ileum); it is absent with `--no-expected-counts`.
 
 Resume with the same Baysor version and the original input and result-affecting
 settings. Baysor refuses a checkpoint written by a different Baysor version or
-with another checkpoint format version (both older and newer ones). If
-possible, use the Baysor build that wrote the checkpoint; otherwise run
-without `--resume` to start again from the beginning (this replaces the
-checkpoint).
+with another checkpoint format version (both older and newer ones). The header
+records that format version, and it changes with the payload also between
+unreleased builds, so a checkpoint written by the build that started the run is
+the only one that resumes. If the build changed, run without `--resume` to start
+again from the beginning (this replaces the checkpoint).
 
 Rerun the same command with `--resume`. Baysor checks that the checkpoint
 belongs to this run:
@@ -213,10 +214,10 @@ directory of a failed job. Put checkpoints outside it with
 | Code | Meaning |
 | ---: | --- |
 | `0` | Success. `run --dry-run` also exits with `0` after printing the estimate. |
-| `1` | Error. The log names the step and the file or the cause, including out of memory. If a checkpoint exists, the log gives the command to resume. Errors of the input are also printed on stderr (`Error: …`) and leave no checkpoint (a run with 0 cells removes it unless `--keep-checkpoints` is given): too many invalid input rows (the message suggests `--ignore-input-errors`), a prior that covers almost no molecules, and a segmentation that ends with 0 cells; see [input validation](inputs.md#validation-and-error-handling). Invalid option values found after parsing (for example `--checkpoint-interval 5q` or `--crop dense`) also exit with `1`, before the output directory is created. |
+| `1` | Error. The log names the step and the file or the cause, including out of memory. If a checkpoint exists, the log gives the command to resume. Errors of the input are also printed on stderr (`Error: …`) and leave no checkpoint (a run with 0 cells removes it unless `--keep-checkpoints` is given): too many invalid input rows (the message suggests `--ignore-input-errors`), a prior that covers almost no molecules, and a segmentation that ends with 0 cells; see [input validation](inputs.md#validation-and-error-handling). Invalid option values are parse errors and exit with `105`, before the output directory is created (`--cluster-method`, `--output-style`, `--memory-limit`, `--checkpoint-interval`, `--crop`; the other enum-like values are checked by the parser too). |
 | `3` | Completed with errors: the molecule table, cell statistics and count matrix (with the expected counts) are written, but NCV colors, polygons or an HTML report failed. The progress is kept, so `--resume` (for example with `--ncv-method no`) redoes only the steps after the segmentation; a chunked run also recomputes the fits, as [Chunked tissue pieces](#chunked-tissue-pieces) says. |
 | `130`, `143` | Interrupted by SIGINT or SIGTERM. During the segmentation iterations a checkpoint is saved first; the log and the console give the command to resume. |
-| `100`–`115` | The command line could not be parsed (codes of the CLI11 parser, for example `106` for a missing required argument, `109` for an unknown option). Nothing is written. |
+| `100`–`115` | The command line could not be parsed (codes of the CLI11 parser, for example `105` for an option value it rejects, `106` for a missing required argument, `109` for an unknown option). Nothing is written. |
 
 Output files are written under a temporary name (`<file>.tmp`) and renamed
 when complete, so a file with its final name is never partial. Every write is

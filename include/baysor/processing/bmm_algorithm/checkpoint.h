@@ -41,7 +41,7 @@ struct SegmentationResult {
     /// Per cell: number of trailing history entries the cell survived
     /// (-1 if it is not in the history); empty without history.
     std::vector<int> cell_lifespan;
-    std::vector<std::unordered_map<int, int>> n_components_trace;
+    ComponentTrace n_components_trace;
     /// End-of-run stability of the BMM loop (diagnostics; see tracing.h).
     /// Stored so that a report generated after a BmmFinal resume matches the
     /// uninterrupted run.
@@ -51,11 +51,21 @@ struct SegmentationResult {
     std::optional<AnyCountMatrix> expected_counts;
 };
 
+/// The result of a finished bmm(): the assignment, its confidence, the cell
+/// clusters and the trace are moved out of `data` (not read there again).
 /// cell_lifespan: per-component lifespans from the assignment history, read
 /// from the BmmHistorySummary of the run (empty without history).
-template<int N, class IdxT = NarrowMoleculeIndex>
-SegmentationResult make_segmentation_result(BmmData<N, IdxT>& data,
-                                            const std::vector<int>& cell_lifespan);
+template<int N, class IdxT>
+SegmentationResult make_segmentation_result(BmmData<N, IdxT>& data, std::vector<int> cell_lifespan) {
+    SegmentationResult r;
+    r.n_cells = data.n_components();
+    r.assignment = std::move(data.assignment);
+    r.assignment_confidence = std::move(data.assignment_confidence);
+    r.cluster_per_cell = std::move(data.cluster_per_cell);
+    r.cell_lifespan = std::move(cell_lifespan);
+    r.n_components_trace = std::move(data.n_components_trace);
+    return r;
+}
 
 void write_segmentation_result(CompressedWriter& w, const SegmentationResult& r);
 SegmentationResult read_segmentation_result(CompressedReader& r, std::int64_t n_molecules);
@@ -75,14 +85,6 @@ void write_bmm_state(CompressedWriter& w, const BmmData<N, IdxT>& data);
 template<int N, class IdxT = NarrowMoleculeIndex>
 void read_bmm_state(CompressedReader& r, BmmData<N, IdxT>& data);
 
-extern template SegmentationResult make_segmentation_result<2, NarrowMoleculeIndex>(
-    BmmData<2, NarrowMoleculeIndex>&, const std::vector<int>&);
-extern template SegmentationResult make_segmentation_result<3, NarrowMoleculeIndex>(
-    BmmData<3, NarrowMoleculeIndex>&, const std::vector<int>&);
-extern template SegmentationResult make_segmentation_result<2, WideMoleculeIndex>(
-    BmmData<2, WideMoleculeIndex>&, const std::vector<int>&);
-extern template SegmentationResult make_segmentation_result<3, WideMoleculeIndex>(
-    BmmData<3, WideMoleculeIndex>&, const std::vector<int>&);
 extern template void write_bmm_state<2, NarrowMoleculeIndex>(
     CompressedWriter&, const BmmData<2, NarrowMoleculeIndex>&);
 extern template void write_bmm_state<3, NarrowMoleculeIndex>(
@@ -103,7 +105,8 @@ extern template void read_bmm_state<3, WideMoleculeIndex>(
 /// Fingerprint of the loaded molecules (positions, genes, prior labels...).
 std::uint64_t molecule_data_fingerprint(const MoleculeData& data);
 
-enum class CheckpointStage { None = 0, Clustering = 1, Bmm = 2, BmmFinal = 3 };
+/// The stage of the checkpoint; the manifest stores its name, not a number.
+enum class CheckpointStage { None, Clustering, Bmm, BmmFinal };
 
 std::string to_string(CheckpointStage stage);
 
@@ -122,8 +125,8 @@ struct CheckpointMismatch : std::runtime_error {
 
 /// Differences between two parameter dumps (segmentation_params.dump.toml),
 /// as "key = <saved> <where>, <current> now": `result` lists the keys that can
-/// change the segmentation, `output` the output-only keys (`[plotting]`,
-/// `[qc]`). `threads` and the prior path are not compared.
+/// change the segmentation, `output` the output-only keys (`[plotting]`).
+/// `threads` and the prior path are not compared.
 struct ParamDiffs {
     std::vector<std::string> result;
     std::vector<std::string> output;
@@ -135,8 +138,7 @@ class RunCheckpoints {
 public:
     /// `resume_command`: the command line that resumes this run; `version`:
     /// the Baysor version (a checkpoint is resumed only by the same version).
-    RunCheckpoints(CheckpointOptions options, std::string resume_command, std::string input_path,
-                   std::string version);
+    RunCheckpoints(CheckpointOptions options, std::string resume_command, std::string version);
     ~RunCheckpoints();
 
     const CheckpointOptions& options() const { return opts_; }
@@ -190,13 +192,11 @@ public:
     void finish(bool keep);
 
 private:
-    void update_exit_hint() const;
     void commit(const std::string& tmp, const std::string& desc, double write_seconds,
                 std::uint64_t size, std::uint64_t raw);
 
     CheckpointOptions opts_;
     std::string resume_command_;
-    std::string input_path_;
     std::string version_;
     std::string params_text_;
     std::uint64_t data_hash_ = 0;
@@ -204,7 +204,6 @@ private:
     int n_genes_ = 0;
     int dim_ = 0;
     int n_threads_ = 0;
-    std::chrono::steady_clock::time_point run_start_;
     std::chrono::steady_clock::time_point last_save_;
     CheckpointStage resume_stage_ = CheckpointStage::None;
     int resume_iteration_ = 0;

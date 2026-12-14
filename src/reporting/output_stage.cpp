@@ -114,7 +114,7 @@ for (int i = 0; i < n_cell_names; ++i) {
     cell_names[i] = "cell_" + std::to_string(i + 1);
 }
 {
-    auto ids_by_cell = split_ids<IdxT>(assignment, n_cells, true);
+    auto ids_by_cell = split_ids<IdxT>(assignment, n_cells);
     const std::vector<double>* ac_for_stats =
         assignment_confidence.empty() ? nullptr : &assignment_confidence;
 
@@ -285,7 +285,7 @@ spdlog::info("Saving count matrix...");
         // genes) with the molecule-ID type of the run: the per-cell ID
         // lists are one entry per molecule.
         std::vector<Eigen::Triplet<float, SI>> trips;
-        auto ids_by_cell_cm = split_ids<IdxT>(assignment, n_cells, true);
+        auto ids_by_cell_cm = split_ids<IdxT>(assignment, n_cells);
         std::vector<float> gene_counts(static_cast<std::size_t>(ng), 0.0f);
         std::vector<int> touched_genes;
         for (std::int64_t ci = 0; ci < n_cells; ++ci) {

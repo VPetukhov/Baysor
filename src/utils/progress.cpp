@@ -61,19 +61,27 @@ void clear_line_locked(SharedState& state) {
     state.width = 0;
 }
 
-// Log sink that forwards only messages at or below `max_level`. Used to keep
-// warnings and errors on stderr only: the stdout sink shows info and below, the
-// stderr sink warnings and above, and no message is printed twice.
-class MaxLevelSink final : public spdlog::sinks::base_sink<std::mutex> {
+// Draws `line` over the previous frame, padded to its width; `newline` closes
+// the line and releases the width. Must be called with `state.mutex` held.
+void draw_locked(SharedState& state, const std::string& line, bool newline) {
+    std::string out = "\r" + line;
+    const int width = static_cast<int>(line.size());
+    if (width < state.width) {
+        out.append(static_cast<size_t>(state.width - width), ' ');
+    }
+    if (newline) out += '\n';
+    write_stderr(out);
+    state.width = newline ? 0 : width;
+}
+
+// Log sink that hands every message to another sink: the two sinks below add
+// one behaviour each to it.
+class ForwardingSink : public spdlog::sinks::base_sink<std::mutex> {
 public:
-    MaxLevelSink(std::shared_ptr<spdlog::sinks::sink> inner, spdlog::level::level_enum max_level)
-        : inner_(std::move(inner)), max_level_(max_level) {}
+    explicit ForwardingSink(std::shared_ptr<spdlog::sinks::sink> inner)
+        : inner_(std::move(inner)) {}
 
 protected:
-    void sink_it_(const spdlog::details::log_msg& msg) override {
-        if (msg.level <= max_level_) inner_->log(msg);
-    }
-
     void flush_() override { inner_->flush(); }
 
     void set_pattern_(const std::string& pattern) override {
@@ -84,17 +92,31 @@ protected:
         inner_->set_formatter(std::move(formatter));
     }
 
-private:
     std::shared_ptr<spdlog::sinks::sink> inner_;
+};
+
+// Forwards only messages at or below `max_level`. Used to keep warnings and
+// errors on stderr only: the stdout sink shows info and below, the stderr sink
+// warnings and above, and no message is printed twice.
+class MaxLevelSink final : public ForwardingSink {
+public:
+    MaxLevelSink(std::shared_ptr<spdlog::sinks::sink> inner, spdlog::level::level_enum max_level)
+        : ForwardingSink(std::move(inner)), max_level_(max_level) {}
+
+protected:
+    void sink_it_(const spdlog::details::log_msg& msg) override {
+        if (msg.level <= max_level_) inner_->log(msg);
+    }
+
+private:
     spdlog::level::level_enum max_level_;
 };
 
-// Log sink that keeps the active bar line intact: before a message it clears
-// the frame, then lets the wrapped console sink print, then redraws.
-class GuardSink final : public spdlog::sinks::base_sink<std::mutex> {
+// Keeps the active bar line intact: before a message it clears the frame, then
+// lets the wrapped console sink print, then redraws.
+class GuardSink final : public ForwardingSink {
 public:
-    explicit GuardSink(std::shared_ptr<spdlog::sinks::sink> inner)
-        : inner_(std::move(inner)) {}
+    using ForwardingSink::ForwardingSink;
 
 protected:
     void sink_it_(const spdlog::details::log_msg& msg) override {
@@ -106,19 +128,6 @@ protected:
             state.redraw();
         }
     }
-
-    void flush_() override { inner_->flush(); }
-
-    void set_pattern_(const std::string& pattern) override {
-        inner_->set_pattern(pattern);
-    }
-
-    void set_formatter_(std::unique_ptr<spdlog::formatter> formatter) override {
-        inner_->set_formatter(std::move(formatter));
-    }
-
-private:
-    std::shared_ptr<spdlog::sinks::sink> inner_;
 };
 
 }  // namespace
@@ -232,14 +241,7 @@ void Bar::render_locked(bool force) {
     last_draw_ = now;
 
     const double elapsed = std::chrono::duration<double>(now - start_).count();
-    const std::string line = format_bar(stage_, completed_, total_, elapsed, values_, initial_);
-    std::string out = "\r" + line;
-    const int width = static_cast<int>(line.size());
-    if (width < state.width) {
-        out.append(static_cast<size_t>(state.width - width), ' ');
-    }
-    state.width = width;
-    write_stderr(out);
+    draw_locked(state, format_bar(stage_, completed_, total_, elapsed, values_, initial_), false);
 }
 
 void Bar::finish(int completed, std::string values) {
@@ -266,15 +268,7 @@ void Bar::release_terminal(double elapsed) {
     SharedState& state = shared();
     std::lock_guard<std::mutex> lock(state.mutex);
     // Final frame with a newline, then release the terminal.
-    const std::string line = format_bar(stage_, completed_, total_, elapsed, values_, initial_);
-    std::string out = "\r" + line;
-    const int width = static_cast<int>(line.size());
-    if (width < state.width) {
-        out.append(static_cast<size_t>(state.width - width), ' ');
-    }
-    out += '\n';
-    write_stderr(out);
-    state.width = 0;
+    draw_locked(state, format_bar(stage_, completed_, total_, elapsed, values_, initial_), true);
     state.active = false;
     state.redraw = nullptr;
 }

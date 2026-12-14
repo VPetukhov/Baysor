@@ -72,11 +72,10 @@ BmmData<2> noisy_data_with_segments() {
         data.assignment[i] = 1 + cy * cells_side + cx;
     }
     for (auto& c : data.components) c.n_samples = 100;
-    data.max_component_guid = static_cast<int>(data.components.size());
 
     int max_seg = 0;
     for (int s : data.segment_per_molecule) max_seg = std::max(max_seg, s);
-    data.n_molecules_per_segment = baysor::count_array(data.segment_per_molecule, max_seg, true);
+    data.n_molecules_per_segment = baysor::count_array(data.segment_per_molecule, max_seg);
     data.noise_position_density = 1e-3;
     data.noise_density = 1e-3;
     data.prior_seg_confidence = 0.5;
