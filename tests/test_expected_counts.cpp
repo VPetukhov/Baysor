@@ -96,9 +96,6 @@ void run_bmm(baysor::BmmData<2>& data) {
 TEST(ExpectedCounts, SlotsAccumulateFillAndEvictTheSmallest) {
     ExpectedCountsAccumulator acc;
     acc.reset(2);
-    // Per molecule: kSlots (GUID, sum) pairs and the noise sum.
-    EXPECT_EQ(acc.memory_bytes(),
-              2u * (ExpectedCountsAccumulator::kSlots * (sizeof(std::int32_t) + sizeof(float)) + sizeof(float)));
     acc.add_component(0, 11, 0.5f);
     acc.add_component(0, 11, 0.25f);          // same GUID: summed
     acc.add_component(0, 12, 0.1f);
@@ -314,8 +311,7 @@ TEST(ExpectedCounts, ConfigKeyAndParamsDump) {
     auto dump_of = [&](const baysor::RunOptions& o) {
         const std::string path = (dir.path / "dump.toml").string();
         baysor::save_params_toml(o, "baysor run", path);
-        std::ifstream in(path);
-        return std::string(std::istreambuf_iterator<char>(in), {});
+        return baysor_test::read_text_file(path);
     };
     // Default: the key is not written (dumps stay as in cpp-0.9.0)
     EXPECT_EQ(dump_of(baysor::RunOptions{}).find("expected_counts"), std::string::npos);

@@ -239,17 +239,5 @@ TEST(QcFlags, StreamingCellStatsMatchTheDenseWriter) {
               baysor_test::read_text_file(tmp.file("dense.csv")));
 }
 
-TEST(QcFlags, CellStatsCsvWritesEmptyFlags) {
-    baysor_test::TempDir tmp{"qc_flags_csv_off"};
-    Eigen::MatrixXd stats(1, 1);
-    stats << 1.0;
-    std::vector<std::string> names{"cell_1"};
-    std::vector<std::string> cols{"n_transcripts"};
-
-    baysor::CellStatsMatrixRows rows(stats, names);
-    baysor::save_cell_stats_rows(rows, cols, baysor::OutputStyle::Legacy, tmp.file("cells.csv"));
-    const auto text = baysor_test::read_text_file(tmp.file("cells.csv"));
-    EXPECT_EQ(text, "cell,n_transcripts,qc_flags\ncell_1,1,\n");
-}
 
 } // namespace

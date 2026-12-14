@@ -158,15 +158,6 @@ LoomMatrix h5_read_matrix(hid_t fid) {
     return m;
 }
 
-baysor::PolygonCollection make_triangle_collection(const std::string& cell_name) {
-    baysor::PolygonCollection coll;
-    Eigen::MatrixXd tri(2, 3);
-    tri << 0.0, 1.0, 0.0,
-           0.0, 0.0, 1.0;
-    coll[cell_name] = tri;
-    return coll;
-}
-
 } // namespace
 
 // ============================================================================
@@ -502,7 +493,7 @@ TEST_F(Cov4OutputFiles, SaveMatrixToTsvRejectsMismatchedNames) {
 // ============================================================================
 
 TEST_F(Cov4OutputFiles, SavePolygonsGeoJsonGeometryCollection) {
-    auto coll = make_triangle_collection("cell_1");
+    auto coll = baysor_test::triangle_polygon("cell_1");
     const std::string out = path("geom.json");
     baysor::save_polygons_geojson(coll, out, baysor::PolygonFormat::GeometryCollection);
 
@@ -555,10 +546,12 @@ TEST_F(Cov4OutputFiles, SavePolygonsGeoJsonSkipsTinyFeaturesAndRingsAreClosed) {
 }
 
 TEST_F(Cov4OutputFiles, SavePolygonsGeoJsonNoOpFormatsWriteNothing) {
-    auto coll = make_triangle_collection("cell_1");
-    const std::string none_out = path("none.json");
-    baysor::save_polygons_geojson(coll, none_out, baysor::PolygonFormat::None);
-    EXPECT_FALSE(fs::exists(none_out));
+    auto coll = baysor_test::triangle_polygon("cell_1");
+    for (const char* name : {"none.json", "none_upper.json"}) {
+        const std::string none_out = path(name);
+        baysor::save_polygons_geojson(coll, none_out, baysor::PolygonFormat::None);
+        EXPECT_FALSE(fs::exists(none_out));
+    }
 
     const std::string empty_out = path("empty.json");
     baysor::save_polygons_geojson(baysor::PolygonCollection{}, empty_out,
@@ -666,7 +659,7 @@ TEST_F(Cov4OutputFiles, SavePolygonsGeoParquetStreamsRecordBatches) {
     baysor::OutputPaths paths;
     paths.polygons_2d = path("batched_2d.parquet");
     paths.polygons_3d = path("batched_3d.parquet");
-    baysor::PolygonStack stack = {{"2d", make_triangle_collection("cell_2d")}, {"z0", coll}, {"z1", coll}};
+    baysor::PolygonStack stack = {{"2d", baysor_test::triangle_polygon("cell_2d")}, {"z0", coll}, {"z1", coll}};
     baysor::save_polygon_stack_geoparquet(stack, paths, "geom");
     auto t3d = read_parquet(paths.polygons_3d);
     ASSERT_NE(t3d, nullptr);
@@ -696,8 +689,8 @@ TEST_F(Cov4OutputFiles, SavePolygonsGeoParquetWritesNothingWithoutValidCells) {
 // ============================================================================
 
 TEST_F(Cov4OutputFiles, SavePolygonStackGeoJsonWrites2dAnd3dOutputs) {
-    auto coll2d = make_triangle_collection("cell_2d");
-    auto coll_z = make_triangle_collection("cell_z");
+    auto coll2d = baysor_test::triangle_polygon("cell_2d");
+    auto coll_z = baysor_test::triangle_polygon("cell_z");
 
     baysor::OutputPaths paths;
     paths.polygons_2d = path("stack_2d.json");
@@ -716,7 +709,7 @@ TEST_F(Cov4OutputFiles, SavePolygonStackGeoJsonWrites2dAnd3dOutputs) {
 }
 
 TEST_F(Cov4OutputFiles, SavePolygonStackGeoJsonEdgeCases) {
-    auto coll2d = make_triangle_collection("cell_2d");
+    auto coll2d = baysor_test::triangle_polygon("cell_2d");
 
     // 2D-only stack: 3D file must not be created.
     baysor::OutputPaths only2d;
@@ -740,8 +733,8 @@ TEST_F(Cov4OutputFiles, SavePolygonStackGeoJsonEdgeCases) {
 }
 
 TEST_F(Cov4OutputFiles, SavePolygonStackGeoParquetSplitsLayers) {
-    auto coll2d = make_triangle_collection("cell_2d");
-    auto coll_z = make_triangle_collection("cell_z");
+    auto coll2d = baysor_test::triangle_polygon("cell_2d");
+    auto coll_z = baysor_test::triangle_polygon("cell_z");
     Eigen::MatrixXd bad(3, 3);
     bad.setZero();
     coll_z["cell_bad"] = bad;
@@ -770,7 +763,7 @@ TEST_F(Cov4OutputFiles, SavePolygonStackGeoParquetSplitsLayers) {
 }
 
 TEST_F(Cov4OutputFiles, SavePolygonStackGeoParquetEdgeCases) {
-    auto coll2d = make_triangle_collection("cell_2d");
+    auto coll2d = baysor_test::triangle_polygon("cell_2d");
 
     // 2D-only stack: no 3D parquet output.
     baysor::OutputPaths only2d;

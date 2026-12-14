@@ -49,13 +49,6 @@ std::set<std::string> json_polygon_cells(const std::string& path) {
     return cells;
 }
 
-baysor::PolygonCollection triangle(const std::string& cell_name) {
-    Eigen::MatrixXd tri(2, 3);
-    tri << 0.0, 1.0, 0.0,
-           0.0, 0.0, 1.0;
-    return {{cell_name, tri}};
-}
-
 }  // namespace
 
 TEST(Cov165PolygonFormat, ParsingIsCaseInsensitiveAndValidated) {
@@ -114,14 +107,8 @@ TEST(Cov165PolygonFormat, LegacyWritesIntegerCellIdsAndKeepsCellSetConsistent) {
 
 TEST(Cov165PolygonFormat, LegacyRejectsNonIntegerCellIds) {
     baysor_test::TempDir tmp("cov165_legacy_bad");
-    EXPECT_THROW_MSG(baysor::save_polygons_geojson(triangle("not_a_number"), tmp.file("bad.json"),
+    EXPECT_THROW_MSG(baysor::save_polygons_geojson(baysor_test::triangle_polygon("not_a_number"), tmp.file("bad.json"),
                                                    baysor::PolygonFormat::GeometryCollectionLegacy),
                      std::runtime_error, "GeometryCollectionLegacy requires integer cell ids, got: not_a_number");
 }
 
-TEST(Cov165PolygonFormat, NoneFormatWritesNothingCaseInsensitively) {
-    baysor_test::TempDir tmp("cov165_none");
-    baysor::save_polygons_geojson(triangle("cell_1"), tmp.file("nothing.json"),
-                                  baysor::PolygonFormat::None);
-    EXPECT_FALSE(std::filesystem::exists(tmp.file("nothing.json")));
-}

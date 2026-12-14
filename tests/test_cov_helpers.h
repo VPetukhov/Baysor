@@ -18,11 +18,14 @@
 #include <utility>
 #include <vector>
 
+#include <Eigen/Dense>
+
 #include <gtest/gtest.h>
 
 #include <spdlog/sinks/base_sink.h>
 #include <spdlog/spdlog.h>
 
+#include "baysor/processing/data_processing/boundary_estimation.h"
 #include "baysor/processing/distributions/categorical_smoothed.h"
 #include "baysor/processing/models/assignment_vote_table.h"
 #include "baysor/processing/models/molecule_graph.h"
@@ -156,6 +159,16 @@ inline void expect_valid_hex_colors(const std::vector<std::string>& colors, std:
         ASSERT_EQ(c.size(), 7u) << "bad colour: " << c;
         EXPECT_EQ(c[0], '#') << "bad colour: " << c;
     }
+}
+
+/// A one-cell collection with the unit triangle of cells named `cell_name`.
+inline baysor::PolygonCollection triangle_polygon(const std::string& cell_name) {
+    Eigen::MatrixXd tri(2, 3);
+    tri << 0.0, 1.0, 0.0,
+           0.0, 0.0, 1.0;
+    baysor::PolygonCollection coll;
+    coll[cell_name] = tri;
+    return coll;
 }
 
 /// Names of the output files of a run directory (logs skipped).
