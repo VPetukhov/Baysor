@@ -384,7 +384,7 @@ void dataset_summary_rows(const Context& c, const DatasetStats& st,
     rows.push_back({"Extent", fmt("%.0f", c.box.width()) + " × " + fmt("%.0f", c.box.height()) + " µm (x " +
                                   fmt("%.1f", c.box.x_min) + "…" + fmt("%.1f", c.box.x_max) + ", y " +
                                   fmt("%.1f", c.box.y_min) + "…" + fmt("%.1f", c.box.y_max) + ")"});
-    rows.push_back({"Tissue area (20 µm bins with molecules)", fmt("%.3f", c.tissue_area / 1e6) + " mm²; median density " +
+    rows.push_back({"Tissue area (20 µm bins above 10% of the 90th-percentile count)", fmt("%.3f", c.tissue_area / 1e6) + " mm²; median density " +
                                                                   fmt("%.2f", c.tissue_density) + " molecules/µm²"});
     if (d.is_3d()) {
         auto [zmn, zmx] = std::minmax_element(d.z.begin(), d.z.end());

@@ -1613,6 +1613,10 @@ TEST(Reports, SummaryStatesBothCellCounts) {
         EXPECT_EQ(occurrences(out, "<td>" + std::string(key) + "</td>"), 1u);
     EXPECT_NE(out.find("Noise (not assigned to cells)"), std::string::npos);
     EXPECT_NE(out.find("Noise (molecule confidence model)"), std::string::npos);
+    // The label states the bin rule the code counts (HTML-13 item 6).
+    EXPECT_NE(out.find("Tissue area (20 µm bins above 10% of the 90th-percentile count)"),
+              std::string::npos);
+    EXPECT_EQ(out.find("Tissue area (20 µm bins with molecules)"), std::string::npos);
 }
 
 // Every figure, or set of figures drawn together, is a <div class="fig">
