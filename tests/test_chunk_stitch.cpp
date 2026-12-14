@@ -63,14 +63,36 @@ std::int64_t version_of(const Problem& p, int chunk, int cell) {
     return offset + (cell - 1);
 }
 
+/// Sets the members of a test molecule (the members are a fixed array now).
+void set_members(StitchMolecule& m, const std::vector<std::pair<int, int>>& members) {
+    m.n = static_cast<int>(members.size());
+    std::copy(members.begin(), members.end(), m.members.begin());
+}
+
 StitchMolecule molecule_of(const Problem& p, std::size_t i) {
     StitchMolecule m;
     m.key = static_cast<std::int64_t>(i);
     m.owner = p.owners[i];
-    m.n = static_cast<int>(p.members[i].size());
-    m.members = p.members[i];
+    set_members(m, p.members[i]);
     return m;
 }
+
+/// A molecule source over a vector: the tests' rows, restartable.
+class VectorSource : public StitchMoleculeSource {
+public:
+    explicit VectorSource(std::vector<StitchMolecule> molecules)
+        : molecules_(std::move(molecules)) {}
+    bool next(StitchMolecule* molecule) override {
+        if (at_ >= molecules_.size()) return false;
+        *molecule = molecules_[at_++];
+        return true;
+    }
+    void restart() override { at_ = 0; }
+
+private:
+    std::vector<StitchMolecule> molecules_;
+    std::size_t at_ = 0;
+};
 
 StitchLabeling run_stitch(const Problem& p,
                           const std::function<int(double, double)>& chunk_of,
@@ -94,10 +116,11 @@ StitchLabeling run_stitch(const Problem& p,
             versions.push_back(v);
         }
     }
-    const auto visit = [&p](const std::function<void(const StitchMolecule&)>& fn) {
-        for (std::size_t i = 0; i < p.members.size(); ++i) fn(molecule_of(p, i));
-    };
-    return stitch_labeling(versions, p.n_chunks, visit, chunk_of, rules);
+    std::vector<StitchMolecule> molecules;
+    molecules.reserve(p.members.size());
+    for (std::size_t i = 0; i < p.members.size(); ++i) molecules.push_back(molecule_of(p, i));
+    VectorSource source(std::move(molecules));
+    return stitch_labeling(versions, p.n_chunks, source, chunk_of, rules);
 }
 
 /// The final label of every molecule (which the store's `.fin` holds).
@@ -437,12 +460,10 @@ TEST(ChunkStitch, TheFallbackTakesTheLargestKeptCell) {
     l.version_offsets = {0, 2, 3};          // chunk 0: 2 cells, chunk 1: 1
     l.version_final = {1, 0, 2};            // chunk 0 cell 1 -> 1; cell 1 keeps 1, cell 2 keeps 2
     l.version_global = {1, 0, 2};
-    l.version_size = {10, 10, 100};
     l.global_size = {10, 100};
     StitchMolecule m;
     m.owner = 0;
-    m.members = {{0, 1}, {1, 1}};
-    m.n = 2;
+    set_members(m, {{0, 1}, {1, 1}});
     // The owner's version is kept: its own label, whatever the other run says.
     EXPECT_EQ(stitch_molecule_label(l, m), 1);
     // The owner's version has no kept cell: the other run's kept cell is used.
@@ -450,7 +471,7 @@ TEST(ChunkStitch, TheFallbackTakesTheLargestKeptCell) {
     l.version_global[0] = 0;
     EXPECT_EQ(stitch_molecule_label(l, m), 2);
     // A noise owner (cell 0) is not rescued.
-    m.members = {{0, 0}, {1, 1}};
+    set_members(m, {{0, 0}, {1, 1}});
     EXPECT_EQ(stitch_molecule_label(l, m), 0);
     // With two candidates, the larger kept cell wins: global 1 keeps 100
     // molecules, global 2 keeps 30.
@@ -458,11 +479,9 @@ TEST(ChunkStitch, TheFallbackTakesTheLargestKeptCell) {
     l.version_offsets = {0, 2, 3, 4};
     l.version_final = {0, 0, 1, 2};
     l.version_global = {0, 0, 1, 2};
-    l.version_size = {10, 10, 20, 30};
     l.global_size = {100, 30};
     m.owner = 0;
-    m.members = {{0, 1}, {1, 1}, {2, 1}};
-    m.n = 3;
+    set_members(m, {{0, 1}, {1, 1}, {2, 1}});
     EXPECT_EQ(stitch_molecule_label(l, m), 1);
     // ... and the other one when it is larger.
     l.global_size = {10, 300};
@@ -636,22 +655,23 @@ TEST(ChunkStitch, ManyVersionsGroupDeterministicallyAcrossThreadCounts) {
     const auto chunk_of = [](double x, double) {
         return std::clamp(static_cast<int>(x / 50.0), 0, kChunks - 1);
     };
-    const auto visit = [&molecules](const std::function<void(const StitchMolecule&)>& fn) {
+    std::vector<StitchMolecule> rows;
+    rows.reserve(molecules.size());
+    for (std::size_t i = 0; i < molecules.size(); ++i) {
         StitchMolecule molecule;
-        for (std::size_t i = 0; i < molecules.size(); ++i) {
-            molecule.key = static_cast<std::int64_t>(i);
-            molecule.n = static_cast<int>(molecules[i].size());
-            molecule.members = molecules[i];
-            molecule.owner = molecules[i].front().first;
-            fn(molecule);
-        }
-    };
+        molecule.key = static_cast<std::int64_t>(i);
+        set_members(molecule, molecules[i]);
+        molecule.owner = molecules[i].front().first;
+        rows.push_back(molecule);
+    }
     const StitchRules rules;
-    const StitchLabeling many = stitch_labeling(versions, kChunks, visit, chunk_of, rules);
+    VectorSource source(rows);
+    const StitchLabeling many = stitch_labeling(versions, kChunks, source, chunk_of, rules);
     StitchLabeling single;
     {
         baysor_test::PoolSizeGuard guard(1);
-        single = stitch_labeling(versions, kChunks, visit, chunk_of, rules);
+        source.restart();
+        single = stitch_labeling(versions, kChunks, source, chunk_of, rules);
     }
     EXPECT_EQ(many.n_cells, single.n_cells);
     EXPECT_EQ(many.version_final, single.version_final);
@@ -702,7 +722,7 @@ TEST(ChunkStitch, ManyVersionsGroupDeterministicallyAcrossThreadCounts) {
         if (global != 0 && static_cast<std::int64_t>(i) == rep) {
             EXPECT_EQ(global, ++expected_id) << i;
             EXPECT_EQ(many.global_size[static_cast<std::size_t>(global - 1)],
-                      many.version_size[static_cast<std::size_t>(rep)]);
+                      versions[static_cast<std::size_t>(rep)].size);
         }
     }
     EXPECT_EQ(expected_id, many.n_cells);
@@ -812,19 +832,19 @@ TEST(ChunkStitch, BenchmarkGroupsAtKidneyScale) {
     // One molecule per version, a core row of its own chunk: every version
     // holds a molecule of its keeper (the .seg cell table no longer counts the
     // core molecules per cell, the pass derives them from the molecules).
-    const auto visit = [&versions](const std::function<void(const StitchMolecule&)>& fn) {
+    std::vector<StitchMolecule> rows;
+    rows.reserve(versions.size());
+    for (const StitchVersion& v : versions) {
         StitchMolecule m;
-        for (const StitchVersion& v : versions) {
-            m.key = static_cast<std::int64_t>(v.chunk) * 1000000 + v.cell;
-            m.owner = v.chunk;
-            m.n = 1;
-            m.members = {{v.chunk, v.cell}};
-            fn(m);
-        }
-    };
+        m.key = static_cast<std::int64_t>(v.chunk) * 1000000 + v.cell;
+        m.owner = v.chunk;
+        set_members(m, {{v.chunk, v.cell}});
+        rows.push_back(m);
+    }
+    VectorSource source(std::move(rows));
     const auto t_new = std::chrono::steady_clock::now();
     const StitchLabeling labeling =
-        stitch_labeling(versions, kChunks, visit, chunk_of, StitchRules{});
+        stitch_labeling(versions, kChunks, source, chunk_of, StitchRules{});
     const double new_seconds =
         std::chrono::duration<double>(std::chrono::steady_clock::now() - t_new).count();
     std::cout << "STITCH BENCH: old scan " << small.size() << " versions " << old_seconds

@@ -30,9 +30,6 @@ namespace fs = std::filesystem;
 /// The stitch format (the `.fin`/`.map` layout and the rules): bump when the
 /// bytes or the semantics change, so that --resume does not keep old results.
 constexpr std::int32_t kStitchVersion = 1;
-/// The most chunks that may process one molecule (a corner is 4; the halo is
-/// narrow, so this is generous).
-constexpr int kMaxMembers = 16;
 
 // ============================================================================
 // Label files (.fin, .map)
@@ -219,29 +216,35 @@ private:
 // The merge of the chunks' rows
 // ============================================================================
 
-/// One molecule as the chunk files of one piece have it.
-struct MoleculeGroup {
-    std::int64_t key = 0;
-    int n = 0;
-    int owner = -1;
-    std::array<std::pair<int, int>, kMaxMembers> members{};  ///< (dense chunk, local cell)
-};
-
 /// The rows of every chunk of a piece merged by input row: the store writes the
 /// rows of a chunk in input row order, so one buffered stream per chunk is a
 /// k-way merge. Every molecule appears once per chunk that processed it, with
-/// exactly one core row (its owner).
-class ChunkRowMerger {
+/// exactly one core row (its owner); it is the stitch's molecule source.
+class ChunkRowMerger : public StitchMoleculeSource {
 public:
-    ChunkRowMerger(const std::string& dir, const std::vector<int>& chunk_ids) {
-        streams_.reserve(chunk_ids.size());
-        for (std::size_t c = 0; c < chunk_ids.size(); ++c) {
-            const int id = chunk_ids[c];
+    ChunkRowMerger(std::string dir, std::vector<int> chunk_ids)
+        : dir_(std::move(dir)), chunk_ids_(std::move(chunk_ids)) {
+        open();
+    }
+
+    void restart() override {
+        streams_.clear();
+        heap_ = decltype(heap_)();
+        open();
+    }
+
+private:
+    void open() {
+        streams_.reserve(chunk_ids_.size());
+        for (std::size_t c = 0; c < chunk_ids_.size(); ++c) {
+            const int id = chunk_ids_[c];
             Stream s;
             s.dense = static_cast<int>(c);
             s.rows = std::make_unique<ChunkRowStream>(
-                (fs::path(dir) / ("chunk-" + std::to_string(id) + ".mol")).string());
-            s.seg = std::make_unique<ChunkSegMoleculeStream>(chunk_seg_path(dir, id));
+                (fs::path(dir_) / ("chunk-" + std::to_string(id) + ".mol")).string());
+            // Collecting the rows synchronises the two streams; the .seg blocks
+            // are small (128 KiB) because every chunk of the piece is open.
+            s.seg = std::make_unique<ChunkSegMoleculeStream>(chunk_seg_path(dir_, id), 4096);
             if (s.rows->rows() != s.seg->rows()) {
                 throw std::runtime_error(
                     "chunk stitch: chunk " + std::to_string(id) + " has " +
@@ -257,44 +260,42 @@ public:
         }
     }
 
+public:
     /// The next molecule in input row order; false at the end.
-    bool next(MoleculeGroup* group) {
+    bool next(StitchMolecule* molecule) override {
         if (heap_.empty()) return false;
-        group->key = heap_.top().key;
-        group->n = 0;
-        group->owner = -1;
-        while (!heap_.empty() && heap_.top().key == group->key) {
+        molecule->key = heap_.top().key;
+        molecule->n = 0;
+        molecule->owner = -1;
+        while (!heap_.empty() && heap_.top().key == molecule->key) {
             const int c = heap_.top().dense;
             heap_.pop();
             Stream& s = streams_[static_cast<std::size_t>(c)];
-            if (group->n >= kMaxMembers) {
+            if (molecule->n >= kMaxMembers) {
                 throw std::runtime_error("chunk stitch: a molecule is processed by more than " +
                                          std::to_string(kMaxMembers) + " chunks");
             }
             const bool core = s.rows->row().core;
-            group->members[static_cast<std::size_t>(group->n)] =
+            molecule->members[static_cast<std::size_t>(molecule->n)] =
                 std::pair<int, int>{c, s.seg->row().local_cell};
-            ++group->n;
+            ++molecule->n;
             if (core) {
-                if (group->owner >= 0) {
-                    throw std::runtime_error("chunk stitch: molecule " + std::to_string(group->key) +
+                if (molecule->owner >= 0) {
+                    throw std::runtime_error("chunk stitch: molecule " +
+                                             std::to_string(molecule->key) +
                                              " is a core row of two chunks");
                 }
-                group->owner = c;
+                molecule->owner = c;
             }
             advance(s);
         }
-        if (group->owner < 0) {
-            throw std::runtime_error("chunk stitch: molecule " + std::to_string(group->key) +
+        if (molecule->owner < 0) {
+            throw std::runtime_error("chunk stitch: molecule " + std::to_string(molecule->key) +
                                      " is a core row of no chunk");
         }
         // Members in chunk order: the rescue's tie-break follows the chunks.
-        std::sort(group->members.begin(), group->members.begin() + group->n);
+        std::sort(molecule->members.begin(), molecule->members.begin() + molecule->n);
         return true;
-    }
-
-    std::int64_t rows_of(int dense) const {
-        return streams_[static_cast<std::size_t>(dense)].rows->rows();
     }
 
 private:
@@ -323,6 +324,8 @@ private:
         heap_.push(HeapItem{s.rows->row().input_row, s.dense});
     }
 
+    std::string dir_;
+    std::vector<int> chunk_ids_;
     std::vector<Stream> streams_;
     std::priority_queue<HeapItem, std::vector<HeapItem>, std::greater<HeapItem>> heap_;
 };
@@ -435,7 +438,7 @@ ChunkStitchResult result_from_json(int component, const nlohmann::json& j) {
 StitchLabeling stitch_labeling(
     const std::vector<StitchVersion>& versions,
     int n_chunks,
-    const std::function<void(const std::function<void(const StitchMolecule&)>&)>& visit,
+    StitchMoleculeSource& molecules,
     const std::function<int(double, double)>& chunk_of,
     const StitchRules& rules
 ) {
@@ -444,9 +447,6 @@ StitchLabeling stitch_labeling(
     out.version_final.assign(static_cast<std::size_t>(total), 0);
     out.version_global.assign(static_cast<std::size_t>(total), 0);
     out.version_rep.assign(static_cast<std::size_t>(total), -1);
-    out.version_size.assign(static_cast<std::size_t>(total), 0);
-    out.global_size.assign(static_cast<std::size_t>(total), 0);
-    out.global_chunk.assign(static_cast<std::size_t>(total), -1);
     out.diag.versions = total;
 
     // Version index -> chunk, local cell, home and size. The index is
@@ -474,27 +474,19 @@ StitchLabeling stitch_labeling(
     std::vector<std::int64_t> size(static_cast<std::size_t>(total), 0);
     std::vector<double> cx(static_cast<std::size_t>(total), 0.0);
     std::vector<double> cy(static_cast<std::size_t>(total), 0.0);
-    std::vector<std::uint8_t> present(static_cast<std::size_t>(total), 0);
     std::vector<std::uint8_t> has_core(static_cast<std::size_t>(total), 0);
     for (const auto& v : versions) {
         const std::int64_t idx =
             version_offsets[static_cast<std::size_t>(v.chunk)] + (v.cell - 1);
         chunk_of_version[static_cast<std::size_t>(idx)] = v.chunk;
         size[static_cast<std::size_t>(idx)] = v.size;
-        out.version_size[static_cast<std::size_t>(idx)] = v.size;
         cx[static_cast<std::size_t>(idx)] = v.x;
         cy[static_cast<std::size_t>(idx)] = v.y;
-        present[static_cast<std::size_t>(idx)] = 1;
         // A centroid in no chunk of the piece (a hole in the tissue, a bin of another piece)
         // has no home: the version is kept by the run that produced it.
         const int home_chunk = chunk_of(v.x, v.y);
         home[static_cast<std::size_t>(idx)] =
             home_chunk >= 0 && home_chunk < n_chunks ? home_chunk : v.chunk;
-    }
-    for (std::int64_t i = 0; i < total; ++i) {
-        if (!present[static_cast<std::size_t>(i)]) {
-            throw std::runtime_error("chunk stitch: a local cell is missing from the version table");
-        }
     }
 
     // --- Pass A: the molecules the two runs of a chunk pair both processed ---
@@ -509,45 +501,44 @@ StitchLabeling stitch_labeling(
         if (a > b) std::swap(a, b);
         return (static_cast<std::uint64_t>(a) << 32) | static_cast<std::uint64_t>(b);
     };
-    visit([&](const StitchMolecule& m) {
-        ++out.diag.molecules;
-        // The version of the chunk whose core holds the molecule has a core
-        // molecule (the cell table no longer counts them per cell).
-        for (int i = 0; i < m.n; ++i) {
-            const auto& member = m.members[static_cast<std::size_t>(i)];
-            if (member.first == m.owner && member.second > 0) {
-                has_core[static_cast<std::size_t>(version_offsets[static_cast<std::size_t>(m.owner)] +
-                                                  (member.second - 1))] = 1;
-                break;
+    {
+        StitchMolecule m;
+        while (molecules.next(&m)) {
+            ++out.diag.molecules;
+            // The version of the chunk whose core holds the molecule has a core
+            // molecule (the .seg cell table no longer counts them per cell).
+            for (int i = 0; i < m.n; ++i) {
+                const auto& member = m.members[static_cast<std::size_t>(i)];
+                if (member.first == m.owner && member.second > 0) {
+                    has_core[static_cast<std::size_t>(
+                        version_offsets[static_cast<std::size_t>(m.owner)] + (member.second - 1))] = 1;
+                    break;
+                }
+            }
+            if (m.n < 2) continue;
+            std::array<std::int64_t, kMaxMembers> idx{};
+            std::array<int, kMaxMembers> chunk{};
+            for (int i = 0; i < m.n; ++i) {
+                const auto& member = m.members[static_cast<std::size_t>(i)];
+                chunk[static_cast<std::size_t>(i)] = member.first;
+                idx[static_cast<std::size_t>(i)] =
+                    version_offsets[static_cast<std::size_t>(member.first)] + (member.second - 1);
+            }
+            for (int i = 0; i < m.n; ++i) {
+                if (m.members[static_cast<std::size_t>(i)].second <= 0) continue;
+                for (int j = 0; j < m.n; ++j) {
+                    if (i == j) continue;
+                    ++touch[version_key(idx[static_cast<std::size_t>(i)],
+                                        chunk[static_cast<std::size_t>(j)])];
+                }
+                for (int j = i + 1; j < m.n; ++j) {
+                    if (m.members[static_cast<std::size_t>(j)].second <= 0) continue;
+                    ++inter[pair_key(idx[static_cast<std::size_t>(i)],
+                                     idx[static_cast<std::size_t>(j)])];
+                }
             }
         }
-        if (m.n < 2) return;
-        if (m.n > kMaxMembers) {
-            throw std::runtime_error("chunk stitch: a molecule is processed by " +
-                                     std::to_string(m.n) + " chunks");
-        }
-        std::array<std::int64_t, kMaxMembers> idx{};
-        std::array<int, kMaxMembers> chunk{};
-        for (int i = 0; i < m.n; ++i) {
-            const auto& member = m.members[static_cast<std::size_t>(i)];
-            chunk[static_cast<std::size_t>(i)] = member.first;
-            idx[static_cast<std::size_t>(i)] =
-                version_offsets[static_cast<std::size_t>(member.first)] + (member.second - 1);
-        }
-        for (int i = 0; i < m.n; ++i) {
-            if (m.members[static_cast<std::size_t>(i)].second <= 0) continue;
-            for (int j = 0; j < m.n; ++j) {
-                if (i == j) continue;
-                ++touch[version_key(idx[static_cast<std::size_t>(i)],
-                                    chunk[static_cast<std::size_t>(j)])];
-            }
-            for (int j = i + 1; j < m.n; ++j) {
-                if (m.members[static_cast<std::size_t>(j)].second <= 0) continue;
-                ++inter[pair_key(idx[static_cast<std::size_t>(i)],
-                                 idx[static_cast<std::size_t>(j)])];
-            }
-        }
-    });
+    }
 
     // --- The best partner of every version in every other chunk -------------
     struct InterPair { std::int64_t a; std::int64_t b; std::int32_t n; };
@@ -591,7 +582,7 @@ StitchLabeling stitch_labeling(
     for (std::int64_t i = 0; i < total; ++i) {
         parent[static_cast<std::size_t>(i)] = static_cast<std::int32_t>(i);
     }
-    const std::function<std::int32_t(std::int32_t)> find = [&](std::int32_t i) {
+    const auto find = [&parent](std::int32_t i) {
         while (parent[static_cast<std::size_t>(i)] != i) {
             parent[static_cast<std::size_t>(i)] =
                 parent[static_cast<std::size_t>(parent[static_cast<std::size_t>(i)])];
@@ -745,17 +736,19 @@ StitchLabeling stitch_labeling(
     }
     if (maybe_empty) {
         std::vector<std::int64_t> seen(static_cast<std::size_t>(out.n_cells), 0);
-        visit([&](const StitchMolecule& m) {
+        molecules.restart();
+        StitchMolecule m;
+        while (molecules.next(&m)) {
             const std::int32_t label = stitch_molecule_label(out, m);
-            if (label <= 0) return;
+            if (label <= 0) continue;
             const int keeper = out.global_chunk[static_cast<std::size_t>(label - 1)];
-            for (const auto& member : m.members) {
-                if (member.first == keeper) {
+            for (int i = 0; i < m.n; ++i) {
+                if (m.members[static_cast<std::size_t>(i)].first == keeper) {
                     ++seen[static_cast<std::size_t>(label - 1)];
-                    return;
+                    break;
                 }
             }
-        });
+        }
         std::int64_t dropped = 0;
         for (std::int64_t i = 0; i < total; ++i) {
             if (!keep[static_cast<std::size_t>(i)] || has_core[static_cast<std::size_t>(i)]) continue;
@@ -770,35 +763,32 @@ StitchLabeling stitch_labeling(
 }
 
 std::int32_t stitch_molecule_label(const StitchLabeling& labeling,
-                                   const StitchMolecule& molecule) {
-    if (molecule.owner < 0 || molecule.owner + 1 >=
-            static_cast<int>(labeling.version_offsets.size())) {
-        return 0;
-    }
+                                   const StitchMolecule& molecule,
+                                   std::int64_t* owner_version) {
+    if (owner_version) *owner_version = -1;
+    if (molecule.owner < 0) return 0;
     int owner_cell = 0;
-    for (const auto& member : molecule.members) {
-        if (member.first == molecule.owner) { owner_cell = member.second; break; }
+    for (int i = 0; i < molecule.n; ++i) {
+        if (molecule.members[static_cast<std::size_t>(i)].first == molecule.owner) {
+            owner_cell = molecule.members[static_cast<std::size_t>(i)].second;
+            break;
+        }
     }
     if (owner_cell <= 0) return 0;
-    const std::int64_t owner_version =
+    const std::int64_t own =
         labeling.version_offsets[static_cast<std::size_t>(molecule.owner)] + (owner_cell - 1);
-    if (owner_version < 0 ||
-        owner_version >= static_cast<std::int64_t>(labeling.version_final.size())) {
-        throw std::runtime_error("chunk stitch: a molecule's owner version is out of range");
-    }
-    const std::int32_t label = labeling.version_final[static_cast<std::size_t>(owner_version)];
+    if (owner_version) *owner_version = own;
+    const std::int32_t label = labeling.version_final[static_cast<std::size_t>(own)];
     if (label != 0) return label;
     // The fallback: the kept (or translated) cell another run gave it, the
     // largest if several (ties: the earlier chunk, as the members are sorted).
     std::int64_t best_size = -1;
     std::int32_t best_label = 0;
-    for (const auto& member : molecule.members) {
+    for (int i = 0; i < molecule.n; ++i) {
+        const auto& member = molecule.members[static_cast<std::size_t>(i)];
         if (member.first == molecule.owner || member.second <= 0) continue;
         const std::int64_t v =
             labeling.version_offsets[static_cast<std::size_t>(member.first)] + (member.second - 1);
-        if (v < 0 || v >= static_cast<std::int64_t>(labeling.version_final.size())) {
-            throw std::runtime_error("chunk stitch: a member version is out of range");
-        }
         const std::int32_t candidate = labeling.version_final[static_cast<std::size_t>(v)];
         if (candidate <= 0) continue;
         const std::int64_t size = labeling.global_size[static_cast<std::size_t>(candidate - 1)];
@@ -1016,24 +1006,10 @@ ChunkStitchResult stitch_chunks(const std::string& dir, int component,
     const auto t_read = std::chrono::steady_clock::now();
     StitchLabeling labeling;
     {
-        MoleculeGroup group;
-        StitchMolecule m;
-        m.members.reserve(kMaxMembers);
         const auto t_match = std::chrono::steady_clock::now();
-        labeling = stitch_labeling(
-            versions, static_cast<int>(chunks.size()),
-            [&](const std::function<void(const StitchMolecule&)>& fn) {
-                ChunkRowMerger merger(dir, chunk_ids);
-                while (merger.next(&group)) {
-                    m.key = group.key;
-                    m.owner = group.owner;
-                    m.n = group.n;
-                    m.members.assign(group.members.begin(),
-                                     group.members.begin() + group.n);
-                    fn(m);
-                }
-            },
-            chunk_of, options.rules);
+        ChunkRowMerger merger(dir, chunk_ids);
+        labeling = stitch_labeling(versions, static_cast<int>(chunks.size()), merger, chunk_of,
+                                   options.rules);
         result.molecules = labeling.diag.molecules;
         result.match_seconds =
             std::chrono::duration<double>(std::chrono::steady_clock::now() - t_match).count();
@@ -1058,24 +1034,13 @@ ChunkStitchResult stitch_chunks(const std::string& dir, int component,
                                                            chunk_rows[c], result.fingerprint);
         }
         ChunkRowMerger merger(dir, chunk_ids);
-        MoleculeGroup group;
         StitchMolecule molecule;
         std::int64_t n_noise = 0, n_translated = 0, n_orphaned = 0, n_rescued = 0;
         std::int64_t n_far = 0;
-        while (merger.next(&group)) {
-            molecule.key = group.key;
-            molecule.owner = group.owner;
-            molecule.n = group.n;
-            molecule.members.assign(group.members.begin(), group.members.begin() + group.n);
-            const std::int32_t label = stitch_molecule_label(labeling, molecule);
-            int owner_cell = 0;
-            for (const auto& member : molecule.members) {
-                if (member.first == molecule.owner) { owner_cell = member.second; break; }
-            }
-            if (owner_cell > 0) {
-                const std::int64_t owner_version =
-                    labeling.version_offsets[static_cast<std::size_t>(molecule.owner)] +
-                    (owner_cell - 1);
+        while (merger.next(&molecule)) {
+            std::int64_t owner_version = -1;
+            const std::int32_t label = stitch_molecule_label(labeling, molecule, &owner_version);
+            if (owner_version >= 0) {
                 if (labeling.version_final[static_cast<std::size_t>(owner_version)] == 0) {
                     ++n_orphaned;
                     if (label != 0) ++n_rescued;
@@ -1087,17 +1052,17 @@ ChunkStitchResult stitch_chunks(const std::string& dir, int component,
             if (label > 0) {
                 const int keeper = labeling.global_chunk[static_cast<std::size_t>(label - 1)];
                 bool present = false;
-                for (int i = 0; i < group.n; ++i) {
-                    if (group.members[static_cast<std::size_t>(i)].first == keeper) {
+                for (int i = 0; i < molecule.n; ++i) {
+                    if (molecule.members[static_cast<std::size_t>(i)].first == keeper) {
                         present = true;
                         break;
                     }
                 }
                 if (!present) ++n_far;
             }
-            for (int i = 0; i < group.n; ++i) {
-                fin_writers[static_cast<std::size_t>(group.members[static_cast<std::size_t>(i)].first)]
-                    ->append(label);
+            for (int i = 0; i < molecule.n; ++i) {
+                fin_writers[static_cast<std::size_t>(
+                    molecule.members[static_cast<std::size_t>(i)].first)]->append(label);
             }
         }
         // Every row of a chunk is in exactly one group: the writers must have

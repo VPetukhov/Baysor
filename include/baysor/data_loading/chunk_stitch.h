@@ -32,6 +32,7 @@
 // (the global cell when this chunk keeps the version, else 0) in
 // `chunk-<id>.map`. The finalisation (chunk_outputs.h) reads them.
 
+#include <array>
 #include <cstdint>
 #include <fstream>
 #include <functional>
@@ -51,13 +52,28 @@ struct StitchVersion {
     std::int64_t size = 0;  ///< molecules assigned to it in this run
 };
 
+/// The most chunks that may process one molecule (a corner is 4; the halo is
+/// narrow, so this is generous).
+inline constexpr int kMaxMembers = 16;
+
 /// One molecule as its runs saw it: one (chunk, local cell) pair per chunk
-/// that processed it; 0 = the run called it noise.
+/// that processed it; cell 0 = the run called it noise. The members are a
+/// fixed array: the stitching converts no per-molecule vector.
 struct StitchMolecule {
     std::int64_t key = 0;   ///< the caller's key (the store's input row)
     int owner = -1;         ///< dense index of the chunk whose core holds it
     int n = 0;
-    std::vector<std::pair<int, int>> members;  ///< (chunk, local cell)
+    std::array<std::pair<int, int>, kMaxMembers> members{};  ///< (chunk, local cell)
+};
+
+/// A pass over the molecules of one piece: `next` fills the next molecule and
+/// returns false after the last one; `restart` begins the pass again (the
+/// stitch makes two or three passes over the same rows).
+class StitchMoleculeSource {
+public:
+    virtual ~StitchMoleculeSource() = default;
+    virtual bool next(StitchMolecule* molecule) = 0;
+    virtual void restart() = 0;
 };
 
 /// The rules of §3.5.
@@ -99,9 +115,6 @@ struct StitchLabeling {
     /// Per version index: the kept version of its group, -1 when the group has
     /// none.
     std::vector<std::int32_t> version_rep;
-    /// Per version index: the version's molecule count in its run (the
-    /// fallback's "largest wins").
-    std::vector<std::int64_t> version_size;
     /// Per kept cell (global id - 1): the kept version's molecule count.
     std::vector<std::int64_t> global_size;
     /// Per kept cell (global id - 1): the chunk that keeps it.
@@ -114,28 +127,25 @@ struct StitchLabeling {
 /// The final label of one molecule under the rules of §3.5: the kept version of
 /// the group of its cell in the run that owns it; for an unmatched version
 /// that lives mostly across the seam, the largest kept (or translated) cell of
-/// the other runs that processed it; else 0 (noise).
+/// the other runs that processed it; else 0 (noise). `owner_version`, when not
+/// null, receives the version index of the owner's cell (-1: noise or none),
+/// which the diagnostics compare the label with.
 std::int32_t stitch_molecule_label(const StitchLabeling& labeling,
-                                   const StitchMolecule& molecule);
-
-/// The dense version index of a (chunk, local cell) pair.
-inline std::int64_t stitch_version_index(const std::vector<std::int64_t>& chunk_offsets,
-                                         int chunk, int cell) {
-    return chunk_offsets[static_cast<std::size_t>(chunk)] + (cell - 1);
-}
+                                   const StitchMolecule& molecule,
+                                   std::int64_t* owner_version = nullptr);
 
 /// The pure rules of §3.5 over the versions and the molecules of one piece.
 ///
 /// `versions` are the cell tables of all `n_chunks` chunks (their `chunk` fields
-/// are dense indices; a chunk may have none). `visit` must call `fn(molecule)` for every molecule, in any
-/// order; it is called once for the matching and once more, over the same
-/// molecules, when a kept version might end without a molecule. `chunk_of` maps
-/// a point to the dense index of the chunk whose territory holds it (the plan's
-/// map); it must return a valid index for every cell centroid.
+/// are dense indices; a chunk may have none). `molecules` yields every molecule
+/// once per pass, in any order; it is restarted for the second pass (and a
+/// third) when a kept version might end without a molecule. `chunk_of` maps a
+/// point to the dense index of the chunk whose territory holds it (the plan's
+/// map); -1: no chunk of the piece.
 StitchLabeling stitch_labeling(
     const std::vector<StitchVersion>& versions,
     int n_chunks,
-    const std::function<void(const std::function<void(const StitchMolecule&)>&)>& visit,
+    StitchMoleculeSource& molecules,
     const std::function<int(double, double)>& chunk_of,
     const StitchRules& rules = {});
 
