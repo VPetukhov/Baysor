@@ -31,14 +31,6 @@
 #include "test_arrow_helpers.h"
 #include "test_cov_helpers.h"
 
-#if !defined(BAYSOR_CLI_PATH) || defined(_WIN32)
-
-TEST(Cov5Cli, SubprocessTestsNeedPosixAndCliPath) {
-    GTEST_SKIP() << "CLI tests need BAYSOR_CLI_PATH and a POSIX shell";
-}
-
-#else
-
 namespace {
 
 namespace fs = std::filesystem;
@@ -1132,5 +1124,3 @@ TEST(Cov5Cli, JuliaNumThreadsWarnsWhenUnused) {
     EXPECT_NE(read_text_file(tmp.path / "seg" / "segmentation_log.log").find(
                   "JULIA_NUM_THREADS is set"), std::string::npos);
 }
-
-#endif  // BAYSOR_CLI_PATH && !defined(_WIN32)

@@ -542,8 +542,6 @@ TEST(Jpeg2000Stain, XeniumPresetAttachesJpeg2000Dapi) {
 // CLI
 // ---------------------------------------------------------------------------
 
-#if !defined(_WIN32) && defined(BAYSOR_CLI_PATH)
-
 using baysor_test::cli::run_cli;
 
 TEST(PlatformCli, FlagConflictsAndPositionals) {
@@ -663,5 +661,3 @@ TEST(PlatformCli, PresetRunEqualsExplicitRun) {
     EXPECT_EQ(c.exit_code, 1);
     EXPECT_TRUE(contains(c.out + c.err, "Either prior_segmentation or --scale must be provided")) << c.out << c.err;
 }
-
-#endif  // !defined(_WIN32) && defined(BAYSOR_CLI_PATH)

@@ -17,8 +17,6 @@
 #include <string>
 #include <vector>
 
-#if !defined(_WIN32) && defined(BAYSOR_CLI_PATH)
-
 namespace {
 
 using baysor_test::TempDir;
@@ -130,10 +128,4 @@ TEST(Bug117PriorConsistency, ConfidenceOneKeepsDuplicatedMoleculesTogether) {
     expect_invariant_holds(TempDir("bug117_prior_dup"), /*dups=*/true);
 }
 
-#else
 
-TEST(Bug117PriorConsistency, RequiresPosixAndCliPath) {
-    GTEST_SKIP() << "requires POSIX and BAYSOR_CLI_PATH";
-}
-
-#endif

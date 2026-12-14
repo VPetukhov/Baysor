@@ -29,9 +29,7 @@
 #include "baysor/utils/general.h"
 #include "baysor/utils/thread_pool.h"
 
-#if !defined(_WIN32) && defined(BAYSOR_CLI_PATH)
 #include <sys/wait.h>
-#endif
 
 /// Expects `statement` to throw `exception` whose what() contains `substr`.
 #define EXPECT_THROW_MSG(statement, exception, substr)                            \
@@ -357,10 +355,9 @@ struct LoggerGuard {
 };
 
 // ---------------------------------------------------------------------------
-// CLI subprocess runner (POSIX + BAYSOR_CLI_PATH only)
+// CLI subprocess runner (POSIX only)
 // ---------------------------------------------------------------------------
 
-#if !defined(_WIN32) && defined(BAYSOR_CLI_PATH)
 namespace cli {
 
 using baysor_test::read_text_file;
@@ -411,6 +408,5 @@ inline CliResult run_cli(const TempDir& tmp, const std::string& args,
 }
 
 }  // namespace cli
-#endif  // !defined(_WIN32) && defined(BAYSOR_CLI_PATH)
 
 }  // namespace baysor_test

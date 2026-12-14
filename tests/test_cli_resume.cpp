@@ -19,10 +19,8 @@
 #include <thread>
 #include <vector>
 
-#ifndef _WIN32
 #include <sys/wait.h>
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -33,8 +31,6 @@ using baysor_test::resume_run_args;
 using baysor_test::TempDir;
 using baysor_test::write_cells_csv;
 using baysor_test::cli::run_cli;
-
-#if !defined(_WIN32) && defined(BAYSOR_CLI_PATH)
 
 // ============================================================================
 // End-to-end CLI runs (POSIX, need the baysor binary)
@@ -536,13 +532,5 @@ TEST(CliCheckpoints, ResumeChecksTheExpectedCountsOption) {
     ASSERT_EQ(resumed.exit_code, 0) << resumed.all();
     EXPECT_TRUE(fs::exists(on / "segmentation_counts_expected.tsv"));
 }
-
-#else
-
-TEST(CliCheckpoints, SubprocessTestsNeedPosixAndCliPath) {
-    GTEST_SKIP() << "CLI tests need BAYSOR_CLI_PATH and a POSIX shell";
-}
-
-#endif  // !_WIN32 && BAYSOR_CLI_PATH
 
 }  // namespace
