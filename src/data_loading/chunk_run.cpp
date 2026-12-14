@@ -819,7 +819,6 @@ struct ChunkedRun {
         run.summary.n_iters = opts.segmentation.iters;
         run.summary.seconds = std::chrono::duration<double>(
             std::chrono::steady_clock::now() - piece_start).count();
-        run.kept = false;
         run.exit_code = fin.n_optional_failures > 0 ? kExitCompletedWithErrors : 0;
         total_cells += fin.n_cells;
         spdlog::info("Piece {}/{}: stitch and finalisation process peak RSS {}.", c, n_components,
@@ -836,8 +835,8 @@ struct ChunkedRun {
                      run.summary.seconds);
         if (stitch.diag.far_molecules > 0) {
             spdlog::warn("Piece {}: {} molecules take a cell of a chunk that did not process them; "
-                         "their cell's numbers are those of the chunk that keeps it (the design's "
-                         "halo assumption, design.md 3.6).", c,
+                         "their cell's numbers are those of the chunk that keeps it (a chunk's "
+                         "halo is assumed to cover every molecule another chunk's cell holds).", c,
                          format_count(stitch.diag.far_molecules));
         }
         release_free_heap();
@@ -869,15 +868,13 @@ struct ChunkedRun {
             ri.memory_limit = opts.chunks.memory_limit;
             ri.peak_rss_bytes = process_peak_rss_bytes();
             ri.notes = chunk_work.plan.notes;
-            std::int64_t offset = 0;
             for (const auto& run : runs) {
                 ChunkReportComponentOutputs c;
                 c.component = run.id;
-                c.cell_offset = offset;
+                c.cell_offset = run.cell_offset;
                 c.molecules = run.paths.segmented_df;
                 c.qc = run.qc;
                 ri.components.push_back(std::move(c));
-                offset += run.summary.max_cell_label;
             }
             {
                 const MemoryStage report_stage("report", 0, 0, total_core_molecules);
@@ -958,6 +955,7 @@ struct ChunkedRun {
         check_chunked_prior(store, chunk_work, opts);
 
         create_piece_paths();
+        assign_cell_offsets(runs);
         fit_pieces();
         plan_report_sample();
 

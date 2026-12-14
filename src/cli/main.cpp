@@ -31,9 +31,6 @@
 #include "baysor/processing/bmm_algorithm/molecule_clustering.h"
 #include "baysor/processing/bmm_algorithm/segmentation_stage.h"
 #include "baysor/processing/utils/utils.h"
-#include "baysor/processing/utils/convex_hull.h"
-#include "baysor/processing/bmm_algorithm/tracing.h"
-#include "baysor/processing/models/cell_stats.h"
 #include "baysor/processing/models/expected_counts.h"
 #include "baysor/reporting/color_utils.h"
 #include "baysor/reporting/gene_structure.h"
@@ -57,7 +54,6 @@
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
-#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -86,7 +82,7 @@ using namespace baysor;
 // Subcommand: preview
 // ============================================================================
 
-// D-14: the gene-structure scatter labels every gene. Above this many genes
+// The gene-structure scatter labels every gene. Above this many genes
 // the O(G^2) embedding and the unreadable SVG are skipped in preview.
 constexpr int kGeneStructureScatterMaxGenes = 2000;
 

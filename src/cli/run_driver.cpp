@@ -55,7 +55,7 @@ int resolve_thread_count(int requested) {
 }
 
 /// One-line migration hint for known Julia-era flags that CLI11 rejects. These
-/// appear in the 10x guide, old issues and the nf-core module (pain-points B8).
+/// appear in the 10x guide, old issues and the nf-core module.
 std::string julia_flag_hint(int argc, char* argv[]) {
     static const std::pair<const char*, const char*> known[] = {
         {"--save-polygons", "use --polygon-format FeatureCollection"},
@@ -91,7 +91,7 @@ std::string julia_flag_hint(int argc, char* argv[]) {
 }
 
 /// True when JULIA_NUM_THREADS is set but neither --threads nor OMP_NUM_THREADS
-/// is (the nf-core module's failure mode, pain-points B8/§1.3).
+/// is (the nf-core module's failure mode).
 static bool julia_threads_env_ignored(int requested_threads) {
     return std::getenv("JULIA_NUM_THREADS") != nullptr &&
            requested_threads <= 0 && std::getenv("OMP_NUM_THREADS") == nullptr;
@@ -197,9 +197,8 @@ void warn_if_estimate_exceeds_memory(
     if (!budget.known) return;
     if (estimate.peak_rss_bytes <= budget.available_bytes) return;
 
-    std::string remedies = "--crop auto, fewer threads (--threads)";
-    remedies += ", --ncv-method no";
-    if (include_plot_advice) remedies += ", no -p/--plot";
+    const std::string remedies = std::string("--crop auto, fewer threads (--threads), --ncv-method no") +
+                                 (include_plot_advice ? ", no -p/--plot" : "");
     spdlog::warn(
         "{}: the predicted peak memory ({}) exceeds the available memory ({}); "
         "this run may be killed. Try {}.",
@@ -292,7 +291,7 @@ TissueComponents report_tissue_components(
 /// prior and the parameter dump all see the same explicit bounds. `--crop auto`
 /// is deterministic for the same input, so a `--resume` of a cropped run picks
 /// the same window again and the checkpoint's bounds still match.
-AutoCropResult apply_auto_crop(
+void apply_auto_crop(
     const std::string& path,
     const std::string& spec,
     RunOptions& opts,
@@ -303,7 +302,7 @@ AutoCropResult apply_auto_crop(
                  request.target_molecules, path);
     AutoCropResult crop = select_auto_crop(path, opts.molecules, request);
     spdlog::info("{}", format_auto_crop(crop));
-    if (!crop.cropped) return crop;
+    if (!crop.cropped) return;
 
     std::tie(opts.molecules.x_min, opts.molecules.x_max,
              opts.molecules.y_min, opts.molecules.y_max) =
@@ -313,7 +312,6 @@ AutoCropResult apply_auto_crop(
     }
     spdlog::info("Auto crop bounds{}: {}", written_to_dump ? " (recorded in the params dump)" : "",
                  auto_crop_bounds_args(crop));
-    return crop;
 }
 
 // Quotes `arg` for a POSIX shell if needed.
@@ -592,7 +590,7 @@ int run_command(
             return 1;
         }
     }
-    // Set up dual logger: console + log file (matches Julia's setup_logger).
+    // The dual logger: console + log file, every message once.
     // A resumed run appends to the log of the interrupted one.
     std::shared_ptr<spdlog::sinks::basic_file_sink_mt> file_sink;
     try {

@@ -154,7 +154,7 @@ TissueComponents report_tissue_components(
 /// prior and the parameter dump all see the same explicit bounds. `--crop auto`
 /// is deterministic for the same input, so a `--resume` of a cropped run picks
 /// the same window again and the checkpoint's bounds still match.
-AutoCropResult apply_auto_crop(
+void apply_auto_crop(
     const std::string& path,
     const std::string& spec,
     RunOptions& opts,

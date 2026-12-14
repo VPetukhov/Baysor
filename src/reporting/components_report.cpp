@@ -6,28 +6,11 @@
 #include "report_internal.h"
 
 #include "baysor/reporting/output.h"
-
-#include <cstdio>
+#include "baysor/utils/strings.h"
 
 namespace baysor {
 
 namespace {
-
-std::string thousands(std::int64_t n) {
-    std::string digits = std::to_string(n < 0 ? -n : n);
-    std::string out;
-    for (std::size_t i = 0; i < digits.size(); ++i) {
-        if (i > 0 && (digits.size() - i) % 3 == 0) out += ',';
-        out += digits[i];
-    }
-    return (n < 0 ? "-" : "") + out;
-}
-
-std::string fixed(double v, const char* format) {
-    char buf[64];
-    std::snprintf(buf, sizeof buf, format, v);
-    return buf;
-}
 
 std::string link(const std::string& href, const std::string& label) {
     if (href.empty()) return "";
@@ -52,7 +35,7 @@ std::string components_report_html(const ComponentsReportInputs& in) {
     if (!in.input_path.empty()) rows.push_back({"Input", esc(in.input_path)});
     if (!in.command.empty()) rows.push_back({"Command", "<code>" + esc(in.command) + "</code>"});
     rows.push_back({"Components", std::to_string(in.rows.size())});
-    rows.push_back({"Molecules / cells", thousands(n_molecules) + " / " + thousands(n_cells)});
+    rows.push_back({"Molecules / cells", format_count(n_molecules) + " / " + format_count(n_cells)});
     h += "<h2 id=\"pieces-summary\">Summary</h2>";
     h += "<p class=\"note\">The dataset holds several disconnected tissue pieces (components). Each was "
          "segmented on its own, with its own parameters (gene filter, scale, number of initial cells, noise "
@@ -81,11 +64,11 @@ std::string components_report_html(const ComponentsReportInputs& in) {
         const std::string names = r.n_cells > 0
             ? cell_name(r.first_cell) + " &ndash; " + cell_name(r.last_cell)
             : "&ndash;";
-        h += "<tr><td><b>" + std::to_string(r.id) + "</b></td><td>" + thousands(r.n_molecules) +
-             "</td><td>" + std::to_string(r.n_genes) + "</td><td>" + thousands(r.n_cells) + "</td><td>" +
-             names + "</td><td>" + (r.scale > 0 ? fixed(r.scale, "%.2f") : "&ndash;") + "</td><td>" +
+        h += "<tr><td><b>" + std::to_string(r.id) + "</b></td><td>" + format_count(r.n_molecules) +
+             "</td><td>" + std::to_string(r.n_genes) + "</td><td>" + format_count(r.n_cells) + "</td><td>" +
+             names + "</td><td>" + (r.scale > 0 ? fmt("%.2f", r.scale) : "&ndash;") + "</td><td>" +
              (r.n_iters > 0 ? std::to_string(r.n_iters) : "&ndash;") + "</td><td>" +
-             (r.seconds > 0 ? fixed(r.seconds, "%.0f s") : "&ndash;") + "</td><td>" + esc(r.status) +
+             (r.seconds > 0 ? fmt("%.0f s", r.seconds) : "&ndash;") + "</td><td>" + esc(r.status) +
              "</td><td>" + reports + "</td></tr>";
     }
     h += "</table></div>";

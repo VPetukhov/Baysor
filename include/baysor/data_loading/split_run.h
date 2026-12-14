@@ -61,6 +61,10 @@ private:
     std::shared_ptr<spdlog::logger> previous_;
 };
 
+/// Cells of piece c are numbered after those of pieces 1..c-1: the offset of
+/// every piece's cell numbers in the merged outputs and in a run report.
+void assign_cell_offsets(std::vector<ComponentRun>& runs);
+
 nlohmann::json summary_to_json(const SegmentationSummary& s);
 SegmentationSummary summary_from_json(const nlohmann::json& j);
 

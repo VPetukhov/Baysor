@@ -59,11 +59,11 @@ SegmentationSummary summary_from_json(const nlohmann::json& j) {
     return s;
 }
 
-/// "Component 1 of 4 is complete and kept." / "Components 1-3 of 4 are ...".
+/// "Piece 1 of 4 is complete and kept." / "Pieces 1-3 of 4 are ...".
 static std::string finished_components(int n_done, int n_components) {
     const std::string of = " of " + std::to_string(n_components);
-    return n_done == 1 ? "Component 1" + of + " is complete and kept."
-                       : "Components 1-" + std::to_string(n_done) + of + " are complete and kept.";
+    return n_done == 1 ? "Piece 1" + of + " is complete and kept."
+                       : "Pieces 1-" + std::to_string(n_done) + of + " are complete and kept.";
 }
 
 /// Run path relative to `base` for the links of the overview report.
@@ -109,13 +109,21 @@ static bool merge_component_files(
     }
     if (files.empty()) return false;
     if (expected && !missing.empty()) {
-        spdlog::warn("The merged {} has no entries of component(s) {}: their file is missing.", what, missing);
+        spdlog::warn("The merged {} has no entries of piece(s) {}: their file is missing.", what, missing);
     }
     const auto t0 = std::chrono::steady_clock::now();
     merge(files, out);
-    spdlog::info("Merged the {} of {} components into '{}' ({:.1f} s).", what, files.size(), out,
+    spdlog::info("Merged the {} of {} pieces into '{}' ({:.1f} s).", what, files.size(), out,
                  std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
     return true;
+}
+
+void assign_cell_offsets(std::vector<ComponentRun>& runs) {
+    std::int64_t offset = 0;
+    for (auto& run : runs) {
+        run.cell_offset = offset;
+        offset += run.summary.max_cell_label;
+    }
 }
 
 /// Merge the per-component outputs of a split run into the top-level files,
@@ -142,25 +150,23 @@ int merge_split_runs(
         if (!run.failure.empty()) ++n_failed;
         else if (run.exit_code == kExitCompletedWithErrors) ++n_with_errors;
     }
-    // Cells of component c are numbered after those of components 1..c-1.
-    std::int64_t offset = 0;
-    for (auto& run : runs) {
-        run.cell_offset = offset;
-        offset += run.summary.max_cell_label;
-    }
+    // Cells of piece c are numbered after those of pieces 1..c-1.
+    assign_cell_offsets(runs);
+    const std::int64_t total_cells =
+        runs.empty() ? 0 : runs.back().cell_offset + runs.back().summary.max_cell_label;
 
-    run_control::set_exit_note("All components are complete and kept; --resume merges them: " +
+    run_control::set_exit_note("All pieces are complete and kept; --resume merges them: " +
                                checkpoints.resume_command());
     set_stage("merging the component outputs");
-    spdlog::info("Merging the outputs of {} components (molecules grouped by component, in input order "
-                 "within each)...", n_components);
+    spdlog::info("Merging the outputs of {} pieces (molecules grouped by piece, in input order within "
+                 "each)...", n_components);
     const bool parquet = args.output_style == OutputStyle::Parquet;
     int n_merge_failures = 0;
     auto optional_merge = [&](const std::string& what, const std::function<void()>& fn) {
         try {
             fn();
         } catch (const std::exception& e) {
-            spdlog::error("Merging the {} failed: {}. The per-component files are complete.", what, e.what());
+            spdlog::error("Merging the {} failed: {}. The per-piece files are complete.", what, e.what());
             ++n_merge_failures;
         }
     };
@@ -256,16 +262,16 @@ int merge_split_runs(
         });
     }
 
-    spdlog::info("Results of {} components saved to '{}' in {} style ({} cells).", n_components, args.output,
-                 to_string(args.output_style), format_count(offset));
+    spdlog::info("Results of {} pieces saved to '{}' in {} style ({} cells).", n_components, args.output,
+                 to_string(args.output_style), format_count(total_cells));
     set_stage("finishing");
     if (n_failed > 0 || n_with_errors > 0 || n_merge_failures > 0) {
         if (n_failed > 0) {
-            spdlog::error("The run completed with errors: {} component(s) failed a check of their input and are "
-                          "not in the merged files (see above); {} component(s) with failed optional steps, "
+            spdlog::error("The run completed with errors: {} piece(s) failed a check of their input and are "
+                          "not in the merged files (see above); {} piece(s) with failed optional steps, "
                           "{} failed merge(s).", n_failed, n_with_errors, n_merge_failures);
         } else {
-            spdlog::error("The run completed with errors: {} component(s) with failed optional steps, {} "
+            spdlog::error("The run completed with errors: {} piece(s) with failed optional steps, {} "
                           "failed merge(s) (see above). The molecule table, cell stats and count matrix are "
                           "complete.", n_with_errors, n_merge_failures);
         }
@@ -317,7 +323,7 @@ int run_split(
 
     double largest_peak = 0;
     for (double p : tissue.peaks.per_component) largest_peak = std::max(largest_peak, p);
-    spdlog::info("The run is split into {} components: each is segmented on its own, one at a time, into "
+    spdlog::info("The run is split into {} pieces: each is segmented on its own, one at a time, into "
                  "'{}', then the outputs are merged. Predicted peak memory: {} (the largest component; "
                  "{} for the whole dataset at once).", n_components,
                  (fs::path(args.output) / "components").string(), format_bytes(largest_peak),
@@ -356,12 +362,12 @@ int run_split(
             }
             if (diffs.output.empty() && done.value("outputs", "") == outputs_text) {
                 run.kept = true;
-                spdlog::info("Component {}/{}: finished by an earlier run ({} molecules, {} cells), kept.", c,
+                spdlog::info("Piece {}/{}: finished by an earlier run ({} molecules, {} cells), kept.", c,
                              n_components, format_count(run.summary.n_molecules),
                              format_count(run.summary.n_cells));
                 continue;
             }
-            spdlog::info("Component {}/{}: finished by an earlier run with other output options{}; it is "
+            spdlog::info("Piece {}/{}: finished by an earlier run with other output options{}; it is "
                          "segmented again to write its outputs.", c, n_components,
                          diffs.output.empty() ? "" : " (" + joined(diffs.output) + ")");
         }
@@ -370,7 +376,7 @@ int run_split(
         fs::remove(marker, ec);
         fs::create_directories(run.dir, ec);
         if (ec) throw std::runtime_error("cannot create '" + run.dir + "': " + ec.message());
-        spdlog::info("==================== component {}/{}: {} molecules, predicted peak {} ====================",
+        spdlog::info("==================== piece {}/{}: {} molecules, predicted peak {} ====================",
                      c, n_components, format_count(info.n_molecules),
                      format_bytes(tissue.peaks.per_component[static_cast<std::size_t>(c - 1)]));
 
@@ -400,8 +406,8 @@ int run_split(
         {
             ComponentLogScope log_scope(run.paths.log_file, resume);
             spdlog::info("Baysor {} (git {}): {}", BAYSOR_VERSION, BAYSOR_GIT_COMMIT, cli_cmd);
-            spdlog::info("Component {} of {} (tissue piece {}): only the molecules of this component, "
-                         "segmented on their own.", c, n_components, c);
+            spdlog::info("Piece {} of {}: only the molecules of this piece, segmented on their own.",
+                         c, n_components);
             save_params_toml(comp_opts, cli_cmd, run.paths.params_dump);
             write_run_info(run.paths.run_info, cli_cmd, n_threads, coordinates, opts.prior,
                            {{"component", c}, {"components", n_components}});
@@ -416,7 +422,7 @@ int run_split(
                                                 comp_checkpoints, n_threads, stain_specs, &run.summary);
             } catch (const RunInterrupted&) {
                 comp_checkpoints.sync();
-                spdlog::error("Interrupted during component {}/{} ({}).", c, n_components, run_control::stage());
+                spdlog::error("Interrupted during piece {}/{} ({}).", c, n_components, run_control::stage());
                 run_control::set_exit_note(
                     c > 1 || comp_checkpoints.has_checkpoint()
                         ? kept_note + "To continue, run: " + checkpoints.resume_command()
@@ -430,11 +436,11 @@ int run_split(
                 comp_checkpoints.sync();
                 run.failure = e.what();
                 run.exit_code = kExitCompletedWithErrors;
-                spdlog::error("Component {}/{} failed during {}: {} (this check was applied to tissue piece {} "
+                spdlog::error("Piece {}/{} failed during {}: {} (this check was applied to tissue piece {} "
                               "alone.)", c, n_components, run_control::stage(), run.failure, c);
             } catch (...) {
                 comp_checkpoints.sync();
-                spdlog::error("Component {}/{} failed during {}.", c, n_components, run_control::stage());
+                spdlog::error("Piece {}/{} failed during {}.", c, n_components, run_control::stage());
                 if (comp_checkpoints.has_checkpoint() || c > 1) {
                     run_control::set_exit_note(
                         "The finished components are kept; to continue after fixing the problem, run: " +
@@ -450,7 +456,7 @@ int run_split(
             continue;  // no marker: --resume tries this piece again
         }
         if (run.exit_code != 0 && run.exit_code != kExitCompletedWithErrors) {
-            spdlog::error("Component {}/{} failed (see '{}'); the outputs are not merged.", c, n_components,
+            spdlog::error("Piece {}/{} failed (see '{}'); the outputs are not merged.", c, n_components,
                           run.paths.log_file);
             return run.exit_code;
         }
@@ -461,13 +467,13 @@ int run_split(
                                    {"map", map_hash}, {"summary", summary_to_json(run.summary)}};
             write_text_file_atomically(marker.string(), done.dump(2) + "\n");
         }
-        spdlog::info("Component {}/{} done: {} molecules, {} genes, {} cells, scale {:.2f} ({:.0f} s).", c,
+        spdlog::info("Piece {}/{} done: {} molecules, {} genes, {} cells, scale {:.2f} ({:.0f} s).", c,
                      n_components, format_count(run.summary.n_molecules), run.summary.n_genes,
                      format_count(run.summary.n_cells), run.summary.scale, run.summary.seconds);
     }
 
     if (std::all_of(runs.begin(), runs.end(), [](const ComponentRun& r) { return !r.failure.empty(); })) {
-        spdlog::error("Every component failed a check of its input; nothing is merged.");
+        spdlog::error("Every piece failed a check of its input; nothing is merged.");
         return 1;
     }
     return merge_split_runs(coordinates, opts, args, out_paths, cli_cmd, n_threads, tissue,
