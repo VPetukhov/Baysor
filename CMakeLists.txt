@@ -269,6 +269,7 @@ add_library(baysor_lib
     # Processing - bmm_algorithm
     src/processing/bmm_algorithm/bmm_algorithm.cpp
     src/processing/bmm_algorithm/segmentation_stage.cpp
+    src/processing/segmentation_run.cpp
     src/processing/bmm_algorithm/checkpoint.cpp
     src/processing/bmm_algorithm/expected_counts.cpp
     src/processing/bmm_algorithm/gene_pair_matrix.cpp
