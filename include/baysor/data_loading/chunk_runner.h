@@ -1,8 +1,8 @@
 #pragma once
 
-// Phase 2 of a chunked piece: today's segmentation of one chunk in memory, with
-// the piece's fitted parameters (notes/limited-memory/design.md §3.4, §6 step 4;
-// C5a in notes/limited-memory/chunks/impl-runner.md).
+// Phase 2 of a chunked piece: the segmentation of one chunk in memory with the
+// piece's fitted parameters: the rows of the chunk, its confidence and graph,
+// the BMM loop, and `chunk-<id>.seg` for the stitch (next).
 //
 // A chunk run is the monolith's segmentation stage on the chunk's rows, with
 // nothing estimated that the piece already fitted:
@@ -18,10 +18,9 @@
 //   (`chunk-<id>.labels`); there is no ICA and no MRF EM;
 // - `n_cells_init` is the chunk's share of the piece's count (`fits.json`).
 //
-// Then run_bmm_stage() runs today's segmentation and result stage unchanged
-// (initialize_bmm_data, bmm(), make_segmentation_result(),
-// expected_count_matrix()), and the result is written to `chunk-<id>.seg`; the
-// stitching step (next) reads it and merges the outputs.
+// Then run_bmm_stage() runs the same segmentation and result stage as the
+// monolith (initialize_bmm_data, bmm(), make_segmentation_result(),
+// expected_count_matrix()), and the result is written to `chunk-<id>.seg`.
 //
 // ## `chunk-<id>.seg`, format version 3
 //
@@ -47,11 +46,11 @@
 //
 // Cell record (32 bytes, in local cell order):
 //   double x, y (the centroid of the molecules the run assigned to the cell,
-//          i.e. today's cell-stats x/y)
+//          as the cell-stats stage computes it)
 //   int64 n_transcripts (molecules assigned to the cell in this chunk's run)
-//   int32 cluster (today's cell-stats `cluster` column; 0 without clustering)
-//   int32 lifespan (today's cell-stats lifespan; `kSegHasLifespan` says whether
-//          the run has an assignment history)
+//   int32 cluster (the cell-stats `cluster` column; 0 without clustering)
+//   int32 lifespan (the cell-stats lifespan; `kSegHasLifespan` says whether the
+//          run has an assignment history)
 // These are the values the stitching (x, y, n_transcripts) and the finalisation
 // (cluster, lifespan) read. Every other cell statistic is recomputed by the
 // finalisation from the final labels, as it must be: the stitch changes cell
@@ -59,7 +58,7 @@
 //
 // Expected-count entry (12 bytes, cell-major, genes ascending): int32 local
 // cell (1-based), int32 gene (0-based in the piece's gene list), float weight.
-// The matrix is today's expected_count_matrix() of the chunk's run.
+// The matrix is expected_count_matrix() of the chunk's run.
 
 #include "baysor/reporting/ncv_fast.h"
 
@@ -261,10 +260,11 @@ struct ChunkSegResult {
     std::uint64_t fingerprint = 0;
 };
 
-/// Segment every chunk of the store `dir`, one at a time, and write
-/// `chunk-<id>.seg` next to the store files. Reads `chunks.json`, `fits.json`
-/// and the piece's parameter file; throws std::runtime_error on a missing fit
-/// or a resume fingerprint mismatch.
+/// Segment the chunks of the store `dir` whose piece is `options.component`
+/// (all of them when it is 0), one at a time, and write `chunk-<id>.seg` next
+/// to the store files. The driver calls it once per piece. Reads
+/// `chunks.json`, `fits.json` and the piece's parameter file; throws
+/// std::runtime_error on a missing fit or a resume fingerprint mismatch.
 std::vector<ChunkSegResult> segment_chunks(const std::string& dir,
                                            const ChunkSegOptions& options);
 

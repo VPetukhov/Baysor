@@ -1,6 +1,5 @@
-// Phase 2 of a chunked piece: today's segmentation of one chunk with the
-// piece's fitted parameters, and the per-chunk result file (see
-// chunk_runner.h and notes/limited-memory/chunks/impl-runner.md).
+// Phase 2 of a chunked piece: the segmentation of one chunk with the piece's
+// fitted parameters, and the per-chunk result file (see chunk_runner.h).
 
 #include "baysor/data_loading/chunk_runner.h"
 
@@ -726,7 +725,7 @@ ChunkSegResult segment_one(const std::string& dir, const ChunkStore& store,
         release_free_heap();
     }
 
-    // Today's segmentation stage, exactly the calls of the monolith after its
+    // The segmentation stage, exactly the calls of the monolith after its
     // graph stage; the parameters the piece fitted replace the estimates. The
     // chunk's random stream starts where a separate run's does, so a .seg does
     // not depend on the chunks before it: reset it after the state is built
@@ -997,14 +996,29 @@ std::vector<ChunkSegResult> segment_chunks(const std::string& dir,
     const ChunkStoreMeta& meta = store.meta();
     const std::map<int, int> chunk_cells_init = read_chunk_cells_init(dir);
     PieceInputs piece;
-    if (options.ncv) {
-        spdlog::info("Neighborhood composition colors (NCV): every chunk applies the piece's "
-                     "shared colour model (fast: the averaging over the chunk's graph; full: the "
-                     "projection of its core molecules).");
+    // The chunks this call segments (one piece) and their local numbering: the
+    // finalisation numbers a piece's chunks the same way.
+    std::size_t n_piece_chunks = 0;
+    for (const auto& c : meta.chunks) {
+        if (options.component == 0 || c.component == options.component) ++n_piece_chunks;
     }
-    if (!meta.chunks.empty()) {
+    if (n_piece_chunks == 0) {
+        throw std::runtime_error("chunk runner: the store '" + dir + "' has no chunk of" +
+                                 (options.component > 0
+                                      ? " piece " + std::to_string(options.component)
+                                      : std::string(" any piece")));
+    }
+    if (options.ncv) {
+        spdlog::info("Neighborhood composition colors (NCV): the chunks share the piece's colour "
+                     "model (fast: the averaging over each chunk's graph; full: the projection of "
+                     "its core molecules).");
+    }
+    if (options.component > 0) {
+        spdlog::info("Segmenting the {} chunk(s) of piece {} in the store '{}', one at a time.",
+                     n_piece_chunks, options.component, dir);
+    } else {
         spdlog::info("Segmenting {} chunk(s) of {} piece(s) in the store '{}', one at a time.",
-                     meta.chunks.size(), meta.components.size(), dir);
+                     n_piece_chunks, meta.components.size(), dir);
     }
 
     const bool was_deferrable = run_control::deferrable();
@@ -1040,8 +1054,8 @@ std::vector<ChunkSegResult> segment_chunks(const std::string& dir,
                 chunk_seg_fingerprint(dir, meta, chunk, params, options, piece.digest());
             const bool has_labels = has_file(chunk_labels_path(dir, chunk.id));
 
-            run_control::set_stage("segmenting chunk " + std::to_string(chunk.id) + "/" +
-                                   std::to_string(meta.chunks.size()));
+            run_control::set_stage("segmenting chunk " + std::to_string(chunk.local_id) + "/" +
+                                   std::to_string(n_piece_chunks));
 
             if (options.resume) {
                 // A finished .seg is kept when it is this chunk's and was
@@ -1057,13 +1071,13 @@ std::vector<ChunkSegResult> segment_chunks(const std::string& dir,
                     } catch (const std::exception& e) {
                         spdlog::warn("Chunk {}/{}: the finished file cannot be kept ({}); "
                                      "segmenting the chunk again.",
-                                     chunk.id, meta.chunks.size(), e.what());
+                                     chunk.local_id, n_piece_chunks, e.what());
                     }
                 }
                 if (seg && (seg->chunk_id != chunk.id ||
                             seg->n_rows != chunk.core_rows + chunk.halo_rows)) {
                     spdlog::warn("Chunk {}/{}: the finished file belongs to another chunk; "
-                                 "segmenting the chunk again.", chunk.id, meta.chunks.size());
+                                 "segmenting the chunk again.", chunk.local_id, n_piece_chunks);
                     seg.reset();
                 }
                 if (seg) {
@@ -1085,7 +1099,7 @@ std::vector<ChunkSegResult> segment_chunks(const std::string& dir,
                     skipped.seg_bytes = seg_file_bytes(*seg);
                     skipped.fingerprint = fingerprint;
                     spdlog::info("Chunk {}/{}: finished by an earlier run ({} cells), kept.",
-                                 chunk.id, meta.chunks.size(), seg->n_cells);
+                                 chunk.local_id, n_piece_chunks, seg->n_cells);
                     results.push_back(skipped);
                     continue;
                 }
@@ -1095,7 +1109,7 @@ std::vector<ChunkSegResult> segment_chunks(const std::string& dir,
             if (options.log) {
                 spdlog::info("Chunk {}/{} (piece {}, {} rows: {} core + {} halo): segmenting with "
                              "the piece's parameters ({} initial cells, {}).",
-                             chunk.id, meta.chunks.size(), chunk.component,
+                             chunk.local_id, n_piece_chunks, chunk.component,
                              static_cast<std::int64_t>(chunk.core_rows + chunk.halo_rows),
                              chunk.core_rows, chunk.halo_rows, params.n_cells,
                              has_labels ? "MRF cluster labels" : "no molecule clustering");
@@ -1113,7 +1127,7 @@ std::vector<ChunkSegResult> segment_chunks(const std::string& dir,
                 spdlog::info("Chunk {}/{}: {} cells, {} expected-count entries; {:.1f} s "
                              "(load {:.1f}, NCV {:.1f}, averaging {:.1f}, segment {:.1f}, "
                              "write {:.1f}); .seg {}{}.",
-                             chunk.id, meta.chunks.size(), result.n_cells, result.n_expected,
+                             chunk.local_id, n_piece_chunks, result.n_cells, result.n_expected,
                              result.seconds, result.load_seconds, result.ncv_seconds,
                              result.ncv_average_seconds, result.segmentation_seconds,
                              result.write_seconds,

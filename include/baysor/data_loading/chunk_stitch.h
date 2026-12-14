@@ -1,7 +1,7 @@
 #pragma once
 
-// Stitching the chunk runs of one tissue piece (notes/limited-memory/design.md
-// §3.5; C5b in notes/limited-memory/chunks/impl-stitch.md).
+// Stitching the chunk runs of one tissue piece: which versions of a cell are
+// the same cell, which one is kept, and the final label of every molecule.
 //
 // Every molecule is processed by the chunk that owns it and by the chunks
 // whose halo reaches it, so the same physical cell appears as one *version* in

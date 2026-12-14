@@ -585,9 +585,8 @@ StitchLabeling stitch_labeling(
     out.diag.matched_pairs = unions;
 
     // --- Groups, the kept version and the global ids -------------------------
-    // The members of a group are its versions in ascending index order (the
-    // order the O(total x groups) collection used to produce), from one
-    // counting pass and one placement pass. The per-group work below then runs
+    // The members of a group are its versions in ascending index order, from
+    // one counting pass and one placement pass. The per-group work below then runs
     // over independent groups in parallel; every group's result depends only
     // on its own (ascending) members and the chunk map.
     std::vector<std::int32_t> root(static_cast<std::size_t>(total));
