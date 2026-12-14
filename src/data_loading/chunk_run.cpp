@@ -175,6 +175,46 @@ static void warn_about_the_chunk_plan(const ChunkPlan& plan, const RunOptions& o
 /// computed in streaming passes over the input. For --dry-run the tables are
 /// read only when the scale cannot be resolved from the options. Throws when
 /// the halo cannot be built (no scale, unsupported prior) or a pass fails.
+/// The gene and prior tables of the pieces above the budget: one streaming pass
+/// over the input, which also estimates the halo scale from the prior segments
+/// when the plan has none. `scale` is updated in place.
+void read_chunk_tables(const TissueComponents& tissue, const std::string& coordinates,
+                       const RunOptions& opts, std::size_t n_above, bool need_tables,
+                       bool need_prior_cells, bool halo_from_scale, double& scale,
+                       ChunkPreparation& out) {
+    const bool prior_column = opts.prior.type == PriorInputType::Column &&
+                              !opts.prior.column_name.empty();
+    if (!need_tables && !(halo_from_scale && scale <= 0 && prior_column) && !need_prior_cells) {
+        return;
+    }
+    ChunkScanSpec spec = chunk_scan_spec(tissue, coordinates, opts);
+    spec.estimate_scale_from_prior = opts.prior.estimate_scale_from_prior &&
+                                     opts.prior.type == PriorInputType::Column &&
+                                     opts.segmentation.scale <= 0;
+    spec.table_scale = opts.segmentation.scale;
+    spec.need_prior_cells = need_prior_cells;
+    spec.plan_grid = &tissue.plan_grid;
+    const auto t0 = std::chrono::steady_clock::now();
+    spdlog::info("Chunk tables: a pass over the input for the genes and the prior labels of "
+                 "{} piece(s) above the budget...", n_above);
+    out.tables = scan_chunk_tables(spec);
+    out.has_tables = true;
+    const double seconds = std::chrono::duration<double>(
+        std::chrono::steady_clock::now() - t0).count();
+    spdlog::info("Chunk tables read ({} rows, {} pass(es) over the input, {:.1f} s).",
+                 format_count(out.tables.n_rows), out.tables.passes, seconds);
+    if (scale > 0) return;
+    std::vector<double> scales;
+    for (const auto& t : out.tables.components) {
+        if (t.scale > 0) scales.push_back(t.scale);
+    }
+    if (scales.empty()) return;
+    std::sort(scales.begin(), scales.end());
+    scale = scales[scales.size() / 2];
+    spdlog::info("Estimated the chunk halo scale from the prior segments: {:.3f} "
+                 "(h = 6 x scale = {:.2f}).", scale, 6.0 * scale);
+}
+
 ChunkPreparation prepare_chunks(
     const TissueComponents& tissue,
     const std::string& coordinates,
@@ -220,41 +260,11 @@ ChunkPreparation prepare_chunks(
     out.needed = true;
     const bool halo_from_scale = opts.chunks.halo <= 0;
     double scale = chunk_scale_from_options(opts);
-    const bool prior_column = opts.prior.type == PriorInputType::Column &&
-                              !opts.prior.column_name.empty();
-    const bool need_prior_cells = opts.chunks.prior_cells && prior_column;
-    const bool need_scan = need_tables || (halo_from_scale && scale <= 0 && prior_column) ||
-                           need_prior_cells;
-    if (need_scan) {
-        ChunkScanSpec spec = chunk_scan_spec(tissue, coordinates, opts);
-        spec.estimate_scale_from_prior = opts.prior.estimate_scale_from_prior &&
-                                         opts.prior.type == PriorInputType::Column &&
-                                         opts.segmentation.scale <= 0;
-        spec.table_scale = opts.segmentation.scale;
-        spec.need_prior_cells = need_prior_cells;
-        spec.plan_grid = &tissue.plan_grid;
-        const auto t0 = std::chrono::steady_clock::now();
-        spdlog::info("Chunk tables: a pass over the input for the genes and the prior labels of "
-                     "{} piece(s) above the budget...", above.size());
-        out.tables = scan_chunk_tables(spec);
-        out.has_tables = true;
-        const double seconds = std::chrono::duration<double>(
-            std::chrono::steady_clock::now() - t0).count();
-        spdlog::info("Chunk tables read ({} rows, {} pass(es) over the input, {:.1f} s).",
-                     format_count(out.tables.n_rows), out.tables.passes, seconds);
-        if (scale <= 0) {
-            std::vector<double> scales;
-            for (const auto& t : out.tables.components) {
-                if (t.scale > 0) scales.push_back(t.scale);
-            }
-            if (!scales.empty()) {
-                std::sort(scales.begin(), scales.end());
-                scale = scales[scales.size() / 2];
-                spdlog::info("Estimated the chunk halo scale from the prior segments: {:.3f} "
-                             "(h = 6 x scale = {:.2f}).", scale, 6.0 * scale);
-            }
-        }
-    }
+    const bool need_prior_cells =
+        opts.chunks.prior_cells && opts.prior.type == PriorInputType::Column &&
+        !opts.prior.column_name.empty();
+    read_chunk_tables(tissue, coordinates, opts, above.size(), need_tables, need_prior_cells,
+                      halo_from_scale, scale, out);
     if (halo_from_scale && scale <= 0) {
         throw std::runtime_error(
             "the chunk halo is h = 6 x scale, but the scale is not known before loading: pass "
@@ -504,89 +514,72 @@ std::int64_t report_sample_stride_for(double memory_limit, std::int64_t core_mol
     return core_molecules <= cap ? 1 : (core_molecules + cap - 1) / cap;
 }
 
-int run_chunked_run(
-    const std::string& coordinates,
-    RunOptions& opts,
-    const RunArgs& args,
-    const OutputPaths& out_paths,
-    const std::string& cli_cmd,
-    RunCheckpoints& checkpoints,
-    int n_threads,
-    const std::vector<StainImageSpec>& stain_specs,
-    const TissueComponents& tissue,
-    ChunkPreparation& chunk_work
-) {
-    using run_control::set_stage;
-    namespace fs = std::filesystem;
-    const bool resume = checkpoints.options().resume;
-    const int n_components = static_cast<int>(tissue.det.components.size());
-    const bool split = n_components >= 2;
-    (void)stain_specs;
+namespace {
 
-    set_stage("writing the chunk store");
-    std::optional<MemoryStage> store_stage;
-    store_stage.emplace("store", 0, 0, 0);
-    const ChunkStoreMeta store =
-        store_chunks(tissue, chunk_work, coordinates, opts, args.output, resume);
-    // The input passes leave their reader buffers in Arrow's pool (2 GiB after
-    // the ovarian slide's store pass); every later stage would sit on them.
-    release_reader_memory();
-    release_free_heap();
-    store_stage.reset();
-    const std::string scratch_dir = opts.chunks.scratch.empty()
-        ? (fs::path(args.output) / "chunks").string()
-        : opts.chunks.scratch;
-    if (!resume) {
-        // A fresh run replaces the results of an earlier one.
-        remove_chunk_segments(scratch_dir);
-        remove_chunk_report_files(scratch_dir);
-        remove_chunk_stitch(scratch_dir);
-        remove_chunk_final(scratch_dir);
-    }
-    // The prior checks docs/run.md promises for every run with a prior, on the
-    // numbers of the tables pass: a prior that covers almost no molecule stops
-    // the run here, before the fits.
-    check_chunked_prior(store, chunk_work, opts);
+/// The scratch directory of a chunked run: --chunk-scratch, else <output>/chunks.
+std::string chunk_scratch_dir(const ChunkOptions& opts, const std::string& output) {
+    return opts.scratch.empty() ? (std::filesystem::path(output) / "chunks").string() : opts.scratch;
+}
 
-    // The output directory of every piece: the top level for one piece, the
-    // per-component directories (like a split run) for several.
-    std::vector<ComponentRun> runs(static_cast<std::size_t>(n_components));
-    for (int c = 1; c <= n_components; ++c) {
-        ComponentRun& run = runs[static_cast<std::size_t>(c - 1)];
-        run.id = c;
-        run.dir = split
-            ? (fs::path(args.output) / "components" / std::to_string(c)).string()
-            : args.output;
-        run.paths = get_output_paths(run.dir, args.output_style, args.count_matrix_format);
-    }
+/// Remove the scratch files of an earlier attempt: the chunk results (`.seg`,
+/// the report fragments, the stitch and the finalisation) or, with `whole`, the
+/// fits and the store as well. The directory itself goes when it is left empty.
+void remove_scratch(const std::string& dir, bool whole) {
+    remove_chunk_segments(dir);
+    remove_chunk_report_files(dir);
+    remove_chunk_stitch(dir);
+    remove_chunk_final(dir);
+    if (!whole) return;
+    remove_chunk_fit_files(dir);
+    remove_chunk_store(dir);
+    std::error_code ec;
+    if (std::filesystem::is_empty(dir, ec) && !ec) std::filesystem::remove(dir, ec);
+}
 
-    // The shared (or per chunk) parameters of every piece: phase 1, the exact
-    // graph thresholds, the noise model and the MRF profile trajectory. The
-    // fits are recomputed on every run, resumed or not, so the fit files an
-    // earlier run left in the scratch are removed first: a fit that does not
-    // write a `.labels` or a centres file would leave the old one to the runner.
-    remove_chunk_fit_files(scratch_dir);
-    set_stage("fitting the chunk parameters");
-    // The NCV colours of a chunked piece: one model per piece. With
-    // --ncv-method full every chunk projects its core rows with it; with fast
-    // every chunk averages its gene coordinates over its own graph and a
-    // piece-wide pass fits the Lab map (docs/reports.md#ncv-colours).
-    if (opts.plotting.ncv_method == "fast") {
-        spdlog::info("NCV colours: the chunked pieces use --ncv-method fast (one set of gene "
-                     "vectors and gene coordinates per piece, T calibrated over the chunks' "
-                     "graphs, the averaging per chunk and one Lab map for the whole piece).");
-    }
-    std::vector<int> fitted_components;
-    for (const auto& chunk : chunk_work.plan.chunks) {
-        if (std::find(fitted_components.begin(), fitted_components.end(), chunk.component) ==
-            fitted_components.end()) {
-            fitted_components.push_back(chunk.component);
+/// The fits of a chunked run and the report sample: everything every piece's
+/// stage needs and the report reads, computed once for the whole run.
+struct ChunkedRun {
+    const std::string& coordinates;
+    RunOptions& opts;
+    const RunArgs& args;
+    const OutputPaths& out_paths;
+    const std::string& cli_cmd;
+    RunCheckpoints& checkpoints;
+    const std::vector<StainImageSpec>& stain_specs;
+    const TissueComponents& tissue;
+    ChunkPreparation& chunk_work;
+    int n_threads = 0;   ///< the resolved thread-pool size, recorded in run_info.json
+
+    std::string scratch_dir;
+    ChunkStoreMeta store;
+    std::vector<ComponentRun> runs;
+    std::vector<ChunkComponentFit> fits;
+    std::vector<std::int64_t> report_extra_rows;
+    std::int64_t report_sample_stride = 1;
+    std::int64_t total_core_molecules = 0;
+    std::int64_t total_cells = 0;
+    bool split = false;
+    bool resume = false;
+
+    /// The pieces' outputs go into <output>/components/<id> for several pieces
+    /// (like a split run) and into the top-level directory for one.
+    void create_piece_paths() {
+        const int n_components = static_cast<int>(tissue.det.components.size());
+        split = n_components >= 2;
+        runs.assign(static_cast<std::size_t>(n_components), ComponentRun{});
+        for (int c = 1; c <= n_components; ++c) {
+            ComponentRun& run = runs[static_cast<std::size_t>(c - 1)];
+            run.id = c;
+            run.dir = split
+                ? (std::filesystem::path(args.output) / "components" / std::to_string(c)).string()
+                : args.output;
+            run.paths = get_output_paths(run.dir, args.output_style, args.count_matrix_format);
         }
     }
-    std::sort(fitted_components.begin(), fitted_components.end());
-    std::vector<ChunkComponentFit> fits;
-    fits.reserve(fitted_components.size());
-    for (int component : fitted_components) {
+
+    /// The options of one piece's fit, from the run's options and the tables
+    /// pass (the scale a piece's prior cells give).
+    ChunkFitOptions fit_options_for(int component) const {
         ChunkFitOptions fit_opts;
         fit_opts.nn_id = opts.molecules.confidence_nn_id;
         fit_opts.prior_confidence = opts.segmentation.prior_segmentation_confidence;
@@ -614,101 +607,167 @@ int run_chunked_run(
                 if (table.scale_std > 0) fit_opts.scale_std = std::to_string(table.scale_std);
             }
         }
-        fits.push_back(fit_chunk_component(scratch_dir, component, fit_opts));
-        release_free_heap();
-    }
-    write_chunk_fits_json(scratch_dir, fits);
-
-    // The NCV manifold's UMAP sample molecules (input rows) always go into the
-    // report sample: the panel draws them, and a one-in-K sample would drop 99 %
-    // of them.
-    std::vector<std::int64_t> report_extra_rows;
-    for (const auto& fit : fits) {
-        if (!fit.params.ncv) continue;
-        report_extra_rows.insert(report_extra_rows.end(), fit.params.ncv->sample_ids.begin(),
-                                 fit.params.ncv->sample_ids.end());
-    }
-    std::sort(report_extra_rows.begin(), report_extra_rows.end());
-    report_extra_rows.erase(std::unique(report_extra_rows.begin(), report_extra_rows.end()),
-                            report_extra_rows.end());
-
-    // The report sample: a chunked run keeps one in K core rows, bounded by
-    // the report's model (its fixed block, the measured per-sample-row cost and
-    // the per-cell cost of the streamed cell table and outlines; see
-    // kPieceWideStageModels). The cell count is the plan's predicted initial
-    // cells, which bounds the kept cells. A one-chunk piece writes every
-    // molecule through its finalisation, so its report is the monolith's.
-    std::int64_t total_core_molecules = 0;
-    for (const auto& chunk : store.chunks) total_core_molecules += chunk.core_rows;
-    std::int64_t planned_cells = 0;
-    for (const auto& chunk : chunk_work.plan.chunks) planned_cells += chunk.predicted_cells_init;
-    const std::int64_t report_sample_stride = report_sample_stride_for(
-        static_cast<double>(opts.chunks.memory_limit), total_core_molecules, planned_cells,
-        tissue.n_genes);
-    if (report_sample_stride > 1) {
-        spdlog::info("Report sample: one in {} core rows ({} initial cells predicted, report model "
-                     "{}, limit {}).", report_sample_stride, format_count(planned_cells),
-                     format_bytes(static_cast<double>(chunk_stage_peak_bytes(
-                         chunk_stage_model("report"),
-                         (total_core_molecules + report_sample_stride - 1) / report_sample_stride,
-                         planned_cells, 0, tissue.n_genes))),
-                     format_bytes(static_cast<double>(opts.chunks.memory_limit)));
+        return fit_opts;
     }
 
-    // Every piece: segment its chunks, stitch them, finalise and write its
-    // outputs.
-    run_control::set_exit_note(
-        "The finished chunks are kept: re-run with --resume to continue the run.");
-    std::int64_t total_cells = 0;
-    for (int c = 1; c <= n_components; ++c) {
+    /// The shared (or per chunk) parameters of every piece: phase 1, the exact
+    /// graph thresholds, the noise model and the MRF profile trajectory. The
+    /// fits are recomputed on every run, resumed or not, so the fit files an
+    /// earlier run left in the scratch are removed first: a fit that does not
+    /// write a `.labels` or a centres file would leave the old one to the runner.
+    void fit_pieces() {
+        run_control::set_stage("fitting the chunk parameters");
+        // The NCV colours of a chunked piece: one model per piece. With
+        // --ncv-method full every chunk projects its core rows with it; with
+        // fast every chunk averages its gene coordinates over its own graph and
+        // a piece-wide pass fits the Lab map (docs/reports.md#ncv-colours).
+        if (opts.plotting.ncv_method == "fast") {
+            spdlog::info("NCV colours: the chunked pieces use --ncv-method fast (one set of gene "
+                         "vectors and gene coordinates per piece, T calibrated over the chunks' "
+                         "graphs, the averaging per chunk and one Lab map for the whole piece).");
+        }
+        remove_chunk_fit_files(scratch_dir);
+        std::vector<int> components;
+        for (const auto& chunk : chunk_work.plan.chunks) components.push_back(chunk.component);
+        std::sort(components.begin(), components.end());
+        components.erase(std::unique(components.begin(), components.end()), components.end());
+        fits.clear();
+        fits.reserve(components.size());
+        for (int component : components) {
+            fits.push_back(fit_chunk_component(scratch_dir, component, fit_options_for(component)));
+            release_free_heap();
+        }
+        write_chunk_fits_json(scratch_dir, fits);
+    }
+
+    /// The report sample: a chunked run keeps one in K core rows, bounded by the
+    /// report's model (its fixed block, the measured per-sample-row cost and the
+    /// per-cell cost of the streamed cell table and outlines; see
+    /// kPieceWideStageModels). The cell count is the plan's predicted initial
+    /// cells, which bounds the kept cells. A one-chunk piece writes every
+    /// molecule through its finalisation, so its report is the monolith's. The
+    /// NCV manifold's UMAP sample molecules always go in: the panel draws them,
+    /// and a one-in-K sample would drop 99 % of them.
+    void plan_report_sample() {
+        for (const auto& fit : fits) {
+            if (!fit.params.ncv) continue;
+            report_extra_rows.insert(report_extra_rows.end(), fit.params.ncv->sample_ids.begin(),
+                                     fit.params.ncv->sample_ids.end());
+        }
+        std::sort(report_extra_rows.begin(), report_extra_rows.end());
+        report_extra_rows.erase(std::unique(report_extra_rows.begin(), report_extra_rows.end()),
+                                report_extra_rows.end());
+
+        for (const auto& chunk : store.chunks) total_core_molecules += chunk.core_rows;
+        std::int64_t planned_cells = 0;
+        for (const auto& chunk : chunk_work.plan.chunks) planned_cells += chunk.predicted_cells_init;
+        report_sample_stride = report_sample_stride_for(
+            static_cast<double>(opts.chunks.memory_limit), total_core_molecules, planned_cells,
+            tissue.n_genes);
+        if (report_sample_stride > 1) {
+            spdlog::info("Report sample: one in {} core rows ({} initial cells predicted, report model "
+                         "{}, limit {}).", report_sample_stride, format_count(planned_cells),
+                         format_bytes(static_cast<double>(chunk_stage_peak_bytes(
+                             chunk_stage_model("report"),
+                             (total_core_molecules + report_sample_stride - 1) / report_sample_stride,
+                             planned_cells, 0, tissue.n_genes))),
+                         format_bytes(static_cast<double>(opts.chunks.memory_limit)));
+        }
+    }
+
+    const ChunkStoreComponent& piece_of(int c) const {
+        for (const auto& piece : store.components) {
+            if (piece.id == c) return piece;
+        }
+        throw std::runtime_error("chunked run: the store has no gene table for piece " +
+                                 std::to_string(c));
+    }
+
+    const ChunkComponentFit* fit_of(int c) const {
+        for (const auto& fit : fits) {
+            if (fit.component == c) return &fit;
+        }
+        return nullptr;
+    }
+
+    /// The chunks of one piece and the largest predicted peak among them.
+    std::pair<std::int64_t, std::int64_t> piece_chunks(int c) const {
+        std::int64_t n_chunks = 0;
+        std::int64_t peak = 0;
+        for (const auto& chunk : chunk_work.plan.chunks) {
+            if (chunk.component != c) continue;
+            ++n_chunks;
+            peak = std::max(peak, chunk.predicted_peak_bytes);
+        }
+        return {n_chunks, peak};
+    }
+
+    /// The fast colours of a piece: every chunk averaged its core molecules over
+    /// its own graph in its segmentation run; the Lab map is fitted once over
+    /// the piece's averaged coordinates and the colours go into the `.seg` files,
+    /// before the stitch and the outputs read them.
+    void fit_fast_colours(int c, const ChunkComponentFit& fit) {
+        run_control::set_stage("fitting the fast NCV colours of piece " + std::to_string(c));
+        std::int64_t largest_rows = 0;
+        for (const auto& chunk : store.chunks) {
+            if (chunk.component != c) continue;
+            largest_rows = std::max(largest_rows, chunk.core_rows + chunk.halo_rows);
+        }
+        ChunkNcvColorsResult colours;
+        {
+            const MemoryStage colours_stage("ncv colours", c, 0, largest_rows);
+            colours = apply_chunk_ncv_colors(scratch_dir, c, *fit.params.ncv, true);
+        }
+        if (colours.skipped) {
+            spdlog::info("Piece {}/{}: the fast NCV colours of an earlier run are kept ({} core "
+                         "molecules).", c, runs.size(), format_count(colours.core_rows));
+        } else {
+            spdlog::info("Piece {}/{}: fast NCV colours of {} core molecules written in {:.1f} s "
+                         "(Lab map {:.1f} s, colours {:.1f} s, {} sample molecules).", c,
+                         runs.size(), format_count(colours.core_rows), colours.seconds,
+                         colours.fit_seconds, colours.write_seconds,
+                         format_count(colours.sample_rows));
+        }
+    }
+
+    /// One piece: segment its chunks, its fast colours, the stitch and its
+    /// outputs, into its own directory.
+    void run_piece(int c) {
+        using run_control::set_stage;
+        namespace fs = std::filesystem;
         ComponentRun& run = runs[static_cast<std::size_t>(c - 1)];
+        const int n_components = static_cast<int>(runs.size());
         const auto piece_start = std::chrono::steady_clock::now();
-        const ChunkStoreComponent* piece = nullptr;
-        for (const auto& component : store.components) {
-            if (component.id == c) piece = &component;
-        }
-        if (!piece) {
-            throw std::runtime_error("chunked run: the store has no gene table for piece " +
-                                     std::to_string(c));
-        }
-        const ChunkComponentFit* fit = nullptr;
-        for (const auto& f : fits) {
-            if (f.component == c) fit = &f;
-        }
+        const ChunkStoreComponent& piece = piece_of(c);
+        const ChunkComponentFit* fit = fit_of(c);
         std::error_code ec;
         fs::create_directories(run.dir, ec);
         if (ec) throw std::runtime_error("cannot create '" + run.dir + "': " + ec.message());
-        // The piece's own parameters: the user's scale, else the one its prior cells give, and
-        // the initial cells of its fit. The piece's dump states them, as a single run's does.
+        // The piece's own parameters: the user's scale, else the one its prior
+        // cells give, and the initial cells of its fit. The piece's dump states
+        // them, as a single run's does.
         const double piece_scale = fit && fit->params.scale > 0 ? fit->params.scale
-                                                                 : opts.segmentation.scale;
+                                                                : opts.segmentation.scale;
         const std::string piece_scale_std = fit && !fit->params.scale_std.empty()
             ? fit->params.scale_std : opts.segmentation.scale_std;
         RunOptions piece_opts = opts;
         piece_opts.segmentation.scale = piece_scale;
         piece_opts.segmentation.scale_std = piece_scale_std;
         if (fit && fit->n_cells_init > 0) piece_opts.segmentation.n_cells_init = fit->n_cells_init;
-        if (fit) check_chunked_scale(*fit, *piece, chunk_work.plan, opts);
+        if (fit) check_chunked_scale(*fit, piece, chunk_work.plan, opts);
         save_params_toml(piece_opts, cli_cmd, run.paths.params_dump);
         std::optional<ComponentLogScope> log_scope;
         if (split) {
             log_scope.emplace(run.paths.log_file, resume);
+            const auto [n_chunks, peak] = piece_chunks(c);
             spdlog::info("Baysor {} (git {}): {}", BAYSOR_VERSION, BAYSOR_GIT_COMMIT, cli_cmd);
             spdlog::info("==================== piece {}/{}: {} molecules, {} chunks, predicted peak {} "
-                         "====================", c, n_components,
-                         format_count(piece->n_molecules),
-                         std::count_if(chunk_work.plan.chunks.begin(), chunk_work.plan.chunks.end(),
-                                       [c](const ChunkInfo& chunk) { return chunk.component == c; }),
-                         format_bytes(static_cast<double>(std::accumulate(
-                             chunk_work.plan.chunks.begin(), chunk_work.plan.chunks.end(),
-                             std::int64_t{0}, [c](std::int64_t m, const ChunkInfo& chunk) {
-                                 return chunk.component == c
-                                     ? std::max(m, chunk.predicted_peak_bytes) : m;
-                             }))));
+                         "====================", c, n_components, format_count(piece.n_molecules),
+                         n_chunks, format_bytes(static_cast<double>(peak)));
             write_run_info(run.paths.run_info, cli_cmd, n_threads, coordinates, opts.prior,
                            {{"component", c}, {"components", n_components}});
         }
-        // Phase 2: today's segmentation of every chunk of this piece.
+        // Phase 2: the segmentation of every chunk of this piece.
         ChunkSegOptions seg_opts;
         seg_opts.scale = piece_scale;
         seg_opts.scale_std = piece_scale_std;
@@ -721,41 +780,19 @@ int run_chunked_run(
         seg_opts.resume = resume;
         seg_opts.plot = args.plot;
         seg_opts.component = c;
-        const std::vector<ChunkSegResult> segments = segment_chunks(scratch_dir, seg_opts);
-        // The fast colours: every chunk averaged its core molecules over its own
-        // graph in its segmentation run; the Lab map is fitted once over the
-        // piece's averaged coordinates and the colours go into the .seg files,
-        // before the stitch and the outputs read them.
+        segment_chunks(scratch_dir, seg_opts);
         if (!args.skip_ncv_color && fit && fit->params.ncv && fit->params.ncv->fast) {
-            set_stage("fitting the fast NCV colours of piece " + std::to_string(c));
-            std::int64_t largest_rows = 0;
-            for (const auto& chunk : store.chunks) {
-                if (chunk.component != c) continue;
-                largest_rows = std::max(largest_rows, chunk.core_rows + chunk.halo_rows);
-            }
-            MemoryStage colours_stage("ncv colours", c, 0, largest_rows);
-            const ChunkNcvColorsResult colours = apply_chunk_ncv_colors(
-                scratch_dir, c, *fit->params.ncv, true);
-            colours_stage.end();
-            if (colours.skipped) {
-                spdlog::info("Piece {}/{}: the fast NCV colours of an earlier run are kept ({} core "
-                             "molecules).", c, n_components, format_count(colours.core_rows));
-            } else {
-                spdlog::info("Piece {}/{}: fast NCV colours of {} core molecules written in {:.1f} s "
-                             "(Lab map {:.1f} s, colours {:.1f} s, {} sample molecules).", c,
-                             n_components, format_count(colours.core_rows), colours.seconds,
-                             colours.fit_seconds, colours.write_seconds,
-                             format_count(colours.sample_rows));
-            }
+            fit_fast_colours(c, *fit);
         }
         // The stitch of the piece's cell versions.
+        set_stage("stitching the chunks of piece " + std::to_string(c));
         ChunkStitchOptions stitch_opts;
         stitch_opts.resume = resume;
-        set_stage("stitching the chunks of piece " + std::to_string(c));
-        std::optional<MemoryStage> stitch_stage;
-        stitch_stage.emplace("stitch", c, 0, piece->n_molecules);
-        const ChunkStitchResult stitch = stitch_chunks(scratch_dir, c, stitch_opts);
-        stitch_stage.reset();
+        ChunkStitchResult stitch;
+        {
+            const MemoryStage stitch_stage("stitch", c, 0, piece.n_molecules);
+            stitch = stitch_chunks(scratch_dir, c, stitch_opts);
+        }
         // The piece's outputs.
         set_stage("writing the outputs of piece " + std::to_string(c));
         ChunkFinalizeOptions fin_opts;
@@ -771,8 +808,8 @@ int run_chunked_run(
         fin_opts.paths = run.paths;
         const ChunkFinalizeResult fin = finalize_chunks(scratch_dir, c, fin_opts);
         run.summary.n_molecules = fin.molecules;
-        run.summary.n_genes = static_cast<int>(piece->gene_names.size());
-        run.summary.n_dims = piece->is_3d ? 3 : 2;
+        run.summary.n_genes = static_cast<int>(piece.gene_names.size());
+        run.summary.n_dims = piece.is_3d ? 3 : 2;
         run.summary.n_cells = fin.n_cells;
         run.summary.max_cell_label = fin.n_cells;
         run.qc = fin.qc_summary;
@@ -786,7 +823,7 @@ int run_chunked_run(
         run.exit_code = fin.n_optional_failures > 0 ? kExitCompletedWithErrors : 0;
         total_cells += fin.n_cells;
         spdlog::info("Piece {}/{}: stitch and finalisation process peak RSS {}.", c, n_components,
-                     format_bytes(static_cast<double>(run_peak_rss_bytes())));
+                     format_bytes(static_cast<double>(process_peak_rss_bytes())));
         spdlog::info("Piece {}/{}: {} molecules, {} cells ({} noise), stitch: {} cells from {} "
                      "versions ({} matched pairs, {} translated, {} orphaned of which {} rescued, "
                      "{} left unassigned); {}s.", c, n_components, format_count(fin.molecules),
@@ -805,22 +842,16 @@ int run_chunked_run(
         }
         release_free_heap();
     }
-    run_control::set_exit_note(
-        "The pieces are complete and kept; --resume finishes the run: " +
-        checkpoints.resume_command());
 
-    const nlohmann::json chunks =
-        nlohmann::json::parse(chunks_run_info_json(chunk_work.plan, &store));
-    int rc = 0;
-    bool report_failed = false;
-    if (args.plot) {
-        const auto t_report = std::chrono::steady_clock::now();
+    /// The HTML reports of the run; false when they failed. The page states the
+    /// run's true process peak, which is only known after the stage ends: it
+    /// carries a token that is filled in here.
+    bool write_reports() {
         // The report stage's own peak, not the run's high-water mark. The
-        // finalisation's freed pages are returned first, so the stage does
-        // not inherit its peak.
+        // finalisation's freed pages are returned first, so the stage does not
+        // inherit its peak.
         release_free_heap();
-        // The stage resets the high-water mark itself and keeps the peak it clears.
-        MemoryStage report_stage("report", 0, 0, total_core_molecules);
+        ChunkedReportOutputs reports;
         try {
             ChunkedReportInputs ri;
             ri.scratch_dir = scratch_dir;
@@ -836,7 +867,7 @@ int run_chunked_run(
             ri.min_molecules_per_cell = opts.molecules.min_molecules_per_cell;
             ri.confidence_nn_id = opts.molecules.confidence_nn_id;
             ri.memory_limit = opts.chunks.memory_limit;
-            ri.peak_rss_bytes = run_peak_rss_bytes();
+            ri.peak_rss_bytes = process_peak_rss_bytes();
             ri.notes = chunk_work.plan.notes;
             std::int64_t offset = 0;
             for (const auto& run : runs) {
@@ -848,15 +879,12 @@ int run_chunked_run(
                 ri.components.push_back(std::move(c));
                 offset += run.summary.max_cell_label;
             }
-            ChunkedReportOutputs reports = generate_chunked_reports(ri);
-            // The report's split section states the run's true process peak;
-            // the value is only known after the report stage ends, so the
-            // generated page carries a token that is filled in here.
-            report_stage.end();
-            // The page carries a token for the run's peak, which is only known
-            // now: fill it in place (the report is tens of MB on a whole slide).
+            {
+                const MemoryStage report_stage("report", 0, 0, total_core_molecules);
+                reports = generate_chunked_reports(ri);
+            }
             const std::string peak_token = "<!--run-peak-->";
-            const std::string peak = format_bytes(static_cast<double>(run_peak_rss_bytes()));
+            const std::string peak = format_bytes(static_cast<double>(process_peak_rss_bytes()));
             for (std::size_t at = reports.html.find(peak_token); at != std::string::npos;
                  at = reports.html.find(peak_token, at + peak.size())) {
                 reports.html.replace(at, peak_token.size(), peak);
@@ -867,61 +895,125 @@ int run_chunked_run(
                              reports.sample_rows)), format_count(reports.total_molecules));
             spdlog::info("Report stage peak RSS {} (run peak so far {}).",
                          format_bytes(static_cast<double>(process_high_water_rss_bytes())),
-                         format_bytes(static_cast<double>(run_peak_rss_bytes())));
+                         format_bytes(static_cast<double>(process_peak_rss_bytes())));
+            return true;
         } catch (const std::exception& e) {
-            report_failed = true;
             spdlog::error("The HTML reports are not written: {}", e.what());
+            return false;
         }
     }
-    if (split) {
-        const MemoryStage merge_stage("merge: pieces", 0, 0, 0);
-        rc = merge_split_runs(coordinates, opts, args, out_paths, cli_cmd, n_threads, tissue, runs,
-                              checkpoints, chunks);
-    } else {
+
+    /// The run's results: the pieces' merge for several pieces, the top-level
+    /// files of the only piece otherwise.
+    int merge() {
+        const nlohmann::json chunks =
+            nlohmann::json::parse(chunks_run_info_json(chunk_work.plan, &store));
+        if (split) {
+            const MemoryStage merge_stage("merge: pieces", 0, 0, 0);
+            return merge_split_runs(coordinates, opts, args, out_paths, cli_cmd, n_threads,
+                                    tissue, runs, checkpoints, chunks);
+        }
         // One piece: its outputs are the top-level files.
         write_run_info(out_paths.run_info, cli_cmd, n_threads, coordinates, opts.prior,
                        {{"chunks", chunks},
-                        {"peak_rss_bytes", run_peak_rss_bytes()}});
+                        {"peak_rss_bytes", process_peak_rss_bytes()}});
         spdlog::info("Results of the piece saved to '{}' in {} style ({} cells).", args.output,
                      to_string(args.output_style), format_count(total_cells));
-        rc = runs.front().exit_code;
+        return runs.front().exit_code;
     }
-    // The true peak of the whole process: every stage was measured with the
-    // trace's VmHWM resets, which forget the earlier peaks, so this line (and
-    // run_info.json) is the run's own answer, not a stage's.
-    spdlog::info("Run peak RSS {} (true process peak, report and merges included).",
-                 format_bytes(static_cast<double>(run_peak_rss_bytes())));
-    set_stage("finishing");
-    // A run with a failed step keeps its scratch: --resume reuses the chunk results, the stitch
-    // and the finalisation of the pieces and redoes only what failed.
-    const bool failed = report_failed || rc != 0;
-    if (failed) {
-        if (!split) {
-            spdlog::error("The run completed with errors (see above). The molecule table, cell "
-                          "stats and count matrix are complete.");
+
+    /// A run with a failed step keeps its scratch: --resume reuses the chunk
+    /// results, the stitch and the finalisation of the pieces and redoes only
+    /// what failed.
+    void clean_scratch(bool failed) {
+        if (!opts.chunks.keep_scratch && !failed) {
+            remove_scratch(scratch_dir, /*whole=*/true);
+        } else if (!failed) {
+            spdlog::info("The chunk scratch (store, fits, .seg, stitch and finalisation files) is "
+                         "kept in '{}' (--keep-scratch).", scratch_dir);
         }
-        spdlog::error("The chunk scratch is kept in '{}'. To redo the failed steps without "
-                      "repeating the segmentation, run: {}", scratch_dir,
-                      checkpoints.resume_command());
     }
-    if (!opts.chunks.keep_scratch && !failed) {
-        remove_chunk_segments(scratch_dir);
-        remove_chunk_report_files(scratch_dir);
-        remove_chunk_stitch(scratch_dir);
-        remove_chunk_final(scratch_dir);
-        remove_chunk_fit_files(scratch_dir);
-        remove_chunk_store(scratch_dir);
-        std::error_code ec;
-        if (std::filesystem::is_empty(scratch_dir, ec) && !ec) {
-            std::filesystem::remove(scratch_dir, ec);
+
+    /// The whole chunked run: the store, the fits, every piece, the reports, the
+    /// merge and the scratch.
+    int run() {
+        using run_control::set_stage;
+        resume = checkpoints.options().resume;
+        set_stage("writing the chunk store");
+        {
+            const MemoryStage store_stage("store", 0, 0, 0);
+            store = store_chunks(tissue, chunk_work, coordinates, opts, args.output, resume);
         }
-    } else if (!failed) {
-        spdlog::info("The chunk scratch (store, fits, .seg, stitch and finalisation files) is kept "
-                     "in '{}' (--keep-scratch).", scratch_dir);
+        // The input passes leave their reader buffers in Arrow's pool (2 GiB
+        // after the ovarian slide's store pass); every later stage would sit on
+        // them.
+        release_reader_memory();
+        release_free_heap();
+        scratch_dir = chunk_scratch_dir(opts.chunks, args.output);
+        // A fresh run replaces the results of an earlier one.
+        if (!resume) remove_scratch(scratch_dir, /*whole=*/false);
+        // The prior checks docs/run.md promises for every run with a prior, on
+        // the numbers of the tables pass: a prior that covers almost no molecule
+        // stops the run here, before the fits.
+        check_chunked_prior(store, chunk_work, opts);
+
+        create_piece_paths();
+        fit_pieces();
+        plan_report_sample();
+
+        // Every piece: segment its chunks, stitch them, finalise and write its
+        // outputs.
+        run_control::set_exit_note(
+            "The finished chunks are kept: re-run with --resume to continue the run.");
+        for (int c = 1; c <= static_cast<int>(runs.size()); ++c) run_piece(c);
+        run_control::set_exit_note(
+            "The pieces are complete and kept; --resume finishes the run: " +
+            checkpoints.resume_command());
+
+        const bool report_failed = args.plot && !write_reports();
+        const int rc = merge();
+        // The true peak of the whole process: every stage was measured with the
+        // trace's VmHWM resets, which forget the earlier peaks, so this line (and
+        // run_info.json) is the run's own answer, not a stage's.
+        spdlog::info("Run peak RSS {} (true process peak, report and merges included).",
+                     format_bytes(static_cast<double>(process_peak_rss_bytes())));
+        set_stage("finishing");
+        const bool failed = report_failed || rc != 0;
+        if (failed) {
+            if (!split) {
+                spdlog::error("The run completed with errors (see above). The molecule table, cell "
+                              "stats and count matrix are complete.");
+            }
+            spdlog::error("The chunk scratch is kept in '{}'. To redo the failed steps without "
+                          "repeating the segmentation, run: {}", scratch_dir,
+                          checkpoints.resume_command());
+        }
+        clean_scratch(failed);
+        if (report_failed) return kExitCompletedWithErrors;
+        return rc;
     }
-    if (report_failed) return kExitCompletedWithErrors;
-    return rc;
+};
+
+}  // namespace
+
+int run_chunked_run(
+    const std::string& coordinates,
+    RunOptions& opts,
+    const RunArgs& args,
+    const OutputPaths& out_paths,
+    const std::string& cli_cmd,
+    RunCheckpoints& checkpoints,
+    int n_threads,
+    const std::vector<StainImageSpec>& stain_specs,
+    const TissueComponents& tissue,
+    ChunkPreparation& chunk_work
+) {
+    ChunkedRun run{coordinates, opts, args, out_paths, cli_cmd, checkpoints, stain_specs,
+                   tissue, chunk_work};
+    run.n_threads = n_threads;
+    return run.run();
 }
+
 
 /// A run that would be chunked but that the chunk line cannot serve (`reason`) segments each
 /// piece in one run, as in `cpp-0.9.0`: warn with the predicted peak of that run and stop only
