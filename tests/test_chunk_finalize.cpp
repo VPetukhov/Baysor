@@ -45,10 +45,10 @@ std::vector<std::string> lines_of(const std::string& text) {
     return lines;
 }
 
-/// A 400 x 300 µm field of cells on a 20 µm lattice, two genes per cell type
-/// plus a little ambient RNA. `coincident_pairs` pairs of molecules share their
-/// coordinates exactly (the graph stage jitters them, so the monolith builds
-/// its graph twice).
+/// A 400 x 300 µm field of cells on a 20 µm lattice (20 x 15 cells), two
+/// genes per cell type plus a little ambient RNA. `coincident_pairs` pairs of
+/// molecules share their coordinates exactly (the graph stage jitters them,
+/// so the monolith builds its graph twice).
 std::string write_field(const TempDir& tmp, const std::string& name, unsigned seed,
                         int coincident_pairs = 0) {
     std::mt19937 rng(seed);
@@ -57,8 +57,8 @@ std::string write_field(const TempDir& tmp, const std::string& name, unsigned se
     std::ofstream f(tmp.path / name);
     f.precision(10);
     f << "x,y,gene\n";
-    for (int cj = 0; cj < 30; ++cj) {
-        for (int ci = 0; ci < 40; ++ci) {
+    for (int cj = 0; cj < 15; ++cj) {
+        for (int ci = 0; ci < 20; ++ci) {
             const int g0 = (ci + cj) % 2 == 0 ? 1 : 3;
             for (int m = 0; m < 40; ++m) {
                 f << ci * 20.0 + 10.0 + jitter(rng) << ',' << cj * 20.0 + 10.0 + jitter(rng)
@@ -66,8 +66,8 @@ std::string write_field(const TempDir& tmp, const std::string& name, unsigned se
             }
         }
     }
-    for (int m = 0; m < 1500; ++m) {
-        f << 800.0 * u(rng) << ',' << 600.0 * u(rng) << ",G" << (1 + static_cast<int>(4 * u(rng))) << "\n";
+    for (int m = 0; m < 400; ++m) {
+        f << 400.0 * u(rng) << ',' << 300.0 * u(rng) << ",G" << (1 + static_cast<int>(4 * u(rng))) << "\n";
     }
     for (int pair = 0; pair < coincident_pairs; ++pair) {
         for (int copy = 0; copy < 2; ++copy) {
@@ -323,7 +323,7 @@ TEST(ChunkCli, ALimitWhoseRowCapIsBelowTheHaloScaleIsRefused) {
 TEST(ChunkCli, FitFilesOfAnEarlierRunInTheSameScratchAreNotUsed) {
     TempDir tmp("chunk_stale_fits");
     const std::string f = write_field(tmp, "field.csv", 13);
-    const std::string common = " -m 5 -s 4 --iters 20 -t 1 --skip-ncv-color --chunk-size 8000";
+    const std::string common = " -m 5 -s 4 --iters 20 -t 1 --skip-ncv-color --chunk-size 2000";
     const std::string stale = tmp.file("stale");
     const std::string fresh = tmp.file("fresh");
     const std::string scratch = tmp.file("scratch");
@@ -351,7 +351,7 @@ TEST(ChunkCli, FitFilesOfAnEarlierRunInTheSameScratchAreNotUsed) {
 TEST(ChunkCli, ThePlanRaisesTheSoftLimitOfOpenFilesForTheStore) {
     TempDir tmp("chunk_open_files");
     const std::string f = write_field(tmp, "field.csv", 15);
-    const std::string opts = " -m 5 -s 4 --iters 2 -t 1 --skip-ncv-color --chunk-size 2000";
+    const std::string opts = " -m 5 -s 4 --iters 2 -t 1 --skip-ncv-color --chunk-size 400";
     auto r = run_cli(tmp, "run '" + f + "'" + opts + " -o '" + tmp.file("soft") + "'", "",
                      "ulimit -Sn 48");
     EXPECT_EQ(r.exit_code, 0) << r.out << r.err;
@@ -365,7 +365,7 @@ TEST(ChunkCli, SeveralChunksWriteOneSetOfOutputsAndResume) {
     TempDir tmp("chunk_multi");
     const std::string f = write_field(tmp, "field.csv", 12);
     const std::string opts =
-        " -m 5 -s 4 --iters 20 -t 1 --skip-ncv-color --n-clusters 2 --chunk-size 8000";
+        " -m 5 -s 4 --iters 20 -t 1 --skip-ncv-color --n-clusters 2 --chunk-size 2000";
     const std::string out = tmp.file("out");
     const std::string scratch = tmp.file("scratch");
     auto r = run_cli(tmp, "run '" + f + "'" + opts + " --chunk-scratch '" + scratch +
@@ -492,7 +492,7 @@ TEST(ChunkCli, SeveralChunksCarryTheSharedNcvColours) {
     const std::string f = write_field(tmp, "field.csv", 13);
     const std::string out = tmp.file("out");
     auto r = run_cli(tmp, "run '" + f + "' -m 5 -s 4 --iters 20 -t 1 --n-clusters 2 "
-                          "--chunk-size 8000 -o '" + out + "'");
+                          "--chunk-size 2000 -o '" + out + "'");
     ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
     const fs::path o(out);
     const auto info = nlohmann::json::parse(read_text_file(o / "run_info.json"));
@@ -525,7 +525,7 @@ TEST(ChunkCli, SeveralChunksWriteTsvAndParquetCountMatrices) {
     TempDir tmp("chunk_formats");
     const std::string f = write_field(tmp, "field.csv", 14);
     const std::string opts = " -m 5 -s 4 --iters 20 -t 1 --skip-ncv-color --n-clusters 2 "
-                             "--chunk-size 8000";
+                             "--chunk-size 2000";
     const std::string tsv = tmp.file("tsv");
     auto r = run_cli(tmp, "run '" + f + "'" + opts + " --count-matrix-format tsv -o '" + tsv + "'");
     ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
@@ -584,7 +584,7 @@ TEST(ChunkCli, CountMatricesAreSizedByTheFinalisationMarkers) {
     const std::string out = tmp.file("out");
     const std::string scratch = tmp.file("scratch");
     auto r = run_cli(tmp, "run '" + f + "' -m 5 -s 4 --iters 20 -t 1 --skip-ncv-color "
-                          "--n-clusters 2 --chunk-size 8000 --output-style parquet "
+                          "--n-clusters 2 --chunk-size 2000 --output-style parquet "
                           "--chunk-scratch '" + scratch + "' --keep-scratch -o '" + out + "'");
     ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
     std::int64_t counts = 0, expected = 0, n_kept = 0;
@@ -713,7 +713,7 @@ TEST(ChunkCli, AFailedPolygonStageOfAChunkedPieceEndsWithExitCode3) {
     const std::string f = write_field(tmp, "field.csv", 16);
     const std::string out = tmp.file("out");
     const auto r = run_cli(tmp, "run '" + f + "' -m 5 -s 4 --iters 12 -t 1 --skip-ncv-color "
-                                "--n-clusters 2 --chunk-size 8000 -o '" + out + "'",
+                                "--n-clusters 2 --chunk-size 2000 -o '" + out + "'",
                            "BAYSOR_TEST=fail_at=polygons");
     ASSERT_EQ(r.exit_code, 3) << r.out << r.err;
     const fs::path o(out);
@@ -731,7 +731,7 @@ TEST(ChunkCli, TheCountMatrixIsTheLastOutputOfAChunkedPiece) {
     const std::string f = write_field(tmp, "field.csv", 17);
     const std::string out = tmp.file("out");
     const auto r = run_cli(tmp, "run '" + f + "' -m 5 -s 4 --iters 12 -t 1 --skip-ncv-color "
-                                "--n-clusters 2 --chunk-size 8000 -o '" + out + "'",
+                                "--n-clusters 2 --chunk-size 2000 -o '" + out + "'",
                            "BAYSOR_TEST=fail_at=counts");
     EXPECT_NE(r.exit_code, 0) << r.out << r.err;
     const fs::path o(out);
@@ -748,7 +748,7 @@ TEST(ChunkCli, AnErrorInAChunkedRunPrintsTheResumeHint) {
     const std::string f = write_field(tmp, "field.csv", 18);
     const std::string out = tmp.file("out");
     const auto r = run_cli(tmp, "run '" + f + "' -m 5 -s 4 --iters 12 -t 1 --skip-ncv-color "
-                                "--n-clusters 2 --chunk-size 8000 -o '" + out + "'",
+                                "--n-clusters 2 --chunk-size 2000 -o '" + out + "'",
                            "BAYSOR_TEST=fail_at=molecule_table");
     EXPECT_EQ(r.exit_code, 1) << r.out << r.err;
     const std::string log = r.out + r.err;
@@ -843,7 +843,7 @@ TEST(ChunkCli, AResumeWithPlotFinalisesTheChunksThatHaveNoOutlines) {
     const std::string out = tmp.file("out");
     const std::string scratch = tmp.file("scratch");
     const std::string run = "run '" + f + "' -m 5 -s 4 --iters 12 -t 1 --skip-ncv-color "
-                            "--n-clusters 2 --chunk-size 8000 --chunk-scratch '" + scratch +
+                            "--n-clusters 2 --chunk-size 2000 --chunk-scratch '" + scratch +
                             "' --keep-scratch -o '" + out + "'";
     auto r = run_cli(tmp, run);
     ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
