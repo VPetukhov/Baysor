@@ -30,21 +30,30 @@ std::string drift_note(const BmmStabilityStats& s) {
 
 } // namespace
 
-ReportSections segmentation_report_sections(Context& c) {
-    ReportSections out;
-    const MoleculeData& d = c.d;
-    const std::int64_t n = d.n_molecules();
-    const auto& a = *c.in.assignment;
-    const CellTable& ct = c.cells;
-    const double min_n = std::max(1, c.in.min_molecules_per_cell);
-    const double expected_area = c.in.scale > 0 ? M_PI * c.in.scale * c.in.scale : NAN;
+namespace {
 
-    // ---- QC maps --------------------------------------------------------
-    // Each map is built once, as the MapLayer the viewer draws: the state,
-    // the colour range and the index image are computed here, and the noise
-    // layer's supported area gives the local-noise warning below.
-    std::vector<MapLayer> qc_layers;
-    std::vector<SupportLayer> qc_supports;
+/// The summary numbers the warnings, the rows, the distributions and the
+/// convergence chart share.
+struct SegStats {
+    double noise_frac = 0.0;
+    double noise_area_share = NAN;
+    std::vector<double> nmol, areas, elong, dens, pur;
+    double med_n = NAN, med_area = NAN, med_pur = NAN, med_ac = NAN;
+    double frac_low_ac = NAN, frac_large = NAN, frac_small = NAN;
+    HistogramBins mol_ac_bins;
+    std::vector<ChartLine> conv_lines;
+    std::size_t main_line = 0;
+    int n_iters = 0;
+    const BmmStabilityStats* stability = nullptr;
+    bool has_drift = false;
+};
+
+/// The QC map layers, their support images and the noise area share (the
+/// local-noise warning reads it): each map is built once, as the MapLayer the
+/// viewer draws - the state, the colour range and the index image.
+double build_qc_layers(const Context& c, std::vector<MapLayer>& qc_layers,
+                       std::vector<SupportLayer>& qc_supports) {
+    const CellTable& ct = c.cells;
     double noise_area_share = NAN;
     {
         const MapRaster& mr = *c.mr;
@@ -172,8 +181,18 @@ ReportSections segmentation_report_sections(Context& c) {
                                                      mr.win.width, mr.win.height));
         }
     }
+    return noise_area_share;
+}
 
-    // ---- summary numbers ------------------------------------------------
+/// The summary numbers of the cells, the assignment confidence and the cell
+/// count trace.
+SegStats segmentation_stats(const Context& c) {
+    const std::int64_t n = c.d.n_molecules();
+    const auto& a = *c.in.assignment;
+    const CellTable& ct = c.cells;
+    const double min_n = std::max(1, c.in.min_molecules_per_cell);
+    const double expected_area = c.in.scale > 0 ? M_PI * c.in.scale * c.in.scale : NAN;
+    SegStats st;
     std::int64_t n_noise = 0;
     for (int v : a) n_noise += v == 0;
     const double noise_frac = static_cast<double>(n_noise) / std::max<std::int64_t>(1, n);
@@ -281,6 +300,39 @@ ReportSections segmentation_report_sections(Context& c) {
     const BmmStabilityStats* stability = c.in.stability;
     const bool has_drift = stability && stability->has_drift();
 
+    st.noise_frac = noise_frac;
+    st.nmol = std::move(nmol);
+    st.areas = std::move(areas);
+    st.elong = std::move(elong);
+    st.dens = std::move(dens);
+    st.pur = std::move(pur);
+    st.med_n = med_n;
+    st.med_area = med_area;
+    st.med_pur = med_pur;
+    st.med_ac = med_ac;
+    st.frac_low_ac = frac_low_ac;
+    st.frac_large = frac_large;
+    st.frac_small = frac_small;
+    st.mol_ac_bins = std::move(mol_ac_bins);
+    st.conv_lines = std::move(conv_lines);
+    st.main_line = main_line;
+    st.n_iters = n_iters;
+    st.stability = stability;
+    st.has_drift = has_drift;
+    return st;
+}
+
+std::vector<Warning> segmentation_warnings(const Context& c, const SegStats& st) {
+    const double noise_frac = st.noise_frac;
+    const double noise_area_share = st.noise_area_share;
+    const double med_n = st.med_n, med_area = st.med_area;
+    const double med_pur = st.med_pur, med_ac = st.med_ac;
+    const double frac_low_ac = st.frac_low_ac, frac_large = st.frac_large, frac_small = st.frac_small;
+    const double min_n = std::max(1, c.in.min_molecules_per_cell);
+    const double expected_area = c.in.scale > 0 ? M_PI * c.in.scale * c.in.scale : NAN;
+    const PriorStats& ps = c.maps.prior_stats;
+    const BmmStabilityStats* stability = st.stability;
+    const bool has_drift = st.has_drift;
     std::vector<Warning> warns;
     if (noise_frac > 0.5) warns.push_back({2, fmt("%.0f", 100 * noise_frac) + "% of molecules are noise (not assigned to cells)."});
     else if (noise_frac > 0.3) warns.push_back({1, fmt("%.0f", 100 * noise_frac) + "% of molecules are noise (not assigned to cells)."});
@@ -326,9 +378,19 @@ ReportSections segmentation_report_sections(Context& c) {
                             "molecules marked as noise (see the noise-fraction map)."});
     }
 
-    out.warnings = std::move(warns);
-    auto& rows = out.rows;
-    std::string h;
+    return warns;
+}
+
+void segmentation_summary_rows(const Context& c, const SegStats& st,
+                               std::vector<std::pair<std::string, std::string>>& rows) {
+    const double noise_frac = st.noise_frac;
+    const double med_n = st.med_n, med_area = st.med_area;
+    const double med_pur = st.med_pur, med_ac = st.med_ac;
+    const double expected_area = c.in.scale > 0 ? M_PI * c.in.scale * c.in.scale : NAN;
+    const PriorStats& ps = c.maps.prior_stats;
+    const BmmStabilityStats* stability = st.stability;
+    const bool has_drift = st.has_drift;
+    const int n_iters = st.n_iters;
     rows.push_back({"Noise (not assigned to cells)", fmt("%.1f", 100 * noise_frac) + "% of molecules"});
     if (std::isfinite(med_n)) rows.push_back({"Molecules per cell", "median " + fmt("%.0f", med_n)});
     if (std::isfinite(med_area)) {
@@ -380,7 +442,11 @@ ReportSections segmentation_report_sections(Context& c) {
         }
         rows.push_back({"Iterations", it});
     }
+}
 
+std::string qc_maps_section(const Context& c, const std::vector<MapLayer>& qc_layers,
+                            const std::vector<SupportLayer>& qc_supports) {
+    std::string h;
     // Maps.
     {
         const MapRaster& mr = *c.mr;
@@ -410,9 +476,17 @@ ReportSections segmentation_report_sections(Context& c) {
     }
 
     h += "</details>";
-    out.maps = std::move(h);
-    // Distributions.
-    h = section_start("qc-dist", "Distributions");
+    return h;
+}
+
+std::string distributions_section(const Context& c, const SegStats& st) {
+    const MoleculeData& d = c.d;
+    const std::vector<double>& nmol = st.nmol, &areas = st.areas, &elong = st.elong;
+    const std::vector<double>& dens = st.dens, &pur = st.pur;
+    const HistogramBins& mol_ac_bins = st.mol_ac_bins;
+    const double min_n = std::max(1, c.in.min_molecules_per_cell);
+    const double expected_area = c.in.scale > 0 ? M_PI * c.in.scale * c.in.scale : NAN;
+    std::string h = section_start("qc-dist", "Distributions");
     h += section_start("qc-cells", "Cell statistics", true);
     {
         std::string grid = "<div class=\"grid\">";
@@ -479,10 +553,13 @@ ReportSections segmentation_report_sections(Context& c) {
     }
 
     h += "</details></details>";  // Confidence, Distributions
-    out.distributions = std::move(h);
+    return h;
+}
 
-    // Convergence.
-    h = section_start("qc-conv", "Convergence");
+std::string convergence_section(const Context& c, const SegStats& st) {
+    const std::vector<ChartLine>& conv_lines = st.conv_lines;
+    const std::size_t main_line = st.main_line;
+    std::string h = section_start("qc-conv", "Convergence");
     std::string conv_note;
     if (c.in.stability && (c.in.stability->has_change() || c.in.stability->has_drift())) {
         const BmmStabilityStats& s = *c.in.stability;
@@ -596,8 +673,23 @@ ReportSections segmentation_report_sections(Context& c) {
         h += "<div class=\"card\">" + svg_line_chart({share, threshold}, o) + cap + "</div>";
     }
     h += "</div></div></details>";
-    out.convergence = std::move(h);
+    return h;
+}
 
+} // namespace
+
+ReportSections segmentation_report_sections(Context& c) {
+    ReportSections out;
+    std::vector<MapLayer> qc_layers;
+    std::vector<SupportLayer> qc_supports;
+    const double noise_area_share = build_qc_layers(c, qc_layers, qc_supports);
+    SegStats st = segmentation_stats(c);
+    st.noise_area_share = noise_area_share;
+    out.warnings = segmentation_warnings(c, st);
+    segmentation_summary_rows(c, st, out.rows);
+    out.maps = qc_maps_section(c, qc_layers, qc_supports);
+    out.distributions = distributions_section(c, st);
+    out.convergence = convergence_section(c, st);
     // NCV manifold: one point per gene in the colour-embedding UMAP. The fast
     // colours (`--ncv-method fast`) have no UMAP; the section says so.
     if (!c.in.ncv_report || c.in.ncv_report->gene_ids.empty()) {
@@ -609,8 +701,7 @@ ReportSections segmentation_report_sections(Context& c) {
         }
         return out;
     }
-    h = gene_manifold_figure(c);
-    out.manifold = std::move(h);
+    out.manifold = gene_manifold_figure(c);
     return out;
 }
 

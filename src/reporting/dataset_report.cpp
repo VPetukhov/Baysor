@@ -201,27 +201,46 @@ std::string noise_model_chart(const Context& c) {
     return svg_histogram(b, o, {sig, noi});
 }
 
-ReportSections dataset_report_sections(Context& c, const std::vector<Inset>& insets) {
-    ReportSections out;
+namespace {
+
+/// The statistics the summary rows, the warnings and the artifacts share.
+struct DatasetStats {
+    double expected_noise = 0.0;
+    std::int64_t n_min_noise = 0;
+    int top_gene = 0;
+    Profile px, py;
+    std::map<double, int> zs;  ///< distinct z planes of a 3D run
+    bool many = false;         ///< z is continuous (more than 64 distinct planes)
+};
+
+DatasetStats dataset_statistics(const Context& c, const TissueMask& tm) {
     const MoleculeData& d = c.d;
     const std::int64_t n = d.n_molecules();
-    const std::size_t nm = static_cast<std::size_t>(n);
-    const std::int64_t total_n = c.total_molecules > 0 ? c.total_molecules : n;
-    const double weight = c.molecule_weight > 0 ? c.molecule_weight : 1.0;
     const int G = d.n_genes();
-    const double area = c.box.width() * c.box.height();
-    const TissueMask tm = tissue_mask(c);
-
-    // ---- statistics -------------------------------------------------------
+    DatasetStats s;
     double noise_sum = 0;
-    std::int64_t n_min_noise = 0;
-    for (double v : d.confidence) { noise_sum += 1.0 - v; n_min_noise += v < 0.01; }
-    const double expected_noise = n > 0 ? noise_sum / n : 0.0;
+    for (double v : d.confidence) { noise_sum += 1.0 - v; s.n_min_noise += v < 0.01; }
+    s.expected_noise = n > 0 ? noise_sum / n : 0.0;
     const std::vector<double>& gene_cnt = c.gene_total;
-    int top_gene = 0;
-    for (int g = 1; g < G; ++g) if (gene_cnt[g] > gene_cnt[top_gene]) top_gene = g;
-    const Profile px = density_profile(c, tm, true), py = density_profile(c, tm, false);
+    for (int g = 1; g < G; ++g) if (gene_cnt[g] > gene_cnt[s.top_gene]) s.top_gene = g;
+    s.px = density_profile(c, tm, true);
+    s.py = density_profile(c, tm, false);
+    // Distinct z planes (or "continuous"), shared by the summary row and the chart.
+    if (d.is_3d()) {
+        for (double z : d.z) { if (!s.many) { s.zs[z]++; if (s.zs.size() > 64) s.many = true; } }
+    }
+    return s;
+}
 
+std::vector<Warning> dataset_warnings(const Context& c, const DatasetStats& st) {
+    const MoleculeData& d = c.d;
+    const std::int64_t n = d.n_molecules();
+    const int G = d.n_genes();
+    const std::vector<double>& gene_cnt = c.gene_total;
+    const int top_gene = st.top_gene;
+    const double expected_noise = st.expected_noise;
+    const Profile& px = st.px;
+    const Profile& py = st.py;
     std::vector<Warning> warns;
     if (expected_noise > 0.5) warns.push_back({2, "Expected noise level is " + fmt("%.0f", 100 * expected_noise) + "% of molecules."});
     else if (expected_noise > 0.3) warns.push_back({1, "Expected noise level is " + fmt("%.0f", 100 * expected_noise) + "% of molecules."});
@@ -245,11 +264,13 @@ ReportSections dataset_report_sections(Context& c, const std::vector<Inset>& ins
                                  "% of the molecule bounding box: check the image pixel size and origin."});
         }
     }
+    return warns;
+}
 
-    // ---- overview layers ----------------------------------------------------
-    std::vector<OverviewLayer> layers;
-    std::vector<std::pair<std::string, std::string>> modes;
-    std::string legends;
+void overview_layers(const Context& c, std::vector<OverviewLayer>& layers,
+                     std::vector<std::pair<std::string, std::string>>& modes, std::string& legends) {
+    const MoleculeData& d = c.d;
+    const std::size_t nm = static_cast<std::size_t>(c.d.n_molecules());
     for (size_t i = 0; i < c.stains.size(); ++i) {
         OverviewLayer L;
         L.group = "bg";
@@ -341,11 +362,17 @@ ReportSections dataset_report_sections(Context& c, const std::vector<Inset>& ins
         layers.push_back(std::move(S));
     }
     modes.push_back({"none", "none"});
+}
 
-    // Summary rows and warnings are merged with the segmentation statistics.
-    auto& rows = out.rows;
-    out.warnings = std::move(warns);
-    std::string h;
+void dataset_summary_rows(const Context& c, const DatasetStats& st,
+                          std::vector<std::pair<std::string, std::string>>& rows) {
+    const MoleculeData& d = c.d;
+    const std::int64_t n = d.n_molecules();
+    const std::int64_t total_n = c.total_molecules > 0 ? c.total_molecules : n;
+    const double weight = c.molecule_weight > 0 ? c.molecule_weight : 1.0;
+    const int G = d.n_genes();
+    const double expected_noise = st.expected_noise;
+    const std::int64_t n_min_noise = st.n_min_noise;
     if (!c.in.input_path.empty()) rows.push_back({"Input", esc(c.in.input_path)});
     rows.push_back({"Molecules", format_number(total_n) + " (" + std::to_string(total_n) + ")"});
     if (weight != 1.0) {
@@ -359,16 +386,10 @@ ReportSections dataset_report_sections(Context& c, const std::vector<Inset>& ins
                                   fmt("%.1f", c.box.ymin) + "…" + fmt("%.1f", c.box.ymax) + ")"});
     rows.push_back({"Tissue area (20 µm bins with molecules)", fmt("%.3f", c.tissue_area / 1e6) + " mm²; median density " +
                                                                   fmt("%.2f", c.tissue_density) + " molecules/µm²"});
-    // Distinct z planes (or "continuous"), shared by the summary row and the chart.
-    std::map<double, int> zs;
-    bool many = false;
-    if (d.is_3d()) {
-        for (double z : d.z) { if (!many) { zs[z]++; if (zs.size() > 64) many = true; } }
-    }
     if (d.is_3d()) {
         auto [zmn, zmx] = std::minmax_element(d.z.begin(), d.z.end());
         rows.push_back({"z", fmt("%.2f", *zmn) + "…" + fmt("%.2f", *zmx) +
-                                 (many ? std::string(", continuous") : ", " + std::to_string(zs.size()) + " distinct values") +
+                                 (st.many ? std::string(", continuous") : ", " + std::to_string(st.zs.size()) + " distinct values") +
                                  "; all 2D views project molecules onto x/y"});
     }
     rows.push_back({"Noise (molecule confidence model)", "expected " + fmt("%.1f", 100 * expected_noise) +
@@ -409,6 +430,15 @@ ReportSections dataset_report_sections(Context& c, const std::vector<Inset>& ins
                                                     ") µm; covers " + fmt("%.0f", 100 * s.coverage) + "% of the data"});
     }
     if (!c.in.command.empty()) rows.push_back({"Command", "<code>" + esc(c.in.command) + "</code>"});
+}
+
+std::string overview_section(const Context& c, const std::vector<Inset>& insets) {
+    const MoleculeData& d = c.d;
+    std::vector<OverviewLayer> layers;
+    std::vector<std::pair<std::string, std::string>> modes;
+    std::string legends;
+    overview_layers(c, layers, modes, legends);
+    std::string h;
     // Overview: one figure block, so that its control row sticks only while the
     // overview is on screen (see the .fig rule of the report CSS).
     h += section_start("ds-overview", "Overview");
@@ -513,8 +543,16 @@ ReportSections dataset_report_sections(Context& c, const std::vector<Inset>& ins
     }
 
     h += "</details></details>";  // Insets, Overview
-    out.overview = std::move(h);
-    h = section_start("ds-artifacts", "Artifacts");
+    return h;
+}
+
+std::string artifacts_section(const Context& c, const DatasetStats& st) {
+    const MoleculeData& d = c.d;
+    const Profile& px = st.px;
+    const Profile& py = st.py;
+    const std::map<double, int>& zs = st.zs;
+    const bool many = st.many;
+    std::string h = section_start("ds-artifacts", "Artifacts");
     // Each set of charts answers one question and gets one block.
     {
         std::string prof = "<div class=\"grid\" style=\"--min:460px\">";
@@ -568,8 +606,12 @@ ReportSections dataset_report_sections(Context& c, const std::vector<Inset>& ins
             "All 2D views of the reports project the molecules onto x/y.");
     }
     h += "</details>";
-    out.artifacts = std::move(h);
-    h.clear();
+    return h;
+}
+
+std::string preview_confidence_section(const Context& c) {
+    const MoleculeData& d = c.d;
+    std::string h;
     if (!c.run) {
         const std::string nc = noise_model_chart(c);
         if (!nc.empty()) {
@@ -599,9 +641,26 @@ ReportSections dataset_report_sections(Context& c, const std::vector<Inset>& ins
             "Confidence is the noise-model probability of the intracellular component.");
     }
 
-    out.confidence = std::move(h);
-    h.clear();
+    return h;
+}
 
+/// The raster the gene-map and cluster-map figures share: the window, the
+/// cluster bandwidth and the tissue mask of that window.
+struct GeneMapRaster {
+    RasterWindow win;
+    double h_cluster = 0.0;
+    std::vector<uint8_t> tissue;
+};
+
+std::string gene_maps_figure(const Context& c, GeneMapRaster* shared) {
+    const MoleculeData& d = c.d;
+    const std::int64_t n = d.n_molecules();
+    const std::size_t nm = static_cast<std::size_t>(n);
+    const double weight = c.molecule_weight > 0 ? c.molecule_weight : 1.0;
+    const int G = d.n_genes();
+    const double area = c.box.width() * c.box.height();
+    const std::vector<double>& gene_cnt = c.gene_total;
+    std::string h;
     // Gene maps.
     {
         const double bin = std::max(4.0, std::sqrt(area / 40000.0));
@@ -732,9 +791,24 @@ ReportSections dataset_report_sections(Context& c, const std::vector<Inset>& ins
                 " µm/px; colour 0 to the 99.5th percentile in tissue, transparent outside tissue.",
             "tap a thumbnail to switch the gene; tap or hover the map for the density.");
 
-        out.genes = std::move(h);
-        h.clear();
-        if (c.has_clusters) {
+        if (shared) {
+            shared->win = gw;
+            shared->h_cluster = hc;
+            shared->tissue = tissue_g;
+        }
+    }
+    return h;
+}
+
+std::string cluster_maps_section(const Context& c, const GeneMapRaster& gm) {
+    const MoleculeData& d = c.d;
+    const std::int64_t n = d.n_molecules();
+    const std::size_t nm = static_cast<std::size_t>(n);
+    const RasterWindow& gw = gm.win;
+    const double hc = gm.h_cluster;
+    const std::vector<uint8_t>& tissue_g = gm.tissue;
+    std::string h;
+    if (c.has_clusters) {
             h += section_start("ds-clusters", "Molecule clusters");
             std::vector<double> ccount(c.n_clusters + 1, 0.0);
             for (std::size_t i = 0; i < nm; ++i) {
@@ -780,12 +854,19 @@ ReportSections dataset_report_sections(Context& c, const std::vector<Inset>& ins
                     "tab's Dominant cluster map shows the winning cluster at each spot instead.",
                 "tap a thumbnail to switch the cluster; tap or hover the map for the share.");
         }
-    }
-
     if (!h.empty()) h += "</details>";
-    out.clusters = std::move(h);
+    return h;
+}
+
+std::string genes_section(const Context& c, const std::string& gene_maps) {
+    const MoleculeData& d = c.d;
+    const std::int64_t n = d.n_molecules();
+    const std::size_t nm = static_cast<std::size_t>(n);
+    const double weight = c.molecule_weight > 0 ? c.molecule_weight : 1.0;
+    const int G = d.n_genes();
+    const std::vector<double>& gene_cnt = c.gene_total;
     // Keep the old Genes anchor inside the combined section.
-    h = section_start("ds-genes", "Genes and Gene maps") + "<div id=\"ds-structure\">";
+    std::string h = section_start("ds-genes", "Genes and Gene maps") + "<div id=\"ds-structure\">";
     // Gene structure: each card answers its own question and gets its own block.
     {
         std::vector<std::string> cats;
@@ -819,7 +900,7 @@ ReportSections dataset_report_sections(Context& c, const std::vector<Inset>& ins
             "The 60 most frequent genes are shown; confidence ≥ 0.5 is the noise-model probability of the "
             "intracellular component.");
     }
-    h += out.genes;
+    h += gene_maps;
     if (c.in.gene_structure && !c.in.gene_structure->x.empty()) {
         const auto& gs = *c.in.gene_structure;
         ChartOptions o;
@@ -834,7 +915,24 @@ ReportSections dataset_report_sections(Context& c, const std::vector<Inset>& ins
             "<div class=\"card\">" + svg_labeled_scatter(gs.x, gs.y, gs.marker_sizes, gs.gene_names, o) + "</div>");
     }
     h += "</div></details>";
-    out.genes = std::move(h);
+    return h;
+}
+
+} // namespace
+
+ReportSections dataset_report_sections(Context& c, const std::vector<Inset>& insets) {
+    ReportSections out;
+    const TissueMask tm = tissue_mask(c);
+    const DatasetStats st = dataset_statistics(c, tm);
+    out.warnings = dataset_warnings(c, st);
+    dataset_summary_rows(c, st, out.rows);
+    out.overview = overview_section(c, insets);
+    out.artifacts = artifacts_section(c, st);
+    out.confidence = preview_confidence_section(c);
+    GeneMapRaster gm;
+    const std::string gene_maps = gene_maps_figure(c, &gm);
+    out.clusters = cluster_maps_section(c, gm);
+    out.genes = genes_section(c, gene_maps);
     return out;
 }
 
