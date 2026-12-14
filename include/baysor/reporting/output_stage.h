@@ -57,7 +57,8 @@ struct OutputStageResult {
     std::vector<std::string> cell_stat_col_names;
     std::vector<std::string> qc_flags;
     QcFlagSummary qc_summary;
-    PolygonCollection polygons;
+    /// The polygons: a stack of one entry for 2D ("2d" = the joined
+    /// collection), the z layers for 3D; empty when the stage did not run.
     PolygonStack polygon_stack;
     bool have_polygons = false;
     int n_optional_failures = 0;

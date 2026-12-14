@@ -1486,7 +1486,6 @@ static int segment_dataset(
         std::vector<std::string> cell_stat_col_names;
         std::vector<std::string> qc_flags;
         QcFlagSummary qc_summary;
-        PolygonCollection poly_joined;
         PolygonStack poly_stack;
         bool have_polygons = false;
         int n_cell_names = n_cells_final;
@@ -1515,7 +1514,6 @@ static int segment_dataset(
             cell_stat_col_names = std::move(stage.cell_stat_col_names);
             qc_flags = std::move(stage.qc_flags);
             qc_summary = stage.qc_summary;
-            poly_joined = std::move(stage.polygons);
             poly_stack = std::move(stage.polygon_stack);
             have_polygons = stage.have_polygons;
             n_optional_failures += stage.n_optional_failures;
@@ -1535,7 +1533,8 @@ static int segment_dataset(
             ri.assignment = &seg.assignment;
             ri.molecule_clusters = mol_clusters.empty() ? nullptr : &mol_clusters;
             ri.assignment_confidence = &seg.assignment_confidence;
-            ri.polygons = have_polygons ? &poly_joined : nullptr;
+            ri.polygons = have_polygons && !poly_stack.empty()
+                              ? &poly_stack.front().second : nullptr;
             ri.cell_stats = &cell_stats_mat;
             ri.cell_stat_names = &cell_stat_col_names;
             ri.n_components_trace = &seg.n_components_trace;

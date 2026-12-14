@@ -1936,7 +1936,7 @@ std::vector<Eigen::MatrixXd> boundary_polygons_from_grid(
 }
 
 template<class IdxT>
-std::pair<PolygonCollection, PolygonStack> boundary_polygons_auto(
+PolygonStack boundary_polygons_auto(
     const Eigen::MatrixXd& pos_data,
     const std::vector<int>& assignment,
     bool estimate_per_z,
@@ -1953,13 +1953,12 @@ std::pair<PolygonCollection, PolygonStack> boundary_polygons_auto(
     PolygonCollection poly_joined =
         boundary_polygons<IdxT>(pos_data, assignment, cell_names, 0.01, style);
 
-    // A 2D run (the caller asks for layers only for 3D data) reads the joined
-    // collection alone: no stack, and one copy less of the whole collection.
-    if (!estimate_per_z) return {std::move(poly_joined), {}};
-
+    // The joined collection is the stack's first entry: a 2D run reads it
+    // alone, a 3D run writes the stack - one copy less of the collection.
     PolygonStack poly_stack;
-    poly_stack.push_back({"2d", poly_joined});
-    if (pos_data.rows() == 2) return {std::move(poly_joined), std::move(poly_stack)};
+    poly_stack.push_back({"2d", std::move(poly_joined)});
+    if (!estimate_per_z) return poly_stack;
+    if (pos_data.rows() == 2) return poly_stack;
 
     const std::int64_t n_molecules = pos_data.cols();
     std::vector<double> z_vals(static_cast<std::size_t>(n_molecules));
@@ -2039,7 +2038,7 @@ std::pair<PolygonCollection, PolygonStack> boundary_polygons_auto(
              boundary_polygons<IdxT>(pos_layer, ass_layer, cell_names, 0.01, style)});
     }
 
-    return {std::move(poly_joined), std::move(poly_stack)};
+    return poly_stack;
 }
 
 template PolygonCollection boundary_polygons<NarrowMoleculeIndex>(
@@ -2048,11 +2047,11 @@ template PolygonCollection boundary_polygons<NarrowMoleculeIndex>(
 template PolygonCollection boundary_polygons<WideMoleculeIndex>(
     const Eigen::MatrixXd&, const std::vector<int>&, const std::vector<std::string>*, double,
     PolygonStyle);
-template std::pair<PolygonCollection, PolygonStack>
+template PolygonStack
 boundary_polygons_auto<NarrowMoleculeIndex>(
     const Eigen::MatrixXd&, const std::vector<int>&, bool, const std::vector<std::string>*, bool,
     int, PolygonStyle, const std::vector<double>*);
-template std::pair<PolygonCollection, PolygonStack>
+template PolygonStack
 boundary_polygons_auto<WideMoleculeIndex>(
     const Eigen::MatrixXd&, const std::vector<int>&, bool, const std::vector<std::string>*, bool,
     int, PolygonStyle, const std::vector<double>*);

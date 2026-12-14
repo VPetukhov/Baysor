@@ -189,24 +189,23 @@ template<int N, class IdxT>
 bool write_polygons(const OutputStageInputs& in, const MoleculeData& data,
                     const std::vector<int>& assignment,
                     const std::vector<std::string>& cell_names,
-                    PolygonCollection* poly_joined, PolygonStack* poly_stack) {
+                    PolygonStack* poly_stack) {
     return run_optional_output_stage(
         "polygons", "cell polygons", "The polygon files are not written.", [&]() {
             auto pos = data.position_matrix();
-            auto polys = boundary_polygons_auto<IdxT>(
+            *poly_stack = boundary_polygons_auto<IdxT>(
                 pos, assignment, /*estimate_per_z=*/(N == 3), &cell_names, /*verbose=*/true,
                 in.max_z_slices, in.polygon_style);
-            *poly_joined = std::move(polys.first);
-            *poly_stack = std::move(polys.second);
+            const PolygonCollection& poly_joined = poly_stack->front().second;
 
             if (in.output_style == OutputStyle::Parquet || in.polygon_format != PolygonFormat::None) {
                 spdlog::info("Saving cell polygons...");
                 if (in.output_style == OutputStyle::Parquet) {
                     if (N == 3) save_polygon_stack_geoparquet(*poly_stack, *in.paths);
-                    else save_polygons_geoparquet(*poly_joined, in.paths->polygons_2d);
+                    else save_polygons_geoparquet(poly_joined, in.paths->polygons_2d);
                 } else {
                     if (N == 3) save_polygon_stack_geojson(*poly_stack, *in.paths, in.polygon_format);
-                    else save_polygons_geojson(*poly_joined, in.paths->polygons_2d, in.polygon_format);
+                    else save_polygons_geojson(poly_joined, in.paths->polygons_2d, in.polygon_format);
                 }
             }
         });
@@ -301,9 +300,8 @@ OutputStageResult write_output_stage(const OutputStageInputs& in) {
     if (in.output_style == OutputStyle::Parquet || in.polygon_format != PolygonFormat::None ||
         in.plot) {
         result.have_polygons = write_polygons<N, IdxT>(in, data, assignment, cell_names,
-                                                       &result.polygons, &result.polygon_stack);
+                                                       &result.polygon_stack);
         if (!result.have_polygons) {
-            result.polygons.clear();
             result.polygon_stack.clear();
             ++n_optional_failures;
         }

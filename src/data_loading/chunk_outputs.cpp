@@ -598,27 +598,28 @@ FinalChunkStats finalize_one_chunk(const std::string& dir, const ChunkStoreChunk
         // An empty name list: the tracer names every label `cell_<n>`, the
         // same names a list of the piece's cells holds, without building it.
         const std::vector<std::string> no_names;
-        auto polys = boundary_polygons_auto<NarrowMoleculeIndex>(
+        PolygonStack stack = boundary_polygons_auto<NarrowMoleculeIndex>(
             pos, poly_assign, /*estimate_per_z=*/is_3d, &no_names, /*verbose=*/false,
             options.max_z_slices, options.polygon_style,
             z_breaks.empty() ? nullptr : &z_breaks);
+        const PolygonCollection& joined = stack.front().second;
         OutputPaths frag;
         frag.polygons_2d = polygon_fragment_path(dir, chunk.id, /*stack=*/false, parquet);
         frag.polygons_3d = polygon_fragment_path(dir, chunk.id, /*stack=*/true, parquet);
         if (parquet) {
-            if (is_3d) save_polygon_stack_geoparquet(polys.second, frag);
-            else save_polygons_geoparquet(polys.first, frag.polygons_2d);
+            if (is_3d) save_polygon_stack_geoparquet(stack, frag);
+            else save_polygons_geoparquet(joined, frag.polygons_2d);
         } else if (is_3d) {
-            save_polygon_stack_geojson(polys.second, frag, options.polygon_format);
+            save_polygon_stack_geojson(stack, frag, options.polygon_format);
         } else {
-            save_polygons_geojson(polys.first, frag.polygons_2d, options.polygon_format);
+            save_polygons_geojson(joined, frag.polygons_2d, options.polygon_format);
         }
         // The report's outlines: a compact per-chunk sidecar, so that the
         // report stage merges chunk outlines instead of parsing a whole
         // piece's GeoJSON (and it does not depend on the output style).
         if (options.plot) {
             try {
-                write_chunk_outlines(chunk_outline_path(dir, chunk.id), polys.first);
+                write_chunk_outlines(chunk_outline_path(dir, chunk.id), joined);
             } catch (const std::exception& e) {
                 spdlog::warn("Chunk {}: cannot write the report outlines: {}", chunk.id, e.what());
             }

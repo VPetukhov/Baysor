@@ -1710,8 +1710,9 @@ TEST(BoundaryEstimation, BoundaryPolygonsAuto3DPerZ) {
     std::vector<int> assignment = {1, 1, 1, 1, 2, 2, 2, 2};
     std::vector<std::string> cell_names = {"cell_1", "cell_2"};
 
-    auto [joined, stack] = baysor::boundary_polygons_auto(
+    auto stack = baysor::boundary_polygons_auto(
         pos, assignment, /*estimate_per_z=*/true, &cell_names, /*verbose=*/false);
+    const auto& joined = stack.front().second;
 
     ASSERT_EQ(joined.size(), 2u);
     EXPECT_GT(joined.at("cell_1").cols(), 0);
@@ -1759,11 +1760,13 @@ TEST(BoundaryEstimation, BoundaryPolygonsAutoStableAcrossThreadCounts) {
     add_square(4, 10.0, 10.0, 1.0);
 
     baysor_test::PoolSizeGuard pool(1);
-    auto [joined_1, stack_1] = baysor::boundary_polygons_auto(
+    auto stack_1 = baysor::boundary_polygons_auto(
         pos, assignment, /*estimate_per_z=*/true, &cell_names, /*verbose=*/false);
+    const auto& joined_1 = stack_1.front().second;
     baysor::set_thread_pool_size(4);
-    auto [joined_4, stack_4] = baysor::boundary_polygons_auto(
+    auto stack_4 = baysor::boundary_polygons_auto(
         pos, assignment, /*estimate_per_z=*/true, &cell_names, /*verbose=*/false);
+    const auto& joined_4 = stack_4.front().second;
 
     expect_polygon_collection_near(joined_4, joined_1);
     ASSERT_EQ(stack_4.size(), stack_1.size());
