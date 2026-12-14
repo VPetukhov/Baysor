@@ -28,10 +28,6 @@ class RunCheckpoints;
 /// --resume to skip the piece.
 extern const char* const kComponentDoneFile;
 
-/// Set when a split run has logged how to resume it (run_command then does not
-/// report a missing checkpoint).
-extern bool g_split_resume_hint_logged;
-
 /// One component of a split run.
 struct ComponentRun {
     int id = 0;

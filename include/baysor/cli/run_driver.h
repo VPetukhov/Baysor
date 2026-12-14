@@ -33,7 +33,6 @@ struct RunArgs {
     std::string output;
     OutputStyle output_style = OutputStyle::Legacy;
     bool plot = false;
-    bool skip_ncv_color = false;
     PolygonFormat polygon_format = PolygonFormat::FeatureCollection;
     std::string count_matrix_format;
     std::string crop;   ///< --crop auto[:N]; empty = none

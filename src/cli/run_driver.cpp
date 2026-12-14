@@ -629,12 +629,17 @@ int run_command(
     for (const auto& note : args.notes) spdlog::info("{}", note);
 
     RunCheckpoints checkpoints(checkpoint_opts, resume_cmd, BAYSOR_VERSION);
+    // The resume hint of the checkpoint, else the note the run set (a split or
+    // chunked run keeps no top-level checkpoint and says what is kept).
     auto log_hint = [&]() {
         checkpoints.sync();
         const std::string hint = checkpoints.resume_hint();
-        const std::string note = run_control::exit_note();  // a chunked run keeps no checkpoint
-        if (!hint.empty()) spdlog::error("{}", hint);
-        else if (!note.empty() && !g_split_resume_hint_logged) spdlog::error("{}", note);
+        if (!hint.empty()) {
+            spdlog::error("{}", hint);
+            return;
+        }
+        const std::string note = run_control::exit_note();
+        if (!note.empty()) spdlog::error("{}", note);
     };
     try {
         return cmd_run(coordinates, opts, args, out_paths, cli_cmd, checkpoints, n_threads);
@@ -643,7 +648,7 @@ int run_command(
         spdlog::error("Interrupted by {} during {}.", run_control::signal_name(e.signal), run_control::stage());
         if (checkpoints.has_checkpoint()) {
             log_hint();
-        } else if (!g_split_resume_hint_logged) {
+        } else {
             const std::string note = run_control::exit_note();
             spdlog::error("{}", note.empty()
                 ? "No checkpoint was written: the run has to start from the beginning."

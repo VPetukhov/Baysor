@@ -801,7 +801,6 @@ int dispatch_run(CliArgs& args, RunOptions& opts, const PlatformPreset& preset, 
     run_args.output = args.run_output;
     run_args.output_style = output_style;
     run_args.plot = args.run_plot;
-    run_args.skip_ncv_color = opts.plotting.ncv_method == "no";
     run_args.polygon_format = parse_polygon_format(args.run_polygon_format);
     run_args.count_matrix_format = args.run_count_format;
     run_args.crop = args.run_crop;

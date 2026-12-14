@@ -595,7 +595,7 @@ struct ChunkedRun {
         fit_opts.dense_whitening_max_genes = ica_dense_whitening_max_genes;
         // The piece's shared NCV colour model: anchors over the whole piece,
         // fitted once, then projected by every chunk.
-        fit_opts.ncv = !args.skip_ncv_color;
+        fit_opts.ncv = opts.plotting.ncv_method != "no";
         fit_opts.ncv_fast = opts.plotting.ncv_method == "fast";
         fit_opts.ncv_spatial_k = opts.plotting.gene_composition_neighborhood;
         fit_opts.ncv_graph_k = opts.segmentation.cluster_graph_k;
@@ -776,12 +776,12 @@ struct ChunkedRun {
         seg_opts.iters = opts.segmentation.iters;
         seg_opts.iters_auto = opts.segmentation.iters_auto;
         seg_opts.expected_counts = opts.segmentation.expected_counts;
-        seg_opts.ncv = !args.skip_ncv_color;
+        seg_opts.ncv = opts.plotting.ncv_method != "no";
         seg_opts.resume = resume;
         seg_opts.plot = args.plot;
         seg_opts.component = c;
         segment_chunks(scratch_dir, seg_opts);
-        if (!args.skip_ncv_color && fit && fit->params.ncv && fit->params.ncv->fast) {
+        if (opts.plotting.ncv_method != "no" && fit && fit->params.ncv && fit->params.ncv->fast) {
             fit_fast_colours(c, *fit);
         }
         // The stitch of the piece's cell versions.

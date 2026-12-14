@@ -489,7 +489,7 @@ struct SegmentationRun {
     /// The NCV colours of the molecules, in the processing order.
     void colors_stage() {
         fast_ncv = opts.plotting.ncv_method == "fast";
-        if (args.skip_ncv_color) return;
+        if (opts.plotting.ncv_method == "no") return;
         const bool ok = optional_stage("ncv", "neighborhood composition colors",
             "The molecule table is written without the ncv_color column; --ncv-method no skips this step.",
             [&]() {
@@ -658,7 +658,7 @@ struct SegmentationRun {
         // before the segmentation so that it does not sit in the later stages.
         if (clustering_result) clustering_result->assignment_probs = Eigen::MatrixXf();
         // Without NCV colours nothing reads the clustering's NCV model either.
-        if (args.skip_ncv_color && clustering_result) clustering_result->ncv_projected_model.reset();
+        if (opts.plotting.ncv_method == "no" && clustering_result) clustering_result->ncv_projected_model.reset();
         release_free_heap();
 
         segmentation_stage(std::move(adj_list));

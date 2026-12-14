@@ -37,10 +37,6 @@ namespace baysor {
 /// by --resume to skip the component.
 const char* const kComponentDoneFile = "component.json";
 
-/// Set when a split run has logged how to resume it (run_command then does
-/// not report a missing checkpoint).
-bool g_split_resume_hint_logged = false;
-
 nlohmann::json summary_to_json(const SegmentationSummary& s) {
     return {{"molecules", s.n_molecules}, {"genes", s.n_genes}, {"dims", s.n_dims},
             {"cells", s.n_cells}, {"max_cell_label", s.max_cell_label}, {"scale", s.scale},
@@ -280,7 +276,6 @@ int merge_split_runs(
         return kExitCompletedWithErrors;
     }
     return 0;
-    return 0;
 }
 
 /// A dataset with several tissue pieces: segment each on its own, as a
@@ -311,7 +306,7 @@ int run_split(
     const std::string params_text = params_toml_string(opts, "");
     const std::string outputs_text = fmt::format(
         "style={} plot={} skip_ncv_color={} polygon_format={} count_matrix_format={}",
-        to_string(args.output_style), args.plot, args.skip_ncv_color,
+        to_string(args.output_style), args.plot, opts.plotting.ncv_method == "no",
         to_string(args.polygon_format), args.count_matrix_format);
     Hasher64 map_hasher;
     map_hasher.update_string(det.map.to_json());
@@ -393,11 +388,14 @@ int run_split(
             : (fs::path(checkpoints.options().dir) / ("component_" + std::to_string(c))).string();
 
         // A stop before this component's first checkpoint: say that the
-        // finished ones are kept.
+        // finished ones are kept. `run_command` logs the note of the run's last
+        // interruption, so nothing is logged twice.
+        const std::string kept_note =
+            c > 1 ? finished_components(c - 1, n_components) + " " : std::string();
         run_control::set_exit_note(
-            c > 1 ? finished_components(c - 1, n_components) + " --resume continues with component " +
-                        std::to_string(c) + ": " + checkpoints.resume_command()
-                  : "");
+            c > 1 ? kept_note + "--resume continues with component " + std::to_string(c) + ": " +
+                        checkpoints.resume_command()
+                  : std::string());
         const auto t0 = std::chrono::steady_clock::now();
         {
             ComponentLogScope log_scope(run.paths.log_file, resume);
@@ -419,11 +417,10 @@ int run_split(
             } catch (const RunInterrupted&) {
                 comp_checkpoints.sync();
                 spdlog::error("Interrupted during component {}/{} ({}).", c, n_components, run_control::stage());
-                if (c > 1 || comp_checkpoints.has_checkpoint()) {
-                    const std::string kept = c > 1 ? finished_components(c - 1, n_components) + " " : "";
-                    spdlog::error("{}To continue, run: {}", kept, checkpoints.resume_command());
-                    g_split_resume_hint_logged = true;
-                }
+                run_control::set_exit_note(
+                    c > 1 || comp_checkpoints.has_checkpoint()
+                        ? kept_note + "To continue, run: " + checkpoints.resume_command()
+                        : std::string());
                 throw;
             } catch (const CheckpointMismatch&) {
                 throw;
@@ -439,9 +436,9 @@ int run_split(
                 comp_checkpoints.sync();
                 spdlog::error("Component {}/{} failed during {}.", c, n_components, run_control::stage());
                 if (comp_checkpoints.has_checkpoint() || c > 1) {
-                    spdlog::error("The finished components are kept; to continue after fixing the problem, "
-                                  "run: {}", checkpoints.resume_command());
-                    g_split_resume_hint_logged = true;
+                    run_control::set_exit_note(
+                        "The finished components are kept; to continue after fixing the problem, run: " +
+                        checkpoints.resume_command());
                 }
                 throw;
             }
@@ -456,7 +453,8 @@ int run_split(
             spdlog::error("Component {}/{} failed (see '{}'); the outputs are not merged.", c, n_components,
                           run.paths.log_file);
             return run.exit_code;
-        } else if (run.exit_code == 0) {
+        }
+        if (run.exit_code == 0) {
             // With failed optional steps (exit code 3) no marker: --resume
             // redoes them from the component's post-segmentation checkpoint.
             nlohmann::json done = {{"component", c}, {"params", params_text}, {"outputs", outputs_text},
