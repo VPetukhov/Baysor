@@ -153,17 +153,17 @@ void write_cell_stats(const OutputStageInputs& in, const MoleculeData& data,
     const auto ids_by_cell = split_ids<IdxT>(assignment, n_cells);
     const std::vector<double>* ac_for_stats =
         assignment_confidence.empty() ? nullptr : &assignment_confidence;
-    const std::vector<CellStatsRow> stat_rows = compute_cell_stats_rows<IdxT>(
+    std::vector<CellStatsRow> stat_rows = compute_cell_stats_rows<IdxT>(
         data, ids_by_cell, ac_for_stats, cluster_per_molecule, cluster_per_cell, cell_lifespan);
     for (int ci = 0; ci < n_cells; ++ci) {
-        const CellStatsRow& row = stat_rows[static_cast<std::size_t>(ci)];
+        CellStatsRow& row = stat_rows[static_cast<std::size_t>(ci)];
         const std::vector<double> values = cell_stats_values(row, columns);
         for (std::size_t c = 0; c < values.size(); ++c) {
             (*cell_stats)(ci, static_cast<Eigen::Index>(c)) = values[c];
         }
         QcCellStats& qc = qc_cells[static_cast<std::size_t>(ci)];
         qc.n_transcripts = static_cast<int>(row.n_transcripts);
-        qc.prior_counts = row.prior_counts;
+        qc.prior_counts = std::move(row.prior_counts);
         qc.second_cluster_count = row.second_cluster_count;
         if (columns.assignment_confidence) qc.avg_assignment_confidence =
             row.avg_assignment_confidence;
