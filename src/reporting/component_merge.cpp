@@ -1,7 +1,10 @@
 #include "baysor/reporting/component_merge.h"
 
+#include "baysor/data_loading/data.h"
 #include "baysor/reporting/output.h"
 #include "baysor/utils/checkpoint_io.h"
+
+#include "output_internal.h"
 
 #include <arrow/api.h>
 #include <arrow/io/api.h>
@@ -24,21 +27,13 @@
 
 namespace baysor {
 
+using namespace output_detail;
+
 namespace {
 
 // ============================================================================
 // Helpers
 // ============================================================================
-
-template<class T>
-T arrow_unwrap(arrow::Result<T>&& result, const char* ctx) {
-    if (!result.ok()) throw std::runtime_error(std::string(ctx) + ": " + result.status().ToString());
-    return std::move(*result);
-}
-
-void arrow_check(const arrow::Status& status, const char* ctx) {
-    if (!status.ok()) throw std::runtime_error(std::string(ctx) + ": " + status.ToString());
-}
 
 std::vector<std::string> split_fields(const std::string& line, char sep) {
     std::vector<std::string> fields;
@@ -111,26 +106,6 @@ std::vector<int> gene_positions(const std::vector<std::string>& genes,
 // HDF5
 // ============================================================================
 
-void h5check(hid_t id, const std::string& ctx) {
-    if (id < 0) throw std::runtime_error("HDF5 error: " + ctx);
-}
-void h5check(herr_t err, const std::string& ctx, int) {
-    if (err < 0) throw std::runtime_error("HDF5 error: " + ctx);
-}
-
-/// Closes an HDF5 handle of any kind.
-struct H5Handle {
-    hid_t id = -1;
-    H5Handle() = default;
-    explicit H5Handle(hid_t h) : id(h) {}
-    H5Handle(const H5Handle&) = delete;
-    H5Handle& operator=(const H5Handle&) = delete;
-    H5Handle(H5Handle&& o) noexcept : id(o.id) { o.id = -1; }
-    H5Handle& operator=(H5Handle&& o) noexcept { std::swap(id, o.id); return *this; }
-    ~H5Handle() { if (id >= 0) H5Idec_ref(id); }
-    operator hid_t() const { return id; }
-};
-
 H5Handle open_h5(const std::string& path) {
     H5Handle f(H5Fopen(path.c_str(), H5F_ACC_RDONLY, H5P_DEFAULT));
     h5check(f, "cannot open '" + path + "'");
@@ -171,7 +146,7 @@ std::vector<std::string> read_strings(hid_t loc, const std::string& name) {
         H5Tset_size(mtype, H5T_VARIABLE);
         H5Tset_cset(mtype, H5Tget_cset(ftype));
         std::vector<char*> buf(out.size(), nullptr);
-        h5check(H5Dread(ds, mtype, H5S_ALL, H5S_ALL, H5P_DEFAULT, buf.data()), "read " + name, 0);
+        h5check(H5Dread(ds, mtype, H5S_ALL, H5S_ALL, H5P_DEFAULT, buf.data()), "read " + name);
         for (std::size_t i = 0; i < out.size(); ++i) out[i] = buf[i] ? buf[i] : "";
         H5Treclaim(mtype, space, H5P_DEFAULT, buf.data());
     } else {
@@ -180,7 +155,7 @@ std::vector<std::string> read_strings(hid_t loc, const std::string& name) {
         H5Tset_size(mtype, size);
         H5Tset_cset(mtype, H5Tget_cset(ftype));
         std::vector<char> buf(out.size() * size);
-        h5check(H5Dread(ds, mtype, H5S_ALL, H5S_ALL, H5P_DEFAULT, buf.data()), "read " + name, 0);
+        h5check(H5Dread(ds, mtype, H5S_ALL, H5S_ALL, H5P_DEFAULT, buf.data()), "read " + name);
         for (std::size_t i = 0; i < out.size(); ++i) {
             const char* s = buf.data() + i * size;
             out[i] = std::string(s, strnlen(s, size));
@@ -196,36 +171,8 @@ std::vector<T> read_numbers(hid_t loc, const std::string& name, hid_t mem_type) 
     H5Handle space(H5Dget_space(ds));
     const hssize_t n = H5Sget_simple_extent_npoints(space);
     std::vector<T> out(static_cast<std::size_t>(std::max<hssize_t>(n, 0)));
-    if (!out.empty()) h5check(H5Dread(ds, mem_type, H5S_ALL, H5S_ALL, H5P_DEFAULT, out.data()), "read " + name, 0);
+    if (!out.empty()) h5check(H5Dread(ds, mem_type, H5S_ALL, H5S_ALL, H5P_DEFAULT, out.data()), "read " + name);
     return out;
-}
-
-void write_strings(hid_t loc, const std::string& name, const std::vector<std::string>& strs) {
-    H5Handle stype(H5Tcopy(H5T_C_S1));
-    H5Tset_size(stype, H5T_VARIABLE);
-    H5Tset_cset(stype, H5T_CSET_UTF8);
-    hsize_t dim = strs.size();
-    H5Handle space(H5Screate_simple(1, &dim, nullptr));
-    H5Handle ds(H5Dcreate2(loc, name.c_str(), stype, space, H5P_DEFAULT, H5P_DEFAULT, H5P_DEFAULT));
-    h5check(ds, "create " + name);
-    std::vector<const char*> ptrs(strs.size());
-    for (std::size_t i = 0; i < strs.size(); ++i) ptrs[i] = strs[i].c_str();
-    h5check(H5Dwrite(ds, stype, H5S_ALL, H5S_ALL, H5P_DEFAULT, ptrs.data()), "write " + name, 0);
-}
-
-template<class T>
-void write_numbers(hid_t loc, const std::string& name, const std::vector<T>& vals, hid_t type) {
-    hsize_t dim = vals.size();
-    H5Handle space(H5Screate_simple(1, &dim, nullptr));
-    H5Handle ds(H5Dcreate2(loc, name.c_str(), type, space, H5P_DEFAULT, H5P_DEFAULT, H5P_DEFAULT));
-    h5check(ds, "create " + name);
-    if (!vals.empty()) h5check(H5Dwrite(ds, type, H5S_ALL, H5S_ALL, H5P_DEFAULT, vals.data()), "write " + name, 0);
-}
-
-H5Handle create_group(hid_t loc, const std::string& name) {
-    H5Handle g(H5Gcreate2(loc, name.c_str(), H5P_DEFAULT, H5P_DEFAULT, H5P_DEFAULT));
-    h5check(g, "create group " + name);
-    return g;
 }
 
 /// Names of the members of a group (empty if the group does not exist).
@@ -235,7 +182,7 @@ std::vector<std::string> group_members(hid_t file, const std::string& group) {
     H5Handle g(H5Gopen2(file, group.c_str(), H5P_DEFAULT));
     h5check(g, "open group " + group);
     H5G_info_t info;
-    h5check(H5Gget_info(g, &info), "group info " + group, 0);
+    h5check(H5Gget_info(g, &info), "group info " + group);
     for (hsize_t i = 0; i < info.nlinks; ++i) {
         const ssize_t len = H5Lget_name_by_idx(g, ".", H5_INDEX_NAME, H5_ITER_INC, i, nullptr, 0, H5P_DEFAULT);
         std::string name(static_cast<std::size_t>(std::max<ssize_t>(len, 0)), '\0');
@@ -306,19 +253,15 @@ void copy_loom_matrix(std::vector<LoomInput>& inputs, const std::string& in_name
                 H5Sselect_hyperslab(fspace, H5S_SELECT_SET, off, nullptr, cnt, nullptr);
                 H5Handle mspace(H5Screate_simple(2, cnt, nullptr));
                 h5check(H5Dread(ds, H5T_NATIVE_FLOAT, mspace, fspace, H5P_DEFAULT, in_buf.data()),
-                        "read " + in_name, 0);
+                        "read " + in_name);
             }
             for (std::int64_t g = 0; g < in.n_genes; ++g) {
                 std::copy_n(in_buf.begin() + g * nb, nb,
                             out_buf.begin() + static_cast<std::int64_t>(in.gene_pos[static_cast<std::size_t>(g)]) * nb);
             }
-            hsize_t off[2] = {0, static_cast<hsize_t>(offset + start)};
-            hsize_t cnt[2] = {static_cast<hsize_t>(n_genes), static_cast<hsize_t>(nb)};
-            H5Handle fspace(H5Dget_space(out));
-            H5Sselect_hyperslab(fspace, H5S_SELECT_SET, off, nullptr, cnt, nullptr);
-            H5Handle mspace(H5Screate_simple(2, cnt, nullptr));
-            h5check(H5Dwrite(out, H5T_NATIVE_FLOAT, mspace, fspace, H5P_DEFAULT, out_buf.data()),
-                    "write " + out_name, 0);
+            const hsize_t off[2] = {0, static_cast<hsize_t>(offset + start)};
+            const hsize_t cnt[2] = {static_cast<hsize_t>(n_genes), static_cast<hsize_t>(nb)};
+            write_block(out, H5T_NATIVE_FLOAT, 2, off, cnt, out_buf.data(), "write " + out_name);
         }
         offset += in.n_cells;
     }
@@ -332,18 +275,11 @@ void copy_loom_matrix(std::vector<LoomInput>& inputs, const std::string& in_name
 
 std::string offset_cell_name(const std::string& name, std::int64_t offset) {
     if (name.empty() || name == "0") return name;
-    if (name.size() > 5 && name.compare(0, 5, "cell_") == 0) {
-        std::int64_t n = 0;
-        for (std::size_t i = 5; i < name.size(); ++i) {
-            const char c = name[i];
-            if (c < '0' || c > '9') {
-                throw std::runtime_error("unexpected cell name '" + name + "' in a component output");
-            }
-            n = n * 10 + (c - '0');
-        }
-        return "cell_" + std::to_string(n + offset);
+    const std::int64_t id = cell_id_from_name(name);
+    if (id <= 0 || name.compare(0, 5, "cell_") != 0) {
+        throw std::runtime_error("unexpected cell name '" + name + "' in a component output");
     }
-    throw std::runtime_error("unexpected cell name '" + name + "' in a component output");
+    return cell_name(id + offset);
 }
 
 std::vector<std::string> union_gene_names(const std::vector<std::vector<std::string>>& lists) {
@@ -479,12 +415,6 @@ std::unique_ptr<parquet::arrow::FileReader> open_parquet(const std::string& path
     return reader;
 }
 
-/// Returns the merge's buffers to the system: Arrow's pool keeps freed blocks,
-/// so a merge over many files would show the sum of its files as resident.
-void release_arrow_memory() {
-    arrow::default_memory_pool()->ReleaseUnused();
-}
-
 std::shared_ptr<arrow::Array> offset_cell_array(const std::shared_ptr<arrow::Array>& arr,
                                                 std::int64_t offset) {
     if (arr->type_id() != arrow::Type::STRING) {
@@ -543,11 +473,7 @@ std::int64_t merge_parquet_tables(const std::vector<ComponentFile>& inputs, cons
 
     std::int64_t n_rows = 0;
     write_file_atomically(out_path, [&](const std::string& tmp) {
-        auto sink = arrow_unwrap(arrow::io::FileOutputStream::Open(tmp), "open parquet output");
-        auto writer = arrow_unwrap(
-            parquet::arrow::FileWriter::Open(*schema, arrow::default_memory_pool(), sink),
-            "open parquet writer");
-        if (metadata) arrow_check(writer->AddKeyValueMetadata(metadata), "attach parquet metadata");
+        ParquetFile file(tmp, schema);
         for (const auto& in : inputs) {
             auto reader = open_parquet(in.path);
             std::vector<int> groups(static_cast<std::size_t>(reader->num_row_groups()));
@@ -576,14 +502,13 @@ std::int64_t merge_parquet_tables(const std::vector<ComponentFile>& inputs, cons
                 columns.insert(columns.begin() + static_cast<std::ptrdiff_t>(component_at),
                                arrow_unwrap(component.Finish(), "component column"));
                 const auto out_batch = arrow::RecordBatch::Make(schema, n, columns);
-                arrow_check(writer->WriteRecordBatch(*out_batch), "write parquet batch");
+                arrow_check(file.writer->WriteRecordBatch(*out_batch), "write parquet batch");
                 n_rows += n;
             }
         }
-        arrow_check(writer->Close(), "close parquet writer");
-        arrow_check(sink->Close(), "close parquet output");
+        file.close();
     });
-    release_arrow_memory();
+    release_reader_memory();
     return n_rows;
 }
 
@@ -601,11 +526,7 @@ std::int64_t concat_parquet_tables(const std::vector<std::string>& paths, const 
     }
     std::int64_t n_rows = 0;
     write_file_atomically(out_path, [&](const std::string& tmp) {
-        auto sink = arrow_unwrap(arrow::io::FileOutputStream::Open(tmp), "open parquet output");
-        auto writer = arrow_unwrap(
-            parquet::arrow::FileWriter::Open(*schema, arrow::default_memory_pool(), sink),
-            "open parquet writer");
-        if (schema->metadata()) arrow_check(writer->AddKeyValueMetadata(schema->metadata()), "attach parquet metadata");
+        ParquetFile file(tmp, schema);
         for (const auto& path : paths) {
             auto reader = open_parquet(path);
             std::vector<int> groups(static_cast<std::size_t>(reader->num_row_groups()));
@@ -615,14 +536,13 @@ std::int64_t concat_parquet_tables(const std::vector<std::string>& paths, const 
                 std::shared_ptr<arrow::RecordBatch> batch;
                 arrow_check(batches->ReadNext(&batch), "read parquet batch");
                 if (!batch) break;
-                arrow_check(writer->WriteRecordBatch(*batch), "write parquet batch");
+                arrow_check(file.writer->WriteRecordBatch(*batch), "write parquet batch");
                 n_rows += batch->num_rows();
             }
         }
-        arrow_check(writer->Close(), "close parquet writer");
-        arrow_check(sink->Close(), "close parquet output");
+        file.close();
     });
-    release_arrow_memory();
+    release_reader_memory();
     return n_rows;
 }
 
@@ -680,13 +600,10 @@ void for_each_polygon(const std::string& path, bool stack,
 } // namespace
 
 void merge_geojson_polygons(const std::vector<ComponentFile>& inputs, const std::string& out_path,
-                            const std::string& format, bool stack) {
-    const bool features = parse_polygon_format(format) == PolygonFormat::FeatureCollection;
-    const std::string key = features ? "features" : "geometries";
-    const std::string type = features ? "FeatureCollection" : "GeometryCollection";
+                            PolygonFormat fmt, bool stack) {
     // The layout of save_polygons_geojson (nlohmann's sorted keys).
-    const std::string head = "{\"" + key + "\":[";
-    const std::string tail = "],\"type\":\"" + type + "\"}";
+    const std::string head = geojson_head(fmt);
+    const std::string tail = geojson_tail(fmt);
 
     if (!stack) {
         write_file_atomically(out_path, [&](const std::string& tmp) {
@@ -705,7 +622,7 @@ void merge_geojson_polygons(const std::vector<ComponentFile>& inputs, const std:
             out << tail;
             close_checked(out, tmp);
         });
-        release_arrow_memory();
+        release_reader_memory();
         return;
     }
 
@@ -873,7 +790,7 @@ void merge_loom_files(const std::vector<ComponentFile>& inputs, const std::strin
                 copy_loom_matrix(loom, "layers/" + name, g, name, n_genes, n_cells);
             }
         }
-        h5check(H5Fflush(fid, H5F_SCOPE_GLOBAL), "flush '" + tmp + "'", 0);
+        h5check(H5Fflush(fid, H5F_SCOPE_GLOBAL), "flush '" + tmp + "'");
     });
 }
 
@@ -954,15 +871,13 @@ void merge_10x_h5_files(const std::vector<ComponentFile>& inputs, const std::str
                 auto copy = [&](hid_t in_ds, hid_t out_ds, hid_t type, void* buf, const char* what) {
                     H5Handle fspace(H5Dget_space(in_ds));
                     H5Sselect_hyperslab(fspace, H5S_SELECT_SET, &in_off, nullptr, &cnt, nullptr);
-                    h5check(H5Dread(in_ds, type, mspace, fspace, H5P_DEFAULT, buf), std::string("read ") + what, 0);
+                    h5check(H5Dread(in_ds, type, mspace, fspace, H5P_DEFAULT, buf), std::string("read ") + what);
                     if (out_ds == index_ds) {
                         for (hsize_t k = 0; k < cnt; ++k) {
                             index_buf[k] = h5[i].gene_pos.at(static_cast<std::size_t>(index_buf[k]));
                         }
                     }
-                    H5Handle ospace(H5Dget_space(out_ds));
-                    H5Sselect_hyperslab(ospace, H5S_SELECT_SET, &out_off, nullptr, &cnt, nullptr);
-                    h5check(H5Dwrite(out_ds, type, mspace, ospace, H5P_DEFAULT, buf), std::string("write ") + what, 0);
+                    write_block(out_ds, type, 1, &out_off, &cnt, buf, std::string("write ") + what);
                 };
                 if (integer_data) {
                     int_buf.resize(cnt);
@@ -980,7 +895,7 @@ void merge_10x_h5_files(const std::vector<ComponentFile>& inputs, const std::str
         write_numbers(matrix, "indptr", indptr, H5T_NATIVE_INT64);
         write_numbers(matrix, "shape", std::vector<std::int64_t>{static_cast<std::int64_t>(all_genes.size()), n_cells},
                       H5T_NATIVE_INT64);
-        h5check(H5Fflush(fid, H5F_SCOPE_GLOBAL), "flush '" + tmp + "'", 0);
+        h5check(H5Fflush(fid, H5F_SCOPE_GLOBAL), "flush '" + tmp + "'");
     });
 }
 

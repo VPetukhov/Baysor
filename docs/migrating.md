@@ -108,9 +108,8 @@ prefix. Other changes:
   `segmentation_diagnostics.html` and `segmentation_borders.html`;
   cpp-0.9.0 wrote `diagnostic_report.html` and `segmentation_plot.html`). See
   [HTML report](reports.md).
-- In `segmentation.csv`, noise has cell name `0`, not an empty string.
-  `is_noise` is `true` / `false` when transcript IDs are retained, and `1` / `0`
-  otherwise.
+- In `segmentation.csv`, noise has cell name `0`, not an empty string, and
+  `is_noise` is `true` / `false`.
 - The molecule table again has the `prior_segmentation` column, as in Julia:
   the prior label each molecule was loaded with (`0` = no prior label). It is
   written just before `is_noise` in every output style whenever the run had a

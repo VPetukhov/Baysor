@@ -342,8 +342,9 @@ baysor run -m 50 -s 4.3 --prior-segmentation-confidence 0.5 \
 
 Inspect the crop, choose the parameters, then run the full input **without
 `--crop`**. `--crop auto:N` requests another approximate target size. The
-selected bounds are logged and saved in the parameter dump; `--resume` reuses
-the checkpoint's bounds. See [Choosing a crop automatically](resources.md#choosing-a-crop-automatically-crop-auto)
+selected bounds are logged and saved in the parameter dump; a resumed run
+chooses the same window again from the same input. See
+[Choosing a crop automatically](resources.md#choosing-a-crop-automatically-crop-auto)
 for how the selection works, how to reuse its bounds, and its limitations.
 
 For all options and defaults, see the [CLI reference](cli.md) or run

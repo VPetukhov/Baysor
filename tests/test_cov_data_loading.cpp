@@ -206,6 +206,73 @@ TEST(Cov1Data_Readers, StringColumnTypes) {
     EXPECT_EQ(baysor::read_string_column(path, "num"), (std::vector<std::string>{"101", "202"}));
 }
 
+TEST(Cov1Data_Readers, TablesAreReadColumnByColumnInTheRequestedOrder) {
+    TempDir dir("cov1_data");
+    auto x = arr_f64({1.5, 2.5});
+    auto y = arr_i32({3, 4});
+    auto gene = arr_str({"G1", "G2"});
+    auto path = write_parquet(dir, "cols.parquet", {{"x", x}, {"gene", gene}, {"y", y}});
+
+    // One pass, the named columns in the order of the request (not the file's).
+    const auto arrays = baysor::read_table_columns(path, {"y", "gene"});
+    ASSERT_EQ(arrays.size(), 2u);
+    EXPECT_EQ(baysor::column_numbers(arrays[0], "y"), (std::vector<double>{3.0, 4.0}));
+    EXPECT_EQ(baysor::column_text(arrays[1]), (std::vector<std::string>{"G1", "G2"}));
+    // A missing column is an error, not an empty result.
+    EXPECT_THROW_MSG(baysor::read_table_columns(path, {"nope"}), std::runtime_error,
+                     "Column 'nope' not found in the data");
+
+    // The same for CSV, where the request also restricts what is decoded.
+    const auto csv = dir.write("cols.csv", "x,gene,y\n1.5,G1,3\n2.5,G2,4\n");
+    const auto from_csv = baysor::read_table_columns(csv, {"y", "gene"});
+    ASSERT_EQ(from_csv.size(), 2u);
+    EXPECT_EQ(baysor::column_numbers(from_csv[0], "y"), (std::vector<double>{3.0, 4.0}));
+    EXPECT_EQ(baysor::column_text(from_csv[1]), (std::vector<std::string>{"G1", "G2"}));
+    EXPECT_THROW_MSG(baysor::read_table_columns(csv, {"nope"}), std::runtime_error,
+                     "Column 'nope' not found in the data");
+}
+
+TEST(Cov1Data_Readers, OptionalColumnsFollowTheLoaderRule) {
+    // A text `transcript_id` that holds numbers is kept by the loader (and is a
+    // field of the chunk store's record); one with text values is ignored whole.
+    TempDir dir("cov1_data");
+    auto numeric_text = arr_str({"1000", "1001"});
+    auto text = arr_str({"high", "low"});
+    auto path = write_parquet(dir, "opt.parquet",
+                              {{"transcript_id", numeric_text}, {"confidence", text}});
+    const auto columns = baysor::probe_optional_columns(path);
+    EXPECT_TRUE(columns.transcript_id);
+    EXPECT_FALSE(columns.confidence);
+    EXPECT_FALSE(columns.cluster);
+
+    // A null marker is no text value; a CSV column of numbers is kept.
+    const auto csv = dir.write("opt.csv", "x,y,gene,cluster,confidence\n1,1,G,NA,0.5\n2,2,G,2,0.6\n");
+    const auto from_csv = baysor::probe_optional_columns(csv);
+    EXPECT_TRUE(from_csv.cluster);
+    EXPECT_TRUE(from_csv.confidence);
+    EXPECT_FALSE(from_csv.transcript_id);
+}
+
+TEST(Cov1Data_Readers, FloatLabelColumnTextIsTheScalarsText) {
+    // A float-typed label column (pandas ids with missing values) is read
+    // without a Scalar per cell; the text must be the one Scalar::ToString
+    // gives, because the label names decide the numbering order.
+    TempDir dir("cov1_data");
+    const std::vector<double> values = {12.0, 1e16, -0.5, 0.0};
+    auto ids = arr_f64(values);
+    auto path = write_parquet(dir, "float_ids.parquet", {{"cell_id", ids}});
+    const auto text = baysor::read_string_column(path, "cell_id");
+    ASSERT_EQ(text.size(), values.size());
+    for (std::size_t i = 0; i < values.size(); ++i) {
+        EXPECT_EQ(text[i], (*ids->GetScalar(static_cast<int64_t>(i)))->ToString()) << values[i];
+    }
+    // A NaN id is spelled as the Scalar spells it, too.
+    auto with_nan = arr_f64({std::numeric_limits<double>::quiet_NaN()});
+    auto nan_path = write_parquet(dir, "nan_ids.parquet", {{"cell_id", with_nan}});
+    EXPECT_EQ(baysor::read_string_column(nan_path, "cell_id")[0],
+              (*with_nan->GetScalar(0))->ToString());
+}
+
 // ============================================================================
 // data.cpp — load_molecules (CSV)
 // ============================================================================

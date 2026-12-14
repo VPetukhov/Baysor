@@ -86,6 +86,10 @@ std::vector<const char*> qc_flags_of_cell(const QcCellStats& cell,
 /// (empty for a clean cell).
 std::string qc_flag_string(const std::vector<const char*>& flags);
 
+/// Count one cell's flags into the run's summary (the one place that turns a
+/// cell's flags into `n_flagged_cells` and `per_flag`).
+void add_to_summary(QcFlagSummary* summary, const std::vector<const char*>& flags);
+
 /// Compute the `qc_flags` string for each cell (empty when the cell is clean).
 /// The thresholds are the fixed `kQc*` constants above, so the
 /// documented pandas recipe can reproduce this function exactly.

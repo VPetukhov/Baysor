@@ -512,14 +512,6 @@ void RunCheckpoints::finish_reading() {
     reader_.reset();
 }
 
-std::string RunCheckpoints::resumable_params() const {
-    if (!opts_.resume) return {};
-    const std::string path = file_path();
-    std::error_code ec;
-    if (!fs::exists(path, ec)) return {};
-    return read_manifest_json(path).value("params", std::string());
-}
-
 CheckpointMismatch RunCheckpoints::refuse(const std::string& why) const {
     return CheckpointMismatch(
         "Cannot resume from the checkpoint '" + file_path() + "': " + why +

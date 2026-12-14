@@ -146,7 +146,7 @@ TEST(QcFlags, SummaryCounts) {
     EXPECT_EQ(summary.per_flag.count("merged_prior"), 0u);
 }
 
-// The cell-stats writers append the qc_flags column verbatim.
+// The cell-stats writer appends the qc_flags column verbatim.
 TEST(QcFlags, CellStatsCsvWritesFlags) {
     baysor_test::TempDir tmp{"qc_flags_csv"};
     Eigen::MatrixXd stats(2, 1);
@@ -155,7 +155,8 @@ TEST(QcFlags, CellStatsCsvWritesFlags) {
     std::vector<std::string> cols{"n_transcripts"};
     std::vector<std::string> flags{"", "fragment_unstable;admixed"};
 
-    baysor::save_cell_stat_df(stats, names, cols, tmp.file("cells.csv"), &flags);
+    baysor::CellStatsMatrixRows rows(stats, names, &flags);
+    baysor::save_cell_stats_rows(rows, cols, baysor::OutputStyle::Legacy, tmp.file("cells.csv"));
 
     const auto text = baysor_test::read_text_file(tmp.file("cells.csv"));
     EXPECT_EQ(text, "cell,n_transcripts,qc_flags\ncell_1,1,\ncell_2,2,fragment_unstable;admixed\n");
@@ -193,8 +194,8 @@ TEST(QcFlags, PerCellHelpersMatchTheBatchRule) {
     }
 }
 
-// The streaming cell table writes the bytes of the dense writer for the same
-// rows, including the batch boundaries of its parquet row groups.
+// The matrix row source and a hand-written source of the same rows write the
+// same table, including a NaN, and the matrix source names the cells by id.
 TEST(QcFlags, StreamingCellStatsMatchTheDenseWriter) {
     baysor_test::TempDir tmp{"qc_stream_csv"};
     const std::vector<std::string> cols{"x", "n_transcripts", "area"};
@@ -208,7 +209,9 @@ TEST(QcFlags, StreamingCellStatsMatchTheDenseWriter) {
         stats(r, 2) = (r == 3) ? kNaN : 2.5 * r;
         flags.push_back(r % 2 == 0 ? "" : "admixed");
     }
-    baysor::save_cell_stat_df(stats, names, cols, tmp.file("dense.csv"), &flags);
+    baysor::CellStatsMatrixRows matrix_rows(stats, names, &flags);
+    baysor::save_cell_stats_rows(matrix_rows, cols, baysor::OutputStyle::Legacy,
+                                 tmp.file("dense.csv"));
 
     // The same rows from a source that yields two per call.
     struct Source : baysor::CellStatsRowSource {
@@ -236,16 +239,17 @@ TEST(QcFlags, StreamingCellStatsMatchTheDenseWriter) {
               baysor_test::read_text_file(tmp.file("dense.csv")));
 }
 
-TEST(QcFlags, CellStatsCsvUnchangedWithoutFlags) {
+TEST(QcFlags, CellStatsCsvWritesEmptyFlags) {
     baysor_test::TempDir tmp{"qc_flags_csv_off"};
     Eigen::MatrixXd stats(1, 1);
     stats << 1.0;
     std::vector<std::string> names{"cell_1"};
     std::vector<std::string> cols{"n_transcripts"};
 
-    baysor::save_cell_stat_df(stats, names, cols, tmp.file("cells.csv"));
+    baysor::CellStatsMatrixRows rows(stats, names);
+    baysor::save_cell_stats_rows(rows, cols, baysor::OutputStyle::Legacy, tmp.file("cells.csv"));
     const auto text = baysor_test::read_text_file(tmp.file("cells.csv"));
-    EXPECT_EQ(text, "cell,n_transcripts\ncell_1,1\n");
+    EXPECT_EQ(text, "cell,n_transcripts,qc_flags\ncell_1,1,\n");
 }
 
 } // namespace

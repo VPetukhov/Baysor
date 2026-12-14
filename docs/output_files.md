@@ -35,7 +35,7 @@ One row per retained molecule (`N` rows). Column order:
 | `assignment_confidence` | Assignment stability estimated from recent iteration history. |
 | `prior_segmentation` | Integer prior label the molecule was loaded with, as used by the segmentation; `0` means no prior label. Present whenever the run had a prior (`:column`, image or mask, or a platform preset's vendor cells). The value is the label from the input, not the BMM state. |
 | `component` | Only in a [split run](#split-runs): the id of the molecule's tissue piece. |
-| `is_noise` | Always last; `true` / `false` when source transcript IDs are retained, `1` / `0` otherwise. |
+| `is_noise` | Always last; `true` / `false`. |
 
 ### `segmentation_cell_stats.csv`
 
@@ -509,14 +509,15 @@ merged and the run exits with code 3; `--resume` tries this piece again) or
 
 ## Parquet bundle
 
+The molecule and cell tables are written in row groups of 1,048,576 rows.
+
 ### `molecules.parquet`
 
-`N` rows, with the same column order as `segmentation.csv` except that the
-monolith's table has no `transcript_id` (a chunked piece's table writes it when
-the input carries transcript ids):
+`N` rows, with the same columns and order as `segmentation.csv`:
 
 | Columns | Type |
 | --- | --- |
+| `transcript_id` | uint64 |
 | `cell`, `gene`, `ncv_color` | UTF-8 string |
 | `x`, `y`, `z`, `confidence`, `assignment_confidence` | float64 |
 | `cluster`, `prior_segmentation`, `component` (split runs, before `is_noise`) | int32 |

@@ -26,9 +26,6 @@ struct Window {
     std::int64_t ky = 1;
     std::int64_t kz = 1;
     std::int64_t n = 0;
-    bool operator==(const Window& o) const {
-        return ix == o.ix && iy == o.iy && iz == o.iz && kx == o.kx && ky == o.ky && kz == o.kz;
-    }
 };
 
 /// Fixed histogram grid over the data bounding box. Bin edges are multiples of
@@ -138,18 +135,20 @@ AutoCropResult select_auto_crop(const std::string& path, const MoleculeInputOpti
     result.target_molecules = request.target_molecules;
     result.is_3d = any_z && (max_z > min_z);
 
+    /// The window of the result; z is kept only for 3D data.
+    const auto set_window = [&result](double x0, double x1, double y0, double y1,
+                                      double z0, double z1) {
+        result.x_min = x0; result.x_max = x1;
+        result.y_min = y0; result.y_max = y1;
+        result.z_min = result.is_3d ? z0 : 0.0;
+        result.z_max = result.is_3d ? z1 : 0.0;
+    };
+
     if (n_total <= request.target_molecules) {
         // Nothing to crop: the whole dataset is already at most the target.
         result.cropped = false;
-        result.x_min = min_x;
-        result.x_max = max_x;
-        result.y_min = min_y;
-        result.y_max = max_y;
         result.n_molecules = n_total;
-        result.z_min = result.is_3d ? min_z : 0.0;
-        result.z_max = result.is_3d ? max_z : 0.0;
-        result.window_area = (max_x - min_x) * (max_y - min_y) *
-                             (result.is_3d ? (max_z - min_z) : 1.0);
+        set_window(min_x, max_x, min_y, max_y, min_z, max_z);
         return result;
     }
 
@@ -166,7 +165,6 @@ AutoCropResult select_auto_crop(const std::string& path, const MoleculeInputOpti
     // Start at ~16 bins across the initial window (8 in 3D), then coarsen
     // until the whole grid fits the memory guard.
     double decade = power_of_ten_below(initial_side / (result.is_3d ? 8.0 : 16.0));
-    if (!(decade > 0)) decade = 1.0; // GCOVR_EXCL_LINE: gcov artifact
     // Coarsen along the 1-2-5 sequence (1, 2, 5, 10, 20, 50, ... times the
     // decade): a plain x10 step divides the bin count by 100 in 2D and collapses
     // the ~16 bins across the window to 2-4.
@@ -221,11 +219,9 @@ AutoCropResult select_auto_crop(const std::string& path, const MoleculeInputOpti
     std::vector<double> global_freq(static_cast<std::size_t>(n_channels), 0.0);
     std::int64_t top_total = 0;
     for (int i = 0; i + 1 < n_channels; ++i) {
-        top_total += genes[static_cast<std::size_t>(i)].second;
-    }
-    for (int i = 0; i + 1 < n_channels; ++i) {
-        global_freq[static_cast<std::size_t>(i)] =
-            static_cast<double>(genes[static_cast<std::size_t>(i)].second) / n_total;
+        const std::int64_t count = genes[static_cast<std::size_t>(i)].second;
+        top_total += count;
+        global_freq[static_cast<std::size_t>(i)] = static_cast<double>(count) / n_total;
     }
     global_freq[static_cast<std::size_t>(n_channels - 1)] =
         static_cast<double>(n_total - top_total) / n_total;
@@ -463,22 +459,12 @@ AutoCropResult select_auto_crop(const std::string& path, const MoleculeInputOpti
     const Window& w = best->w;
     result.cropped = true;
     result.candidates = static_cast<int>(scored.size());
-    result.x_min = grid.edge(w.ix, grid.origin_x);
-    result.x_max = grid.edge(w.ix + w.kx, grid.origin_x);
-    result.y_min = grid.edge(w.iy, grid.origin_y);
-    result.y_max = grid.edge(w.iy + w.ky, grid.origin_y);
-    if (result.is_3d) {
-        result.z_min = grid.edge(w.iz, grid.origin_z);
-        result.z_max = grid.edge(w.iz + w.kz, grid.origin_z);
-    } else {
-        result.z_min = 0.0;
-        result.z_max = 0.0;
-    }
+    set_window(grid.edge(w.ix, grid.origin_x), grid.edge(w.ix + w.kx, grid.origin_x),
+               grid.edge(w.iy, grid.origin_y), grid.edge(w.iy + w.ky, grid.origin_y),
+               grid.edge(w.iz, grid.origin_z), grid.edge(w.iz + w.kz, grid.origin_z));
     result.n_molecules = w.n;
     result.gene_correlation = best->correlation;
     result.occupancy = best->occupancy;
-    result.window_area = (result.x_max - result.x_min) * (result.y_max - result.y_min) *
-                         (result.is_3d ? (result.z_max - result.z_min) : 1.0);
     return result;
 }
 

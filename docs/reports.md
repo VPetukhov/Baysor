@@ -62,8 +62,10 @@ A chunked run writes one report summary per chunk next to its scratch
 results: a deterministic sample of its core molecules, its exact counters, its
 convergence trace, its per-gene NCV sums (added up for the whole-piece
 manifold) and the outlines of the cells it keeps (as a compact sidecar, not
-GeoJSON). The report stage
-merges the summaries and reads the pieces' merged cell-stats tables. Every
+GeoJSON). The report stage merges the summaries and reads the cells of every
+piece from the finalisation's `.cells` fragments — the exact doubles, never the
+6-significant-digit CSV (so a multi-chunk report's cell-level charts may differ
+from an older Baysor's in the last digits only). Every
 piece of a chunked run, a one-chunk piece included, is sampled the same way:
 the run keeps at most about 6 million molecules in the report sample (one in
 `ceil(molecules / cap)`, where `cap` is 6 M or the smaller value derived from
@@ -96,7 +98,9 @@ The **NCV manifold** covers the whole piece: each chunk adds its core
 molecules' projected NCV vectors to a per-gene sum during the colour pass, and
 the report averages them per gene. A chunk boundary therefore cannot drop a
 gene; the caption counts the genes without molecules. A split run has one
-manifold, from its first piece.
+manifold, and it is the one of the piece with the most molecules — as are the
+noise model and the convergence chart, which are piece-wide fits. The *Split
+run* section names that piece ("Charts from").
 
 The stage's peak RSS is logged separately (`Report stage peak RSS`): the
 kernel's high-water mark is reset after the finalisation, so the line measures

@@ -198,4 +198,49 @@ template std::vector<CellStatsRow> compute_cell_stats_rows<WideMoleculeIndex>(
     const std::vector<double>*, const std::vector<int>&, const std::vector<int>&,
     const std::vector<int>&);
 
+std::vector<std::string> CellStatsColumns::names() const {
+    std::vector<std::string> names = {"x", "y"};
+    if (is_3d) names.push_back("z");
+    if (cluster) names.push_back("cluster");
+    names.push_back("n_transcripts");
+    names.push_back("density");
+    names.push_back("elongation");
+    names.push_back("area");
+    names.push_back("avg_confidence");
+    if (assignment_confidence) names.push_back("avg_assignment_confidence");
+    if (molecule_clusters) names.push_back("max_cluster_frac");
+    if (lifespan) names.push_back("lifespan");
+    return names;
+}
+
+std::vector<double> cell_stats_values(const CellStatsRow& row, const CellStatsColumns& columns) {
+    std::vector<double> values;
+    values.reserve(columns.names().size());
+    values.push_back(row.x);
+    values.push_back(row.y);
+    if (columns.is_3d) values.push_back(row.z);
+    if (columns.cluster) values.push_back(static_cast<double>(row.cluster));
+    values.push_back(static_cast<double>(row.n_transcripts));
+    // The hull metrics exist only for cells with more than two molecules; the
+    // run's matrix keeps NaN for the others.
+    if (row.n_transcripts > 2) {
+        values.push_back(row.density);
+        values.push_back(row.elongation);
+        values.push_back(row.area);
+    } else {
+        values.push_back(std::numeric_limits<double>::quiet_NaN());
+        values.push_back(std::numeric_limits<double>::quiet_NaN());
+        values.push_back(std::numeric_limits<double>::quiet_NaN());
+    }
+    values.push_back(row.avg_confidence);
+    if (columns.assignment_confidence) values.push_back(row.avg_assignment_confidence);
+    if (columns.molecule_clusters) {
+        // The monolith's rule: only a cell with molecules has a cluster fraction.
+        values.push_back(row.n_transcripts > 0 ? row.max_cluster_frac
+                                               : std::numeric_limits<double>::quiet_NaN());
+    }
+    if (columns.lifespan) values.push_back(row.lifespan);
+    return values;
+}
+
 } // namespace baysor

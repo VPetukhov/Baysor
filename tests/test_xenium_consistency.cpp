@@ -122,7 +122,7 @@ TEST(Cov165Consistency, CsvAndPolygonsCellSetsMatchAllFormats) {
     baysor_test::TempDir tmp("cov165_2d");
     const auto data = make_consistency_data();
     const std::string csv_path = tmp.file("segmentation.csv");
-    baysor::save_segmented_df(data, kAssignment, data.gene_names, csv_path);
+    baysor::save_molecule_table(data, kAssignment, data.gene_names, baysor::OutputStyle::Legacy, csv_path);
     const auto csv_cells = csv_assigned_cells(csv_path);
     ASSERT_EQ(csv_cells, std::set<std::string>(kCellNames.begin(), kCellNames.end()));
 
@@ -138,7 +138,7 @@ TEST(Cov165Consistency, CsvAndPolygonsCellSetsMatchAllFormats) {
     };
     for (const auto& [format, expected_type] : formats) {
         const std::string json_path = tmp.file("poly_" + format + ".json");
-        baysor::save_polygons_geojson(joined, json_path, format);
+        baysor::save_polygons_geojson(joined, json_path, baysor::parse_polygon_format(format));
         const auto poly_cells = json_polygon_cells(json_path);
         EXPECT_EQ(poly_cells, csv_cells) << "format=" << format;
         EXPECT_EQ(json::parse(read_text(json_path)).at("type"), expected_type)
@@ -159,7 +159,7 @@ TEST(Cov165Consistency, CsvAndPolygonsCellSetsMatchIn3D) {
     for (size_t i = 0; i < data.x.size(); ++i) data.z.push_back(i % 2 == 0 ? 0.0 : 5.0);
 
     const std::string csv_path = tmp.file("segmentation.csv");
-    baysor::save_segmented_df(data, kAssignment, data.gene_names, csv_path);
+    baysor::save_molecule_table(data, kAssignment, data.gene_names, baysor::OutputStyle::Legacy, csv_path);
     const auto csv_cells = csv_assigned_cells(csv_path);
 
     auto [joined, stack] = baysor::boundary_polygons_auto(
@@ -169,7 +169,7 @@ TEST(Cov165Consistency, CsvAndPolygonsCellSetsMatchIn3D) {
     baysor::OutputPaths paths;
     paths.polygons_2d = tmp.file("polygons_2d.json");
     paths.polygons_3d = tmp.file("polygons_3d.json");
-    baysor::save_polygon_stack_geojson(stack, paths, "FeatureCollection");
+    baysor::save_polygon_stack_geojson(stack, paths, baysor::PolygonFormat::FeatureCollection);
 
     // The 2D handoff file must contain every assigned cell.
     EXPECT_EQ(json_polygon_cells(paths.polygons_2d), csv_cells);

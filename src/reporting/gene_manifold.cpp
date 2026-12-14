@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <functional>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -51,12 +52,6 @@ std::string json_number(double v) {
     char b[40];
     std::snprintf(b, sizeof b, "%.6g", v);
     return b;
-}
-
-uint32_t packed_hex(const std::string& hex, uint32_t fallback) {
-    Rgb c;
-    if (!parse_hex_color(hex, c)) return fallback;
-    return pack_rgb(c);
 }
 
 } // namespace
@@ -140,41 +135,30 @@ std::string gene_manifold_figure(const Context& c) {
     max_cluster = std::max(max_cluster, has_cluster_view ? n_clusters : 0);
 
     std::ostringstream j;
-    j << "{\"n\":" << std::max(n_total, n_points) << ",\"m\":" << n_points << ",\"g\":[";
-    for (int i = 0; i < n_points; ++i) {
+    j << "{\"n\":" << std::max(n_total, n_points) << ",\"m\":" << n_points;
+    // One JSON array per field, in the order the script reads them.
+    const auto array = [&j, n_points](const char* name, const std::function<void(int)>& value) {
+        j << ",\"" << name << "\":[";
+        for (int i = 0; i < n_points; ++i) {
+            if (i) j << ',';
+            value(i);
+        }
+        j << ']';
+    };
+    array("g", [&](int i) {
         const int g = nr->gene_ids[static_cast<size_t>(i)];
-        const std::string name = (g >= 0 && g < static_cast<int>(c.d.gene_names.size()))
-                                     ? c.d.gene_names[static_cast<size_t>(g)]
-                                     : ("gene " + std::to_string(g + 1));
-        if (i) j << ',';
-        j << json_string(name);
-    }
-    j << "],\"x\":[";
-    for (int i = 0; i < n_points; ++i) {
-        if (i) j << ',';
-        j << json_number(nr->gene_umap_x[static_cast<size_t>(i)]);
-    }
-    j << "],\"y\":[";
-    for (int i = 0; i < n_points; ++i) {
-        if (i) j << ',';
-        j << json_number(nr->gene_umap_y[static_cast<size_t>(i)]);
-    }
-    j << "],\"c\":[";
-    for (int i = 0; i < n_points; ++i) {
-        if (i) j << ',';
-        j << packed_hex(nr->gene_colors[static_cast<size_t>(i)], 0x4e79a7u);
-    }
-    j << "],\"q\":[";
-    for (int i = 0; i < n_points; ++i) {
-        if (i) j << ',';
-        j << nr->gene_molecules[static_cast<size_t>(i)];
-    }
-    j << "],\"k\":[";
-    for (int i = 0; i < n_points; ++i) {
-        if (i) j << ',';
-        j << gene_cluster[static_cast<size_t>(i)];
-    }
-    j << "],\"kn\":" << (has_cluster_view ? max_cluster : 0) << ",\"kc\":[";
+        j << json_string(g >= 0 && g < static_cast<int>(c.d.gene_names.size())
+                             ? c.d.gene_names[static_cast<size_t>(g)]
+                             : ("gene " + std::to_string(g + 1)));
+    });
+    array("x", [&](int i) { j << json_number(nr->gene_umap_x[static_cast<size_t>(i)]); });
+    array("y", [&](int i) { j << json_number(nr->gene_umap_y[static_cast<size_t>(i)]); });
+    array("c", [&](int i) {
+        j << packed_hex_color(nr->gene_colors[static_cast<size_t>(i)], 0x4e79a7u);
+    });
+    array("q", [&](int i) { j << nr->gene_molecules[static_cast<size_t>(i)]; });
+    array("k", [&](int i) { j << gene_cluster[static_cast<size_t>(i)]; });
+    j << ",\"kn\":" << (has_cluster_view ? max_cluster : 0) << ",\"kc\":[";
     for (int k = 1; k <= max_cluster && has_cluster_view; ++k) {
         if (k > 1) j << ',';
         j << pack_rgb(categorical_color(k - 1));
@@ -214,16 +198,16 @@ function init(root){
     var zoom=scale/fitS;
     return Math.min(12,baseRadius*Math.sqrt(Math.max(0.01,zoom)));
   }
-  var ncvFill=cols.map(function(c){ var s=(c>>>0).toString(16); return '#'+('000000'+s).slice(-6); });
+  function hex(c){ var s=(c>>>0).toString(16); return '#'+('000000'+s).slice(-6); }
+  var ncvFill=cols.map(hex);
   var clusterFill={};
-  for(var k=1;k<=+D.kn;k++){ var q=(D.kc&&D.kc[k-1])||0x4e79a7, s=(q>>>0).toString(16); clusterFill[k]='#'+('000000'+s).slice(-6); }
+  for(var k=1;k<=+D.kn;k++){ clusterFill[k]=hex((D.kc&&D.kc[k-1])||0x4e79a7); }
   var legend=root.querySelector('.mf-legend');
   if(legend&&hasCluster){
     var html='';
     for(var k=1;k<=+D.kn;k++) html+='<span><span class="sw" style="background:'+clusterFill[k]+'"></span>cluster '+k+'</span>';
     legend.innerHTML=html;
   }
-  function hex(c){ var s=(c>>>0).toString(16); return '#'+('000000'+s).slice(-6); }
   var xmin=Infinity,xmax=-Infinity,ymin=Infinity,ymax=-Infinity;
   for(var i=0;i<n;i++){ if(!isFinite(xs[i])||!isFinite(ys[i])) continue;
     if(xs[i]<xmin)xmin=xs[i]; if(xs[i]>xmax)xmax=xs[i]; if(ys[i]<ymin)ymin=ys[i]; if(ys[i]>ymax)ymax=ys[i]; }
@@ -371,6 +355,9 @@ if(root) init(root);
     body += "</div>";
 
     std::string h = section_start("qc-manifold", "NCV manifold");
+    const double r0 = std::clamp(60.0 / std::sqrt(static_cast<double>(std::max(1, n_total))), 0.75, 6.5);
+    char r0_text[32];
+    std::snprintf(r0_text, sizeof r0_text, "%.2f", r0);
     h += figure_block(
         "qc-manifold",
         "Each dot is one gene, not a molecule: its position is the mean NCV composition of the gene's molecules "
@@ -384,13 +371,7 @@ if(root) init(root);
             "same interpolation that colours non-sample molecules). The cluster view uses the largest MRF profile "
             "entry for the gene, or the gene's most frequent molecule cluster for graph clustering. Dot radius is "
             "r0 × √zoom, capped at 12 screen pixels, where r0 = clamp(60 / √" +
-            std::to_string(std::max(1, n_total)) + ", 0.75, 6.5) = " +
-            [&] {
-                const double r = std::clamp(60.0 / std::sqrt(static_cast<double>(std::max(1, n_total))), 0.75, 6.5);
-                char b[32];
-                std::snprintf(b, sizeof b, "%.2f", r);
-                return std::string(b);
-            }() +
+            std::to_string(std::max(1, n_total)) + ", 0.75, 6.5) = " + r0_text +
             " and zoom is relative to the fitted view; dots grow on zoom while neighbouring genes stay separate. "
             "Colours: " + std::to_string(max_cluster) + " clusters in the cluster view.",
         "hover or tap a dot for the gene, its molecule count and its cluster; drag to pan, wheel or pinch to zoom; "
