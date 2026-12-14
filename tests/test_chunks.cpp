@@ -348,47 +348,68 @@ TEST(ChunksPlanner, EmptyBinsCarryTheLabelOfTheirNearestOccupiedBin) {
     }
 }
 
-// The acceptance cells of the chunk task: the soft target at the cap gives at
-// least ceil(mass / T) chunks, every chunk fits the budget and the cores cover
-// the piece.
-TEST(ChunksPlanner, TargetAtTheCapOnTheStudySlides) {
+// The study slides of the chunk-geometry study: for every cell (a slide grid
+// at one molecule budget) the plan at the cap (target = budget) and at the
+// three target fractions the study used (0.9 is the default --chunk-target).
+// Every chunk fits the cap, the cores cover the piece and the count is at
+// least ceil(mass / target). On the cell marked `soft_target` the plan is
+// also a pure function of the grids, every chunk holds molecules and no cut
+// reports "no admissible cut".
+TEST(ChunksPlanner, PlansOnTheStudySlides) {
     struct Cell {
         const char* fixture;
         const char* slide;
         std::int64_t budget;
+        bool soft_target;
     };
     const Cell cells[] = {
-        {"atera_kidney.bin", "atera_kidney", 16'000'000},
-        {"atera_breast.bin", "atera_breast", 16'000'000},
-        {"xenium_prime_ovarian.bin", "xenium_prime_ovarian", 4'000'000},
-        {"xenium_prime_ovarian.bin", "xenium_prime_ovarian", 16'000'000},
-        {"xenium_breast_rep1.bin", "xenium_breast_rep1", 2'000'000},
-        {"xenium_breast_rep1.bin", "xenium_breast_rep1", 4'000'000},
-        {"xenium_breast_rep2.bin", "xenium_breast_rep2", 2'000'000},
-        {"xenium_breast_rep2.bin", "xenium_breast_rep2", 4'000'000},
-        {"xenium_lung_cancer.bin", "xenium_lung_cancer", 2'000'000},
-        {"xenium_lung_cancer.bin", "xenium_lung_cancer", 4'000'000},
+        {"atera_kidney.bin", "atera_kidney", 16'000'000, false},
+        {"atera_breast.bin", "atera_breast", 16'000'000, false},
+        {"xenium_prime_ovarian.bin", "xenium_prime_ovarian", 4'000'000, false},
+        {"xenium_prime_ovarian.bin", "xenium_prime_ovarian", 16'000'000, false},
+        {"xenium_breast_rep1.bin", "xenium_breast_rep1", 2'000'000, false},
+        {"xenium_breast_rep1.bin", "xenium_breast_rep1", 4'000'000, false},
+        {"xenium_breast_rep2.bin", "xenium_breast_rep2", 2'000'000, false},
+        {"xenium_breast_rep2.bin", "xenium_breast_rep2", 4'000'000, true},
+        {"xenium_lung_cancer.bin", "xenium_lung_cancer", 2'000'000, false},
+        {"xenium_lung_cancer.bin", "xenium_lung_cancer", 4'000'000, false},
     };
     for (const auto& cell : cells) {
         const GridFixture f = read_fixture(cell.fixture);
         const ChunkGrid grid = grid_of(f);
-        ChunkParams params;
-        params.molecule_budget = cell.budget;
-        params.target_molecules = cell.budget;  // the target at the cap
-        params.halo_um = 21.0;
-        const ChunkPlan plan = plan_chunks(grid, params, -1.0);
         std::int64_t mass = 0;
         for (std::int32_t m : f.mass) mass += m;
-        const std::int64_t wanted = (mass + cell.budget - 1) / cell.budget;
-        std::int64_t sum = 0;
-        for (const auto& c : plan.chunks) {
-            sum += c.core_molecules;
-            EXPECT_LE(c.core_molecules, cell.budget)
-                << cell.slide << " T=" << cell.budget << " chunk " << c.id;
+        for (const double fraction : {1.0, 0.9, 0.85, 0.8}) {
+            ChunkParams params;
+            params.molecule_budget = cell.budget;
+            params.halo_um = 21.0;
+            params.target_molecules = static_cast<std::int64_t>(
+                std::llround(fraction * static_cast<double>(cell.budget)));
+            const ChunkPlan plan = plan_chunks(grid, params, -1.0);
+            const std::int64_t wanted =
+                (mass + params.target_molecules - 1) / params.target_molecules;
+            EXPECT_GE(static_cast<std::int64_t>(plan.chunks.size()), wanted)
+                << cell.slide << " T=" << cell.budget << " f=" << fraction;
+            std::int64_t sum = 0;
+            for (const auto& c : plan.chunks) {
+                sum += c.core_molecules;
+                EXPECT_LE(c.core_molecules, cell.budget)
+                    << cell.slide << " T=" << cell.budget << " f=" << fraction
+                    << " chunk " << c.id;
+            }
+            EXPECT_EQ(sum, mass) << cell.slide << " f=" << fraction;
+            if (!cell.soft_target || fraction == 1.0) continue;
+            for (const auto& c : plan.chunks) {
+                EXPECT_GT(c.core_molecules, 0) << cell.slide << " f=" << fraction
+                                               << " chunk " << c.id;
+            }
+            const ChunkPlan again = plan_chunks(grid, params, -1.0);
+            EXPECT_TRUE(plan.map == again.map) << cell.slide << " f=" << fraction;
+            for (const auto& note : plan.notes) {
+                EXPECT_EQ(note.find("no admissible cut"), std::string::npos)
+                    << cell.slide << " f=" << fraction << ": " << note;
+            }
         }
-        EXPECT_EQ(sum, mass) << cell.slide << " T=" << cell.budget;
-        EXPECT_GE(static_cast<std::int64_t>(plan.chunks.size()), wanted)
-            << cell.slide << " T=" << cell.budget;
     }
 }
 
@@ -1110,54 +1131,6 @@ TEST(ChunksStore, PriorScaleEqualsTheMonolithsWithExcludedAndDroppedGenesInParqu
     expect_prior_scale_equals_the_monoliths(true, 3);
 }
 
-// The target fractions on the ten cells of the geometry study, with the cap
-// fixed at the study's T (the fractions are relative to it).
-TEST(ChunksPlanner, SlackTargetsOnTheStudySlides) {
-    struct Cell {
-        const char* fixture;
-        const char* slide;
-        std::int64_t budget;
-    };
-    const Cell cells[] = {
-        {"atera_kidney.bin", "atera_kidney", 16'000'000},
-        {"atera_breast.bin", "atera_breast", 16'000'000},
-        {"xenium_prime_ovarian.bin", "xenium_prime_ovarian", 4'000'000},
-        {"xenium_prime_ovarian.bin", "xenium_prime_ovarian", 16'000'000},
-        {"xenium_breast_rep1.bin", "xenium_breast_rep1", 2'000'000},
-        {"xenium_breast_rep1.bin", "xenium_breast_rep1", 4'000'000},
-        {"xenium_breast_rep2.bin", "xenium_breast_rep2", 2'000'000},
-        {"xenium_breast_rep2.bin", "xenium_breast_rep2", 4'000'000},
-        {"xenium_lung_cancer.bin", "xenium_lung_cancer", 2'000'000},
-        {"xenium_lung_cancer.bin", "xenium_lung_cancer", 4'000'000},
-    };
-    for (const auto& cell : cells) {
-        const GridFixture f = read_fixture(cell.fixture);
-        const ChunkGrid grid = grid_of(f);
-        std::int64_t mass = 0;
-        for (std::int32_t m : f.mass) mass += m;
-        for (const double fraction : {0.9, 0.85, 0.8}) {
-            ChunkParams params;
-            params.molecule_budget = cell.budget;
-                params.halo_um = 21.0;
-            params.target_molecules = static_cast<std::int64_t>(
-                std::llround(fraction * static_cast<double>(cell.budget)));
-            const ChunkPlan plan = plan_chunks(grid, params, -1.0);
-            const std::int64_t target = params.target_molecules;
-            const std::int64_t wanted = (mass + target - 1) / target;
-            EXPECT_GE(static_cast<std::int64_t>(plan.chunks.size()), wanted)
-                << cell.slide << " T=" << cell.budget << " f=" << fraction;
-            std::int64_t sum = 0;
-            for (const auto& c : plan.chunks) {
-                sum += c.core_molecules;
-                EXPECT_LE(c.core_molecules, cell.budget)
-                    << cell.slide << " T=" << cell.budget << " f=" << fraction
-                    << " chunk " << c.id;
-            }
-            EXPECT_EQ(sum, mass) << cell.slide << " f=" << fraction;
-        }
-    }
-}
-
 // The default memory limit on the study slides: 6 GiB gives a 19,685,266-row
 // cap, a 16,404,388-molecule core cap and a 14,763,949-molecule target; every
 // chunk of every piece that needs chunks is within the row cap, including the
@@ -1350,43 +1323,6 @@ TEST(ChunksPlanner, RowCapFitsEveryStageOfTheModel) {
     }
     EXPECT_STREQ(chunk_stage_model("noise fit").stage, "noise fit");
     EXPECT_THROW(chunk_stage_model("no such stage"), std::invalid_argument);
-}
-
-// The soft target: the plan aims below the cap, every chunk stays within it and
-// the count comes from the target.
-TEST(ChunksPlanner, SoftTargetKeepsEveryChunkWithinTheCap) {
-    const GridFixture f = read_fixture("xenium_breast_rep2.bin");
-    const ChunkGrid grid = grid_of(f);
-    std::int64_t mass = 0;
-    for (std::int32_t m : f.mass) mass += m;
-    const std::int64_t budget = 4'000'000;
-    for (const double fraction : {0.9, 0.85, 0.8}) {
-        ChunkParams params;
-        params.molecule_budget = budget;
-        params.halo_um = 21.0;
-        params.target_molecules = static_cast<std::int64_t>(std::llround(fraction * budget));
-        const ChunkPlan plan = plan_chunks(grid, params, -1.0);
-        const std::int64_t wanted =
-            (mass + params.target_molecules - 1) / params.target_molecules;
-        // The target gives the minimum count; a region whose cut has no
-        // cap-feasible window may need one more chunk.
-        EXPECT_GE(static_cast<std::int64_t>(plan.chunks.size()), wanted);
-        std::int64_t sum = 0;
-        for (const auto& c : plan.chunks) {
-            sum += c.core_molecules;
-            EXPECT_LE(c.core_molecules, budget) << "fraction " << fraction
-                                                << " chunk " << c.id;
-            EXPECT_GT(c.core_molecules, 0) << "fraction " << fraction;
-        }
-        EXPECT_EQ(sum, mass) << "fraction " << fraction;
-        // The plan is a pure function of the grids: a second run is the same.
-        const ChunkPlan again = plan_chunks(grid, params, -1.0);
-        EXPECT_TRUE(plan.map == again.map) << "fraction " << fraction;
-        for (const auto& note : plan.notes) {
-            EXPECT_EQ(note.find("no admissible cut"), std::string::npos)
-                << "fraction " << fraction << ": " << note;
-        }
-    }
 }
 
 // A chunk that no cut can split (one occupied bin above the row cap) is tried
