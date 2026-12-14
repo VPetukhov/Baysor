@@ -77,7 +77,6 @@ struct Context {
     const ReportInputs& in;
     const MoleculeData& d;
     const ReportSettings& st;
-    bool run = false;
 
     BBox box;
     SpatialIndex index;
@@ -114,7 +113,7 @@ struct Context {
     int stain_overview_window = -1;
     std::vector<StainRender> stains;
 
-    const MapRaster* mr = nullptr;  ///< smoothed-map raster, set by generate_reports
+    const MapRaster* mr = nullptr;  ///< smoothed-map raster, set by generate_report
 
     explicit Context(const ReportInputs& inputs);
     int add_stain_window(const RasterWindow& w);
@@ -260,10 +259,13 @@ std::string folded_summary(const std::string& id, const std::string& table_html,
                            const std::vector<Warning>& warnings);
 
 /// Layer controls for molecules/background/polygons. `scope` is a CSS
-/// selector of the elements the controls apply to.
+/// selector of the elements the controls apply to; `caption` names the
+/// molecule group and `extra` is appended after the stain group (for the
+/// controls only one viewer has).
 std::string layer_controls(const Context& c, const std::string& scope, const std::string& prefix,
+                           const std::string& caption,
                            const std::vector<std::pair<std::string, std::string>>& mol_modes,
-                           bool polygons);
+                           bool composite_swatches, const std::string& extra);
 
 /// The "cell outlines" checkbox of a whole-tissue view (group "poly").
 std::string outline_toggle(bool on);
@@ -305,6 +307,13 @@ std::string map_meta_html(const MapLayer& L);
 std::string support_meta_html(const SupportLayer& S);
 std::string map_uri(const MapLayer& L, const Image8& img);
 
+/// The T x T pixel tiles of a width x height image, row-major (the tile grid
+/// of the viewers and of the encoded image tiles).
+struct TileRect {
+    int x, y, w, h;
+};
+std::vector<TileRect> tile_rects(int width, int height, int T);
+
 /// Render tiles of an overview layer.
 std::vector<std::pair<RasterWindow, std::string>> render_overview_tiles(const Context& c,
                                                                          const std::vector<uint32_t>& rgb,
@@ -313,7 +322,7 @@ std::vector<std::pair<RasterWindow, std::string>> render_overview_tiles(const Co
 
 // --- dataset_report.cpp / segmentation_report.cpp ---------------------------
 
-/// Rendered sections, assembled into a single page by generate_reports().
+/// Rendered sections, assembled into a single page by generate_report().
 struct ReportSections {
     std::vector<std::pair<std::string, std::string>> rows;
     std::vector<Warning> warnings;

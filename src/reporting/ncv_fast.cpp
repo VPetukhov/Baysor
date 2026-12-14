@@ -572,7 +572,8 @@ FastNcvColorMap fit_fast_ncv_color_map(
     std::vector<double> row(static_cast<std::size_t>(n));
     for (int r = 0; r < 3; ++r) {
         for (std::int64_t i = 0; i < n; ++i) row[static_cast<std::size_t>(i)] = u(r, i);
-        map.middle(r) = 0.5 * (quantile_inplace(row, 0.02) + quantile_inplace(row, 0.98));
+        const auto q = quantiles(row, 0.02, 0.98);
+        map.middle(r) = 0.5 * (q.first + q.second);
         u.row(r).array() -= map.middle(r);
     }
     row = std::vector<double>();
@@ -638,7 +639,7 @@ double fast_ncv_outside_gamut_share(const Eigen::MatrixXd& lab) {
 }
 
 template<class IdxT>
-std::vector<std::string> fast_ncv_colors(
+std::vector<std::uint32_t> fast_ncv_colors(
     const MoleculeData& data,
     Eigen::MatrixXd pos,
     int k_neighbors,
@@ -670,7 +671,7 @@ std::vector<std::string> fast_ncv_colors(
     }
     if (gene_vecs.cols() == 0) {
         spdlog::warn("NCV colours (fast): no gene vectors (too few basis anchors); all molecules are grey.");
-        return std::vector<std::string>(static_cast<std::size_t>(data.n_molecules()), "#808080");
+        return std::vector<std::uint32_t>(static_cast<std::size_t>(data.n_molecules()), kNcvFallbackColor);
     }
 
     spdlog::info("NCV colours (fast): embedding the gene vectors into 3-D...");
@@ -737,7 +738,7 @@ std::vector<std::string> fast_ncv_colors(
     Eigen::MatrixXd lab = apply_fast_ncv_color_map(averaged, map);
     averaged = Eigen::MatrixXf();
     const double outside = fast_ncv_outside_gamut_share(lab);
-    std::vector<std::string> colors = embedding_to_hex(lab);
+    std::vector<std::uint32_t> colors = embedding_to_rgb(lab);
     spdlog::info("NCV colours (fast): Lab map rotated by {} deg, L sign {:+d}, shared scale {:.6g}; "
                  "{:.1f}% of the molecules outside sRGB before clipping (target <= {:g}%).",
                  map.angle_degrees, map.light_sign, map.scale, 100.0 * outside,
@@ -763,10 +764,10 @@ template Eigen::MatrixXf average_gene_coordinates<NarrowMoleculeIndex>(
 template Eigen::MatrixXf average_gene_coordinates<WideMoleculeIndex>(
     const MoleculeGraph<WideMoleculeIndex>&, const std::vector<int>&,
     const FastNcvGeneCoordinates&, int, FastNcvAverageStats*);
-template std::vector<std::string> fast_ncv_colors<NarrowMoleculeIndex>(
+template std::vector<std::uint32_t> fast_ncv_colors<NarrowMoleculeIndex>(
     const MoleculeData&, Eigen::MatrixXd, int, const NcvBasisModel*,
     const MoleculeGraph<NarrowMoleculeIndex>*);
-template std::vector<std::string> fast_ncv_colors<WideMoleculeIndex>(
+template std::vector<std::uint32_t> fast_ncv_colors<WideMoleculeIndex>(
     const MoleculeData&, Eigen::MatrixXd, int, const NcvBasisModel*,
     const MoleculeGraph<WideMoleculeIndex>*);
 

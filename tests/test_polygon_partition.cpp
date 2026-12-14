@@ -241,7 +241,7 @@ TEST(PolygonPartition, ZLayersNeverOverlap) {
         }
     }
     for (PolygonStyle style : {PolygonStyle::Smooth, PolygonStyle::Compact}) {
-        const auto [joined, stack] =
+        const auto stack =
             baysor::boundary_polygons_auto(d.pos, d.labels, true, nullptr, false, 10, style);
         ASSERT_EQ(stack.size(), 4u);
         for (int z = 0; z < 3; ++z) {

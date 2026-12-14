@@ -81,10 +81,10 @@ TEST(ChunkNcv, FinalizedModelProjectsTheMonolithColors) {
 
     std::vector<std::int64_t> query_ids(static_cast<std::size_t>(data.genes.size()));
     for (std::size_t i = 0; i < query_ids.size(); ++i) query_ids[i] = static_cast<std::int64_t>(i);
-    std::vector<std::string> ours(query_ids.size());
+    std::vector<std::uint32_t> ours(query_ids.size());
     baysor::project_ncv_colors_streaming(
         model, data.pos, data.genes, /*n_genes=*/3, &query_ids,
-        [&](std::int64_t first, const std::vector<std::string>& block) {
+        [&](std::int64_t first, const std::vector<std::uint32_t>& block) {
             std::copy(block.begin(), block.end(), ours.begin() + first);
         });
 
@@ -92,7 +92,7 @@ TEST(ChunkNcv, FinalizedModelProjectsTheMonolithColors) {
     opts.sample_size = 24;
     opts.seed = 7;
     opts.n_pca_dims = 3;
-    const std::vector<std::string> reference = baysor::ncv_full_colors(
+    const std::vector<std::uint32_t> reference = baysor::ncv_full_colors(
         data.pos, data.genes, /*n_genes=*/3, data.confidence, /*k_neighbors=*/8, opts, &basis);
     EXPECT_EQ(ours, reference);
 

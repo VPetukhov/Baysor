@@ -31,6 +31,7 @@
 #include "baysor/processing/models/assignment_vote_table.h"
 #include "baysor/processing/models/molecule_graph.h"
 #include "baysor/utils/general.h"
+#include "baysor/reporting/report_image.h"
 #include "baysor/utils/thread_pool.h"
 
 #include <sys/wait.h>
@@ -168,6 +169,17 @@ inline void expect_probs_bitwise(const Eigen::MatrixXd& a, const Eigen::MatrixXd
     ASSERT_EQ(a.cols(), b.cols());
     EXPECT_EQ(std::memcmp(a.data(), b.data(),
                           static_cast<std::size_t>(a.size()) * sizeof(double)), 0);
+}
+
+/// `colors` holds `expected_n` packed 0xRRGGBB colours whose hex_color() is
+/// "#rrggbb".
+inline void expect_valid_hex_colors(const std::vector<std::uint32_t>& colors, std::size_t expected_n) {
+    ASSERT_EQ(colors.size(), expected_n);
+    for (const std::uint32_t c : colors) {
+        const std::string hex = baysor::hex_color(c);
+        ASSERT_EQ(hex.size(), 7u) << "bad colour: " << hex;
+        EXPECT_EQ(hex[0], '#') << "bad colour: " << hex;
+    }
 }
 
 /// `colors` holds `expected_n` strings of the form "#rrggbb".

@@ -825,9 +825,10 @@ TEST(Cov3Data_Boundary, AutoWithoutPerZReturnsSingleLayer) {
            0.0, 0.0, 2.0, 2.0;
     std::vector<int> labels = {1, 1, 1, 1};
 
-    auto [joined, stack] = baysor::boundary_polygons_auto(
+    auto stack = baysor::boundary_polygons_auto(
         pos, labels, /*estimate_per_z=*/true, /*cell_names=*/nullptr, /*verbose=*/true,
         /*max_z_slices=*/10, baysor::PolygonStyle::Smooth);
+    const auto& joined = stack.front().second;
 
     ASSERT_EQ(stack.size(), 1u);
     EXPECT_EQ(stack[0].first, "2d");
@@ -912,7 +913,8 @@ TEST(Cov3Data_Boundary, AutoBinnedZStackProducesTenLayers) {
     };
 
     // 41 molecules: the 2.5% quantile index (0.025 * 40 = 1.0) is integral.
-    auto [joined41, stack41] = run(41);
+    auto stack41 = run(41);
+    const auto& joined41 = stack41.front().second;
     EXPECT_EQ(joined41.count("1"), 1u);
     ASSERT_EQ(stack41.size(), 11u);           // "2d" + 10 binned layers
     EXPECT_EQ(stack41[0].first, "2d");
@@ -926,7 +928,8 @@ TEST(Cov3Data_Boundary, AutoBinnedZStackProducesTenLayers) {
     EXPECT_EQ(layer_names.size(), 10u);
 
     // 42 molecules: both quantile indices are fractional (interpolation path).
-    auto [joined42, stack42] = run(42);
+    auto stack42 = run(42);
+    const auto& joined42 = stack42.front().second;
     EXPECT_EQ(joined42.count("1"), 1u);
     ASSERT_EQ(stack42.size(), 11u);
     EXPECT_EQ(stack42[0].first, "2d");
@@ -954,9 +957,10 @@ TEST(Cov3Data_Boundary, AutoBinnedZStackHonoursCustomSliceLimit) {
     baysor_test::LoggerGuard logger(sink);
 
     auto count_layers = [&](int max_z_slices) {
-        auto [joined, stack] = baysor::boundary_polygons_auto(
+        auto stack = baysor::boundary_polygons_auto(
             pos, labels, /*estimate_per_z=*/true, &cell_names, /*verbose=*/true,
             max_z_slices, baysor::PolygonStyle::Smooth);
+        const auto& joined = stack.front().second;
         EXPECT_EQ(joined.count("cell_1"), 1u);
         EXPECT_EQ(stack[0].first, "2d");
         std::set<std::string> names;

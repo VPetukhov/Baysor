@@ -440,6 +440,17 @@ std::uint32_t packed_hex_color(std::string_view hex, std::uint32_t fallback) {
     return (std::uint32_t(c.r) << 16) | (std::uint32_t(c.g) << 8) | std::uint32_t(c.b);
 }
 
+std::string hex_color(std::uint32_t rgb) {
+    static constexpr char kHex[] = "0123456789ABCDEF";
+    std::string s = "#000000";
+    for (int i = 0; i < 3; ++i) {
+        const unsigned v = (rgb >> (16 - 8 * i)) & 0xffu;
+        s[1 + 2 * i] = kHex[v >> 4];
+        s[2 + 2 * i] = kHex[v & 15];
+    }
+    return s;
+}
+
 std::string to_hex(Rgb c) {
     static const char d[] = "0123456789abcdef";
     std::string s = "#000000";

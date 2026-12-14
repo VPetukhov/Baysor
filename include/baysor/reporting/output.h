@@ -82,7 +82,7 @@ struct MoleculeTableRow {
     double x = 0, y = 0, z = 0;
     double confidence = 0;
     int cluster = 0;
-    std::string_view ncv_color;
+    std::uint32_t ncv_color = 0;  ///< packed 0xRRGGBB; the writers format #RRGGBB
     double assignment_confidence = 0;
     std::int32_t prior = 0;
 };
@@ -122,15 +122,15 @@ private:
 };
 
 /// The molecule table of a run held in memory (the molecules in input order).
-/// `ncv_color`, `assignment_confidence` and `cluster` are optional columns
-/// (null or empty: absent); `transcript_id`, `confidence`, `z` and
-/// `prior_segmentation` come from `data` when it has them.
+/// `ncv_color` (packed 0xRRGGBB), `assignment_confidence` and `cluster` are
+/// optional columns (null or empty: absent); `transcript_id`, `confidence`, `z`
+/// and `prior_segmentation` come from `data` when it has them.
 void save_molecule_table(const MoleculeData& data,
                          const std::vector<int>& assignment,
                          const std::vector<std::string>& gene_names,
                          OutputStyle style,
                          const std::string& path,
-                         const std::vector<std::string>* ncv_color = nullptr,
+                         const std::vector<std::uint32_t>* ncv_color = nullptr,
                          const std::vector<double>* assignment_confidence = nullptr,
                          const std::vector<int>* cluster = nullptr);
 
@@ -310,7 +310,7 @@ void save_polygons_geoparquet(const PolygonCollection& polygons,
                               const std::string& path,
                               const std::string& geometry_name = "geometry");
 
-/// Save a 3D polygon stack as Julia-style split outputs:
+/// Save a 3D polygon stack as split outputs:
 /// 2D polygons go to polygons_2d, per-z polygons go to polygons_3d.
 void save_polygon_stack_geojson(const PolygonStack& polygons,
                                 const OutputPaths& out_paths, PolygonFormat format);

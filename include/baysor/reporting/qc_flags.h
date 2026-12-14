@@ -32,10 +32,10 @@ inline constexpr const char* kQcSeparator = ";";
 /// `fragment_*` flags mark over-segmentation (the cell is a piece of a larger
 /// cell); `merged_prior` and `admixed` mark under-segmentation or
 /// contamination (the cell holds molecules of more than one cell).
-inline constexpr const char* QC_FLAG_FRAGMENT_PRIOR    = "fragment_prior";
-inline constexpr const char* QC_FLAG_FRAGMENT_UNSTABLE = "fragment_unstable";
-inline constexpr const char* QC_FLAG_MERGED_PRIOR      = "merged_prior";
-inline constexpr const char* QC_FLAG_ADMIXED           = "admixed";
+inline constexpr const char* kQcFlagFragmentPrior    = "fragment_prior";
+inline constexpr const char* kQcFlagFragmentUnstable = "fragment_unstable";
+inline constexpr const char* kQcFlagMergedPrior      = "merged_prior";
+inline constexpr const char* kQcFlagAdmixed           = "admixed";
 
 /// Per-cell inputs for the QC flag rules. All statistics already exist in the
 /// cell-stats pipeline; this struct only repackages them so the rules can be
