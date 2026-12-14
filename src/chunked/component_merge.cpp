@@ -216,57 +216,6 @@ struct LoomInput {
     std::int64_t n_cells = 0;
 };
 
-/// Copy a genes x cells matrix of every input into `out_name` (merged genes
-/// x all cells), in blocks of cells.
-void copy_loom_matrix(std::vector<LoomInput>& inputs, const std::string& in_name, hid_t out_loc,
-                      const std::string& out_name, std::int64_t n_genes, std::int64_t n_cells) {
-    constexpr std::int64_t cell_block = 128;
-    hsize_t dims[2] = {static_cast<hsize_t>(n_genes), static_cast<hsize_t>(n_cells)};
-    hsize_t chunk[2] = {static_cast<hsize_t>(std::max<std::int64_t>(1, std::min<std::int64_t>(n_genes, 256))),
-                        static_cast<hsize_t>(std::max<std::int64_t>(1, std::min(n_cells, cell_block)))};
-    H5Handle space(H5Screate_simple(2, dims, nullptr));
-    H5Handle plist(H5Pcreate(H5P_DATASET_CREATE));
-    H5Pset_chunk(plist, 2, chunk);
-    H5Pset_shuffle(plist);
-    H5Pset_deflate(plist, 3);
-    H5Handle out(H5Dcreate2(out_loc, out_name.c_str(), H5T_NATIVE_FLOAT, space, H5P_DEFAULT, plist, H5P_DEFAULT));
-    h5check(out, "create " + out_name);
-
-    std::vector<float> in_buf, out_buf;
-    std::int64_t offset = 0;
-    for (auto& in : inputs) {
-        H5Handle ds(H5Dopen2(in.file, in_name.c_str(), H5P_DEFAULT));
-        h5check(ds, "open " + in_name);
-        const auto in_dims = dataset_dims(ds);
-        if (in_dims.size() != 2 || static_cast<std::int64_t>(in_dims[0]) != in.n_genes ||
-                static_cast<std::int64_t>(in_dims[1]) != in.n_cells) {
-            throw std::runtime_error("unexpected shape of " + in_name);
-        }
-        for (std::int64_t start = 0; start < in.n_cells; start += cell_block) {
-            const std::int64_t nb = std::min(cell_block, in.n_cells - start);
-            in_buf.assign(static_cast<std::size_t>(in.n_genes * nb), 0.0f);
-            out_buf.assign(static_cast<std::size_t>(n_genes * nb), 0.0f);
-            if (in.n_genes > 0) {
-                hsize_t off[2] = {0, static_cast<hsize_t>(start)};
-                hsize_t cnt[2] = {static_cast<hsize_t>(in.n_genes), static_cast<hsize_t>(nb)};
-                H5Handle fspace(H5Dget_space(ds));
-                H5Sselect_hyperslab(fspace, H5S_SELECT_SET, off, nullptr, cnt, nullptr);
-                H5Handle mspace(H5Screate_simple(2, cnt, nullptr));
-                h5check(H5Dread(ds, H5T_NATIVE_FLOAT, mspace, fspace, H5P_DEFAULT, in_buf.data()),
-                        "read " + in_name);
-            }
-            for (std::int64_t g = 0; g < in.n_genes; ++g) {
-                std::copy_n(in_buf.begin() + g * nb, nb,
-                            out_buf.begin() + static_cast<std::int64_t>(in.gene_pos[static_cast<std::size_t>(g)]) * nb);
-            }
-            const hsize_t off[2] = {0, static_cast<hsize_t>(offset + start)};
-            const hsize_t cnt[2] = {static_cast<hsize_t>(n_genes), static_cast<hsize_t>(nb)};
-            write_block(out, H5T_NATIVE_FLOAT, 2, off, cnt, out_buf.data(), "write " + out_name);
-        }
-        offset += in.n_cells;
-    }
-}
-
 } // namespace
 
 // ============================================================================
@@ -688,282 +637,497 @@ void merge_geojson_polygons(const std::vector<ComponentFile>& inputs, const std:
 // Count matrices
 // ============================================================================
 
+namespace {
+
+/// One 1-D range of an HDF5 dataset.
+template <class T>
+void read_h5_range(hid_t ds, hid_t mem_type, std::int64_t start, std::int64_t count, T* out,
+                   const char* what) {
+    if (count <= 0) return;
+    H5Handle fspace(H5Dget_space(ds));
+    const hsize_t off = static_cast<hsize_t>(start);
+    const hsize_t cnt = static_cast<hsize_t>(count);
+    h5check(H5Sselect_hyperslab(fspace, H5S_SELECT_SET, &off, nullptr, &cnt, nullptr), what);
+    H5Handle mspace(H5Screate_simple(1, &cnt, nullptr));
+    h5check(mspace, what);
+    h5check(H5Dread(ds, mem_type, mspace, fspace, H5P_DEFAULT, out), what);
+}
+
+/// The rows of several Loom matrices in cell order, genes mapped onto the
+/// union list.
+class LoomMatrixRows : public CountMatrixRowSource {
+public:
+    LoomMatrixRows(const std::vector<ComponentFile>& inputs,
+                   const std::vector<std::vector<int>>& gene_pos,
+                   const std::vector<std::pair<std::int64_t, std::int64_t>>& sizes,
+                   const std::string& in_name)
+        : name_(in_name) {
+        for (std::size_t i = 0; i < inputs.size(); ++i) {
+            Input in;
+            in.file = open_h5(inputs[i].path);
+            in.ds = H5Handle(H5Dopen2(in.file, in_name.c_str(), H5P_DEFAULT));
+            h5check(in.ds, "open " + in_name + " of '" + inputs[i].path + "'");
+            const auto dims = dataset_dims(in.ds);
+            if (dims.size() != 2 || static_cast<std::int64_t>(dims[0]) != sizes[i].first ||
+                static_cast<std::int64_t>(dims[1]) != sizes[i].second) {
+                throw std::runtime_error("unexpected shape of " + in_name + " in '" +
+                                         inputs[i].path + "'");
+            }
+            in.n_genes = sizes[i].first;
+            in.n_cells = sizes[i].second;
+            in.gene_pos = gene_pos[i];
+            inputs_.push_back(std::move(in));
+        }
+    }
+
+    bool next() override {
+        while (true) {
+            if (input_ >= inputs_.size()) return false;
+            Input& in = inputs_[input_];
+            if (cell_ >= in.n_cells) {
+                global_offset_ += in.n_cells;
+                ++input_;
+                cell_ = 0;
+                block_start_ = 0;
+                block_n_ = 0;
+                continue;
+            }
+            if (cell_ >= block_start_ + block_n_) {
+                block_start_ = cell_;
+                block_n_ = std::min<std::int64_t>(128, in.n_cells - block_start_);
+                block_.assign(static_cast<std::size_t>(in.n_genes * block_n_), 0.0f);
+                if (in.n_genes > 0) {
+                    H5Handle fspace(H5Dget_space(in.ds));
+                    const hsize_t off[2] = {0, static_cast<hsize_t>(block_start_)};
+                    const hsize_t cnt[2] = {static_cast<hsize_t>(in.n_genes),
+                                            static_cast<hsize_t>(block_n_)};
+                    h5check(H5Sselect_hyperslab(fspace, H5S_SELECT_SET, off, nullptr, cnt, nullptr),
+                            "select " + name_);
+                    H5Handle mspace(H5Screate_simple(2, cnt, nullptr));
+                    h5check(H5Dread(in.ds, H5T_NATIVE_FLOAT, mspace, fspace, H5P_DEFAULT,
+                                    block_.data()), "read " + name_);
+                }
+            }
+            const std::int64_t local = cell_ - block_start_;
+            row_.cell = static_cast<std::int32_t>(global_offset_ + cell_ + 1);
+            row_.genes.clear();
+            row_.values.clear();
+            for (std::int64_t g = 0; g < in.n_genes; ++g) {
+                const float v = block_[static_cast<std::size_t>(g * block_n_ + local)];
+                if (v == 0.0f) continue;
+                row_.genes.push_back(in.gene_pos[static_cast<std::size_t>(g)]);
+                row_.values.push_back(v);
+            }
+            ++cell_;
+            return true;
+        }
+    }
+    const CountMatrixRow& row() const override { return row_; }
+
+private:
+    struct Input {
+        H5Handle file;
+        H5Handle ds;
+        std::int64_t n_genes = 0, n_cells = 0;
+        std::vector<int> gene_pos;
+    };
+    std::string name_;
+    std::vector<Input> inputs_;
+    std::size_t input_ = 0;
+    std::int64_t global_offset_ = 0;
+    std::int64_t cell_ = 0;
+    std::int64_t block_start_ = 0, block_n_ = 0;
+    std::vector<float> block_;
+    CountMatrixRow row_;
+};
+
+/// The rows of several 10x matrices in cell order, genes mapped onto the union
+/// list.
+class TenxMatrixRows : public CountMatrixRowSource {
+    struct Input {
+        H5Handle file;
+        H5Handle data_ds;
+        H5Handle index_ds;
+        std::int64_t n_cells = 0;
+        std::int64_t nnz = 0;
+        std::vector<std::int64_t> indptr;
+        std::vector<int> gene_pos;
+    };
+public:
+    TenxMatrixRows(const std::vector<ComponentFile>& inputs,
+                   const std::vector<std::vector<int>>& gene_pos,
+                   const std::vector<std::int64_t>& n_cells, bool integer_data)
+        : integer_data_(integer_data) {
+        for (std::size_t i = 0; i < inputs.size(); ++i) {
+            Input in;
+            in.file = open_h5(inputs[i].path);
+            in.n_cells = n_cells[i];
+            in.indptr = read_numbers<std::int64_t>(in.file, "matrix/indptr", H5T_NATIVE_INT64);
+            if (static_cast<std::int64_t>(in.indptr.size()) != in.n_cells + 1) {
+                throw std::runtime_error("unexpected indptr in '" + inputs[i].path + "'");
+            }
+            in.nnz = in.indptr.back();
+            in.data_ds = H5Handle(H5Dopen2(in.file, "matrix/data", H5P_DEFAULT));
+            in.index_ds = H5Handle(H5Dopen2(in.file, "matrix/indices", H5P_DEFAULT));
+            h5check(in.data_ds, "open matrix/data of '" + inputs[i].path + "'");
+            h5check(in.index_ds, "open matrix/indices of '" + inputs[i].path + "'");
+            in.gene_pos = gene_pos[i];
+            inputs_.push_back(std::move(in));
+        }
+    }
+
+    bool next() override {
+        while (true) {
+            if (input_ >= inputs_.size()) return false;
+            Input& in = inputs_[input_];
+            if (cell_ >= in.n_cells) {
+                global_offset_ += in.n_cells;
+                ++input_;
+                cell_ = 0;
+                buf_start_ = 0;
+                buf_count_ = 0;
+                continue;
+            }
+            row_.cell = static_cast<std::int32_t>(global_offset_ + cell_ + 1);
+            row_.genes.clear();
+            row_.values.clear();
+            std::int64_t pos = in.indptr[static_cast<std::size_t>(cell_)];
+            const std::int64_t end = in.indptr[static_cast<std::size_t>(cell_ + 1)];
+            if (end < pos || end > in.nnz) {
+                throw std::runtime_error("bad indptr in a split component count matrix");
+            }
+            while (pos < end) {
+                if (pos < buf_start_ || pos >= buf_start_ + buf_count_) load_block(in, pos);
+                const std::int64_t take = std::min(end, buf_start_ + buf_count_) - pos;
+                const std::int64_t at = pos - buf_start_;
+                for (std::int64_t k = 0; k < take; ++k) {
+                    const std::int64_t idx = at + k;
+                    const int gene = in.gene_pos.at(
+                        static_cast<std::size_t>(indices_[static_cast<std::size_t>(idx)]));
+                    row_.genes.push_back(gene);
+                    row_.values.push_back(integer_data_
+                        ? static_cast<float>(data_int_[static_cast<std::size_t>(idx)])
+                        : data_float_[static_cast<std::size_t>(idx)]);
+                }
+                pos += take;
+            }
+            ++cell_;
+            return true;
+        }
+    }
+    const CountMatrixRow& row() const override { return row_; }
+
+private:
+    void load_block(Input& in, std::int64_t pos) {
+        constexpr std::int64_t kBlock = 1 << 20;
+        buf_start_ = pos;
+        buf_count_ = std::min(kBlock, in.nnz - pos);
+        indices_.resize(static_cast<std::size_t>(buf_count_));
+        read_h5_range<std::int32_t>(in.index_ds, H5T_NATIVE_INT32, pos, buf_count_,
+                                    indices_.data(), "read matrix/indices");
+        if (integer_data_) {
+            data_int_.resize(static_cast<std::size_t>(buf_count_));
+            read_h5_range<std::int32_t>(in.data_ds, H5T_NATIVE_INT32, pos, buf_count_,
+                                        data_int_.data(), "read matrix/data");
+        } else {
+            data_float_.resize(static_cast<std::size_t>(buf_count_));
+            read_h5_range<float>(in.data_ds, H5T_NATIVE_FLOAT, pos, buf_count_,
+                                 data_float_.data(), "read matrix/data");
+        }
+    }
+
+    bool integer_data_ = true;
+    std::vector<Input> inputs_;
+    std::size_t input_ = 0;
+    std::int64_t global_offset_ = 0;
+    std::int64_t cell_ = 0;
+    std::int64_t buf_start_ = 0, buf_count_ = 0;
+    std::vector<std::int32_t> indices_;
+    std::vector<std::int32_t> data_int_;
+    std::vector<float> data_float_;
+    CountMatrixRow row_;
+};
+
+/// The rows of several gene-major TSV count matrices in cell order. Each input
+/// is transposed once into a temporary dense float file (gene x cell, in the
+/// same order), so the merge streams blocks of cells without holding a piece.
+class TsvMatrixRows : public CountMatrixRowSource {
+public:
+    TsvMatrixRows(const std::vector<ComponentFile>& inputs,
+                  const std::vector<std::vector<int>>& gene_pos,
+                  const std::string& cache_prefix) {
+        for (std::size_t i = 0; i < inputs.size(); ++i) {
+            Input in;
+            in.cache = cache_prefix + "." + std::to_string(i) + ".tmp";
+            in.gene_pos = gene_pos[i];
+            std::ifstream f(inputs[i].path);
+            if (!f) throw std::runtime_error("cannot open '" + inputs[i].path + "'");
+            std::string header;
+            std::getline(f, header);
+            strip_cr(header);
+            auto fields = split_fields(header, '\t');
+            in.n_cells = static_cast<std::int64_t>(fields.size()) - 1;
+            if (in.n_cells < 0) throw std::runtime_error("bad TSV header in '" + inputs[i].path + "'");
+            std::ofstream cache(in.cache, std::ios::binary | std::ios::trunc);
+            if (!cache) throw std::runtime_error("cannot create '" + in.cache + "'");
+            std::string line;
+            std::int64_t n_genes = 0;
+            std::vector<float> row(static_cast<std::size_t>(in.n_cells));
+            while (std::getline(f, line)) {
+                strip_cr(line);
+                if (line.empty()) continue;
+                auto v = split_fields(line, '\t');
+                if (static_cast<std::int64_t>(v.size()) != in.n_cells + 1) {
+                    throw std::runtime_error("row with " + std::to_string(v.size()) +
+                                             " fields in '" + inputs[i].path + "'");
+                }
+                for (std::int64_t c = 0; c < in.n_cells; ++c) {
+                    row[static_cast<std::size_t>(c)] =
+                        std::strtof(v[static_cast<std::size_t>(c + 1)].c_str(), nullptr);
+                }
+                cache.write(reinterpret_cast<const char*>(row.data()),
+                            static_cast<std::streamsize>(row.size() * sizeof(float)));
+                if (!cache) throw std::runtime_error("cannot write '" + in.cache + "'");
+                ++n_genes;
+            }
+            cache.close();
+            in.n_genes = n_genes;
+            inputs_.push_back(std::move(in));
+        }
+    }
+    ~TsvMatrixRows() override {
+        std::error_code ec;
+        for (const auto& in : inputs_) std::filesystem::remove(in.cache, ec);
+    }
+
+    bool next() override {
+        while (true) {
+            if (input_ >= inputs_.size()) return false;
+            Input& in = inputs_[input_];
+            if (cell_ >= in.n_cells) {
+                global_offset_ += in.n_cells;
+                ++input_;
+                cell_ = 0;
+                block_start_ = 0;
+                block_n_ = 0;
+                data_.close();
+                data_.clear();
+                continue;
+            }
+            if (cell_ >= block_start_ + block_n_) {
+                if (!data_.is_open()) {
+                    data_.open(in.cache, std::ios::binary);
+                    if (!data_) throw std::runtime_error("cannot read '" + in.cache + "'");
+                }
+                block_start_ = cell_;
+                block_n_ = std::min<std::int64_t>(128, in.n_cells - block_start_);
+                block_.assign(static_cast<std::size_t>(in.n_genes * block_n_), 0.0f);
+                for (std::int64_t g = 0; g < in.n_genes; ++g) {
+                    const auto off = static_cast<std::streamoff>(
+                        (g * in.n_cells + block_start_) * static_cast<std::int64_t>(sizeof(float)));
+                    data_.seekg(off);
+                    data_.read(reinterpret_cast<char*>(
+                                   block_.data() + static_cast<std::size_t>(g * block_n_)),
+                               static_cast<std::streamsize>(block_n_ * sizeof(float)));
+                    if (!data_) throw std::runtime_error("truncated transpose cache");
+                }
+            }
+            const std::int64_t local = cell_ - block_start_;
+            row_.cell = static_cast<std::int32_t>(global_offset_ + cell_ + 1);
+            row_.genes.clear();
+            row_.values.clear();
+            for (std::int64_t g = 0; g < in.n_genes; ++g) {
+                const float v = block_[static_cast<std::size_t>(g * block_n_ + local)];
+                if (v == 0.0f) continue;
+                row_.genes.push_back(in.gene_pos[static_cast<std::size_t>(g)]);
+                row_.values.push_back(v);
+            }
+            ++cell_;
+            return true;
+        }
+    }
+    const CountMatrixRow& row() const override { return row_; }
+
+private:
+    struct Input {
+        std::string cache;
+        std::int64_t n_genes = 0, n_cells = 0;
+        std::vector<int> gene_pos;
+    };
+    std::vector<Input> inputs_;
+    std::size_t input_ = 0;
+    std::int64_t global_offset_ = 0;
+    std::int64_t cell_ = 0;
+    std::int64_t block_start_ = 0, block_n_ = 0;
+    std::ifstream data_;
+    std::vector<float> block_;
+    CountMatrixRow row_;
+};
+
+} // namespace
+
 void merge_loom_files(const std::vector<ComponentFile>& inputs, const std::string& out_path) {
-    std::vector<LoomInput> loom(inputs.size());
     std::vector<std::vector<std::string>> genes(inputs.size());
+    std::vector<std::vector<std::string>> cells(inputs.size());
+    std::vector<std::pair<std::int64_t, std::int64_t>> sizes(inputs.size());
+    std::vector<H5Handle> files;
+    files.reserve(inputs.size());
     for (std::size_t i = 0; i < inputs.size(); ++i) {
-        loom[i].file = open_h5(inputs[i].path);
-        genes[i] = read_strings(loom[i].file, "row_attrs/Name");
-        H5Handle ds(H5Dopen2(loom[i].file, "matrix", H5P_DEFAULT));
+        files.push_back(open_h5(inputs[i].path));
+        genes[i] = read_strings(files[i], "row_attrs/Name");
+        cells[i] = read_strings(files[i], "col_attrs/Name");
+        H5Handle ds(H5Dopen2(files[i], "matrix", H5P_DEFAULT));
         h5check(ds, "open matrix of '" + inputs[i].path + "'");
         const auto dims = dataset_dims(ds);
         if (dims.size() != 2 || dims[0] != genes[i].size()) {
             throw std::runtime_error("unexpected matrix shape in '" + inputs[i].path + "'");
         }
-        loom[i].n_genes = static_cast<std::int64_t>(dims[0]);
-        loom[i].n_cells = static_cast<std::int64_t>(dims[1]);
+        sizes[i] = {static_cast<std::int64_t>(dims[0]), static_cast<std::int64_t>(dims[1])};
+        if (static_cast<std::size_t>(sizes[i].second) != cells[i].size()) {
+            throw std::runtime_error("cell names do not match the count matrix in '" +
+                                     inputs[i].path + "'");
+        }
     }
     const auto all_genes = union_gene_names(genes);
     std::int64_t n_cells = 0;
-    for (std::size_t i = 0; i < inputs.size(); ++i) {
-        loom[i].gene_pos = gene_positions(genes[i], all_genes);
-        n_cells += loom[i].n_cells;
-    }
+    for (const auto& s : sizes) n_cells += s.second;
     const auto n_genes = static_cast<std::int64_t>(all_genes.size());
+    std::vector<std::vector<int>> gene_pos(inputs.size());
+    for (std::size_t i = 0; i < inputs.size(); ++i) gene_pos[i] = gene_positions(genes[i], all_genes);
 
     // Column attributes present in every input with the same value class.
     std::vector<std::pair<std::string, char>> attrs;
-    for (const auto& name : group_members(loom.front().file, "col_attrs")) {
+    for (const auto& name : group_members(files.front(), "col_attrs")) {
         if (name == "Name" || name == "CellID" || name == "component") continue;
-        const char cls = dataset_class(loom.front().file, "col_attrs/" + name);
+        const char cls = dataset_class(files.front(), "col_attrs/" + name);
         bool everywhere = cls != '?';
-        for (std::size_t i = 1; i < loom.size() && everywhere; ++i) {
-            everywhere = h5_exists(loom[i].file, "col_attrs/" + name) &&
-                         dataset_class(loom[i].file, "col_attrs/" + name) == cls;
+        for (std::size_t i = 1; i < files.size() && everywhere; ++i) {
+            everywhere = h5_exists(files[i], "col_attrs/" + name) &&
+                         dataset_class(files[i], "col_attrs/" + name) == cls;
         }
         if (everywhere) attrs.emplace_back(name, cls);
     }
-    // Layers present in every input.
     std::vector<std::string> layers;
-    for (const auto& name : group_members(loom.front().file, "layers")) {
+    for (const auto& name : group_members(files.front(), "layers")) {
         bool everywhere = true;
-        for (std::size_t i = 1; i < loom.size() && everywhere; ++i) {
-            everywhere = h5_exists(loom[i].file, "layers/" + name);
+        for (std::size_t i = 1; i < files.size() && everywhere; ++i) {
+            everywhere = h5_exists(files[i], "layers/" + name);
         }
         if (everywhere) layers.push_back(name);
     }
 
-    write_file_atomically(out_path, [&](const std::string& tmp) {
-        H5Handle fid(H5Fcreate(tmp.c_str(), H5F_ACC_TRUNC, H5P_DEFAULT, H5P_DEFAULT));
-        h5check(fid, "create '" + tmp + "'");
-        copy_loom_matrix(loom, "matrix", fid, "matrix", n_genes, n_cells);
-        {
-            auto g = create_group(fid, "attrs");
-            write_strings(g, "LOOM_SPEC_VERSION", {"3.0.0"});
+    std::vector<std::string> all_cells;
+    std::vector<double> component;
+    all_cells.reserve(static_cast<std::size_t>(n_cells));
+    component.reserve(static_cast<std::size_t>(n_cells));
+    for (std::size_t i = 0; i < inputs.size(); ++i) {
+        for (const auto& name : cells[i]) {
+            all_cells.push_back(offset_cell_name(name, inputs[i].cell_offset));
         }
-        {
-            auto g = create_group(fid, "row_attrs");
-            write_strings(g, "Name", all_genes);
+        component.insert(component.end(), static_cast<std::size_t>(sizes[i].second),
+                         static_cast<double>(inputs[i].component));
+    }
+    if (static_cast<std::int64_t>(all_cells.size()) != n_cells) {
+        throw std::runtime_error("cell names do not match the count matrices");
+    }
+    LoomColAttrs col_attrs;
+    for (const auto& [name, cls] : attrs) {
+        if (cls == 's') {
+            std::vector<std::string> values;
+            for (std::size_t i = 0; i < files.size(); ++i) {
+                auto v = read_strings(files[i], "col_attrs/" + name);
+                values.insert(values.end(), v.begin(), v.end());
+            }
+            col_attrs[name] = std::move(values);
+        } else {
+            std::vector<double> values;
+            for (std::size_t i = 0; i < files.size(); ++i) {
+                auto v = read_numbers<double>(files[i], "col_attrs/" + name, H5T_NATIVE_DOUBLE);
+                values.insert(values.end(), v.begin(), v.end());
+            }
+            col_attrs[name] = std::move(values);
         }
-        {
-            auto g = create_group(fid, "col_attrs");
-            std::vector<std::string> names;
-            std::vector<double> component;
-            names.reserve(static_cast<std::size_t>(n_cells));
-            component.reserve(static_cast<std::size_t>(n_cells));
-            for (std::size_t i = 0; i < inputs.size(); ++i) {
-                for (const auto& n : read_strings(loom[i].file, "col_attrs/Name")) {
-                    names.push_back(offset_cell_name(n, inputs[i].cell_offset));
-                }
-                component.insert(component.end(), static_cast<std::size_t>(loom[i].n_cells),
-                                 static_cast<double>(inputs[i].component));
-            }
-            if (static_cast<std::int64_t>(names.size()) != n_cells) {
-                throw std::runtime_error("cell names do not match the count matrices");
-            }
-            write_strings(g, "Name", names);
-            std::vector<double> ids(static_cast<std::size_t>(n_cells));
-            for (std::size_t k = 0; k < ids.size(); ++k) ids[k] = static_cast<double>(k + 1);
-            write_numbers(g, "CellID", ids, H5T_NATIVE_DOUBLE);
-            for (const auto& [name, cls] : attrs) {
-                if (cls == 's') {
-                    std::vector<std::string> values;
-                    for (auto& in : loom) {
-                        auto v = read_strings(in.file, "col_attrs/" + name);
-                        values.insert(values.end(), v.begin(), v.end());
-                    }
-                    write_strings(g, name, values);
-                } else {
-                    std::vector<double> values;
-                    for (auto& in : loom) {
-                        auto v = read_numbers<double>(in.file, "col_attrs/" + name, H5T_NATIVE_DOUBLE);
-                        values.insert(values.end(), v.begin(), v.end());
-                    }
-                    write_numbers(g, name, values, H5T_NATIVE_DOUBLE);
-                }
-            }
-            write_numbers(g, "component", component, H5T_NATIVE_DOUBLE);
-        }
-        if (!layers.empty()) {
-            auto g = create_group(fid, "layers");
-            for (const auto& name : layers) {
-                copy_loom_matrix(loom, "layers/" + name, g, name, n_genes, n_cells);
-            }
-        }
-        h5check(H5Fflush(fid, H5F_SCOPE_GLOBAL), "flush '" + tmp + "'");
-    });
+    }
+    col_attrs["component"] = component;
+
+    LoomMatrixRows matrix_rows(inputs, gene_pos, sizes, "matrix");
+    std::vector<std::unique_ptr<LoomMatrixRows>> layer_sources;
+    LoomLayerRows layer_rows;
+    for (const auto& name : layers) {
+        layer_sources.push_back(std::make_unique<LoomMatrixRows>(
+            inputs, gene_pos, sizes, "layers/" + name));
+        layer_rows.emplace_back(name, layer_sources.back().get());
+    }
+    save_matrix_rows_to_loom(matrix_rows, layer_rows, n_cells,
+                             static_cast<int>(n_genes), all_genes, all_cells, out_path,
+                             col_attrs);
 }
 
 void merge_10x_h5_files(const std::vector<ComponentFile>& inputs, const std::string& out_path) {
-    struct Input {
-        H5Handle file;
-        std::vector<int> gene_pos;
-        std::vector<std::int64_t> indptr;
-    };
-    std::vector<Input> h5(inputs.size());
     std::vector<std::vector<std::string>> genes(inputs.size());
+    std::vector<std::vector<std::string>> cells(inputs.size());
+    std::vector<std::int64_t> n_cells(inputs.size());
+    std::int64_t nnz = 0;
     bool integer_data = true;
     for (std::size_t i = 0; i < inputs.size(); ++i) {
-        h5[i].file = open_h5(inputs[i].path);
-        genes[i] = read_strings(h5[i].file, "matrix/features/name");
-        h5[i].indptr = read_numbers<std::int64_t>(h5[i].file, "matrix/indptr", H5T_NATIVE_INT64);
-        if (h5[i].indptr.empty()) throw std::runtime_error("empty indptr in '" + inputs[i].path + "'");
-        H5Handle ds(H5Dopen2(h5[i].file, "matrix/data", H5P_DEFAULT));
+        H5Handle file = open_h5(inputs[i].path);
+        genes[i] = read_strings(file, "matrix/features/name");
+        cells[i] = read_strings(file, "matrix/barcodes");
+        const auto indptr = read_numbers<std::int64_t>(file, "matrix/indptr", H5T_NATIVE_INT64);
+        if (indptr.size() < 2 || indptr.size() - 1 != cells[i].size()) {
+            throw std::runtime_error("unexpected indptr in '" + inputs[i].path + "'");
+        }
+        H5Handle ds(H5Dopen2(file, "matrix/data", H5P_DEFAULT));
         h5check(ds, "open matrix/data of '" + inputs[i].path + "'");
         H5Handle type(H5Dget_type(ds));
         const bool is_int = H5Tget_class(type) == H5T_INTEGER;
         if (i == 0) integer_data = is_int;
         else if (is_int != integer_data) throw std::runtime_error("count matrices of different value types");
+        n_cells[i] = static_cast<std::int64_t>(cells[i].size());
+        nnz += indptr.back();
     }
     const auto all_genes = union_gene_names(genes);
-    std::int64_t n_cells = 0, nnz = 0;
+    std::vector<std::vector<int>> gene_pos(inputs.size());
+    for (std::size_t i = 0; i < inputs.size(); ++i) gene_pos[i] = gene_positions(genes[i], all_genes);
+    std::int64_t total_cells = 0;
+    std::vector<std::string> all_cells;
     for (std::size_t i = 0; i < inputs.size(); ++i) {
-        h5[i].gene_pos = gene_positions(genes[i], all_genes);
-        n_cells += static_cast<std::int64_t>(h5[i].indptr.size()) - 1;
-        nnz += h5[i].indptr.back();
+        total_cells += n_cells[i];
+        for (const auto& b : cells[i]) {
+            all_cells.push_back(offset_cell_name(b, inputs[i].cell_offset));
+        }
     }
-
-    write_file_atomically(out_path, [&](const std::string& tmp) {
-        H5Handle fid(H5Fcreate(tmp.c_str(), H5F_ACC_TRUNC, H5P_DEFAULT, H5P_DEFAULT));
-        h5check(fid, "create '" + tmp + "'");
-        auto matrix = create_group(fid, "matrix");
-        {
-            auto features = create_group(matrix, "features");
-            std::vector<std::string> barcodes;
-            barcodes.reserve(static_cast<std::size_t>(n_cells));
-            for (std::size_t i = 0; i < inputs.size(); ++i) {
-                for (const auto& b : read_strings(h5[i].file, "matrix/barcodes")) {
-                    barcodes.push_back(offset_cell_name(b, inputs[i].cell_offset));
-                }
-            }
-            write_strings(matrix, "barcodes", barcodes);
-            write_strings(features, "id", all_genes);
-            write_strings(features, "name", all_genes);
-            write_strings(features, "feature_type", std::vector<std::string>(all_genes.size(), "Gene Expression"));
-            write_strings(features, "genome", std::vector<std::string>(all_genes.size(), ""));
-        }
-        const hid_t value_type = integer_data ? H5T_NATIVE_INT32 : H5T_NATIVE_FLOAT;
-        hsize_t dim = static_cast<hsize_t>(nnz);
-        H5Handle space(H5Screate_simple(1, &dim, nullptr));
-        H5Handle data_ds(H5Dcreate2(matrix, "data", value_type, space, H5P_DEFAULT, H5P_DEFAULT, H5P_DEFAULT));
-        h5check(data_ds, "create data");
-        H5Handle index_ds(H5Dcreate2(matrix, "indices", H5T_NATIVE_INT32, space, H5P_DEFAULT, H5P_DEFAULT, H5P_DEFAULT));
-        h5check(index_ds, "create indices");
-
-        constexpr std::int64_t block = 1 << 20;
-        std::vector<std::int32_t> int_buf, index_buf;
-        std::vector<float> float_buf;
-        std::int64_t out_offset = 0;
-        std::vector<std::int64_t> indptr;
-        indptr.reserve(static_cast<std::size_t>(n_cells) + 1);
-        for (std::size_t i = 0; i < inputs.size(); ++i) {
-            for (std::size_t k = 0; k + 1 < h5[i].indptr.size(); ++k) indptr.push_back(h5[i].indptr[k] + out_offset);
-            H5Handle in_data(H5Dopen2(h5[i].file, "matrix/data", H5P_DEFAULT));
-            H5Handle in_index(H5Dopen2(h5[i].file, "matrix/indices", H5P_DEFAULT));
-            h5check(in_data, "open data");
-            h5check(in_index, "open indices");
-            const std::int64_t n = h5[i].indptr.back();
-            for (std::int64_t start = 0; start < n; start += block) {
-                const auto cnt = static_cast<hsize_t>(std::min(block, n - start));
-                hsize_t in_off = static_cast<hsize_t>(start);
-                hsize_t out_off = static_cast<hsize_t>(out_offset + start);
-                H5Handle mspace(H5Screate_simple(1, &cnt, nullptr));
-                auto copy = [&](hid_t in_ds, hid_t out_ds, hid_t type, void* buf, const char* what) {
-                    H5Handle fspace(H5Dget_space(in_ds));
-                    H5Sselect_hyperslab(fspace, H5S_SELECT_SET, &in_off, nullptr, &cnt, nullptr);
-                    h5check(H5Dread(in_ds, type, mspace, fspace, H5P_DEFAULT, buf), std::string("read ") + what);
-                    if (out_ds == index_ds) {
-                        for (hsize_t k = 0; k < cnt; ++k) {
-                            index_buf[k] = h5[i].gene_pos.at(static_cast<std::size_t>(index_buf[k]));
-                        }
-                    }
-                    write_block(out_ds, type, 1, &out_off, &cnt, buf, std::string("write ") + what);
-                };
-                if (integer_data) {
-                    int_buf.resize(cnt);
-                    copy(in_data, data_ds, H5T_NATIVE_INT32, int_buf.data(), "data");
-                } else {
-                    float_buf.resize(cnt);
-                    copy(in_data, data_ds, H5T_NATIVE_FLOAT, float_buf.data(), "data");
-                }
-                index_buf.resize(cnt);
-                copy(in_index, index_ds, H5T_NATIVE_INT32, index_buf.data(), "indices");
-            }
-            out_offset += n;
-        }
-        indptr.push_back(nnz);
-        write_numbers(matrix, "indptr", indptr, H5T_NATIVE_INT64);
-        write_numbers(matrix, "shape", std::vector<std::int64_t>{static_cast<std::int64_t>(all_genes.size()), n_cells},
-                      H5T_NATIVE_INT64);
-        h5check(H5Fflush(fid, H5F_SCOPE_GLOBAL), "flush '" + tmp + "'");
-    });
+    TenxMatrixRows rows(inputs, gene_pos, n_cells, integer_data);
+    save_matrix_rows_to_10x_h5(rows, nnz, total_cells, static_cast<int>(all_genes.size()),
+                               all_genes, all_cells, out_path, integer_data);
 }
 
 void merge_tsv_count_matrices(const std::vector<ComponentFile>& inputs, const std::string& out_path) {
-    struct Input {
-        std::ifstream f;
-        std::vector<std::string> cells;
-        std::string line;   ///< the next gene row, empty at the end
-        std::string gene;
-        void advance() {
-            line.clear();
-            gene.clear();
-            while (std::getline(f, line)) {
-                strip_cr(line);
-                if (!line.empty()) break;
-            }
-            if (line.empty()) return;
-            gene = line.substr(0, line.find('\t'));
-        }
-    };
-    std::vector<Input> tsv(inputs.size());
     std::vector<std::vector<std::string>> genes(inputs.size());
+    std::vector<std::vector<std::string>> cells(inputs.size());
     for (std::size_t i = 0; i < inputs.size(); ++i) {
-        // Gene list first (the first field of every row), then reopen.
-        {
-            std::ifstream f(inputs[i].path);
-            if (!f) throw std::runtime_error("cannot open '" + inputs[i].path + "'");
-            std::string line;
-            std::getline(f, line);
-            while (std::getline(f, line)) {
-                strip_cr(line);
-                if (!line.empty()) genes[i].push_back(line.substr(0, line.find('\t')));
-            }
+        std::ifstream f(inputs[i].path);
+        if (!f) throw std::runtime_error("cannot open '" + inputs[i].path + "'");
+        std::string line;
+        std::getline(f, line);
+        strip_cr(line);
+        auto header = split_fields(line, '\t');
+        cells[i].assign(header.begin() + 1, header.end());
+        while (std::getline(f, line)) {
+            strip_cr(line);
+            if (!line.empty()) genes[i].push_back(line.substr(0, line.find('\t')));
         }
-        tsv[i].f.open(inputs[i].path);
-        std::string header;
-        std::getline(tsv[i].f, header);
-        strip_cr(header);
-        auto fields = split_fields(header, '\t');
-        tsv[i].cells.assign(fields.begin() + 1, fields.end());
-        tsv[i].advance();
     }
     const auto all_genes = union_gene_names(genes);
-    write_file_atomically(out_path, [&](const std::string& tmp) {
-        std::ofstream out(tmp, std::ios::binary);
-        if (!out) throw std::runtime_error("cannot open '" + tmp + "'");
-        out << "gene";
-        for (std::size_t i = 0; i < inputs.size(); ++i) {
-            for (const auto& c : tsv[i].cells) out << '\t' << offset_cell_name(c, inputs[i].cell_offset);
-        }
-        out << '\n';
-        for (const auto& gene : all_genes) {
-            out << gene;
-            for (auto& in : tsv) {
-                if (!in.line.empty() && in.gene == gene) {
-                    out.write(in.line.data() + gene.size(), static_cast<std::streamsize>(in.line.size() - gene.size()));
-                    in.advance();
-                } else {
-                    for (std::size_t c = 0; c < in.cells.size(); ++c) out << "\t0";
-                }
-            }
-            out << '\n';
-        }
-        for (std::size_t i = 0; i < inputs.size(); ++i) {
-            if (!tsv[i].line.empty()) throw std::runtime_error("gene rows out of order in '" + inputs[i].path + "'");
-        }
-        close_checked(out, tmp);
-    });
+    std::vector<std::vector<int>> gene_pos(inputs.size());
+    std::vector<std::string> all_cells;
+    for (std::size_t i = 0; i < inputs.size(); ++i) {
+        gene_pos[i] = gene_positions(genes[i], all_genes);
+        for (const auto& c : cells[i]) all_cells.push_back(offset_cell_name(c, inputs[i].cell_offset));
+    }
+    TsvMatrixRows rows(inputs, gene_pos, out_path + ".tsvsrc");
+    save_matrix_rows_to_tsv(rows, static_cast<std::int64_t>(all_cells.size()),
+                            static_cast<int>(all_genes.size()), all_genes, all_cells, out_path);
 }
 
 std::vector<std::string> count_matrix_gene_names(const std::string& path) {
