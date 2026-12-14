@@ -544,6 +544,7 @@ TEST(Cov1Data_Prior, SpecParsingEdgeCases) {
         EXPECT_EQ(baysor::parse_prior_input_spec(table).type, baysor::PriorInputType::Boundary) << table;
     }
     EXPECT_EQ(baysor::parse_prior_input_spec(":col").column_name, "col");
+    EXPECT_EQ(baysor::parse_prior_input_spec(":col").type, baysor::PriorInputType::Column);
     EXPECT_EQ(baysor::parse_prior_input_spec("").type, baysor::PriorInputType::None);
 }
 
@@ -562,6 +563,11 @@ TEST(Cov1Data_Prior, EncodePriorLabelsFilteringAndWarnings) {
     std::vector<std::string> with_empty = {"a", "", "a"};
     auto encoded3 = baysor::encode_prior_labels(with_empty, "UNASSIGNED", 0);
     EXPECT_EQ(encoded3, (std::vector<int>{1, 0, 1}));
+
+    // Non-sorted input: the first appearance decides the encoding.
+    std::vector<std::string> unsorted = {"cell2", "cell1", "cell2", "UNASSIGNED", "cell1"};
+    auto encoded4 = baysor::encode_prior_labels(unsorted, "UNASSIGNED", 0);
+    EXPECT_EQ(encoded4, (std::vector<int>{2, 1, 2, 0, 1}));
 }
 
 TEST(Cov1Data_Prior, EstimateScaleRejectsAllUnassigned) {
@@ -686,6 +692,7 @@ TEST(Cov1Data_Prior, NoneReturnsSentinel) {
     auto result = baysor::load_prior_segmentation(data, prior, 3);
     EXPECT_EQ(result.first, -1.0);
     EXPECT_EQ(result.second, -1.0);
+    EXPECT_TRUE(data.prior_segmentation.empty());
 }
 
 // ============================================================================

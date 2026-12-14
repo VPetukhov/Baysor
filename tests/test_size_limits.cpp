@@ -73,6 +73,11 @@ TEST(SizeLimits, SplitIdsAcrossIdTypes) {
     // The default is the narrow type.
     const auto g_default = baysor::split_ids(factor, 2);
     EXPECT_EQ(g_default.size(), g32.size());
+    // A nonpositive max_factor is inferred; three values give three groups in
+    // value order (the old test_main Utils.SplitIds).
+    std::vector<int> three = {2, 1, 3, 1, 2};
+    EXPECT_EQ(baysor::split_ids(three),
+              (std::vector<std::vector<std::int32_t>>{{1, 3}, {0, 4}, {2}}));
 }
 
 TEST(SizeLimits, NoiseQuantileIndexAboveInt32) {
