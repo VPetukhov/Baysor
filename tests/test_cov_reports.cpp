@@ -16,6 +16,7 @@
 #include "baysor/processing/models/adj_list.h"
 #include "baysor/reporting/color_utils.h"
 #include "baysor/reporting/gene_structure.h"
+#include "baysor/reporting/report_image.h"
 
 namespace {
 
@@ -104,7 +105,7 @@ TEST(Cov4ColorUtils, ColorEmbeddingFallsBackWithTooFewComponents) {
     opts.sample_size = 5;
     auto colors = baysor::ncv_colors_of_vectors(mol_vecs, confidence, opts);
     ASSERT_EQ(colors.size(), 10u);
-    for (const auto& c : colors) EXPECT_EQ(c, "#808080");
+    for (const auto& c : colors) EXPECT_EQ(c, 0x808080u);
 }
 
 namespace {
@@ -130,7 +131,7 @@ TEST(Cov4ColorUtils, ReportEmbeddingStreamsWithFreshBasisFit) {
                                                 /*k_neighbors=*/8, small_full_options(), nullptr, &res);
 
     ASSERT_EQ(colors.size(), n);
-    std::set<std::string> unique(colors.begin(), colors.end());
+    std::set<std::uint32_t> unique(colors.begin(), colors.end());
     EXPECT_GT(unique.size(), 1u);
 
     // One point per gene with molecules, in the same space, with a colour and
@@ -148,8 +149,8 @@ TEST(Cov4ColorUtils, ReportEmbeddingStreamsWithFreshBasisFit) {
         gene_total += res.gene_molecules[i];
         EXPECT_TRUE(std::isfinite(res.gene_umap_x[i]));
         EXPECT_TRUE(std::isfinite(res.gene_umap_y[i]));
-        ASSERT_EQ(res.gene_colors[i].size(), 7u);
-        EXPECT_EQ(res.gene_colors[i][0], '#');
+        ASSERT_EQ(baysor::hex_color(res.gene_colors[i]).size(), 7u);
+        EXPECT_EQ(baysor::hex_color(res.gene_colors[i])[0], '#');
     }
     EXPECT_EQ(gene_total, static_cast<long long>(n));
 }
@@ -170,7 +171,7 @@ TEST(Cov4ColorUtils, ReportEmbeddingFillsGenesFromAProjectedModel) {
         EXPECT_GT(res.gene_molecules[i], 0);
         EXPECT_TRUE(std::isfinite(res.gene_umap_x[i]));
         EXPECT_TRUE(std::isfinite(res.gene_umap_y[i]));
-        EXPECT_EQ(res.gene_colors[i].size(), 7u);
+        EXPECT_EQ(baysor::hex_color(res.gene_colors[i]).size(), 7u);
     }
 }
 
@@ -200,7 +201,7 @@ TEST(Cov4ColorUtils, ReportEmbeddingStreamsFallsBackWhenAnchorsBelowThreshold) {
                                                 /*k_neighbors=*/6, opts, &basis, &res);
 
     ASSERT_EQ(colors.size(), static_cast<size_t>(n));
-    for (const auto& c : colors) EXPECT_EQ(c, "#808080");
+    for (const auto& c : colors) EXPECT_EQ(c, 0x808080u);
     EXPECT_TRUE(res.gene_ids.empty());
 }
 
@@ -221,7 +222,7 @@ TEST(Cov4ColorUtils, ReportEmbeddingStreamsRefitsWhenPrecomputedKDiffers) {
                                                 &model.basis);
 
     ASSERT_EQ(colors.size(), n);
-    std::set<std::string> unique(colors.begin(), colors.end());
+    std::set<std::uint32_t> unique(colors.begin(), colors.end());
     EXPECT_GT(unique.size(), 1u);
 }
 

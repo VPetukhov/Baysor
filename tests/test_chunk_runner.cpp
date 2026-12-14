@@ -34,6 +34,7 @@
 #include "baysor/processing/models/cell_stats.h"
 #include "baysor/processing/models/expected_counts.h"
 #include "baysor/reporting/chunk_report.h"
+#include "baysor/reporting/report_image.h"
 #include "baysor/reporting/output.h"
 #include "baysor/reporting/color_utils.h"
 #include "baysor/processing/global_params.h"
@@ -414,7 +415,7 @@ TEST(ChunkRunner, SingleChunkNcvColorsMatchTheMonolith) {
                                       fit_opts.min_molecules_per_cell, -1, data.n_genes());
     NcvFullOptions full_opts;
     full_opts.sample_size = 64;
-    std::vector<std::string> reference = ncv_full_colors(
+    std::vector<std::uint32_t> reference = ncv_full_colors(
         data.position_matrix(), data.gene, data.n_genes(), data.confidence, k, full_opts);
     if (!order.empty()) permute_to_input_order(reference, order);
 
@@ -422,7 +423,7 @@ TEST(ChunkRunner, SingleChunkNcvColorsMatchTheMonolith) {
     std::int64_t different = 0;
     for (std::size_t i = 0; i < reference.size(); ++i) {
         const std::string got(seg.molecules[i].ncv_color.data(), seg.molecules[i].ncv_color.size());
-        if (got != reference[i]) ++different;
+        if (got != baysor::hex_color(reference[i])) ++different;
     }
     EXPECT_EQ(different, 0);
 }

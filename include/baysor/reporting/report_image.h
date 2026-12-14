@@ -82,6 +82,10 @@ bool parse_hex_color(const std::string& hex, Rgb& out);
 /// is not a colour.
 std::uint32_t packed_hex_color(std::string_view hex, std::uint32_t fallback = 0);
 
+/// `#RRGGBB` (upper case) of a packed 0xRRGGBB colour: the text the molecule
+/// table's `ncv_color` column gets when the row is written.
+std::string hex_color(std::uint32_t rgb);
+
 std::string to_hex(Rgb c);
 
 /// Viridis colour map (polynomial approximation), t clamped to [0, 1].

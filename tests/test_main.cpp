@@ -23,6 +23,7 @@
 #include "baysor/processing/distributions/mv_normal.h"
 #include "baysor/processing/distributions/categorical_smoothed.h"
 #include "baysor/reporting/color_utils.h"
+#include "baysor/reporting/report_image.h"
 #include "baysor/reporting/output.h"
 
 #include <Eigen/Dense>
@@ -1585,9 +1586,10 @@ TEST(BoundaryEstimation, BoundaryPolygonsAuto3DPerZ) {
     std::vector<int> assignment = {1, 1, 1, 1, 2, 2, 2, 2};
     std::vector<std::string> cell_names = {"cell_1", "cell_2"};
 
-    auto [joined, stack] = baysor::boundary_polygons_auto(
+    auto stack = baysor::boundary_polygons_auto(
         pos, assignment, /*estimate_per_z=*/true, &cell_names, /*verbose=*/false,
         /*max_z_slices=*/10, baysor::PolygonStyle::Smooth);
+    const auto& joined = stack.front().second;
 
     ASSERT_EQ(joined.size(), 2u);
     EXPECT_GT(joined.at("cell_1").cols(), 0);
@@ -1635,13 +1637,15 @@ TEST(BoundaryEstimation, BoundaryPolygonsAutoStableAcrossThreadCounts) {
     add_square(4, 10.0, 10.0, 1.0);
 
     baysor_test::PoolSizeGuard pool(1);
-    auto [joined_1, stack_1] = baysor::boundary_polygons_auto(
+    auto stack_1 = baysor::boundary_polygons_auto(
         pos, assignment, /*estimate_per_z=*/true, &cell_names, /*verbose=*/false,
         /*max_z_slices=*/10, baysor::PolygonStyle::Smooth);
+    const auto& joined_1 = stack_1.front().second;
     baysor::set_thread_pool_size(4);
-    auto [joined_4, stack_4] = baysor::boundary_polygons_auto(
+    auto stack_4 = baysor::boundary_polygons_auto(
         pos, assignment, /*estimate_per_z=*/true, &cell_names, /*verbose=*/false,
         /*max_z_slices=*/10, baysor::PolygonStyle::Smooth);
+    const auto& joined_4 = stack_4.front().second;
 
     expect_polygon_collection_near(joined_4, joined_1);
     ASSERT_EQ(stack_4.size(), stack_1.size());
@@ -2674,8 +2678,8 @@ TEST(ColorUtils, GeneCompositionColorEmbedding) {
 
     ASSERT_EQ(colors.size(), 50u);
     for (const auto& c : colors) {
-        EXPECT_EQ(c.size(), 7u);
-        EXPECT_EQ(c[0], '#');
+        EXPECT_EQ(baysor::hex_color(c).size(), 7u);
+        EXPECT_EQ(baysor::hex_color(c)[0], '#');
     }
 }
 
@@ -2696,7 +2700,7 @@ TEST(ColorUtils, GeneCompositionColorEmbeddingFallsBackWithoutHighConfidenceAnch
 
     ASSERT_EQ(colors.size(), static_cast<size_t>(mol_vecs.cols()));
     for (const auto& c : colors) {
-        EXPECT_EQ(c, "#808080");
+        EXPECT_EQ(c, 0x808080u);
     }
 }
 
@@ -2720,9 +2724,9 @@ TEST(ColorUtils, GeneCompositionColorEmbeddingLowersThresholdWhenNeeded) {
     ASSERT_EQ(colors.size(), static_cast<size_t>(mol_vecs.cols()));
     bool saw_non_fallback = false;
     for (const auto& c : colors) {
-        EXPECT_EQ(c.size(), 7u);
-        EXPECT_EQ(c[0], '#');
-        if (c != "#808080") saw_non_fallback = true;
+        EXPECT_EQ(baysor::hex_color(c).size(), 7u);
+        EXPECT_EQ(baysor::hex_color(c)[0], '#');
+        if (c != 0x808080u) saw_non_fallback = true;
     }
     EXPECT_TRUE(saw_non_fallback);
 }
@@ -2754,11 +2758,11 @@ TEST(ColorUtils, GeneCompositionColorEmbeddingStreamingDoesNotCollapseToSingleCo
                                           /*k_neighbors=*/8, opts);
 
     ASSERT_EQ(colors.size(), static_cast<size_t>(n));
-    std::set<std::string> unique(colors.begin(), colors.end());
+    std::set<std::uint32_t> unique(colors.begin(), colors.end());
     EXPECT_GT(unique.size(), 1u);
     for (const auto& c : colors) {
-        EXPECT_EQ(c.size(), 7u);
-        EXPECT_EQ(c[0], '#');
+        EXPECT_EQ(baysor::hex_color(c).size(), 7u);
+        EXPECT_EQ(baysor::hex_color(c)[0], '#');
     }
 }
 

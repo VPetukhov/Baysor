@@ -63,25 +63,25 @@ std::vector<const char*> qc_flags_of_cell(const QcCellStats& cell,
         if (label_total > 0 &&
             static_cast<double>(dominant_count) / static_cast<double>(label_total) <
                 kQcPriorSplitShare) {
-            cell_flags.push_back(QC_FLAG_FRAGMENT_PRIOR);
+            cell_flags.push_back(kQcFlagFragmentPrior);
         }
     }
 
     if (std::isfinite(cell.avg_assignment_confidence) &&
         cell.avg_assignment_confidence < kQcUnstableConfidence) {
-        cell_flags.push_back(QC_FLAG_FRAGMENT_UNSTABLE);
+        cell_flags.push_back(kQcFlagFragmentUnstable);
     }
 
     // --- merge / contamination-type flags ---
     if (merged_labels >= 2) {
-        cell_flags.push_back(QC_FLAG_MERGED_PRIOR);
+        cell_flags.push_back(kQcFlagMergedPrior);
     }
 
     if (cell.second_cluster_count >= 0 && cell.n_transcripts > 0 &&
         cell.second_cluster_count >= kQcAdmixedMinMolecules &&
         static_cast<double>(cell.second_cluster_count) /
                 static_cast<double>(cell.n_transcripts) >= kQcAdmixedClusterFrac) {
-        cell_flags.push_back(QC_FLAG_ADMIXED);
+        cell_flags.push_back(kQcFlagAdmixed);
     }
     return cell_flags;
 }

@@ -128,7 +128,7 @@ TEST(Cov165Consistency, CsvAndPolygonsCellSetsMatchAllFormats) {
 
     const auto joined = baysor::boundary_polygons_auto(
         data.position_matrix(), kAssignment, /*estimate_per_z=*/false, &kCellNames, /*verbose=*/false,
-        /*max_z_slices=*/10, baysor::PolygonStyle::Smooth).first;
+        /*max_z_slices=*/10, baysor::PolygonStyle::Smooth).front().second;
 
     const std::vector<std::pair<std::string, std::string>> formats = {
         {"FeatureCollection", "FeatureCollection"},
@@ -162,9 +162,10 @@ TEST(Cov165Consistency, CsvAndPolygonsCellSetsMatchIn3D) {
     baysor::save_molecule_table(data, kAssignment, data.gene_names, baysor::OutputStyle::Legacy, csv_path);
     const auto csv_cells = csv_assigned_cells(csv_path);
 
-    auto [joined, stack] = baysor::boundary_polygons_auto(
+    auto stack = baysor::boundary_polygons_auto(
         data.position_matrix(), kAssignment, /*estimate_per_z=*/true, &kCellNames, /*verbose=*/false,
         /*max_z_slices=*/10, baysor::PolygonStyle::Smooth);
+    const auto& joined = stack.front().second;
 
     baysor::OutputPaths paths;
     paths.polygons_2d = tmp.file("polygons_2d.json");

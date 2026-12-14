@@ -88,7 +88,7 @@ struct InsetMolecules {
 /// the first block.
 struct ReportInputs {
     const MoleculeData* data = nullptr;              ///< required; confidence must be filled
-    const std::vector<std::string>* ncv_color = nullptr;
+    const std::vector<std::uint32_t>* ncv_color = nullptr;  ///< packed 0xRRGGBB
     const std::vector<double>* edge_lengths = nullptr;
     const NoiseFitResult* noise = nullptr;
     int confidence_nn_id = 0;
@@ -145,17 +145,11 @@ struct ReportInputs {
     std::string extra_sections_html;
 };
 
-struct ReportOutputs {
-    std::string html;               ///< one self-contained page
-    double stain_seconds = 0.0;     ///< time spent reading stain images
-    double total_seconds = 0.0;
-};
-
-/// Build one tabbed report, with segmentation views when
-/// `with_segmentation_report` and the run fields are present. Stain images
-/// are read once. Throws std::invalid_argument without molecule data and
+/// Build one tabbed report with segmentation views when the run fields are
+/// present (an assignment), and log its own time line. Stain images are read
+/// once. Throws std::invalid_argument without molecule data and
 /// std::runtime_error when a stain image cannot be read.
-ReportOutputs generate_reports(const ReportInputs& inputs, bool with_segmentation_report);
+std::string generate_report(const ReportInputs& inputs);
 
 /// One component of a split run, for its row in the overview report.
 struct ComponentReportRow {
