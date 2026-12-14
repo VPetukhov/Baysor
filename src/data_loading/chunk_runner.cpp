@@ -875,10 +875,10 @@ std::int64_t patch_chunk_seg_ncv_colors(const std::string& dir, int chunk_id,
         io.write(block.data(), static_cast<std::streamsize>(n * kSegMoleculeBytes));
         rows += n;
     }
-    if (core_seen != averaged.cols()) {
+    if (core_seen != header.n_core) {
         throw std::runtime_error("chunk runner: chunk " + std::to_string(chunk_id) + " has " +
                                  std::to_string(core_seen) + " core rows in its .seg and " +
-                                 std::to_string(averaged.cols()) + " averaged coordinates");
+                                 std::to_string(header.n_core) + " in its header");
     }
     io.clear();
     io.seekp(kSegFlagsOffset);
