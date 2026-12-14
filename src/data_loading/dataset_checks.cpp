@@ -23,7 +23,7 @@ void log_prior_diagnostics(PriorInputType type, const PriorFigures& figures,
 
 bool check_prior_coverage(const PriorFigures& figures, double scale, bool ignore_input_errors) {
     const bool coverage_low =
-        figures.total > 0 &&
+        figures.labels_read && figures.total > 0 &&
         static_cast<double>(figures.labelled) < 0.01 * static_cast<double>(figures.total);
     if (!coverage_low) return false;
 

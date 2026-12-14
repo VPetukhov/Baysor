@@ -179,6 +179,14 @@ std::function<std::string(const std::string&)> checked_value(Parse parse) {
     };
 }
 
+/// The chunk options after the CLI's own overrides: --memory-limit against the
+/// smallest workable limit, --chunk-target, --chunk-size and --chunk-halo.
+/// Throws std::invalid_argument with the message of the failed check.
+void fill_and_check_chunk_options(const RunOptions& opts);
+
+/// The component options: --component-gap must be a positive number.
+void fill_and_check_component_options(const RunOptions& opts);
+
 /// `baysor run`: the automatic crop, the tissue-piece detection, the chunk plan
 /// and the dispatch to the chunked run, the split run or one segmentation.
 int cmd_run(

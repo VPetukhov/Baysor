@@ -34,6 +34,8 @@
 #include <filesystem>
 #include <sstream>
 #include <stdexcept>
+
+#include <fmt/format.h>
 #include <iostream>
 #include <tuple>
 #include <utility>
@@ -326,6 +328,45 @@ std::string shell_quote(const std::string& arg) {
         else out += c;
     }
     return out + "'";
+}
+
+void fill_and_check_component_options(const RunOptions& opts) {
+    if (opts.components.detect &&
+        (!std::isfinite(opts.components.gap) || opts.components.gap <= 0)) {
+        throw std::invalid_argument(
+            "--component-gap (config [components] gap) must be a positive number.");
+    }
+}
+
+void fill_and_check_chunk_options(const RunOptions& opts) {
+    if (!opts.chunks.enabled) return;
+    const ChunkMinMemoryLimit minimum = chunk_min_memory_limit();
+    if (minimum.stage != nullptr && opts.chunks.memory_limit < minimum.bytes) {
+        // The suggestion is rounded up to whole MiB so that it can be typed.
+        const std::int64_t mib = 1LL << 20;
+        const std::int64_t suggest_mib = (minimum.bytes + mib - 1) / mib;
+        throw std::invalid_argument(fmt::format(
+            "--memory-limit {} is below the smallest workable limit {} B: the {} "
+            "stage needs {} before the first row plus {} B per row, so even a {}-row "
+            "chunk does not fit (a dataset with many genes needs more). Use "
+            "--memory-limit {}M or more (a larger limit gives larger and fewer "
+            "chunks), or --no-chunks.",
+            format_bytes(static_cast<double>(opts.chunks.memory_limit)),
+            format_count(minimum.bytes), minimum.stage->stage,
+            format_bytes(minimum.fixed_bytes),
+            static_cast<std::int64_t>(minimum.stage->bytes_per_row), minimum.rows, suggest_mib));
+    }
+    if (!(opts.chunks.target > 0 && opts.chunks.target <= 1)) {
+        throw std::invalid_argument("--chunk-target (config [chunks] target) must be in (0, 1].");
+    }
+    if (opts.chunks.molecules < 0) {
+        throw std::invalid_argument("--chunk-size (config [chunks] molecules) must be a positive number "
+                                    "or 0 to derive it from --memory-limit.");
+    }
+    if (opts.chunks.halo == 0) {
+        throw std::invalid_argument("--chunk-halo (config [chunks] halo) must be positive, or unset for "
+                                    "6 x scale.");
+    }
 }
 
 int cmd_run(

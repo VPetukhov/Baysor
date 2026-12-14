@@ -171,7 +171,8 @@ PriorLabelCounts load_prior_stage(MoleculeData& data, RunOptions& opts) {
 
     // Prior sanity: check it even when -s was given, so that a silently ignored
     // prior cannot happen.
-    const PriorFigures figures{counts.labelled, counts.n_segments, data.n_molecules()};
+    const PriorFigures figures{counts.labelled, counts.n_segments, data.n_molecules(),
+                               /*labels_read=*/!data.prior_segmentation.empty()};
     if (!check_prior_coverage(figures, opts.segmentation.scale,
                               opts.molecules.ignore_input_errors) &&
         prior_load_error) {

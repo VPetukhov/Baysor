@@ -20,6 +20,9 @@ struct PriorFigures {
     std::int64_t labelled = 0;
     std::int64_t segments = 0;
     std::int64_t total = 0;
+    /// False when the prior produced no label vector at all (a boundary prior
+    /// that holds no molecule): there is then nothing to diagnose or refuse.
+    bool labels_read = true;
 };
 
 /// The `Prior diagnostics:` line: the prior's type, its segments, the share of
