@@ -105,7 +105,8 @@ extern template void read_bmm_state<3, WideMoleculeIndex>(
 /// Fingerprint of the loaded molecules (positions, genes, prior labels...).
 std::uint64_t molecule_data_fingerprint(const MoleculeData& data);
 
-enum class CheckpointStage { None = 0, Clustering = 1, Bmm = 2, BmmFinal = 3 };
+/// The stage of the checkpoint; the manifest stores its name, not a number.
+enum class CheckpointStage { None, Clustering, Bmm, BmmFinal };
 
 std::string to_string(CheckpointStage stage);
 
@@ -124,8 +125,8 @@ struct CheckpointMismatch : std::runtime_error {
 
 /// Differences between two parameter dumps (segmentation_params.dump.toml),
 /// as "key = <saved> <where>, <current> now": `result` lists the keys that can
-/// change the segmentation, `output` the output-only keys (`[plotting]`,
-/// `[qc]`). `threads` and the prior path are not compared.
+/// change the segmentation, `output` the output-only keys (`[plotting]`).
+/// `threads` and the prior path are not compared.
 struct ParamDiffs {
     std::vector<std::string> result;
     std::vector<std::string> output;
@@ -137,8 +138,7 @@ class RunCheckpoints {
 public:
     /// `resume_command`: the command line that resumes this run; `version`:
     /// the Baysor version (a checkpoint is resumed only by the same version).
-    RunCheckpoints(CheckpointOptions options, std::string resume_command, std::string input_path,
-                   std::string version);
+    RunCheckpoints(CheckpointOptions options, std::string resume_command, std::string version);
     ~RunCheckpoints();
 
     const CheckpointOptions& options() const { return opts_; }
@@ -198,13 +198,11 @@ public:
     void finish(bool keep);
 
 private:
-    void update_exit_hint() const;
     void commit(const std::string& tmp, const std::string& desc, double write_seconds,
                 std::uint64_t size, std::uint64_t raw);
 
     CheckpointOptions opts_;
     std::string resume_command_;
-    std::string input_path_;
     std::string version_;
     std::string params_text_;
     std::uint64_t data_hash_ = 0;
@@ -212,7 +210,6 @@ private:
     int n_genes_ = 0;
     int dim_ = 0;
     int n_threads_ = 0;
-    std::chrono::steady_clock::time_point run_start_;
     std::chrono::steady_clock::time_point last_save_;
     CheckpointStage resume_stage_ = CheckpointStage::None;
     int resume_iteration_ = 0;

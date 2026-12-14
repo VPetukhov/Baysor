@@ -7,10 +7,10 @@
 #include "baysor/utils/run_control.h"
 
 #include <nlohmann/json.hpp>
+#include <spdlog/fmt/chrono.h>
 #include <spdlog/spdlog.h>
 
 #include <algorithm>
-#include <cstdio>
 #include <ctime>
 #include <filesystem>
 #include <limits>
@@ -79,15 +79,19 @@ std::string iso_time_now() {
 #else
     localtime_r(&t, &tm);
 #endif
-    char buf[64];
-    std::strftime(buf, sizeof(buf), "%Y-%m-%d %H:%M:%S", &tm);
-    return buf;
+    return fmt::format("{:%Y-%m-%d %H:%M:%S}", tm);
 }
 
-std::string hex64(std::uint64_t v) {
-    char buf[32];
-    std::snprintf(buf, sizeof(buf), "%016llx", static_cast<unsigned long long>(v));
-    return buf;
+std::string hex64(std::uint64_t v) { return fmt::format("{:016x}", v); }
+
+/// The manifest of the checkpoint at `path`, or an empty object when there is
+/// no readable header (a missing or damaged one is start()'s to report).
+nlohmann::json read_manifest_json(const std::string& path) {
+    try {
+        return nlohmann::json::parse(CompressedReader::read_manifest(path));
+    } catch (const std::exception&) {
+        return nlohmann::json();
+    }
 }
 
 std::string stage_description(CheckpointStage stage, int iteration, int n_iters) {
@@ -128,15 +132,14 @@ std::map<std::string, std::string> parse_params(const std::string& text) {
 
 // Keys that only the outputs read, never the segmentation. A change in one of
 // them resumes instead of refusing (docs/checkpoints.md#resume lists them):
-//  - `[plotting]`: `max_z_slices` shapes the polygon outputs, `ncv_method`
-//    the NCV colours, `polygon_style`
-//    the polygons and `gene_composition_neigborhood` the NCV colours and the
-//    molecule clustering. The clustering is stored in every checkpoint, and
-//    the NCV colours, polygons and HTML reports are written after the restored
-//    segmentation, so none of them can change the cell assignment.
-//  - `[qc]`: the `qc_flags` column is computed from the restored segmentation.
+// `[plotting]` holds `max_z_slices`, which shapes the polygon outputs;
+// `ncv_method`, which picks the NCV colours; `polygon_style`; and
+// `gene_composition_neigborhood`, which shapes the NCV colours and the
+// molecule clustering. The clustering is stored in every checkpoint, and the
+// colours, the polygons and the HTML reports are written after the restored
+// segmentation, so none of them can change the cell assignment.
 bool output_only_param(const std::string& key) {
-    return key.rfind("plotting.", 0) == 0 || key.rfind("qc.", 0) == 0;
+    return key.rfind("plotting.", 0) == 0;
 }
 
 } // namespace
@@ -307,9 +310,8 @@ std::optional<ClusteringResult> read_clustering_section(CompressedReader& r, std
         }
         r.vec(c.diffs);
         r.vec(c.change_fracs);
-        std::uint64_t expr_rows = 0, expr_cols = 0;
-        r.pod(expr_rows);
-        r.pod(expr_cols);
+        const auto expr_rows = r.pod<std::uint64_t>();
+        const auto expr_cols = r.pod<std::uint64_t>();
         if (expr_rows > (1U << 20) || expr_cols > (1U << 20)) {
             throw CheckpointFormatError("checkpoint is corrupted (clustering profiles)");
         }
@@ -317,18 +319,10 @@ std::optional<ClusteringResult> read_clustering_section(CompressedReader& r, std
         if (c.exprs.size() > 0) read_matrix(r, c.exprs);
         r.vec(c.above_tol_fracs);
         r.pod(c.stop_tolerance);
-        std::int32_t stop_window = 0;
-        r.pod(stop_window);
-        c.stop_window = static_cast<int>(stop_window);
-        std::uint8_t converged = 0;
-        r.pod(converged);
-        c.converged = converged != 0;
-        std::int32_t stop_iteration = 0;
-        r.pod(stop_iteration);
-        c.stop_iteration = static_cast<int>(stop_iteration);
-        std::uint8_t stopped_at_max_iters = 0;
-        r.pod(stopped_at_max_iters);
-        c.stopped_at_max_iters = stopped_at_max_iters != 0;
+        c.stop_window = r.pod<std::int32_t>();
+        c.converged = r.pod<std::uint8_t>() != 0;
+        c.stop_iteration = r.pod<std::int32_t>();
+        c.stopped_at_max_iters = r.pod<std::uint8_t>() != 0;
         out = std::move(c);
     }
     read_end_marker(r);
@@ -473,17 +467,20 @@ std::uint64_t molecule_data_fingerprint(const MoleculeData& data) {
 // ============================================================================
 
 RunCheckpoints::RunCheckpoints(CheckpointOptions options, std::string resume_command,
-                               std::string input_path, std::string version)
+                               std::string version)
     : opts_(std::move(options)), resume_command_(std::move(resume_command)),
-      input_path_(std::move(input_path)), version_(std::move(version)),
-      run_start_(std::chrono::steady_clock::now()), last_save_(run_start_) {
-    // An exit on a signal waits for a checkpoint being flushed to disk.
-    run_control::set_before_exit([this]() { sync(); });
+      version_(std::move(version)), last_save_(std::chrono::steady_clock::now()) {
+    // An exit on a signal waits for a checkpoint being flushed to disk and then
+    // says how to resume.
+    run_control::set_exit_handler([this]() {
+        sync();
+        return resume_hint();
+    });
 }
 
 RunCheckpoints::~RunCheckpoints() {
     sync();
-    run_control::set_before_exit(nullptr);
+    run_control::set_exit_handler(nullptr);
 }
 
 void RunCheckpoints::sync() {
@@ -520,12 +517,7 @@ std::string RunCheckpoints::resumable_params() const {
     const std::string path = file_path();
     std::error_code ec;
     if (!fs::exists(path, ec)) return {};
-    try {
-        const auto m = nlohmann::json::parse(CompressedReader::read_manifest(path));
-        return m.value("params", std::string());
-    } catch (const std::exception&) {
-        return {};
-    }
+    return read_manifest_json(path).value("params", std::string());
 }
 
 CheckpointMismatch RunCheckpoints::refuse(const std::string& why) const {
@@ -546,18 +538,29 @@ void RunCheckpoints::start(const MoleculeData& data, const std::string& params_t
     std::error_code ec;
     fs::remove(path + ".tmp", ec);
     const bool exists = fs::exists(path, ec);
-    // " after segmentation iteration 200/500 (written ...)", for the warnings
-    std::string desc;
-    if (exists) {
+    // The header is read here, once: a resume opens the checkpoint through its
+    // reader and takes the manifest from it (a damaged header is refused), the
+    // warnings of a run that does not resume read the manifest only.
+    nlohmann::json m;
+    if (exists && opts_.enabled && opts_.resume) {
         try {
-            const auto m = nlohmann::json::parse(CompressedReader::read_manifest(path));
-            desc = " " + stage_description(parse_stage(m.value("stage", "")), m.value("iteration", 0),
-                                           m.value("n_iters", 0)) +
-                   " (written " + m.value("created", std::string("?")) + ")";
-        } catch (const std::exception&) {
-            desc = "";
+            reader_ = std::make_unique<CompressedReader>(path);
+        } catch (const CheckpointFormatError& e) {
+            throw refuse(std::string(e.what()) + ".");
         }
+        try {
+            m = nlohmann::json::parse(reader_->manifest_json());
+        } catch (const std::exception&) {
+            throw refuse("its header is corrupted.");
+        }
+    } else if (exists) {
+        m = read_manifest_json(path);
     }
+    // " after segmentation iteration 200/500 (written ...)", for the warnings
+    const std::string desc = m.is_null() ? std::string()
+        : " " + stage_description(parse_stage(m.value("stage", "")), m.value("iteration", 0),
+                                  m.value("n_iters", 0)) +
+              " (written " + m.value("created", std::string("?")) + ")";
 
     if (!opts_.enabled) {  // --no-checkpoints; --resume excludes it
         if (exists) {
@@ -580,18 +583,6 @@ void RunCheckpoints::start(const MoleculeData& data, const std::string& params_t
     if (!exists) {
         spdlog::warn("--resume: no checkpoint found in '{}'; starting from the beginning.", opts_.dir);
         return;
-    }
-
-    try {
-        reader_ = std::make_unique<CompressedReader>(path);
-    } catch (const CheckpointFormatError& e) {
-        throw refuse(std::string(e.what()) + ".");
-    }
-    nlohmann::json m;
-    try {
-        m = nlohmann::json::parse(reader_->manifest_json());
-    } catch (const std::exception&) {
-        throw refuse("its header is corrupted.");
     }
 
     const std::string ckpt_version = m.value("baysor_version", std::string("?"));
@@ -648,7 +639,6 @@ void RunCheckpoints::start(const MoleculeData& data, const std::string& params_t
     last_save_ = std::chrono::steady_clock::now();
     spdlog::info("Resuming from the checkpoint {} (written {}): '{}'", checkpoint_desc_,
                  m.value("created", std::string("?")), path);
-    update_exit_hint();
 }
 
 bool RunCheckpoints::save(CheckpointStage stage, int iteration, int n_iters,
@@ -670,9 +660,6 @@ bool RunCheckpoints::save(CheckpointStage stage, int iteration, int n_iters,
     m["dim"] = dim_;
     m["threads"] = n_threads_;
     m["data_hash"] = hex64(data_hash_);
-    m["input"] = input_path_;
-    m["command"] = resume_command_;
-    m["run_seconds"] = std::chrono::duration<double>(t0 - run_start_).count();
     m["params"] = params_text_;
 
     std::uint64_t size = 0, raw = 0;
@@ -685,7 +672,7 @@ bool RunCheckpoints::save(CheckpointStage stage, int iteration, int n_iters,
         fs::remove(tmp, ec);
         CompressedWriter w(tmp, m.dump(1), n_threads_);
         write_payload(w);
-        w.finish(/*sync=*/false);
+        w.finish();
         size = w.bytes_written();
         raw = w.bytes_uncompressed();
     } catch (const std::bad_alloc&) {
@@ -734,7 +721,6 @@ void RunCheckpoints::commit(const std::string& tmp, const std::string& desc, dou
             spdlog::info("If the run stops, continue it with: {}", resume_command_);
             announced_ = true;
         }
-        update_exit_hint();
     } else {
         std::error_code ec;
         fs::remove(tmp, ec);
@@ -751,10 +737,6 @@ std::string RunCheckpoints::resume_hint() const {
     if (!have_checkpoint_) return "";
     return "A checkpoint " + checkpoint_desc_ + " is saved in '" + opts_.dir +
            "'. To continue the run from it, run: " + resume_command_;
-}
-
-void RunCheckpoints::update_exit_hint() const {
-    run_control::set_exit_hint(resume_hint());
 }
 
 void RunCheckpoints::finish(bool keep) {
@@ -774,7 +756,6 @@ void RunCheckpoints::finish(bool keep) {
         std::lock_guard<std::mutex> lock(mutex_);
         have_checkpoint_ = false;
     }
-    update_exit_hint();
 }
 
 #define BAYSOR_INSTANTIATE_CHECKPOINT(IDXT)                                          \

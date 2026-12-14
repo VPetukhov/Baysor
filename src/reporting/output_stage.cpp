@@ -150,7 +150,7 @@ void write_cell_stats(const OutputStageInputs& in, const MoleculeData& data,
     }
     std::vector<QcCellStats> qc_cells(static_cast<std::size_t>(n_cells));
 
-    const auto ids_by_cell = split_ids<IdxT>(assignment, n_cells, true);
+    const auto ids_by_cell = split_ids<IdxT>(assignment, n_cells);
     const std::vector<double>* ac_for_stats =
         assignment_confidence.empty() ? nullptr : &assignment_confidence;
     const std::vector<CellStatsRow> stat_rows = compute_cell_stats_rows<IdxT>(
@@ -225,7 +225,7 @@ void write_counts(const OutputStageInputs& in, const MoleculeData& data,
     const int ng = data.n_genes();
     // The rows come straight from the cells' molecules (no triplets, no
     // matrix); the 10x layout needs the non-zero count first, one more pass.
-    const auto ids_by_cell = split_ids<IdxT>(assignment, n_cells, true);
+    const auto ids_by_cell = split_ids<IdxT>(assignment, n_cells);
     auto counts = [&]() { return CellGeneCountRows<IdxT>(ids_by_cell, data.gene, ng); };
     const std::vector<std::string> names(cell_names.begin(), cell_names.begin() + n_cells);
     static const std::optional<AnyCountMatrix> kNoExpected;

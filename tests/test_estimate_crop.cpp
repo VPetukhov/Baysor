@@ -538,6 +538,21 @@ TEST(CliDryRun, RejectsInvalidCropSpec) {
     EXPECT_NE((r.out + r.err).find("Invalid --crop value"), std::string::npos);
 }
 
+TEST(CliDryRun, AcceptsTheBoundaryValueOfEveryCheckedOption) {
+    // E-19: five option values are checked by the parser; the valid boundary
+    // of each (the legacy alias, the largest non-default style, the smallest
+    // suffixed size that fits, no interval, the smallest crop target) is
+    // accepted and the dry run proceeds.
+    TempDir tmp("cli_option_values");
+    Table t = make_two_region_table(100, 100, 10.0, 50.0, 4);
+    const std::string path = write_table_csv(tmp, "molecules.csv", t);
+    const auto r = run_cli(tmp, "run '" + path + "' -m 3 -s 5 --dry-run --cluster-method ica_mrf"
+                                " --output-style legacy --memory-limit 6144M"
+                                " --checkpoint-interval 0 --crop auto:100");
+    ASSERT_EQ(r.exit_code, 0) << r.all();
+    EXPECT_NE(r.out.find("Dry run"), std::string::npos) << r.out;
+}
+
 TEST(CliDryRun, RejectsAMemoryLimitBelowAChunkStageBase) {
     TempDir tmp("cli_too_small_limit");
     Table t = make_two_region_table(100, 100, 10.0, 50.0, 4);
@@ -663,14 +678,15 @@ TEST(EstimateVerdict, TheMemoryLimitBindsAPieceThatIsNotChunked) {
     constexpr double kGiB = 1024.0 * 1024.0 * 1024.0;
     const baysor::MemoryBudget budget = baysor::query_memory_budget();
     if (budget.known && budget.available_bytes < 2.0 * kGiB) GTEST_SKIP() << "less than 2 GiB free";
-    const std::string over = baysor::format_estimate_verdict(1.5 * kGiB, -1.0, 1.0 * kGiB);
+    const std::string over = baysor::format_estimate_verdict(1.5 * kGiB, -1.0, 1.0 * kGiB, budget);
     EXPECT_NE(over.find("does not fit the memory limit"), std::string::npos) << over;
     EXPECT_NE(over.find("--memory-limit"), std::string::npos) << over;
     // At the boundary: a peak equal to the limit does not exceed it.
-    const std::string at = baysor::format_estimate_verdict(1.0 * kGiB, -1.0, 1.0 * kGiB);
+    const std::string at = baysor::format_estimate_verdict(1.0 * kGiB, -1.0, 1.0 * kGiB, budget);
     EXPECT_EQ(at.find("memory limit"), std::string::npos) << at;
     // No limit, or a chunked plan: the verdict is the machine's alone.
-    EXPECT_EQ(baysor::format_estimate_verdict(1.5 * kGiB).find("memory limit"), std::string::npos);
-    EXPECT_EQ(baysor::format_estimate_verdict(1.5 * kGiB, 0.5 * kGiB, 1.0 * kGiB)
+    EXPECT_EQ(baysor::format_estimate_verdict(1.5 * kGiB, -1.0, 0.0, budget)
+                  .find("memory limit"), std::string::npos);
+    EXPECT_EQ(baysor::format_estimate_verdict(1.5 * kGiB, 0.5 * kGiB, 1.0 * kGiB, budget)
                   .find("memory limit"), std::string::npos);
 }

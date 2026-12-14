@@ -714,7 +714,7 @@ TEST(ChunkCli, AFailedPolygonStageOfAChunkedPieceEndsWithExitCode3) {
     const std::string out = tmp.file("out");
     const auto r = run_cli(tmp, "run '" + f + "' -m 5 -s 4 --iters 12 -t 1 --skip-ncv-color "
                                 "--n-clusters 2 --chunk-size 8000 -o '" + out + "'",
-                           "BAYSOR_TEST_FAIL_AT=polygons");
+                           "BAYSOR_TEST=fail_at=polygons");
     ASSERT_EQ(r.exit_code, 3) << r.out << r.err;
     const fs::path o(out);
     EXPECT_TRUE(fs::exists(o / "segmentation.csv"));
@@ -732,7 +732,7 @@ TEST(ChunkCli, TheCountMatrixIsTheLastOutputOfAChunkedPiece) {
     const std::string out = tmp.file("out");
     const auto r = run_cli(tmp, "run '" + f + "' -m 5 -s 4 --iters 12 -t 1 --skip-ncv-color "
                                 "--n-clusters 2 --chunk-size 8000 -o '" + out + "'",
-                           "BAYSOR_TEST_FAIL_AT=counts");
+                           "BAYSOR_TEST=fail_at=counts");
     EXPECT_NE(r.exit_code, 0) << r.out << r.err;
     const fs::path o(out);
     EXPECT_TRUE(fs::exists(o / "segmentation.csv"));
@@ -749,7 +749,7 @@ TEST(ChunkCli, AnErrorInAChunkedRunPrintsTheResumeHint) {
     const std::string out = tmp.file("out");
     const auto r = run_cli(tmp, "run '" + f + "' -m 5 -s 4 --iters 12 -t 1 --skip-ncv-color "
                                 "--n-clusters 2 --chunk-size 8000 -o '" + out + "'",
-                           "BAYSOR_TEST_FAIL_AT=molecule_table");
+                           "BAYSOR_TEST=fail_at=molecule_table");
     EXPECT_EQ(r.exit_code, 1) << r.out << r.err;
     const std::string log = r.out + r.err;
     EXPECT_NE(log.find("Error during"), std::string::npos) << log;

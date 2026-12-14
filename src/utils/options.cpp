@@ -1,7 +1,5 @@
 #include "baysor/utils/options.h"
 
-#include "baysor/data_loading/chunks.h"
-
 #include <limits>
 #include "baysor/utils/general.h"
 #include "baysor/utils/checkpoint_io.h"
@@ -184,12 +182,7 @@ std::int64_t parse_memory_size(const std::string& text_raw, const std::string& o
     return static_cast<std::int64_t>(std::llround(bytes));
 }
 
-std::int64_t chunk_core_cap_from_options(const ChunkOptions& opts) {
-    if (opts.molecules > 0) return opts.molecules;
-    return chunk_core_cap(static_cast<double>(opts.memory_limit));
-}
-
-/// The config dump's spelling of a memory size: "6G", "6.5G", "512M".
+/// The config dump's spelling of a memory size in GiB: "6G", "6.5G", "0.5G".
 std::string format_memory_size(std::int64_t bytes) {
     constexpr double kGiB = 1024.0 * 1024.0 * 1024.0;
     if (bytes >= static_cast<std::int64_t>(kGiB) && bytes % static_cast<std::int64_t>(kGiB) == 0) {
@@ -212,24 +205,19 @@ int default_param_value(const std::string& param, int min_molecules_per_cell,
     if (min_molecules_per_cell <= 0) {
         throw std::runtime_error("Either '" + param + "' or 'min_molecules_per_cell' must be provided");
     }
-    min_molecules_per_cell = imax(min_molecules_per_cell, 3);
+    min_molecules_per_cell = std::max(min_molecules_per_cell, 3);
 
     if (param == "min_molecules_per_segment") {
-        // Use integer division (floor) to match Julia's round-half-to-even behaviour:
-        // round(10/4) = round(2.5) → 2 in Julia (banker's rounding), 3 in C++ std::round.
-        return imax(min_molecules_per_cell / 4, 2);
+        // Integer division (floor), as Julia's implicit round-half-to-even does for this case.
+        return std::max(min_molecules_per_cell / 4, 2);
     }
     if (param == "confidence_nn_id") {
-        return imax(min_molecules_per_cell / 2 + 1, 5);
+        return std::max(min_molecules_per_cell / 2 + 1, 5);
     }
     if (param == "composition_neighborhood") {
-        if (n_genes <= 0) return imax(min_molecules_per_cell, 3);
-        const int gene_driven = imin(n_genes / 10, kNcvMaxAutoNeighbors);
-        return imax(imax(gene_driven, min_molecules_per_cell), 3);
-    }
-    if (param == "n_gene_pcs") {
-        if (n_genes <= 0) throw std::runtime_error("Either 'n_gene_pcs' or 'n_genes' must be provided");
-        return imin(imax(n_genes / 3, 30), imin(100, n_genes));
+        if (n_genes <= 0) return std::max(min_molecules_per_cell, 3);
+        const int gene_driven = std::min(n_genes / 10, kNcvMaxAutoNeighbors);
+        return std::max(std::max(gene_driven, min_molecules_per_cell), 3);
     }
     if (param == "n_cells_init") {
         if (n_molecules <= 0) throw std::runtime_error("Either 'n_cells_init' or 'n_molecules' must be provided");
@@ -389,9 +377,30 @@ TomlDoc parse_toml_simple(const std::string& path) {
     return doc;
 }
 
-std::string toml_get(const TomlSection& sec, const std::string& key, const std::string& def) {
-    auto it = sec.find(key);
-    return it != sec.end() ? it->second.raw : def;
+/// A `[section]` of the config as `load_config` reads it: every `toml_get*`
+/// records the key it asks for, so the keys of the file that no call asked for
+/// are exactly the unknown ones (there is no second, hand-kept key list).
+class ConfigSection {
+public:
+    explicit ConfigSection(const TomlSection& values) : values_(values) {}
+
+    /// The value of `key`, or nullptr; records the key as read.
+    const TomlValue* find(const std::string& key) const {
+        read_.insert(key);
+        const auto it = values_.find(key);
+        return it == values_.end() ? nullptr : &it->second;
+    }
+    bool contains(const std::string& key) const { return find(key) != nullptr; }
+    const std::unordered_set<std::string>& read_keys() const { return read_; }
+
+private:
+    const TomlSection& values_;
+    mutable std::unordered_set<std::string> read_;  // the keys the loader asked for
+};
+
+std::string toml_get(const ConfigSection& sec, const std::string& key, const std::string& def) {
+    const TomlValue* value = sec.find(key);
+    return value != nullptr ? value->raw : def;
 }
 
 // Remove TOML digit separators (`1_000` -> `1000`). Other underscores are
@@ -429,88 +438,50 @@ std::optional<double> parse_number(const std::string& raw) {
     return std::nullopt;
 }
 
-int toml_get_int(const TomlSection& sec, const std::string& key, int def) {
-    auto it = sec.find(key);
-    if (it == sec.end()) return def;
+int toml_get_int(const ConfigSection& sec, const std::string& key, int def) {
+    const TomlValue* found = sec.find(key);
+    if (found == nullptr) return def;
     // Integral floats (`50.0`, `1e2`) are accepted, as Configurations.jl
     // converts them with `Base.convert(Int, ...)`.
-    const auto value = parse_number(it->second.raw);
+    const auto value = parse_number(found->raw);
     if (!value || *value != std::trunc(*value) || *value < INT_MIN || *value > INT_MAX) {
-        throw_invalid_value(it->second.raw, key, "an integer");
+        throw_invalid_value(found->raw, key, "an integer");
     }
     return static_cast<int>(*value);
 }
 
-std::int64_t toml_get_int64(const TomlSection& sec, const std::string& key,
+std::int64_t toml_get_int64(const ConfigSection& sec, const std::string& key,
                             std::int64_t def) {
-    auto it = sec.find(key);
-    if (it == sec.end()) return def;
-    const auto value = parse_number(it->second.raw);
+    const TomlValue* found = sec.find(key);
+    if (found == nullptr) return def;
+    const auto value = parse_number(found->raw);
     if (!value || *value != std::trunc(*value) ||
         std::abs(*value) > 9.0e18) {
-        throw_invalid_value(it->second.raw, key, "an integer");
+        throw_invalid_value(found->raw, key, "an integer");
     }
     return static_cast<std::int64_t>(*value);
 }
 
-double toml_get_double(const TomlSection& sec, const std::string& key, double def) {
-    auto it = sec.find(key);
-    if (it == sec.end()) return def;
-    const auto value = parse_number(it->second.raw);
-    if (!value) throw_invalid_value(it->second.raw, key, "a number");
+double toml_get_double(const ConfigSection& sec, const std::string& key, double def) {
+    const TomlValue* found = sec.find(key);
+    if (found == nullptr) return def;
+    const auto value = parse_number(found->raw);
+    if (!value) throw_invalid_value(found->raw, key, "a number");
     return *value;
 }
 
-bool toml_get_bool(const TomlSection& sec, const std::string& key, bool def) {
-    auto it = sec.find(key);
-    if (it == sec.end()) return def;
-    const std::string v = to_lower(it->second.raw);
+bool toml_get_bool(const ConfigSection& sec, const std::string& key, bool def) {
+    const TomlValue* found = sec.find(key);
+    if (found == nullptr) return def;
+    const std::string v = to_lower(found->raw);
     if (v == "true" || v == "1") return true;
     if (v == "false" || v == "0") return false;
-    throw_invalid_value(it->second.raw, key, "a boolean (true or false)");
+    throw_invalid_value(found->raw, key, "a boolean (true or false)");
 }
 
 // ============================================================================
-// Strict config: known sections/keys and did-you-mean suggestions
+// Strict config: what the loader did not read is an error
 // ============================================================================
-
-/// Every section and key the parser understands. `[data]` is an alias of
-/// `[molecules]`. Used to reject keys that a migrated or misspelled config
-/// would silently drop.
-const std::unordered_map<std::string, std::unordered_set<std::string>>& known_config_schema() {
-    static const std::unordered_map<std::string, std::unordered_set<std::string>> schema = {
-        {"", {"threads"}},
-        {"molecules", {
-            "x", "y", "z", "gene", "qv", "force_2d",
-            "min_molecules_per_gene", "exclude_genes", "min_molecules_per_cell",
-            "confidence_nn_id", "min_qv", "ignore_input_errors",
-            "x_min", "x_max", "y_min", "y_max", "z_min", "z_max",
-            "min_molecules_per_segment", "coordinate_scale", "z_coordinate_scale",
-        }},
-        {"data", {}},  // filled from [molecules] below
-        {"segmentation", {
-            "scale", "scale_std", "cluster_method", "n_clusters",
-            "cluster_resolution", "cluster_graph_k", "cluster_n_dims",
-            "cluster_basis_sample_size", "prior_segmentation_confidence",
-            "iters", "n_cells_init", "expected_counts",
-            "estimate_scale_from_centers", "unassigned_prior_label",
-        }},
-        {"prior", {
-            "type", "path", "column_name", "unassigned_label", "fov_column",
-            "min_molecules_per_segment", "estimate_scale_from_prior",
-        }},
-        {"plotting", {
-            "gene_composition_neigborhood", "gene_composition_neighborhood",
-            "max_z_slices", "polygon_style", "ncv_method",
-            "image_pixel_size", "image_origin_x", "image_origin_y",
-        }},
-        {"components", {"detect", "gap", "mask"}},
-        {"chunks", {"enabled", "memory_limit", "molecules", "target",
-                    "scratch", "keep_scratch", "halo", "prior_cells",
-                    "run_monolith", "force_single"}},
-    };
-    return schema;
-}
 
 /// Levenshtein edit distance, used for the did-you-mean suggestions.
 std::size_t edit_distance(const std::string& a, const std::string& b) {
@@ -541,42 +512,33 @@ std::string closest_name(const std::string& name,
     return best_dist <= limit ? best : std::string();
 }
 
-/// Reject unknown sections and keys. A dashed key (`min-molecules-per-cell`)
-/// is normalised before matching, so Julia-era configs get a usable
-/// suggestion.
-void check_config_schema(const TomlDoc& doc) {
-    const auto& schema = known_config_schema();
+/// Reject the sections and keys of the file that the loader never asked for: a
+/// migrated or misspelled key would otherwise be dropped silently. A dashed
+/// key (`min-molecules-per-cell`) is normalised before the suggestion, so
+/// Julia-era configs get a usable one.
+void check_unread_config(const TomlDoc& doc,
+                         const std::map<std::string, ConfigSection>& sections) {
     std::unordered_set<std::string> section_names;
-    for (const auto& [section, keys] : schema) {
-        (void)keys;
-        section_names.insert(section);
-    }
+    for (const auto& [name, section] : sections) section_names.insert(name);
 
     std::vector<std::string> problems;
     for (const auto& [section, keys] : doc) {
-        auto sec_it = schema.find(section);
-        if (sec_it == schema.end()) {
+        const auto sec_it = sections.find(section);
+        if (sec_it == sections.end()) {
             std::string msg = "Unknown config section [" + section + "]";
             const std::string suggestion = closest_name(section, section_names);
             if (!suggestion.empty()) msg += "; did you mean [" + suggestion + "]?";
             problems.push_back(std::move(msg));
-            continue;  // do not check keys against an unknown section
+            continue;  // do not check the keys of an unknown section
         }
-        // [data] is an alias of [molecules] and accepts the same keys.
-        const std::unordered_set<std::string>& known_keys =
-            (section == "data") ? schema.at("molecules") : sec_it->second;
-
+        const auto& read = sec_it->second.read_keys();
         for (const auto& [key, value] : keys) {
             (void)value;
-            if (known_keys.count(key)) continue;
+            if (read.count(key)) continue;
             std::string normalized = key;
             std::replace(normalized.begin(), normalized.end(), '-', '_');
-            std::string suggestion;
-            if (known_keys.count(normalized)) {
-                suggestion = normalized;
-            } else {
-                suggestion = closest_name(normalized, known_keys);
-            }
+            const std::string suggestion = read.count(normalized) ? normalized
+                                                                  : closest_name(normalized, read);
             std::string msg = "Unknown config key '" + key + "' in [" + section + "]";
             if (section == "segmentation" && key == "tol") {
                 msg += "; this key was removed: delete it and use iters = \"auto\" (the default), "
@@ -599,24 +561,29 @@ void check_config_schema(const TomlDoc& doc) {
 
 } // anonymous namespace
 
-RunOptions load_config(const std::string& path) {
-    return load_config(path, RunOptions{});
-}
-
 RunOptions load_config(const std::string& path, const RunOptions& base) {
     RunOptions opts = base;
 
     if (path.empty()) return opts;
 
     auto doc = parse_toml_simple(path);
-    check_config_schema(doc);
-
-    // Top-level keys (before any [section])
-    if (doc.count("")) {
-        opts.threads = toml_get_int(doc[""], "threads", opts.threads);
+    // One reader per section of the loader; each records the keys it is asked
+    // for. The sections of the file that no reader asks for are unknown ones.
+    static const TomlSection kNoSection;
+    std::map<std::string, ConfigSection> sections;
+    auto section = [&](const std::string& name) -> ConfigSection& {
+        const auto it = doc.find(name);
+        return sections.try_emplace(name, it == doc.end() ? kNoSection : it->second).first->second;
+    };
+    for (const char* name : {"", "molecules", "data", "segmentation", "prior", "plotting",
+                            "components", "chunks"}) {
+        section(name);
     }
 
-    auto apply_molecule_section = [&](const TomlSection& sec) {
+    // Top-level keys (before any [section])
+    opts.threads = toml_get_int(section(""), "threads", opts.threads);
+
+    auto apply_molecule_section = [&](const ConfigSection& sec) {
         opts.molecules.x_col = toml_get(sec, "x", opts.molecules.x_col);
         opts.molecules.y_col = toml_get(sec, "y", opts.molecules.y_col);
         opts.molecules.z_col = toml_get(sec, "z", opts.molecules.z_col);
@@ -648,16 +615,12 @@ RunOptions load_config(const std::string& path, const RunOptions& base) {
     };
 
     // [molecules] (preferred), [data] (backward compatible)
-    if (doc.count("molecules")) {
-        apply_molecule_section(doc["molecules"]);
-    }
-    if (doc.count("data")) {
-        apply_molecule_section(doc["data"]);
-    }
+    apply_molecule_section(section("molecules"));
+    apply_molecule_section(section("data"));
 
     // [segmentation]
-    if (doc.count("segmentation")) {
-        auto& sec = doc["segmentation"];
+    {
+        auto& sec = section("segmentation");
         opts.segmentation.scale = toml_get_double(sec, "scale", opts.segmentation.scale);
         opts.segmentation.scale_std = toml_get(sec, "scale_std", opts.segmentation.scale_std);
         opts.segmentation.cluster_method =
@@ -675,18 +638,18 @@ RunOptions load_config(const std::string& path, const RunOptions& base) {
         opts.segmentation.prior_segmentation_confidence = toml_get_double(
             sec, "prior_segmentation_confidence", opts.segmentation.prior_segmentation_confidence);
         // A number, or "auto" / "auto:N" (stop at a plateau, at most N iterations)
-        if (auto it = sec.find("iters"); it != sec.end()) {
-            const std::string spec = to_lower(it->second.raw);
+        if (const TomlValue* iters = sec.find("iters"); iters != nullptr) {
+            const std::string spec = to_lower(iters->raw);
             if (spec.rfind("auto", 0) == 0) {
                 try {
                     parse_iters_spec(spec, opts.segmentation);
                 } catch (const std::invalid_argument&) {
-                    throw_invalid_value(it->second.raw, "iters", "an integer, \"auto\" or \"auto:N\"");
+                    throw_invalid_value(iters->raw, "iters", "an integer, \"auto\" or \"auto:N\"");
                 }
             } else {
                 opts.segmentation.iters = toml_get_int(sec, "iters", opts.segmentation.iters);
                 if (opts.segmentation.iters <= 0) {
-                    throw_invalid_value(it->second.raw, "iters", "a positive integer, \"auto\" or \"auto:N\"");
+                    throw_invalid_value(iters->raw, "iters", "a positive integer, \"auto\" or \"auto:N\"");
                 }
                 opts.segmentation.iters_auto = false;
             }
@@ -702,11 +665,11 @@ RunOptions load_config(const std::string& path, const RunOptions& base) {
     }
 
     // [prior]
-    if (doc.count("prior")) {
-        auto& sec = doc["prior"];
+    {
+        auto& sec = section("prior");
         // Without a `type` key the prior of `base` (a platform preset) is kept;
         // from the defaults that is no prior, as before.
-        if (sec.count("type")) {
+        if (sec.contains("type")) {
             const std::string type_raw = toml_get(sec, "type", "");
             try {
                 opts.prior.type = parse_prior_type(type_raw);
@@ -726,8 +689,8 @@ RunOptions load_config(const std::string& path, const RunOptions& base) {
     }
 
     // [plotting]
-    if (doc.count("plotting")) {
-        auto& sec = doc["plotting"];
+    {
+        auto& sec = section("plotting");
         opts.plotting.gene_composition_neighborhood = toml_get_int(
             sec, "gene_composition_neigborhood",  // note: Julia has the typo "neigborhood"
             opts.plotting.gene_composition_neighborhood);
@@ -738,23 +701,22 @@ RunOptions load_config(const std::string& path, const RunOptions& base) {
         opts.plotting.max_z_slices = toml_get_int(sec, "max_z_slices", opts.plotting.max_z_slices);
         opts.plotting.polygon_style = toml_get(sec, "polygon_style", opts.plotting.polygon_style);
         opts.plotting.ncv_method = toml_get(sec, "ncv_method", opts.plotting.ncv_method);
-        check_ncv_method(opts.plotting.ncv_method);
         opts.plotting.image_pixel_size = toml_get_double(sec, "image_pixel_size", opts.plotting.image_pixel_size);
         opts.plotting.image_origin_x = toml_get_double(sec, "image_origin_x", opts.plotting.image_origin_x);
         opts.plotting.image_origin_y = toml_get_double(sec, "image_origin_y", opts.plotting.image_origin_y);
     }
 
     // [components]
-    if (doc.count("components")) {
-        auto& sec = doc["components"];
+    {
+        auto& sec = section("components");
         opts.components.detect = toml_get_bool(sec, "detect", opts.components.detect);
         opts.components.gap = toml_get_double(sec, "gap", opts.components.gap);
         opts.components.mask = toml_get_bool(sec, "mask", opts.components.mask);
     }
 
     // [chunks]
-    if (doc.count("chunks")) {
-        auto& sec = doc["chunks"];
+    {
+        auto& sec = section("chunks");
         opts.chunks.enabled = toml_get_bool(sec, "enabled", opts.chunks.enabled);
         const std::string memory_limit_raw = toml_get(sec, "memory_limit", "");
         if (!memory_limit_raw.empty()) {
@@ -771,10 +733,9 @@ RunOptions load_config(const std::string& path, const RunOptions& base) {
         opts.chunks.keep_scratch = toml_get_bool(sec, "keep_scratch", opts.chunks.keep_scratch);
         opts.chunks.halo = toml_get_double(sec, "halo", opts.chunks.halo);
         opts.chunks.prior_cells = toml_get_bool(sec, "prior_cells", opts.chunks.prior_cells);
-        opts.chunks.run_monolith = toml_get_bool(sec, "run_monolith", opts.chunks.run_monolith);
-        opts.chunks.force_single = toml_get_bool(sec, "force_single", opts.chunks.force_single);
     }
 
+    check_unread_config(doc, sections);
     return opts;
 }
 
@@ -789,6 +750,17 @@ namespace {
 /// back from the checkpoint): at least 10 significant digits, more when 10 do
 /// not round-trip. Infinite bounds keep the plain `inf` / `-inf` text of
 /// earlier versions.
+/// True when every `[chunks]` option is still at its default value: the
+/// params dump writes the section only otherwise.
+bool chunk_options_are_default(const ChunkOptions& opts) {
+    const ChunkOptions def;
+    return opts.enabled == def.enabled && opts.memory_limit == def.memory_limit &&
+           opts.molecules == def.molecules && opts.target == def.target &&
+           opts.scratch == def.scratch && opts.keep_scratch == def.keep_scratch &&
+           opts.halo == def.halo && opts.prior_cells == def.prior_cells &&
+           opts.force_single == def.force_single;
+}
+
 std::string format_bound(double value) {
     if (!std::isfinite(value)) return value > 0 ? "inf" : "-inf";
     std::string text;
@@ -828,8 +800,8 @@ std::string params_toml_string(const RunOptions& opts, const std::string& cli_cm
     f << "y_max = " << format_bound(opts.molecules.y_max) << "\n";
     f << "z_min = " << format_bound(opts.molecules.z_min) << "\n";
     f << "z_max = " << format_bound(opts.molecules.z_max) << "\n";
-    // Written only when set so that valid, non-ignoring runs keep the
-    // historical parameter dump byte-for-byte.
+    // Written only when set, so that a run that does not ignore bad rows keeps
+    // the dump of the earlier versions byte-for-byte.
     if (opts.molecules.ignore_input_errors) {
         f << "ignore_input_errors = true\n";
     }
@@ -868,7 +840,8 @@ std::string params_toml_string(const RunOptions& opts, const std::string& cli_cm
         f << "iters = " << opts.segmentation.iters << "\n";
     }
     f << "n_cells_init = " << opts.segmentation.n_cells_init << "\n";
-    // Written only when disabled, so that default dumps stay unchanged
+    // Written only when disabled (the default is on), so that default dumps
+    // stay unchanged
     if (!opts.segmentation.expected_counts) f << "expected_counts = false\n";
 
     f << "\n[plotting]\n";
@@ -912,8 +885,6 @@ std::string params_toml_string(const RunOptions& opts, const std::string& cli_cm
         // The default is true; omit it like the other default keys so that a
         // no-prior run's params dump stays byte-identical.
         if (!opts.chunks.prior_cells) f << "prior_cells = false\n";
-        f << "run_monolith = " << (opts.chunks.run_monolith ? "true" : "false") << "\n";
-        f << "force_single = " << (opts.chunks.force_single ? "true" : "false") << "\n";
     }
     return f.str();
 }
@@ -921,15 +892,6 @@ std::string params_toml_string(const RunOptions& opts, const std::string& cli_cm
 bool component_options_are_default(const ComponentOptions& opts) {
     const ComponentOptions def;
     return opts.detect == def.detect && opts.gap == def.gap && opts.mask == def.mask;
-}
-
-bool chunk_options_are_default(const ChunkOptions& opts) {
-    const ChunkOptions def;
-    return opts.enabled == def.enabled && opts.memory_limit == def.memory_limit &&
-           opts.molecules == def.molecules && opts.target == def.target &&
-           opts.scratch == def.scratch && opts.keep_scratch == def.keep_scratch &&
-           opts.halo == def.halo && opts.prior_cells == def.prior_cells &&
-           opts.run_monolith == def.run_monolith && opts.force_single == def.force_single;
 }
 
 void save_params_toml(const RunOptions& opts, const std::string& cli_cmd,

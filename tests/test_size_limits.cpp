@@ -48,9 +48,9 @@ TEST(SizeLimits, KnnBufferArithmeticAboveInt32) {
 
 TEST(SizeLimits, ImagePixelCountAboveUint32) {
     // 100000 x 100000 = 10^10 pixels; a uint32 product wraps to 1.41e9.
-    EXPECT_EQ(baysor::image_pixel_count(100000, 100000), 10000000000ULL);
-    EXPECT_EQ(baysor::image_pixel_count(11488, 10868), 124851584ULL);
-    EXPECT_EQ(baysor::image_pixel_count(0, 123), 0ULL);
+    EXPECT_EQ(baysor::checked_mul(100000, 100000, "image pixels"), 10000000000ULL);
+    EXPECT_EQ(baysor::checked_mul(11488, 10868, "image pixels"), 124851584ULL);
+    EXPECT_EQ(baysor::checked_mul(0, 123, "image pixels"), 0ULL);
 }
 
 TEST(SizeLimits, SplitIdsAcrossIdTypes) {
@@ -58,8 +58,8 @@ TEST(SizeLimits, SplitIdsAcrossIdTypes) {
     // 32-bit grouping (same groups, same order) and must not truncate the
     // molecule count.
     std::vector<int> factor = {1, 2, 1, 0, 2, 1};
-    const auto g32 = baysor::split_ids<std::int32_t>(factor, 2, /*drop_zero=*/true);
-    const auto g64 = baysor::split_ids<std::int64_t>(factor, 2, /*drop_zero=*/true);
+    const auto g32 = baysor::split_ids<std::int32_t>(factor, 2);
+    const auto g64 = baysor::split_ids<std::int64_t>(factor, 2);
     ASSERT_EQ(g32.size(), g64.size());
     for (std::size_t k = 0; k < g32.size(); ++k) {
         ASSERT_EQ(g32[k].size(), g64[k].size());
@@ -71,7 +71,7 @@ TEST(SizeLimits, SplitIdsAcrossIdTypes) {
     EXPECT_EQ(g64[0], (std::vector<std::int64_t>{0, 2, 5}));
     EXPECT_EQ(g64[1], (std::vector<std::int64_t>{1, 4}));
     // The default is the narrow type.
-    const auto g_default = baysor::split_ids(factor, 2, true);
+    const auto g_default = baysor::split_ids(factor, 2);
     EXPECT_EQ(g_default.size(), g32.size());
 }
 
