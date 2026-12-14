@@ -18,79 +18,48 @@
 //   (`chunk-<id>.labels`); there is no ICA and no MRF EM;
 // - `n_cells_init` is the chunk's share of the piece's count (`fits.json`).
 //
-// Then today's segmentation and result stage run unchanged: initialize_bmm_data,
-// bmm(), make_segmentation_result() and expected_count_matrix(), followed by
-// the cell-stats arithmetic of the output stage. The result is written to
-// `chunk-<id>.seg`; the stitching step (next) reads it and merges the outputs.
+// Then run_bmm_stage() runs today's segmentation and result stage unchanged
+// (initialize_bmm_data, bmm(), make_segmentation_result(),
+// expected_count_matrix()), and the result is written to `chunk-<id>.seg`; the
+// stitching step (next) reads it and merges the outputs.
 //
-// ## `chunk-<id>.seg`, format version 2
+// ## `chunk-<id>.seg`, format version 3
 //
-// A 256-byte header, then the three sections described below, then a 40-byte
-// trailer. All values are little-endian native (the store's convention for
-// scratch). The molecule section is in the store's row order, the same order as
-// `chunk-<id>.mol`.
+// The header (`ChunkSegMeta`, 72 bytes, written as one record), then the
+// molecule section, the cell section and the expected-count section. All values
+// are little-endian native (the store's convention for scratch). The molecule
+// section is in the store's row order, the same order as `chunk-<id>.mol`; the
+// cell section is in local cell order (1..n_cells).
 //
-// Header (offsets in bytes):
-//   0   12  magic "BAYSORSEG\0\0\0"
-//   12   4  version (int32) = 2
-//   16   4  chunk id (int32)
-//   20   4  component (int32)
-//   24   4  local id of the chunk in its piece (int32)
-//   28   4  flags (int32, ChunkSegFlags)
-//   32   8  fingerprint (uint64) of the inputs, see chunk_seg_fingerprint()
-//   40   8  number of molecule rows (int64)
-//   48   8  number of core rows (int64)
-//   56   4  number of local cells (int32)
-//   60   4  number of genes of the piece (int32)
-//   64   8  number of expected-count entries (int64)
-//   72   8  molecule section offset (int64, 256)
-//   80   8  cell section offset (int64)
-//   88   8  expected-count section offset (int64)
-//   96   8  end offset of the sections (int64; the trailer follows)
-//  104   8  molecule record bytes (32)
-//  112   8  cell fixed record bytes (defined below)
-//  ...
-//  248   8  reserved (0)
+// The sections' sizes follow from the header's counts, so the file carries no
+// offsets, record sizes or trailer: a file whose size differs from
+// `72 + 32 n_rows + 32 n_cells + 12 n_expected` is truncated or foreign.
 //
-// Molecule record (32 bytes, in store row order): int32 local cell (1-based,
-// 0 = noise), double assignment confidence, double confidence, int32 MRF
-// cluster (0 when the piece has no molecule clustering), uint8 core flag
-// (1 = the row is a core molecule of this chunk), char ncv_color[7] (the
-// `#RRGGBB` colour of the piece's shared NCV model; `#808080` for a halo row
-// and for a piece without a colour model). The confidence is the noise fit's
-// posterior and the cluster the arg-max of the last MRF E-step, i.e. today's
-// `confidence` column and the molecule clusters. `kSegHasNcv` says whether a
-// model was applied; halo colours are informational only (the stitch keeps
-// core molecules).
+// Molecule record (32 bytes, in store row order):
+//   int32 local_cell (1-based, 0 = noise)
+//   int32 cluster (the MRF cluster; 0 when the piece has no molecule clustering)
+//   double assignment_confidence
+//   double confidence (the noise fit's posterior)
+//   uint8 core flag (1 = the row is a core molecule of this chunk)
+//   char ncv_color[7] (`#RRGGBB` of the piece's shared NCV model; zero before
+//   the colours are applied, `#808080` for a halo row after; `kSegHasNcv` says
+//   whether a model was applied, and halo colours are informational only)
 //
-// Cell record (fixed part, then `n_prior` pairs of int32 label + int32 count):
-//   double x, y, z (z = NaN in 2D; the cell's centroid, today's cell-stats x/y/z)
-//   int64  n_transcripts (molecules assigned to the cell in this chunk's run)
-//   int64  n_core (of them, the core molecules of this chunk)
-//   double area, density, elongation, avg_confidence,
-//          avg_assignment_confidence, max_cluster_frac, lifespan
-//   int32  cluster (today's `cluster` column of the cell stats, 0 without
-//          molecule clustering)
-//   int32  second_cluster_count (the QC input; -1 without clustering)
-//   int32  n_prior (pairs that follow)
-// The values are exactly the statements of the cell-stats stage (see
-// CellStatsRow), so a chunk's cell table is today's cell-stats row. The cell
-// cluster of the cell-stats `cluster` column (present when the run has
-// molecule clusters, from the MRF labels or an input cluster column) is the
-// file's `kSegHasCellCluster`; the molecule records' clusters are the MRF
-// labels only (`kSegHasCluster`).
+// Cell record (32 bytes, in local cell order):
+//   double x, y (the centroid of the molecules the run assigned to the cell,
+//          i.e. today's cell-stats x/y)
+//   int64 n_transcripts (molecules assigned to the cell in this chunk's run)
+//   int32 cluster (today's cell-stats `cluster` column; 0 without clustering)
+//   int32 lifespan (today's cell-stats lifespan; `kSegHasLifespan` says whether
+//          the run has an assignment history)
+// These are the values the stitching (x, y, n_transcripts) and the finalisation
+// (cluster, lifespan) read. Every other cell statistic is recomputed by the
+// finalisation from the final labels, as it must be: the stitch changes cell
+// membership.
 //
 // Expected-count entry (12 bytes, cell-major, genes ascending): int32 local
 // cell (1-based), int32 gene (0-based in the piece's gene list), float weight.
 // The matrix is today's expected_count_matrix() of the chunk's run.
-//
-// Trailer (40 bytes): magic "BAYSORSEGEND\0\0\0" (16), int32 version, uint64
-// fingerprint (the header's value, so a truncated or foreign file is
-// recognisable), uint64 byte size of the file.
-//
-// `n_cells` counts the local cells 1..n_cells of this chunk's run. A cell's
-// local id is what the molecule records carry; the stitching step renumbers the
-// kept cells into the merged output.
 
 #include "baysor/reporting/ncv_fast.h"
 
@@ -103,8 +72,10 @@
 
 namespace baysor {
 
-/// `chunk-<id>.seg` format version.
-inline constexpr std::int32_t kChunkSegVersion = 2;
+/// `chunk-<id>.seg` format version. 3: the cell table holds the five values the
+/// stitch and the finalisation read (version 2 carried the whole cell-stats
+/// row), the records are written as they are, and the header is one record.
+inline constexpr std::int32_t kChunkSegVersion = 3;
 
 /// Bit flags of the `.seg` header.
 enum ChunkSegFlags : std::int32_t {
@@ -113,9 +84,8 @@ enum ChunkSegFlags : std::int32_t {
     kSegHasExpectedCounts = 1 << 2,
     kSegHasLifespan = 1 << 3,
     kSegHasAssignmentConfidence = 1 << 4,
-    kSegHasPriorCounts = 1 << 5,            ///< cells carry prior-count pairs
-    kSegHasNcv = 1 << 6,                    ///< ncv_color is the shared model's
-    kSegHasCellCluster = 1 << 7,            ///< per-cell cluster (cell stats' column)
+    kSegHasNcv = 1 << 5,                    ///< ncv_color is the shared model's
+    kSegHasCellCluster = 1 << 6,            ///< per-cell cluster (the cell-stats column)
 };
 
 /// Where `chunk-<id>.seg` lives.
@@ -123,37 +93,27 @@ std::string chunk_seg_path(const std::string& dir, int chunk_id);
 /// The temporary name the writer renames from.
 std::string chunk_seg_temp_path(const std::string& dir, int chunk_id);
 
-/// One molecule row of the `.seg` file.
+/// One molecule row of the `.seg` file (32 bytes, the layout above).
 struct ChunkSegMolecule {
     std::int32_t local_cell = 0;
+    std::int32_t cluster = 0;
     double assignment_confidence = 0.0;
     double confidence = 0.0;
-    std::int32_t cluster = 0;
     std::uint8_t core = 0;
     /// Seven bytes of `#RRGGBB` (no terminator); zero when no model ran.
     std::array<char, 7> ncv_color{};
 };
+static_assert(sizeof(ChunkSegMolecule) == 32, "the .seg molecule record is 32 bytes");
 
-/// One local cell of the `.seg` file (today's cell-stats row plus the chunk
-/// membership and the QC inputs).
+/// One local cell of the `.seg` file (32 bytes, the layout above).
 struct ChunkSegCell {
     double x = 0.0;
     double y = 0.0;
-    double z = 0.0;  ///< NaN in 2D
     std::int64_t n_transcripts = 0;
-    std::int64_t n_core = 0;
-    double area = 0.0;
-    double density = 0.0;
-    double elongation = 0.0;
-    double avg_confidence = 0.0;
-    double avg_assignment_confidence = 0.0;
-    double max_cluster_frac = 0.0;
-    double lifespan = 0.0;
     std::int32_t cluster = 0;
-    std::int32_t second_cluster_count = -1;
-    /// Prior label -> molecules of the cell in this run (labels > 0).
-    std::vector<std::pair<std::int32_t, std::int32_t>> prior_counts;
+    std::int32_t lifespan = 0;
 };
+static_assert(sizeof(ChunkSegCell) == 32, "the .seg cell record is 32 bytes");
 
 /// One expected-count entry: (local cell, gene, weight).
 struct ChunkSegExpected {
@@ -161,60 +121,50 @@ struct ChunkSegExpected {
     std::int32_t gene = 0;
     float weight = 0.0f;
 };
+static_assert(sizeof(ChunkSegExpected) == 12, "the .seg expected-count entry is 12 bytes");
 
-/// A parsed `.seg` file.
-struct ChunkSegFile {
+/// The header of a `.seg` file: the on-disk record, written and read as it is.
+struct ChunkSegMeta {
+    char magic[12] = {};            ///< "BAYSORSEG\0\0\0"
     std::int32_t version = kChunkSegVersion;
     std::int32_t chunk_id = 0;
     std::int32_t component = 0;
-    std::int32_t local_id = 0;
-    std::int32_t flags = 0;
-    std::uint64_t fingerprint = 0;
-    std::int64_t n_rows = 0;
-    std::int64_t n_core = 0;
+    std::int32_t local_id = 0;      ///< the chunk's id in its piece
+    std::int32_t flags = 0;         ///< ChunkSegFlags
     std::int32_t n_cells = 0;
     std::int32_t n_genes = 0;
+    std::uint64_t fingerprint = 0;  ///< of the inputs, see chunk_seg_fingerprint()
+    std::int64_t n_rows = 0;
+    std::int64_t n_expected = 0;
+    std::int64_t n_core = 0;        ///< core rows (the fast colours validate their count)
+};
+static_assert(sizeof(ChunkSegMeta) == 72, "the .seg header is one 72-byte record");
+
+/// A parsed `.seg` file: its header and its sections.
+struct ChunkSegFile : ChunkSegMeta {
     std::vector<ChunkSegMolecule> molecules;
     std::vector<ChunkSegCell> cells;
     std::vector<ChunkSegExpected> expected;
 
-    bool has_z() const { return (flags & kSegHasZ) != 0; }
     bool has_cluster() const { return (flags & kSegHasCluster) != 0; }
     bool has_cell_cluster() const { return (flags & kSegHasCellCluster) != 0; }
     bool has_expected_counts() const { return (flags & kSegHasExpectedCounts) != 0; }
     bool has_ncv() const { return (flags & kSegHasNcv) != 0; }
 };
 
-/// Header and trailer of a `.seg` file, without its sections: what `--resume`
-/// checks before it keeps a finished chunk.
-struct ChunkSegMeta {
-    std::int32_t version = kChunkSegVersion;
-    std::int32_t chunk_id = 0;
-    std::int32_t component = 0;
-    std::int32_t local_id = 0;
-    std::int32_t flags = 0;
-    std::uint64_t fingerprint = 0;
-    std::int64_t n_rows = 0;
-    std::int64_t n_core = 0;
-    std::int32_t n_cells = 0;
-    std::int32_t n_genes = 0;
-    std::int64_t n_expected = 0;
-    std::int64_t file_bytes = 0;
-};
-
-/// Read and validate the header and trailer of a `.seg` file (a few hundred
-/// bytes). Throws std::runtime_error on a missing, truncated or foreign file.
+/// Read and validate the header of a `.seg` file (the first 72 bytes). Throws
+/// std::runtime_error on a missing, truncated or foreign file.
 ChunkSegMeta read_chunk_seg_meta(const std::string& path);
 
 /// Read the cell table of a `.seg` file (and, when `meta` is not null, its
-/// header and trailer) without loading the molecule and expected sections.
+/// header) without loading the molecule and expected sections.
 /// Throws std::runtime_error on a missing, truncated or foreign file.
 void read_chunk_seg_cells(const std::string& path, ChunkSegMeta* meta,
                           std::vector<ChunkSegCell>* cells);
 
 /// Read the expected-count section of a `.seg` file (and, when `meta` is not
-/// null, its header and trailer) without loading the molecule and cell
-/// sections: the chunk finaliser writes the piece's expected layer from it.
+/// null, its header) without loading the molecule and cell sections: the chunk
+/// finaliser writes the piece's expected layer from it.
 void read_chunk_seg_expected(const std::string& path, ChunkSegMeta* meta,
                              std::vector<ChunkSegExpected>* expected);
 
@@ -297,7 +247,7 @@ struct ChunkSegResult {
     std::int64_t rows = 0;
     std::int64_t core_rows = 0;
     int n_cells = 0;
-    int n_expected = 0;
+    std::int64_t n_expected = 0;
     bool skipped = false;      ///< a finished .seg was kept (--resume)
     double seconds = 0.0;
     double load_seconds = 0.0;

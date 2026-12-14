@@ -49,8 +49,6 @@ struct StitchVersion {
     double x = 0;
     double y = 0;
     std::int64_t size = 0;  ///< molecules assigned to it in this run
-    /// Of those, the molecules of its own chunk's core (-1: not known).
-    std::int64_t core = -1;
 };
 
 /// One molecule as its runs saw it: one (chunk, local cell) pair per chunk

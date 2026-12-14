@@ -458,7 +458,6 @@ StitchLabeling stitch_labeling(
         cx[static_cast<std::size_t>(idx)] = v.x;
         cy[static_cast<std::size_t>(idx)] = v.y;
         present[static_cast<std::size_t>(idx)] = 1;
-        has_core[static_cast<std::size_t>(idx)] = v.core > 0 ? 1 : 0;
         // A centroid in no chunk of the piece (a hole in the tissue, a bin of another piece)
         // has no home: the version is kept by the run that produced it.
         const int home_chunk = chunk_of(v.x, v.y);
@@ -485,6 +484,16 @@ StitchLabeling stitch_labeling(
     };
     visit([&](const StitchMolecule& m) {
         ++out.diag.molecules;
+        // The version of the chunk whose core holds the molecule has a core
+        // molecule (the cell table no longer counts them per cell).
+        for (int i = 0; i < m.n; ++i) {
+            const auto& member = m.members[static_cast<std::size_t>(i)];
+            if (member.first == m.owner && member.second > 0) {
+                has_core[static_cast<std::size_t>(version_offsets[static_cast<std::size_t>(m.owner)] +
+                                                  (member.second - 1))] = 1;
+                break;
+            }
+        }
         if (m.n < 2) return;
         if (m.n > kMaxMembers) {
             throw std::runtime_error("chunk stitch: a molecule is processed by " +
@@ -907,7 +916,6 @@ ChunkStitchResult stitch_chunks(const std::string& dir, int component,
             v.x = cell.x;
             v.y = cell.y;
             v.size = cell.n_transcripts;
-            v.core = cell.n_core;
             versions.push_back(v);
         }
     }

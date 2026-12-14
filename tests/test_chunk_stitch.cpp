@@ -804,13 +804,24 @@ TEST(ChunkStitch, BenchmarkGroupsAtKidneyScale) {
               jitter(rng);
         v.y = 20.0 + jitter(rng);
         v.size = 100;
-        v.core = 1;  // the visit below has no molecules: every version holds one of its own
         versions.push_back(v);
     }
     const auto chunk_of = [](double x, double) {
         return std::clamp(static_cast<int>(x / 300.0), 0, kChunks - 1);
     };
-    const auto visit = [](const std::function<void(const StitchMolecule&)>& fn) { (void)fn; };
+    // One molecule per version, a core row of its own chunk: every version
+    // holds a molecule of its keeper (the .seg cell table no longer counts the
+    // core molecules per cell, the pass derives them from the molecules).
+    const auto visit = [&versions](const std::function<void(const StitchMolecule&)>& fn) {
+        StitchMolecule m;
+        for (const StitchVersion& v : versions) {
+            m.key = static_cast<std::int64_t>(v.chunk) * 1000000 + v.cell;
+            m.owner = v.chunk;
+            m.n = 1;
+            m.members = {{v.chunk, v.cell}};
+            fn(m);
+        }
+    };
     const auto t_new = std::chrono::steady_clock::now();
     const StitchLabeling labeling =
         stitch_labeling(versions, kChunks, visit, chunk_of, StitchRules{});

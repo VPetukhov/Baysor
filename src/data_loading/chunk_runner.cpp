@@ -57,105 +57,44 @@ double seconds_since(const clock_type::time_point& t0) {
 // ============================================================================
 
 constexpr char kSegMagic[12] = {'B', 'A', 'Y', 'S', 'O', 'R', 'S', 'E', 'G', '\0', '\0', '\0'};
-constexpr std::int64_t kSegHeaderBytes = 256;
-constexpr char kSegEndMagic[16] = {'B', 'A', 'Y', 'S', 'O', 'R', 'S', 'E', 'G', 'E', 'N', 'D',
-                                   '\0', '\0', '\0', '\0'};
-constexpr std::int64_t kSegTrailerBytes = 40;
-constexpr std::int64_t kSegMoleculeBytes = 32;
-constexpr std::int64_t kSegCellFixedBytes = 108;
+constexpr std::int64_t kSegHeaderBytes = sizeof(ChunkSegMeta);
+constexpr std::int64_t kSegMoleculeBytes = sizeof(ChunkSegMolecule);
+constexpr std::int64_t kSegCellBytes = sizeof(ChunkSegCell);
+constexpr std::int64_t kSegExpectedBytes = sizeof(ChunkSegExpected);
+constexpr std::int64_t kSegFlagsOffset = offsetof(ChunkSegMeta, flags);
+constexpr std::size_t kSegCoreOffset = offsetof(ChunkSegMolecule, core);
+constexpr std::size_t kSegColorOffset = offsetof(ChunkSegMolecule, ncv_color);
 
-/// Serialised header of one `.seg` file.
-struct SegHeader {
-    std::int32_t version = kChunkSegVersion;
-    std::int32_t chunk_id = 0;
-    std::int32_t component = 0;
-    std::int32_t local_id = 0;
-    std::int32_t flags = 0;
-    std::uint64_t fingerprint = 0;
-    std::int64_t n_rows = 0;
-    std::int64_t n_core = 0;
-    std::int32_t n_cells = 0;
-    std::int32_t n_genes = 0;
-    std::int64_t n_expected = 0;
-    std::int64_t molecule_offset = kSegHeaderBytes;
-    std::int64_t cell_offset = kSegHeaderBytes;
-    std::int64_t expected_offset = kSegHeaderBytes;
-    std::int64_t end_offset = kSegHeaderBytes;
-    std::int64_t molecule_bytes = kSegMoleculeBytes;
-    std::int64_t cell_bytes = kSegCellFixedBytes;
-    std::int64_t reserved = 0;
-};
-
-std::array<char, kSegHeaderBytes> serialise_header(const SegHeader& h) {
-    std::array<char, kSegHeaderBytes> bytes{};
-    std::memcpy(bytes.data(), kSegMagic, sizeof(kSegMagic));
-    std::size_t off = sizeof(kSegMagic);
-    auto put = [&](const void* p, std::size_t n) {
-        std::memcpy(bytes.data() + off, p, n);
-        off += n;
-    };
-    put(&h.version, sizeof(h.version));
-    put(&h.chunk_id, sizeof(h.chunk_id));
-    put(&h.component, sizeof(h.component));
-    put(&h.local_id, sizeof(h.local_id));
-    put(&h.flags, sizeof(h.flags));
-    put(&h.fingerprint, sizeof(h.fingerprint));
-    put(&h.n_rows, sizeof(h.n_rows));
-    put(&h.n_core, sizeof(h.n_core));
-    put(&h.n_cells, sizeof(h.n_cells));
-    put(&h.n_genes, sizeof(h.n_genes));
-    put(&h.n_expected, sizeof(h.n_expected));
-    put(&h.molecule_offset, sizeof(h.molecule_offset));
-    put(&h.cell_offset, sizeof(h.cell_offset));
-    put(&h.expected_offset, sizeof(h.expected_offset));
-    put(&h.end_offset, sizeof(h.end_offset));
-    put(&h.molecule_bytes, sizeof(h.molecule_bytes));
-    put(&h.cell_bytes, sizeof(h.cell_bytes));
-    put(&h.reserved, sizeof(h.reserved));
-    return bytes;
+/// The byte size of a `.seg` file of `h`'s counts: the sections' sizes follow
+/// from the counts, so the header carries no offsets.
+std::int64_t seg_file_bytes(const ChunkSegMeta& h) {
+    return kSegHeaderBytes + h.n_rows * kSegMoleculeBytes + h.n_cells * kSegCellBytes +
+           h.n_expected * kSegExpectedBytes;
 }
 
-SegHeader parse_header(const std::array<char, kSegHeaderBytes>& bytes, const std::string& path) {
-    if (std::memcmp(bytes.data(), kSegMagic, sizeof(kSegMagic)) != 0) {
-        throw std::runtime_error("chunk runner: '" + path + "' is not a .seg file");
-    }
-    SegHeader h;
-    std::size_t off = sizeof(kSegMagic);
-    auto get = [&](void* p, std::size_t n) {
-        std::memcpy(p, bytes.data() + off, n);
-        off += n;
-    };
-    get(&h.version, sizeof(h.version));
-    get(&h.chunk_id, sizeof(h.chunk_id));
-    get(&h.component, sizeof(h.component));
-    get(&h.local_id, sizeof(h.local_id));
-    get(&h.flags, sizeof(h.flags));
-    get(&h.fingerprint, sizeof(h.fingerprint));
-    get(&h.n_rows, sizeof(h.n_rows));
-    get(&h.n_core, sizeof(h.n_core));
-    get(&h.n_cells, sizeof(h.n_cells));
-    get(&h.n_genes, sizeof(h.n_genes));
-    get(&h.n_expected, sizeof(h.n_expected));
-    get(&h.molecule_offset, sizeof(h.molecule_offset));
-    get(&h.cell_offset, sizeof(h.cell_offset));
-    get(&h.expected_offset, sizeof(h.expected_offset));
-    get(&h.end_offset, sizeof(h.end_offset));
-    get(&h.molecule_bytes, sizeof(h.molecule_bytes));
-    get(&h.cell_bytes, sizeof(h.cell_bytes));
-    get(&h.reserved, sizeof(h.reserved));
-    return h;
+std::int64_t seg_cell_offset(const ChunkSegMeta& h) {
+    return kSegHeaderBytes + h.n_rows * kSegMoleculeBytes;
 }
 
-/// A buffered binary writer of the .seg sections.
+std::int64_t seg_expected_offset(const ChunkSegMeta& h) {
+    return seg_cell_offset(h) + h.n_cells * kSegCellBytes;
+}
+
+/// A buffered binary writer of a `.seg` file: the header first, then the
+/// sections; finish() checks the written size against the header and renames
+/// the temporary file to the final name, so a truncated file never appears
+/// under a final name.
 class SegWriter {
 public:
-    explicit SegWriter(const std::string& path)
-        : path_(path), out_(path, std::ios::binary | std::ios::trunc) {
-        if (!out_) throw std::runtime_error("chunk runner: cannot write '" + path + "'");
+    SegWriter(std::string tmp_path, std::string path, ChunkSegMeta header)
+        : tmp_path_(std::move(tmp_path)), path_(std::move(path)) {
+        std::memcpy(header.magic, kSegMagic, sizeof(kSegMagic));
+        header_ = header;
+        out_.open(tmp_path_, std::ios::binary | std::ios::trunc);
+        if (!out_) fail();
         buffer_.reserve(kBufferBytes);
+        write(&header_, sizeof(header_));
     }
-
-    std::int64_t offset() const { return offset_; }
 
     void write(const void* data, std::size_t n) {
         if (n == 0) return;
@@ -175,21 +114,25 @@ public:
         write(&v, sizeof(v));
     }
 
-    void patch_header(const SegHeader& h) {
-        flush();
-        out_.flush();
-        const auto bytes = serialise_header(h);
-        out_.seekp(0);
-        out_.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
-        if (!out_) fail();
-    }
-
-    void close() {
+    void finish() {
         flush();
         out_.flush();
         if (!out_) fail();
         out_.close();
         if (!out_) fail();
+        const std::int64_t want = seg_file_bytes(header_);
+        if (offset_ != want) {
+            throw std::runtime_error("chunk runner: the .seg sections of '" + tmp_path_ + "' take " +
+                                     std::to_string(offset_) + " bytes, the header says " +
+                                     std::to_string(want));
+        }
+        std::error_code ec;
+        fs::rename(tmp_path_, path_, ec);
+        if (ec) {
+            fs::remove(tmp_path_, ec);
+            throw std::runtime_error("chunk runner: cannot rename '" + tmp_path_ + "' to '" + path_ +
+                                     "': " + ec.message());
+        }
     }
 
 private:
@@ -203,152 +146,67 @@ private:
     }
 
     [[noreturn]] void fail() const {
-        throw std::runtime_error("chunk runner: cannot write '" + path_ + "'");
+        throw std::runtime_error("chunk runner: cannot write '" + tmp_path_ + "'");
     }
 
+    std::string tmp_path_;
     std::string path_;
+    ChunkSegMeta header_;
     std::ofstream out_;
     std::vector<char> buffer_;
     std::int64_t offset_ = 0;
 };
 
-std::int64_t cell_record_bytes(const ChunkSegCell& cell) {
-    return kSegCellFixedBytes + static_cast<std::int64_t>(cell.prior_counts.size()) * 8;
-}
-
-void write_seg_file(const std::string& dir, const SegHeader& header,
-                    const std::vector<ChunkSegMolecule>& molecules,
-                    const std::vector<ChunkSegCell>& cells,
-                    const std::vector<ChunkSegExpected>& expected) {
-    SegHeader h = header;
-    h.molecule_offset = kSegHeaderBytes;
-    h.cell_offset = h.molecule_offset +
-                    static_cast<std::int64_t>(molecules.size()) * kSegMoleculeBytes;
-    std::int64_t cell_bytes_total = 0;
-    for (const auto& cell : cells) cell_bytes_total += cell_record_bytes(cell);
-    h.expected_offset = h.cell_offset + cell_bytes_total;
-    h.end_offset = h.expected_offset + static_cast<std::int64_t>(expected.size()) * 12;
-    h.n_rows = static_cast<std::int64_t>(molecules.size());
-    h.n_cells = static_cast<std::int32_t>(cells.size());
-    h.n_expected = static_cast<std::int64_t>(expected.size());
-
-    const std::string path = chunk_seg_path(dir, header.chunk_id);
-    const std::string tmp = chunk_seg_temp_path(dir, header.chunk_id);
-    {
-        SegWriter w(tmp);
-        w.write(serialise_header(h).data(), kSegHeaderBytes);
-
-        std::array<char, kSegMoleculeBytes> rec{};
-        for (const auto& mol : molecules) {
-            std::size_t off = 0;
-            std::memcpy(rec.data() + off, &mol.local_cell, sizeof(mol.local_cell)); off += 4;
-            std::memcpy(rec.data() + off, &mol.assignment_confidence,
-                        sizeof(mol.assignment_confidence)); off += 8;
-            std::memcpy(rec.data() + off, &mol.confidence, sizeof(mol.confidence)); off += 8;
-            std::memcpy(rec.data() + off, &mol.cluster, sizeof(mol.cluster)); off += 4;
-            rec[off] = static_cast<char>(mol.core); off += 1;
-            std::memcpy(rec.data() + off, mol.ncv_color.data(), mol.ncv_color.size());
-            w.write(rec.data(), rec.size());
-        }
-
-        for (const auto& cell : cells) {
-            w.pod(cell.x);
-            w.pod(cell.y);
-            w.pod(cell.z);
-            w.pod(cell.n_transcripts);
-            w.pod(cell.n_core);
-            w.pod(cell.area);
-            w.pod(cell.density);
-            w.pod(cell.elongation);
-            w.pod(cell.avg_confidence);
-            w.pod(cell.avg_assignment_confidence);
-            w.pod(cell.max_cluster_frac);
-            w.pod(cell.lifespan);
-            w.pod(cell.cluster);
-            w.pod(cell.second_cluster_count);
-            const std::int32_t n_prior = static_cast<std::int32_t>(cell.prior_counts.size());
-            w.pod(n_prior);
-            for (const auto& [label, count] : cell.prior_counts) {
-                w.pod(label);
-                w.pod(count);
-            }
-        }
-
-        for (const auto& entry : expected) {
-            w.pod(entry.cell);
-            w.pod(entry.gene);
-            w.pod(entry.weight);
-        }
-
-        std::array<char, kSegTrailerBytes> trailer{};
-        std::memcpy(trailer.data(), kSegEndMagic, sizeof(kSegEndMagic));
-        std::size_t off = sizeof(kSegEndMagic);
-        std::memcpy(trailer.data() + off, &h.version, sizeof(h.version)); off += 4;
-        std::memcpy(trailer.data() + off, &h.fingerprint, sizeof(h.fingerprint)); off += 8;
-        const std::int64_t file_bytes = h.end_offset + kSegTrailerBytes;
-        std::memcpy(trailer.data() + off, &file_bytes, sizeof(file_bytes));
-        w.write(trailer.data(), trailer.size());
-
-        if (w.offset() != file_bytes) {
-            throw std::runtime_error("chunk runner: the .seg section sizes do not add up");
-        }
-        w.patch_header(h);
-        w.close();
-    }
-    std::error_code ec;
-    fs::rename(tmp, path, ec);
-    if (ec) {
-        fs::remove(tmp, ec);
-        throw std::runtime_error("chunk runner: cannot rename '" + tmp + "' to '" + path +
-                                 "': " + ec.message());
-    }
-}
-
-/// Read and validate the header and trailer of `.seg`; return the header.
-SegHeader read_header_and_trailer(std::ifstream& in, const std::string& path,
-                                  std::int64_t* file_bytes) {
-    std::array<char, kSegHeaderBytes> bytes{};
-    in.read(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+/// Read and validate a `.seg` header: the magic, the version and the file size
+/// against the header's counts. Throws std::runtime_error on a missing,
+/// truncated or foreign file.
+ChunkSegMeta read_seg_header(std::istream& in, const std::string& path) {
+    ChunkSegMeta h;
+    in.read(reinterpret_cast<char*>(&h), sizeof(h));
     if (!in) throw std::runtime_error("chunk runner: '" + path + "' is truncated");
-    const SegHeader h = parse_header(bytes, path);
-    if (h.version != kChunkSegVersion || h.n_rows < 0 || h.n_core < 0 || h.n_core > h.n_rows ||
-        h.n_cells < 0 || h.n_genes < 0 || h.n_expected < 0 ||
-        h.molecule_bytes != kSegMoleculeBytes || h.cell_bytes != kSegCellFixedBytes ||
-        h.molecule_offset != kSegHeaderBytes ||
-        h.cell_offset != h.molecule_offset + h.n_rows * kSegMoleculeBytes ||
-        h.expected_offset < h.cell_offset || h.end_offset < h.expected_offset ||
-        h.end_offset != h.expected_offset + h.n_expected * 12) {
+    if (std::memcmp(h.magic, kSegMagic, sizeof(kSegMagic)) != 0) {
+        throw std::runtime_error("chunk runner: '" + path + "' is not a .seg file");
+    }
+    if (h.version != kChunkSegVersion) {
+        throw std::runtime_error("chunk runner: '" + path + "' has .seg format version " +
+                                 std::to_string(h.version) + "; this Baysor reads version " +
+                                 std::to_string(kChunkSegVersion));
+    }
+    if (h.n_rows < 0 || h.n_cells < 0 || h.n_genes < 0 || h.n_expected < 0) {
         throw std::runtime_error("chunk runner: '" + path + "' has an invalid header");
     }
     std::error_code ec;
     const auto size = fs::file_size(path, ec);
     if (ec) throw std::runtime_error("chunk runner: cannot stat '" + path + "'");
-    *file_bytes = static_cast<std::int64_t>(size);
-    if (h.end_offset + kSegTrailerBytes != *file_bytes) {
+    if (static_cast<std::int64_t>(size) != seg_file_bytes(h)) {
         throw std::runtime_error("chunk runner: '" + path +
                                  "' is truncated or has a size that does not match its header");
-    }
-    in.clear();
-    in.seekg(h.end_offset);
-    std::array<char, kSegTrailerBytes> trailer{};
-    in.read(trailer.data(), static_cast<std::streamsize>(trailer.size()));
-    if (!in) throw std::runtime_error("chunk runner: '" + path + "' is truncated");
-    if (std::memcmp(trailer.data(), kSegEndMagic, sizeof(kSegEndMagic)) != 0) {
-        throw std::runtime_error("chunk runner: '" + path + "' has no end marker");
-    }
-    std::size_t off = sizeof(kSegEndMagic);
-    std::int32_t version = 0;
-    std::uint64_t fingerprint = 0;
-    std::int64_t trailer_bytes = 0;
-    std::memcpy(&version, trailer.data() + off, sizeof(version)); off += 4;
-    std::memcpy(&fingerprint, trailer.data() + off, sizeof(fingerprint)); off += 8;
-    std::memcpy(&trailer_bytes, trailer.data() + off, sizeof(trailer_bytes));
-    if (version != h.version || fingerprint != h.fingerprint || trailer_bytes != *file_bytes) {
-        throw std::runtime_error("chunk runner: '" + path + "' has an inconsistent trailer");
     }
     return h;
 }
 
+/// Read `count` records of `T` at `offset` into `out`.
+template <class T>
+void read_records(std::istream& in, const std::string& path, std::int64_t offset, std::int64_t count,
+                  std::vector<T>* out) {
+    out->resize(static_cast<std::size_t>(count));
+    if (count == 0) return;
+    in.clear();
+    in.seekg(offset);
+    in.read(reinterpret_cast<char*>(out->data()),
+            static_cast<std::streamsize>(count * static_cast<std::int64_t>(sizeof(T))));
+    if (!in) throw std::runtime_error("chunk runner: '" + path + "' is truncated");
+}
+
+void check_expected_entries(const std::string& path, const ChunkSegMeta& h,
+                            const std::vector<ChunkSegExpected>& expected) {
+    for (const ChunkSegExpected& entry : expected) {
+        if (entry.cell < 1 || entry.cell > h.n_cells || entry.gene < 0 || entry.gene >= h.n_genes) {
+            throw std::runtime_error("chunk runner: '" + path +
+                                     "' has a bad expected-count entry");
+        }
+    }
+}
 // ============================================================================
 // The run's inputs
 // ============================================================================
@@ -849,95 +707,81 @@ ChunkSegResult segment_one(const std::string& dir, const ChunkStoreChunk& chunk,
 
     stage.emplace("seg write", chunk.component, chunk.id, n);
     const auto t_write = clock_type::now();
-    const std::vector<std::vector<IdxT>> ids_by_cell =
-        split_ids<IdxT>(seg.assignment, seg.n_cells, /*drop_zero=*/true);
-    const std::vector<double>* ac = seg.assignment_confidence.empty()
-        ? nullptr : &seg.assignment_confidence;
-    const std::vector<CellStatsRow> rows = compute_cell_stats_rows<IdxT>(
-        data, ids_by_cell, ac, data.cluster, seg.cluster_per_cell, seg.cell_lifespan);
-
+    // The cell table: the centroid and the size of every local cell (the
+    // monolith's cell-stats arithmetic, so the stitch's home decisions are
+    // unchanged) and the cluster and lifespan the finalisation reads.
     const bool has_z = data.is_3d();
     const bool has_lifespan = !seg.cell_lifespan.empty();
     const bool has_ac = !seg.assignment_confidence.empty();
     const bool has_cell_cluster = !seg.cluster_per_cell.empty();
-    bool has_prior = false;
-    for (const auto& row : rows) has_prior = has_prior || !row.prior_counts.empty();
-
-    std::vector<ChunkSegMolecule> molecules(static_cast<std::size_t>(n));
-    for (std::int64_t i = 0; i < n; ++i) {
-        ChunkSegMolecule& mol = molecules[static_cast<std::size_t>(i)];
-        mol.local_cell = seg.assignment[static_cast<std::size_t>(i)];
-        mol.assignment_confidence = has_ac
-            ? seg.assignment_confidence[static_cast<std::size_t>(i)] : 0.0;
-        mol.confidence = data.confidence[static_cast<std::size_t>(i)];
-        mol.cluster = has_labels ? data.cluster[static_cast<std::size_t>(i)] : 0;
-        mol.core = core[static_cast<std::size_t>(i)] ? 1 : 0;
-        if (!ncv_colors.empty()) mol.ncv_color = ncv_colors[static_cast<std::size_t>(i)];
-    }
-
     std::vector<ChunkSegCell> cells(static_cast<std::size_t>(seg.n_cells));
-    for (int ci = 0; ci < seg.n_cells; ++ci) {
-        const CellStatsRow& row = rows[static_cast<std::size_t>(ci)];
-        ChunkSegCell& cell = cells[static_cast<std::size_t>(ci)];
-        cell.x = row.x;
-        cell.y = row.y;
-        cell.z = has_z ? row.z : std::numeric_limits<double>::quiet_NaN();
-        cell.n_transcripts = row.n_transcripts;
-        std::int64_t n_core_in_cell = 0;
-        for (IdxT mol : ids_by_cell[static_cast<std::size_t>(ci)]) {
-            if (core[static_cast<std::size_t>(mol)]) ++n_core_in_cell;
-        }
-        cell.n_core = n_core_in_cell;
-        cell.area = row.area;
-        cell.density = row.density;
-        cell.elongation = row.elongation;
-        cell.avg_confidence = row.avg_confidence;
-        cell.avg_assignment_confidence = row.avg_assignment_confidence;
-        cell.max_cluster_frac = row.max_cluster_frac;
-        cell.lifespan = row.lifespan;
-        cell.cluster = has_cell_cluster ? row.cluster : 0;
-        cell.second_cluster_count = row.second_cluster_count;
-        // The QC map's order is not stable; the file keeps the labels sorted.
-        cell.prior_counts.reserve(row.prior_counts.size());
-        for (const auto& [label, count] : row.prior_counts) {
-            cell.prior_counts.emplace_back(static_cast<std::int32_t>(label),
-                                           static_cast<std::int32_t>(count));
-        }
-        std::sort(cell.prior_counts.begin(), cell.prior_counts.end());
+    std::vector<double> sum_x(cells.size(), 0.0);
+    std::vector<double> sum_y(cells.size(), 0.0);
+    for (std::int64_t i = 0; i < n; ++i) {
+        const int cell = seg.assignment[static_cast<std::size_t>(i)];
+        if (cell < 1 || cell > seg.n_cells) continue;
+        const std::size_t k = static_cast<std::size_t>(cell - 1);
+        sum_x[k] += data.x[static_cast<std::size_t>(i)];
+        sum_y[k] += data.y[static_cast<std::size_t>(i)];
+        ++cells[k].n_transcripts;
+    }
+    for (std::size_t k = 0; k < cells.size(); ++k) {
+        // A cell without molecules (split_ids kept an empty group) has the
+        // zero centroid, as the cell-stats row did.
+        const double denom = cells[k].n_transcripts > 0
+            ? static_cast<double>(cells[k].n_transcripts) : 1.0;
+        cells[k].x = sum_x[k] / denom;
+        cells[k].y = sum_y[k] / denom;
+        cells[k].cluster = has_cell_cluster ? seg.cluster_per_cell[k] : 0;
+        cells[k].lifespan = has_lifespan ? seg.cell_lifespan[k] : 0;
     }
 
-    std::vector<ChunkSegExpected> expected;
-    if (seg.expected_counts) {
-        expected.reserve(static_cast<std::size_t>(count_matrix_nnz(*seg.expected_counts)));
-        std::visit([&](const auto& matrix) {
-            using M = std::decay_t<decltype(matrix)>;
-            for (std::int64_t row = 0; row < matrix.rows(); ++row) {
-                for (typename M::InnerIterator it(matrix, row); it; ++it) {
-                    expected.push_back({static_cast<std::int32_t>(row + 1),
-                                        static_cast<std::int32_t>(it.col()),
-                                        static_cast<float>(it.value())});
+    ChunkSegMeta meta;
+    meta.chunk_id = chunk.id;
+    meta.component = chunk.component;
+    meta.local_id = chunk.local_id;
+    meta.fingerprint = fingerprint;
+    meta.n_rows = n;
+    meta.n_cells = seg.n_cells;
+    meta.n_genes = data.n_genes();
+    meta.n_expected = seg.expected_counts ? count_matrix_nnz(*seg.expected_counts) : 0;
+    meta.n_core = result.core_rows;
+    meta.flags = (has_z ? kSegHasZ : 0) | (has_labels ? kSegHasCluster : 0) |
+                 (seg.expected_counts ? kSegHasExpectedCounts : 0) |
+                 (has_lifespan ? kSegHasLifespan : 0) |
+                 (has_ac ? kSegHasAssignmentConfidence : 0) |
+                 (!ncv_colors.empty() ? kSegHasNcv : 0) |
+                 (has_cell_cluster ? kSegHasCellCluster : 0);
+    {
+        SegWriter writer(chunk_seg_temp_path(dir, chunk.id), chunk_seg_path(dir, chunk.id), meta);
+        for (std::int64_t i = 0; i < n; ++i) {
+            ChunkSegMolecule mol;
+            mol.local_cell = seg.assignment[static_cast<std::size_t>(i)];
+            mol.cluster = has_labels ? data.cluster[static_cast<std::size_t>(i)] : 0;
+            mol.assignment_confidence = has_ac
+                ? seg.assignment_confidence[static_cast<std::size_t>(i)] : 0.0;
+            mol.confidence = data.confidence[static_cast<std::size_t>(i)];
+            mol.core = core[static_cast<std::size_t>(i)] ? 1 : 0;
+            if (!ncv_colors.empty()) mol.ncv_color = ncv_colors[static_cast<std::size_t>(i)];
+            writer.pod(mol);
+        }
+        writer.write(cells.data(), cells.size() * sizeof(ChunkSegCell));
+        if (seg.expected_counts) {
+            std::visit([&](const auto& matrix) {
+                using M = std::decay_t<decltype(matrix)>;
+                for (std::int64_t row = 0; row < matrix.rows(); ++row) {
+                    for (typename M::InnerIterator it(matrix, row); it; ++it) {
+                        const ChunkSegExpected entry{static_cast<std::int32_t>(row + 1),
+                                                     static_cast<std::int32_t>(it.col()),
+                                                     static_cast<float>(it.value())};
+                        writer.pod(entry);
+                    }
                 }
-            }
-        }, *seg.expected_counts);
+            }, *seg.expected_counts);
+        }
+        writer.finish();
     }
-    result.n_expected = static_cast<int>(expected.size());
-
-    SegHeader header;
-    header.chunk_id = chunk.id;
-    header.component = chunk.component;
-    header.local_id = chunk.local_id;
-    header.fingerprint = fingerprint;
-    const bool has_ncv = !ncv_colors.empty();
-    header.flags = (has_z ? kSegHasZ : 0) | (has_labels ? kSegHasCluster : 0) |
-                   (seg.expected_counts ? kSegHasExpectedCounts : 0) |
-                   (has_lifespan ? kSegHasLifespan : 0) |
-                   (has_ac ? kSegHasAssignmentConfidence : 0) |
-                   (has_prior ? kSegHasPriorCounts : 0) |
-                   (has_ncv ? kSegHasNcv : 0) |
-                   (has_cell_cluster ? kSegHasCellCluster : 0);
-    header.n_core = result.core_rows;
-    header.n_genes = data.n_genes();
-    write_seg_file(dir, header, molecules, cells, expected);
+    result.n_expected = meta.n_expected;
     result.write_seconds = seconds_since(t_write);
     result.seconds = seconds_since(t_load);
     result.seg_bytes = static_cast<std::int64_t>(fs::file_size(chunk_seg_path(dir, chunk.id)));
@@ -957,10 +801,7 @@ std::int64_t patch_chunk_seg_ncv_colors(const std::string& dir, int chunk_id,
     if (!io) {
         throw std::runtime_error("chunk runner: cannot open '" + path + "' for the NCV colours");
     }
-    std::ifstream in(path, std::ios::binary);
-    std::int64_t file_bytes = 0;
-    const SegHeader header = read_header_and_trailer(in, path, &file_bytes);
-    in.close();
+    const ChunkSegMeta header = read_seg_header(io, path);
     Eigen::MatrixXf averaged = read_chunk_ncv_average(dir, chunk_id, header.n_core);
 
     // The colour bytes of the molecule records are overwritten in place, one
@@ -975,13 +816,16 @@ std::int64_t patch_chunk_seg_ncv_colors(const std::string& dir, int chunk_id,
     std::int64_t core_seen = 0;
     for (std::int64_t rows = 0; rows < header.n_rows;) {
         const std::int64_t n = std::min(kBlock, header.n_rows - rows);
-        const std::streamoff offset = header.molecule_offset + rows * kSegMoleculeBytes;
+        const std::streamoff offset = kSegHeaderBytes + rows * kSegMoleculeBytes;
+        io.clear();
         io.seekg(offset);
         io.read(block.data(), static_cast<std::streamsize>(n * kSegMoleculeBytes));
         if (!io) throw std::runtime_error("chunk runner: '" + path + "' is truncated");
         std::int64_t n_core_block = 0;
         for (std::int64_t i = 0; i < n; ++i) {
-            if (block[static_cast<std::size_t>(i * kSegMoleculeBytes) + 24] != 0) ++n_core_block;
+            if (block[static_cast<std::size_t>(i * kSegMoleculeBytes) + kSegCoreOffset] != 0) {
+                ++n_core_block;
+            }
         }
         if (core_seen + n_core_block > averaged.cols()) {
             throw std::runtime_error("chunk runner: chunk " + std::to_string(chunk_id) +
@@ -995,9 +839,12 @@ std::int64_t patch_chunk_seg_ncv_colors(const std::string& dir, int chunk_id,
         Eigen::Index next = 0;
         for (std::int64_t i = 0; i < n; ++i) {
             char* rec = block.data() + i * kSegMoleculeBytes;
-            std::memcpy(rec + 25, rec[24] == 0 ? halo.data() : colors[static_cast<std::size_t>(next++)].data(),
+            std::memcpy(rec + kSegColorOffset,
+                        rec[kSegCoreOffset] == 0 ? halo.data()
+                                                 : colors[static_cast<std::size_t>(next++)].data(),
                         halo.size());
         }
+        io.clear();
         io.seekp(offset);
         io.write(block.data(), static_cast<std::streamsize>(n * kSegMoleculeBytes));
         rows += n;
@@ -1007,11 +854,10 @@ std::int64_t patch_chunk_seg_ncv_colors(const std::string& dir, int chunk_id,
                                  std::to_string(core_seen) + " core rows in its .seg and " +
                                  std::to_string(averaged.cols()) + " averaged coordinates");
     }
-    io.flush();
-    SegHeader patched = header;
-    patched.flags |= kSegHasNcv;
-    io.seekp(0);
-    io.write(serialise_header(patched).data(), kSegHeaderBytes);
+    io.clear();
+    io.seekp(kSegFlagsOffset);
+    const std::int32_t flags = header.flags | kSegHasNcv;
+    io.write(reinterpret_cast<const char*>(&flags), sizeof(flags));
     io.flush();
     if (!io) throw std::runtime_error("chunk runner: cannot write the NCV colours to '" + path + "'");
     return core_seen;
@@ -1041,121 +887,30 @@ void remove_chunk_segments(const std::string& dir) {
     }
 }
 
-/// Read the cell section of an open .seg file (after a validated header).
-static void read_cell_section(std::ifstream& in, const SegHeader& h, const std::string& path,
-                              std::vector<ChunkSegCell>* cells) {
-    in.clear();
-    in.seekg(h.cell_offset);
-    cells->resize(static_cast<std::size_t>(h.n_cells));
-    for (std::int32_t ci = 0; ci < h.n_cells; ++ci) {
-        ChunkSegCell& cell = (*cells)[static_cast<std::size_t>(ci)];
-        auto get = [&](void* p, std::size_t n) {
-            in.read(static_cast<char*>(p), static_cast<std::streamsize>(n));
-            if (!in) throw std::runtime_error("chunk runner: '" + path + "' is truncated");
-        };
-        get(&cell.x, sizeof(cell.x));
-        get(&cell.y, sizeof(cell.y));
-        get(&cell.z, sizeof(cell.z));
-        get(&cell.n_transcripts, sizeof(cell.n_transcripts));
-        get(&cell.n_core, sizeof(cell.n_core));
-        get(&cell.area, sizeof(cell.area));
-        get(&cell.density, sizeof(cell.density));
-        get(&cell.elongation, sizeof(cell.elongation));
-        get(&cell.avg_confidence, sizeof(cell.avg_confidence));
-        get(&cell.avg_assignment_confidence, sizeof(cell.avg_assignment_confidence));
-        get(&cell.max_cluster_frac, sizeof(cell.max_cluster_frac));
-        get(&cell.lifespan, sizeof(cell.lifespan));
-        get(&cell.cluster, sizeof(cell.cluster));
-        get(&cell.second_cluster_count, sizeof(cell.second_cluster_count));
-        std::int32_t n_prior = 0;
-        get(&n_prior, sizeof(n_prior));
-        if (n_prior < 0 || n_prior > (1 << 20)) {
-            throw std::runtime_error("chunk runner: '" + path + "' has a bad cell record");
-        }
-        cell.prior_counts.resize(static_cast<std::size_t>(n_prior));
-        for (auto& [label, count] : cell.prior_counts) {
-            get(&label, sizeof(label));
-            get(&count, sizeof(count));
-        }
-    }
-}
-
 ChunkSegMeta read_chunk_seg_meta(const std::string& path) {
     std::ifstream in(path, std::ios::binary);
     if (!in) throw std::runtime_error("chunk runner: cannot open '" + path + "'");
-    std::int64_t file_bytes = 0;
-    const SegHeader h = read_header_and_trailer(in, path, &file_bytes);
-    ChunkSegMeta meta;
-    meta.version = h.version;
-    meta.chunk_id = h.chunk_id;
-    meta.component = h.component;
-    meta.local_id = h.local_id;
-    meta.flags = h.flags;
-    meta.fingerprint = h.fingerprint;
-    meta.n_rows = h.n_rows;
-    meta.n_core = h.n_core;
-    meta.n_cells = h.n_cells;
-    meta.n_genes = h.n_genes;
-    meta.n_expected = h.n_expected;
-    meta.file_bytes = file_bytes;
-    return meta;
+    return read_seg_header(in, path);
 }
 
 void read_chunk_seg_cells(const std::string& path, ChunkSegMeta* meta,
                           std::vector<ChunkSegCell>* cells) {
     std::ifstream in(path, std::ios::binary);
     if (!in) throw std::runtime_error("chunk runner: cannot open '" + path + "'");
-    std::int64_t file_bytes = 0;
-    const SegHeader h = read_header_and_trailer(in, path, &file_bytes);
-    if (meta) {
-        meta->version = h.version;
-        meta->chunk_id = h.chunk_id;
-        meta->component = h.component;
-        meta->local_id = h.local_id;
-        meta->flags = h.flags;
-        meta->fingerprint = h.fingerprint;
-        meta->n_rows = h.n_rows;
-        meta->n_core = h.n_core;
-        meta->n_cells = h.n_cells;
-        meta->n_genes = h.n_genes;
-        meta->n_expected = h.n_expected;
-        meta->file_bytes = file_bytes;
-    }
-    if (cells) read_cell_section(in, h, path, cells);
+    const ChunkSegMeta h = read_seg_header(in, path);
+    if (meta) *meta = h;
+    if (cells) read_records(in, path, seg_cell_offset(h), h.n_cells, cells);
 }
 
 void read_chunk_seg_expected(const std::string& path, ChunkSegMeta* meta,
                              std::vector<ChunkSegExpected>* expected) {
     std::ifstream in(path, std::ios::binary);
     if (!in) throw std::runtime_error("chunk runner: cannot open '" + path + "'");
-    std::int64_t file_bytes = 0;
-    const SegHeader h = read_header_and_trailer(in, path, &file_bytes);
-    if (meta) {
-        meta->version = h.version;
-        meta->chunk_id = h.chunk_id;
-        meta->component = h.component;
-        meta->local_id = h.local_id;
-        meta->flags = h.flags;
-        meta->fingerprint = h.fingerprint;
-        meta->n_rows = h.n_rows;
-        meta->n_core = h.n_core;
-        meta->n_cells = h.n_cells;
-        meta->n_genes = h.n_genes;
-        meta->n_expected = h.n_expected;
-        meta->file_bytes = file_bytes;
-    }
+    const ChunkSegMeta h = read_seg_header(in, path);
+    if (meta) *meta = h;
     if (!expected) return;
-    in.clear();
-    in.seekg(h.expected_offset);
-    expected->resize(static_cast<std::size_t>(h.n_expected));
-    for (auto& entry : *expected) {
-        in.read(reinterpret_cast<char*>(&entry), sizeof(entry));
-        if (!in) throw std::runtime_error("chunk runner: '" + path + "' is truncated");
-        if (entry.cell < 1 || entry.cell > h.n_cells || entry.gene < 0 || entry.gene >= h.n_genes) {
-            throw std::runtime_error("chunk runner: '" + path +
-                                     "' has a bad expected-count entry");
-        }
-    }
+    read_records(in, path, seg_expected_offset(h), h.n_expected, expected);
+    check_expected_entries(path, h, *expected);
 }
 
 ChunkSegMoleculeStream::ChunkSegMoleculeStream(const std::string& path,
@@ -1163,22 +918,9 @@ ChunkSegMoleculeStream::ChunkSegMoleculeStream(const std::string& path,
     : path_(path), block_records_(std::max<std::int64_t>(1, block_records)) {
     file_.open(path, std::ios::binary);
     if (!file_) throw std::runtime_error("chunk runner: cannot open '" + path + "'");
-    std::int64_t file_bytes = 0;
-    const SegHeader h = read_header_and_trailer(file_, path, &file_bytes);
-    meta_.version = h.version;
-    meta_.chunk_id = h.chunk_id;
-    meta_.component = h.component;
-    meta_.local_id = h.local_id;
-    meta_.flags = h.flags;
-    meta_.fingerprint = h.fingerprint;
-    meta_.n_rows = h.n_rows;
-    meta_.n_core = h.n_core;
-    meta_.n_cells = h.n_cells;
-    meta_.n_genes = h.n_genes;
-    meta_.n_expected = h.n_expected;
-    meta_.file_bytes = file_bytes;
-    molecule_offset_ = h.molecule_offset;
-    rows_total_ = h.n_rows;
+    meta_ = read_seg_header(file_, path);
+    molecule_offset_ = kSegHeaderBytes;
+    rows_total_ = meta_.n_rows;
     block_.resize(static_cast<std::size_t>(block_records_ * kSegMoleculeBytes));
     file_.clear();
     file_.seekg(molecule_offset_);
@@ -1202,67 +944,23 @@ bool ChunkSegMoleculeStream::next() {
     }
     const char* rec = block_.data() + block_pos_ * kSegMoleculeBytes;
     ++block_pos_;
-    row_ = ChunkSegMolecule{};
-    std::memcpy(&row_.local_cell, rec, sizeof(row_.local_cell));
-    std::memcpy(&row_.assignment_confidence, rec + 4, sizeof(row_.assignment_confidence));
-    std::memcpy(&row_.confidence, rec + 12, sizeof(row_.confidence));
-    std::memcpy(&row_.cluster, rec + 20, sizeof(row_.cluster));
-    row_.core = static_cast<std::uint8_t>(rec[24]);
-    std::memcpy(row_.ncv_color.data(), rec + 25, row_.ncv_color.size());
+    std::memcpy(&row_, rec, sizeof(row_));
     return true;
 }
 
 ChunkSegFile read_chunk_seg(const std::string& path) {
     std::ifstream in(path, std::ios::binary);
     if (!in) throw std::runtime_error("chunk runner: cannot open '" + path + "'");
-    std::int64_t file_bytes = 0;
-    const SegHeader h = read_header_and_trailer(in, path, &file_bytes);
-
     ChunkSegFile out;
-    out.version = h.version;
-    out.chunk_id = h.chunk_id;
-    out.component = h.component;
-    out.local_id = h.local_id;
-    out.flags = h.flags;
-    out.fingerprint = h.fingerprint;
-    out.n_rows = h.n_rows;
-    out.n_core = h.n_core;
-    out.n_cells = h.n_cells;
-    out.n_genes = h.n_genes;
-
-    in.clear();
-    in.seekg(h.molecule_offset);
-    std::array<char, kSegMoleculeBytes> rec{};
-    out.molecules.resize(static_cast<std::size_t>(h.n_rows));
-    for (std::int64_t i = 0; i < h.n_rows; ++i) {
-        in.read(rec.data(), static_cast<std::streamsize>(rec.size()));
-        if (!in) throw std::runtime_error("chunk runner: '" + path + "' is truncated");
-        ChunkSegMolecule& mol = out.molecules[static_cast<std::size_t>(i)];
-        std::size_t off = 0;
-        std::memcpy(&mol.local_cell, rec.data() + off, sizeof(mol.local_cell)); off += 4;
-        std::memcpy(&mol.assignment_confidence, rec.data() + off,
-                    sizeof(mol.assignment_confidence)); off += 8;
-        std::memcpy(&mol.confidence, rec.data() + off, sizeof(mol.confidence)); off += 8;
-        std::memcpy(&mol.cluster, rec.data() + off, sizeof(mol.cluster)); off += 4;
-        mol.core = static_cast<std::uint8_t>(rec[off]); off += 1;
-        std::memcpy(mol.ncv_color.data(), rec.data() + off, mol.ncv_color.size());
+    static_cast<ChunkSegMeta&>(out) = read_seg_header(in, path);
+    {
+        std::vector<ChunkSegMolecule> molecules;
+        read_records(in, path, kSegHeaderBytes, out.n_rows, &molecules);
+        out.molecules = std::move(molecules);
     }
-
-    read_cell_section(in, h, path, &out.cells);
-
-    in.clear();
-    in.seekg(h.expected_offset);
-    out.expected.resize(static_cast<std::size_t>(h.n_expected));
-    for (auto& entry : out.expected) {
-        in.read(reinterpret_cast<char*>(&entry.cell), sizeof(entry.cell));
-        in.read(reinterpret_cast<char*>(&entry.gene), sizeof(entry.gene));
-        in.read(reinterpret_cast<char*>(&entry.weight), sizeof(entry.weight));
-        if (!in) throw std::runtime_error("chunk runner: '" + path + "' is truncated");
-        if (entry.cell < 1 || entry.cell > h.n_cells || entry.gene < 0 || entry.gene >= h.n_genes) {
-            throw std::runtime_error("chunk runner: '" + path +
-                                     "' has a bad expected-count entry");
-        }
-    }
+    read_records(in, path, seg_cell_offset(out), out.n_cells, &out.cells);
+    read_records(in, path, seg_expected_offset(out), out.n_expected, &out.expected);
+    check_expected_entries(path, out, out.expected);
     return out;
 }
 
@@ -1351,7 +1049,7 @@ std::vector<ChunkSegResult> segment_chunks(const std::string& dir,
                     skipped.n_cells = seg->n_cells;
                     skipped.n_expected = seg->n_expected;
                     skipped.skipped = true;
-                    skipped.seg_bytes = seg->file_bytes;
+                    skipped.seg_bytes = seg_file_bytes(*seg);
                     skipped.fingerprint = fingerprint;
                     spdlog::info("Chunk {}/{}: finished by an earlier run ({} cells), kept.",
                                  chunk.id, meta.chunks.size(), seg->n_cells);
