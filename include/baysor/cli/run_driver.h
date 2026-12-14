@@ -10,6 +10,7 @@
 #include "baysor/data_loading/crop.h"
 #include "baysor/reporting/output.h"
 #include "baysor/reporting/stain_image.h"
+#include "baysor/processing/bmm_algorithm/checkpoint.h"
 #include "baysor/utils/options.h"
 #include "baysor/utils/resource_estimate.h"
 
@@ -157,5 +158,35 @@ std::function<std::string(const std::string&)> checked_value(Parse parse) {
         return std::string();
     };
 }
+
+/// `baysor run`: the automatic crop, the tissue-piece detection, the chunk plan
+/// and the dispatch to the chunked run, the split run or one segmentation.
+int cmd_run(
+    const std::string& coordinates,
+    RunOptions& opts,
+    const RunArgs& args,
+    const OutputPaths& out_paths,
+    const std::string& cli_cmd,
+    RunCheckpoints& checkpoints,
+    int n_threads);
+
+/// `baysor run --dry-run`: the same option checks and crop as a run, then the
+/// resource estimate from a cheap pass over the input. Writes nothing to disk.
+int dry_run(
+    const std::string& coordinates,
+    RunOptions& opts,
+    const RunArgs& args,
+    int n_threads);
+
+/// Output directory, log file, signals and checkpoints of `baysor run`, then
+/// cmd_run.
+int run_command(
+    const std::string& coordinates,
+    RunOptions& opts,
+    const RunArgs& args,
+    const CheckpointOptions& checkpoint_opts,
+    const std::string& cli_cmd,
+    const std::string& resume_cmd,
+    int n_threads);
 
 } // namespace baysor
