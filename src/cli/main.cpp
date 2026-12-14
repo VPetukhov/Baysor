@@ -248,10 +248,13 @@ int cmd_segfree(
     spdlog::info("Estimating molecule confidences...");
     append_confidence<NarrowMoleculeIndex>(data, opts.molecules.confidence_nn_id);
 
-    // Gene vectors via randomized indexing, then UMAP color embedding
+    // Gene vectors via randomized indexing, then UMAP color embedding. The
+    // per-molecule vectors are not read after the colours: release them before
+    // the names and the Loom write.
     spdlog::info("Estimating gene colors...");
     auto mol_vecs = estimate_gene_vectors(neighb_cm, 20, /*per_molecule=*/true);
     auto gene_colors = ncv_colors_of_vectors(mol_vecs, data.confidence);
+    mol_vecs.resize(0, 0);
 
     // Cell/NCV names: "V{i}" (1-based), matching Julia's get_cell_name(:ncv)
     const std::int64_t n = data.n_molecules();
@@ -264,11 +267,12 @@ int cmd_segfree(
     // Julia stores neighb_cm transposed: n_mols × n_genes (rows = cells, cols = genes).
     spdlog::info("Saving results to '{}'...", output);
     Eigen::SparseMatrix<float> ncv_mat = neighb_cm.transpose();
+    // The counts are in the transposed copy now; the write streams `ncv_mat`.
+    neighb_cm = Eigen::SparseMatrix<float>();
 
     LoomColAttrs col_attrs;
-    col_attrs["ncv_color"]  = gene_colors;  // vector<string>
-    col_attrs["confidence"] = std::vector<double>(data.confidence.begin(),
-                                                   data.confidence.end());
+    col_attrs["ncv_color"]  = std::move(gene_colors);  // vector<string>
+    col_attrs["confidence"] = std::move(data.confidence);
 
     save_matrix_to_loom(ncv_mat, data.gene_names, ncv_names, output, col_attrs);
 

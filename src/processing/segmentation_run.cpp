@@ -308,7 +308,12 @@ struct SegmentationRun {
     /// confidence step. Not needed when the segmentation is restored.
     MoleculeGraph<IdxT> graph_stage() {
         MoleculeGraph<IdxT> adj_list;
-        if (resume_stage == CheckpointStage::BmmFinal) return adj_list;
+        if (resume_stage == CheckpointStage::BmmFinal) {
+            // Nobody reads the confidence stage's unfiltered edges any more:
+            // they would live through the colours, the outputs and the report.
+            conf.adjacency = {};
+            return adj_list;
+        }
         run_control::set_stage("building the molecule graph");
         spdlog::info("Building molecule graph...");
         adj_list = build_molecule_graph_compact<IdxT>(
@@ -651,6 +656,8 @@ struct SegmentationRun {
         // the segmentation, the checkpoints and the reports use. Release it
         // before the segmentation so that it does not sit in the later stages.
         if (clustering_result) clustering_result->assignment_probs = Eigen::MatrixXf();
+        // Without NCV colours nothing reads the clustering's NCV model either.
+        if (args.skip_ncv_color && clustering_result) clustering_result->ncv_projected_model.reset();
         release_free_heap();
 
         segmentation_stage(std::move(adj_list));

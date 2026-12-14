@@ -842,19 +842,20 @@ int run_chunked_run(
                 ri.components.push_back(std::move(c));
                 offset += run.summary.max_cell_label;
             }
-            const ChunkedReportOutputs reports = generate_chunked_reports(ri);
+            ChunkedReportOutputs reports = generate_chunked_reports(ri);
             // The report's split section states the run's true process peak;
             // the value is only known after the report stage ends, so the
             // generated page carries a token that is filled in here.
             report_stage.end();
-            std::string html = reports.html;
+            // The page carries a token for the run's peak, which is only known
+            // now: fill it in place (the report is tens of MB on a whole slide).
             const std::string peak_token = "<!--run-peak-->";
             const std::string peak = format_bytes(static_cast<double>(run_peak_rss_bytes()));
-            for (std::size_t at = html.find(peak_token); at != std::string::npos;
-                 at = html.find(peak_token, at + peak.size())) {
-                html.replace(at, peak_token.size(), peak);
+            for (std::size_t at = reports.html.find(peak_token); at != std::string::npos;
+                 at = reports.html.find(peak_token, at + peak.size())) {
+                reports.html.replace(at, peak_token.size(), peak);
             }
-            write_report_file(out_paths.report, html, "report");
+            write_report_file(out_paths.report, reports.html, "report");
             spdlog::info("HTML reports generated in {:.1f} s ({} of {} molecules in the report "
                          "sample).", reports.seconds, format_count(static_cast<std::int64_t>(
                              reports.sample_rows)), format_count(reports.total_molecules));
