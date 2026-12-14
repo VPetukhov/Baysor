@@ -30,10 +30,7 @@ std::vector<int> encode_prior_labels(
     int min_molecules_per_segment = 0
 );
 
-/// Load prior segmentation from a TIFF label mask (the only image format read).
-/// Returns (segment_per_molecule, optional_label_matrix).
-/// Maps molecules to pixels via coordinate rounding.
-/// Filters segments with fewer than min_molecules_per_segment molecules.
+/// A prior loaded from a TIFF label mask.
 struct ImageSegResult {
     std::vector<int> segment_per_molecule;
     /// Pixel area (foreground pixel count) for each connected component,
@@ -50,6 +47,9 @@ std::pair<double, double> estimate_scale_from_image_areas(
     const std::vector<size_t>& component_pixel_areas
 );
 
+/// Load prior segmentation from a TIFF label mask (the only image format read):
+/// molecules map to pixels by coordinate rounding, and segments with fewer
+/// than min_molecules_per_segment molecules are dropped.
 ImageSegResult load_prior_from_image(
     const std::string& image_path,
     const std::vector<double>& mol_x,
@@ -68,6 +68,11 @@ std::pair<double, double> load_prior_segmentation(
 
 /// Filter segments with too few molecules. Zeros out labels for small segments.
 void filter_segmentation_labels(std::vector<int>& labels, int min_molecules_per_segment);
+
+/// Scale and its standard deviation from segment centroids (`dims` x n, one
+/// column per cell): the median of half the distance to the nearest other
+/// centre, and that median's normalised MAD. Throws below three centres.
+std::pair<double, double> scale_from_centres(const Eigen::MatrixXd& centres);
 
 /// Estimate scale from inter-center distances of prior segments, computed
 /// from the molecule coordinates of `data` and its `assignment` labels.

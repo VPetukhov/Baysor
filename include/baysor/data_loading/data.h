@@ -1,14 +1,20 @@
 #pragma once
 
+#include <deque>
 #include <functional>
 #include <memory>
 #include <string_view>
 #include <string>
+#include <unordered_map>
 #include <vector>
 #include <cstdint>
 #include <stdexcept>
 #include <Eigen/Dense>
 #include "baysor/utils/options.h"
+
+namespace arrow {
+class ChunkedArray;
+}
 
 namespace baysor {
 
@@ -45,6 +51,22 @@ struct MoleculeData {
     /// Return position data as Eigen matrix (dims x n_molecules), column-major.
     /// Each column is one molecule's coordinates.
     Eigen::MatrixXd position_matrix() const;
+
+    /// Call `f(column)` for every per-molecule column, in this order: x, y, z,
+    /// gene, confidence, cluster, prior_segmentation, source_transcript_id,
+    /// input_row (a column that is not filled is passed empty).
+    template <class F>
+    void for_each_column(F&& f) {
+        f(x);
+        f(y);
+        f(z);
+        f(gene);
+        f(confidence);
+        f(cluster);
+        f(prior_segmentation);
+        f(source_transcript_id);
+        f(input_row);
+    }
 };
 
 /// Load molecule data from CSV, Parquet or a native Atera transcript ZIP.
@@ -71,10 +93,33 @@ public:
 /// signed 64-bit id (adjacent ids above 2^53 stay distinct).
 std::string atera_cell_label(std::uint64_t id);
 
-/// Encode gene name strings to integer IDs (1-based).
-/// Sorts unique names alphabetically, assigns 1..N.
-/// Populates data.gene and data.gene_names.
-void encode_genes(MoleculeData& data, const std::vector<std::string>& gene_strings);
+/// Strings numbered in first-seen order. A lookup hashes and compares the
+/// string_view without copying it; the stored keys stay valid while the
+/// interner lives (they are not moved by `store_`).
+class StringInterner {
+public:
+    int find_or_add(std::string_view s);
+    const std::vector<std::string>& names() const { return names_; }
+    std::size_t size() const { return names_.size(); }
+
+private:
+    std::deque<std::string> store_;  ///< stable storage of the keys
+    std::vector<std::string> names_;
+    std::unordered_map<std::string_view, int> index_;
+};
+
+/// The genes a per-gene molecule census keeps: those with enough molecules and
+/// without a name --exclude-genes matches, in name order and numbered 1..N.
+/// `counts` is indexed like `names` (the reader's gene indices).
+struct KeptGenes {
+    std::vector<std::string> names;
+    std::vector<std::int64_t> molecules;  ///< molecules of each kept gene
+    std::vector<int> id;                  ///< census index -> final id (0: dropped)
+    std::int64_t total = 0;               ///< molecules of the kept genes
+};
+KeptGenes keep_genes(const std::vector<std::int64_t>& counts,
+                     const std::vector<std::string>& names, int min_molecules_per_gene,
+                     const std::function<bool(const std::string&)>& excluded = {});
 
 /// Sort the gene names and renumber the IDs (1-based) in that order, dropping
 /// the genes with fewer than min_molecules_per_gene molecules (when it is
@@ -89,6 +134,20 @@ bool is_table_path(const std::string& path);
 /// Used for loading prior segmentation from a column in the molecule file.
 std::vector<std::string> read_string_column(const std::string& path, const std::string& col_name);
 
+/// The named columns of a CSV or Parquet table, decoded in one pass: only these
+/// columns are read (Parquet projects them, CSV decodes only them). Throws when
+/// one is absent, naming the columns the table has. A large side table such as
+/// a boundary prior is read once instead of once per column.
+std::vector<std::shared_ptr<arrow::ChunkedArray>> read_table_columns(
+    const std::string& path, const std::vector<std::string>& names);
+
+/// The values of a `read_table_columns` column: as text (any type is spelled;
+/// empty for a null) and as numbers (NaN for a null or an unparsable value,
+/// anything that is not numeric cast by Arrow).
+std::vector<std::string> column_text(const std::shared_ptr<arrow::ChunkedArray>& column);
+std::vector<double> column_numbers(const std::shared_ptr<arrow::ChunkedArray>& column,
+                                   const std::string& name = "");
+
 // ============================================================================
 // One reader for every pass over the input table
 // ============================================================================
@@ -96,7 +155,8 @@ std::vector<std::string> read_string_column(const std::string& path, const std::
 /// What a pass over a `MoleculeTable` reads besides x, y and the gene (and z
 /// and qv when they are present and used).
 struct ScanColumns {
-    bool prior = false;
+    /// A column prior: the column read, with its FOV column and unassigned
+    /// label. Empty: no column prior.
     std::string prior_column;
     std::string prior_fov_column;
     std::string prior_unassigned_label = "0";
@@ -204,7 +264,6 @@ struct DatasetSummary {
     std::int64_t n_molecules = 0;   ///< rows that survive the filters and gene selection
     int n_genes = 0;                ///< genes after --min-molecules-per-gene / --exclude-genes
     bool has_z = false;             ///< z varies over the kept molecules
-    bool rows_from_metadata = false;  ///< never set today: n_rows always comes from the scan
 };
 
 /// Count molecules and genes the way `load_molecules` would, without holding
@@ -226,7 +285,7 @@ void release_reader_memory();
 std::vector<double> read_double_column(const std::string& path, const std::string& col_name);
 
 /// Value kind of a table column, as `peek_table_columns` sees it.
-enum class ColumnKind { Integer, Float, String, Bool, Other };
+enum class ColumnKind { Integer, Float, String, Other };
 
 struct TableColumn {
     std::string name;
@@ -241,5 +300,17 @@ std::vector<TableColumn> peek_table_columns(const std::string& path);
 /// True when the first decoded batch of `column` holds a finite non-integer
 /// value (a bounded sample; unparsable values are skipped).
 bool column_sample_has_fraction(const std::string& path, const std::string& column);
+
+/// The optional columns a run keeps (`transcript_id`, `confidence`, `cluster`):
+/// each is present and its first batch holds only numbers or null markers (the
+/// loader's #189 rule ignores a column with a text value whole). A later text
+/// value can still make the loader drop it, so a true here can overstate the
+/// record of a memory estimate, never understate it.
+struct OptionalColumns {
+    bool transcript_id = false;
+    bool confidence = false;
+    bool cluster = false;
+};
+OptionalColumns probe_optional_columns(const std::string& path);
 
 } // namespace baysor

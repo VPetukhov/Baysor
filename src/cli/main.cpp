@@ -44,7 +44,6 @@
 #include "baysor/utils/general.h"
 #include "baysor/utils/run_control.h"
 #include "baysor/utils/thread_pool.h"
-#include "baysor/utils/xenium.h"
 #include "baysor/data_loading/platform.h"
 #include "baysor/utils/progress.h"
 #include "baysor/processing/utils/stats.h"
@@ -715,7 +714,9 @@ static ChunkStoreMeta store_chunks(
 /// Apply `--crop auto[:N]` to the molecule input options.
 ///
 /// The chosen window is written into the coordinate bounds, so loading, the
-/// prior and the parameter dump all see the same explicit bounds.
+/// prior and the parameter dump all see the same explicit bounds. `--crop auto`
+/// is deterministic for the same input, so a `--resume` of a cropped run picks
+/// the same window again and the checkpoint's bounds still match.
 static AutoCropResult apply_auto_crop(
     const std::string& path,
     const std::string& spec,
@@ -738,50 +739,6 @@ static AutoCropResult apply_auto_crop(
     spdlog::info("Auto crop bounds{}: {}", written_to_dump ? " (recorded in the params dump)" : "",
                  auto_crop_bounds_args(crop));
     return crop;
-}
-
-/// Coordinate bounds of a parameter dump (the `[molecules]` x_min ... z_max
-/// keys); false unless all six are present and parse.
-static bool read_dump_bounds(const std::string& params_text, MoleculeInputOptions& bounds) {
-    const auto values = parse_section_values(params_text);
-    const std::pair<const char*, double*> keys[] = {
-        {"x_min", &bounds.x_min}, {"x_max", &bounds.x_max}, {"y_min", &bounds.y_min},
-        {"y_max", &bounds.y_max}, {"z_min", &bounds.z_min}, {"z_max", &bounds.z_max}};
-    for (const auto& [name, target] : keys) {
-        const auto it = values.find(std::string("molecules.") + name);
-        if (it == values.end()) return false;
-        try {
-            *target = std::stod(it->second);
-        } catch (const std::exception&) {
-            return false;
-        }
-    }
-    return true;
-}
-
-/// `--crop auto[:N]` of `run`: picks the window, or, when resuming, reuses the
-/// bounds recorded in the checkpoint so that the resumed run sees exactly the
-/// molecules of the interrupted one.
-static void apply_run_crop(
-    const std::string& path,
-    const std::string& spec,
-    RunOptions& opts,
-    const RunCheckpoints& checkpoints
-) {
-    const std::string saved = checkpoints.resumable_params();
-    MoleculeInputOptions bounds = opts.molecules;
-    if (!saved.empty() && read_dump_bounds(saved, bounds)) {
-        std::tie(opts.molecules.x_min, opts.molecules.x_max,
-                 opts.molecules.y_min, opts.molecules.y_max,
-                 opts.molecules.z_min, opts.molecules.z_max) =
-            std::tuple{bounds.x_min, bounds.x_max, bounds.y_min, bounds.y_max,
-                       bounds.z_min, bounds.z_max};
-        spdlog::info("--crop {}: resuming, so the window is not chosen again; using the bounds of "
-                     "the checkpoint: x [{}, {}], y [{}, {}], z [{}, {}]", spec,
-                     bounds.x_min, bounds.x_max, bounds.y_min, bounds.y_max, bounds.z_min, bounds.z_max);
-        return;
-    }
-    apply_auto_crop(path, spec, opts, /*written_to_dump=*/true);
 }
 
 // ============================================================================
@@ -2644,7 +2601,7 @@ int cmd_run(
 
     if (!args.crop.empty()) {
         set_stage("choosing the automatic crop");
-        apply_run_crop(coordinates, args.crop, opts, checkpoints);
+        apply_auto_crop(coordinates, args.crop, opts, /*written_to_dump=*/true);
         save_params_toml(opts, cli_cmd, out_paths.params_dump);
     }
 
@@ -2729,33 +2686,21 @@ static std::function<std::string(const std::string&)> checked_value(Parse parse)
 /// columns the chunk tables pass finds, here from a schema peek (no scan). 72,
 /// the previous fixed guess (an upper bound per record), when the schema
 /// cannot be read.
+/// Bytes per stored molecule the chunk store would write: the flags of its
+/// record layout. The optional columns follow the loader's rule (the #189 rule,
+/// so a text `transcript_id` that holds numbers is a field of the record), which
+/// a probe of the first batch decides.
 static std::int64_t store_record_bytes(const std::string& input, const RunOptions& opts,
                                        bool has_z) {
-    try {
-        int flags = has_z && !opts.molecules.force_2d ? kChunkHasZ : 0;
-        const bool prior = opts.prior.type == PriorInputType::Column &&
-                           !opts.prior.column_name.empty();
-        if (is_atera_transcripts(input)) {
-            flags |= kChunkHasTranscriptId | (prior ? kChunkHasPrior : 0);
-        } else {
-            const std::vector<TableColumn> columns = peek_table_columns(input);
-            auto find = [&](const std::string& name) -> const TableColumn* {
-                for (const auto& c : columns) if (c.name == name) return &c;
-                return nullptr;
-            };
-            if (prior && find(opts.prior.column_name) != nullptr) flags |= kChunkHasPrior;
-            if (const TableColumn* c = find("transcript_id")) {
-                if (c->kind == ColumnKind::Integer || c->kind == ColumnKind::Float) {
-                    flags |= kChunkHasTranscriptId;
-                }
-            }
-            if (find("confidence") != nullptr) flags |= kChunkHasConfidence;
-            if (find("cluster") != nullptr) flags |= kChunkHasCluster;
-        }
-        return ChunkRecordLayout::from_flags(flags).bytes;
-    } catch (const std::exception&) {
-        return 72;
+    int flags = has_z && !opts.molecules.force_2d ? kChunkHasZ : 0;
+    if (opts.prior.type == PriorInputType::Column && !opts.prior.column_name.empty()) {
+        flags |= kChunkHasPrior;
     }
+    const OptionalColumns optional = probe_optional_columns(input);
+    if (optional.transcript_id) flags |= kChunkHasTranscriptId;
+    if (optional.confidence) flags |= kChunkHasConfidence;
+    if (optional.cluster) flags |= kChunkHasCluster;
+    return ChunkRecordLayout::from_flags(flags).bytes;
 }
 
 static int dry_run(
@@ -3644,12 +3589,9 @@ int main(int argc, char* argv[]) {
         cli_cmd += argv[i];
     }
 
+    // A Xenium manifest as the input names its bundle's transcript table.
     auto resolve_xenium_input = [](const std::string& coordinates) -> std::string {
-        if (!is_xenium_manifest_path(coordinates)) {
-            return coordinates;
-        }
-        auto xenium_ctx = load_xenium_manifest_context(coordinates);
-        return xenium_ctx.transcripts_path;
+        return is_xenium_manifest(coordinates) ? xenium_transcripts_beside(coordinates) : coordinates;
     };
 
     // With a platform flag: the detection summary, the equivalent explicit

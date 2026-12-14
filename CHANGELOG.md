@@ -20,7 +20,7 @@ All notable changes to the C++ line of Baysor are documented here.
   [Large datasets and resources](https://kharchenkolab.github.io/Baysor/latest/resources/).
 - **`--crop auto` / `--crop auto:N`** for `run` and `preview` picks a
   representative 2D or 3D window; a run records its bounds in the parameter
-  dump and reuses them with `--resume`. See
+  dump. See
   [Choosing a crop](https://kharchenkolab.github.io/Baysor/latest/resources/#choosing-a-crop-automatically-crop-auto).
 - **Tissue pieces.** Disconnected pieces of tissue are detected before loading
   and segmented one at a time, which bounds the memory of a multi-piece slide.
