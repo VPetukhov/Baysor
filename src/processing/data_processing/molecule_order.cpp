@@ -63,10 +63,6 @@ MoleculeOrderGrid molecule_order_grid(const MoleculeData& data) {
     return grid;
 }
 
-double molecule_order_cell_size(const MoleculeData& data) {
-    return molecule_order_grid(data).cell;
-}
-
 double molecule_order_cell_size(double dx, double dy, std::int64_t n) {
     if (n < 2) return 0.0;
 

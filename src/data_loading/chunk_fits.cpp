@@ -761,7 +761,6 @@ ChunkPhase1Info phase1_one(const std::string& dir, const ChunkStore& store, int 
     if (!order.empty()) {
         permute_molecules(data, order);
         permute_to_order(core, order);
-        permute_to_order(data.input_row, order);
     }
     std::vector<std::int32_t> store_row(static_cast<std::size_t>(n));
     for (std::int64_t j = 0; j < n; ++j) {
@@ -790,8 +789,7 @@ ChunkPhase1Info phase1_one(const std::string& dir, const ChunkStore& store, int 
     const AdjacencyPreparation preparation = prepare_adjacency(pos);
     const double prepare_seconds = seconds_since(t_adjacency);
     AdjacencyResult<Idx> edges = adjacency_list_normalized<Idx>(
-        pos, preparation, /*filter=*/false, /*n_mads=*/2.0, /*k_adj=*/5, AdjacencyType::Auto,
-        normalization_factor);
+        pos, preparation, /*filter=*/false, normalization_factor);
     const double confidence_adjacency_seconds = seconds_since(t_adjacency) - prepare_seconds;
     const std::array<std::uint64_t, 4> after_confidence_adjacency =
         global_xoshiro_rng().state();
@@ -915,7 +913,7 @@ ChunkPhase1Info phase1_one(const std::string& dir, const ChunkStore& store, int 
         fs::remove(chunk_mrf_fit_graph_path(dir, chunk_id), ec);
         fs::remove(chunk_noise_cache_path(dir, chunk_id), ec);
     }
-    if (edges.normalize_rng_draws != 0) {
+    if (!edges.duplicates.empty()) {
         global_xoshiro_rng().set_state(after_confidence_adjacency);
         const auto t_graph = clock_type::now();
         // The same cloud, normalized (the same divisor) and jittered with the
@@ -931,8 +929,7 @@ ChunkPhase1Info phase1_one(const std::string& dir, const ChunkStore& store, int 
                                      "adjacencies");
         }
         AdjacencyResult<Idx> clustering_edges = adjacency_list_normalized<Idx>(
-            std::move(graph_pos), preparation, /*filter=*/false, /*n_mads=*/2.0,
-            /*k_adj=*/5, AdjacencyType::Auto, graph_factor);
+            std::move(graph_pos), preparation, /*filter=*/false, graph_factor);
         info.graph_adjacency_seconds = seconds_since(t_graph);
         global_xoshiro_rng().set_state(saved_rng_state);
         write_mrf_graph(dir, chunk_id, n, clustering_edges.normalization_factor,
@@ -1447,14 +1444,14 @@ void write_chunk_confidence(const std::string& dir, int chunk_id, const NoisePar
         }
         floor = &min_confidence;
     }
-    const Eigen::MatrixXd probs = noise_posterior(distances, params, floor);
+    const std::vector<double> probs = noise_posterior(distances, params, floor);
     std::vector<double> confidence(static_cast<std::size_t>(h.n_rows));
     for (std::int64_t i = 0; i < h.n_rows; ++i) {
         const std::int64_t row = store_row[static_cast<std::size_t>(i)];
         if (row < 0 || row >= h.n_rows) {
             throw std::runtime_error("chunk fits: '" + file.path() + "' has a bad store row");
         }
-        confidence[static_cast<std::size_t>(row)] = probs(i, 0);
+        confidence[static_cast<std::size_t>(row)] = probs[static_cast<std::size_t>(i)];
     }
     const std::string path = chunk_confidence_path(dir, chunk_id);
     std::ofstream out(path, std::ios::binary | std::ios::trunc);

@@ -1710,7 +1710,8 @@ TEST(BoundaryEstimation, BoundaryPolygonsAuto3DPerZ) {
     std::vector<std::string> cell_names = {"cell_1", "cell_2"};
 
     auto [joined, stack] = baysor::boundary_polygons_auto(
-        pos, assignment, /*estimate_per_z=*/true, &cell_names, /*verbose=*/false);
+        pos, assignment, /*estimate_per_z=*/true, &cell_names, /*verbose=*/false,
+        /*max_z_slices=*/10, baysor::PolygonStyle::Smooth);
 
     ASSERT_EQ(joined.size(), 2u);
     EXPECT_GT(joined.at("cell_1").cols(), 0);
@@ -1759,10 +1760,12 @@ TEST(BoundaryEstimation, BoundaryPolygonsAutoStableAcrossThreadCounts) {
 
     baysor_test::PoolSizeGuard pool(1);
     auto [joined_1, stack_1] = baysor::boundary_polygons_auto(
-        pos, assignment, /*estimate_per_z=*/true, &cell_names, /*verbose=*/false);
+        pos, assignment, /*estimate_per_z=*/true, &cell_names, /*verbose=*/false,
+        /*max_z_slices=*/10, baysor::PolygonStyle::Smooth);
     baysor::set_thread_pool_size(4);
     auto [joined_4, stack_4] = baysor::boundary_polygons_auto(
-        pos, assignment, /*estimate_per_z=*/true, &cell_names, /*verbose=*/false);
+        pos, assignment, /*estimate_per_z=*/true, &cell_names, /*verbose=*/false,
+        /*max_z_slices=*/10, baysor::PolygonStyle::Smooth);
 
     expect_polygon_collection_near(joined_4, joined_1);
     ASSERT_EQ(stack_4.size(), stack_1.size());
@@ -1770,20 +1773,6 @@ TEST(BoundaryEstimation, BoundaryPolygonsAutoStableAcrossThreadCounts) {
         EXPECT_EQ(stack_4[i].first, stack_1[i].first);
         expect_polygon_collection_near(stack_4[i].second, stack_1[i].second);
     }
-}
-
-TEST(BoundaryEstimation, BoundaryPolygonsFromGridKeepsTouchingLabelsSeparate) {
-    Eigen::Matrix<uint32_t, Eigen::Dynamic, Eigen::Dynamic> grid(3, 4);
-    grid <<
-        1, 1, 2, 2,
-        1, 1, 2, 2,
-        0, 0, 0, 0;
-
-    auto polys = baysor::boundary_polygons_from_grid(grid);
-
-    ASSERT_GE(polys.size(), 2u);
-    EXPECT_GT(polys[0].cols(), 0);
-    EXPECT_GT(polys[1].cols(), 0);
 }
 
 TEST(Output, SavePolygonsGeoJsonKeepsTriangleFeature) {
@@ -2155,17 +2144,15 @@ TEST(NoiseEstimation, FitBimodal) {
                                                  100, 0.005, false);
 
     // Signal mu should be close to 2.0, noise mu close to 8.0
-    EXPECT_NEAR(result.signal_mu, 2.0, 1.5);
-    EXPECT_NEAR(result.noise_mu, 8.0, 2.0);
+    EXPECT_NEAR(result.params.signal_mu, 2.0, 1.5);
+    EXPECT_NEAR(result.params.noise_mu, 8.0, 2.0);
 
-    // Assignment probs should be n x 2
-    EXPECT_EQ(result.assignment_probs.rows(), n);
-    EXPECT_EQ(result.assignment_probs.cols(), 2);
+    ASSERT_EQ(result.signal_probs.size(), static_cast<std::size_t>(n));
 
     // Signal points should have high signal probability
     double avg_signal_prob = 0.0;
     for (int i = 0; i < 100; ++i) {
-        avg_signal_prob += result.assignment_probs(i, 0);
+        avg_signal_prob += result.signal_probs[static_cast<std::size_t>(i)];
     }
     avg_signal_prob /= 100.0;
     EXPECT_GT(avg_signal_prob, 0.5);
@@ -2173,7 +2160,7 @@ TEST(NoiseEstimation, FitBimodal) {
     // Noise points should have low signal probability
     double avg_noise_prob = 0.0;
     for (int i = 100; i < n; ++i) {
-        avg_noise_prob += result.assignment_probs(i, 0);
+        avg_noise_prob += result.signal_probs[static_cast<std::size_t>(i)];
     }
     avg_noise_prob /= 50.0;
     EXPECT_LT(avg_noise_prob, 0.5);
@@ -2236,17 +2223,17 @@ TEST(NoiseEstimation, JuliaParityWithoutPrior) {
         edge_lengths, baysor_test::as_graph(adj), nullptr, /*max_iters=*/10000, /*tol=*/0.005,
         /*verbose=*/false);
 
-    std::vector<double> signal_probs(edge_lengths.size());
-    for (int i = 0; i < result.assignment_probs.rows(); ++i) {
-        signal_probs[i] = result.assignment_probs(i, 0);
-    }
-
+    const std::vector<double>& signal_probs = result.signal_probs;
     expect_vector_near(signal_probs, expected_signal_probs, 1e-6);
-    EXPECT_EQ(result.assignment, expected_assignment);
-    EXPECT_NEAR(result.signal_mu, 0.19306303931238833, 1e-6);
-    EXPECT_NEAR(result.signal_sigma, 0.1177901622243064, 1e-6);
-    EXPECT_NEAR(result.noise_mu, 0.6935851572866298, 1e-6);
-    EXPECT_NEAR(result.noise_sigma, 0.03358834820916101, 1e-6);
+    std::vector<int> assignment(signal_probs.size());
+    for (std::size_t i = 0; i < signal_probs.size(); ++i) {
+        assignment[i] = signal_probs[i] >= 0.5 ? 1 : 2;
+    }
+    EXPECT_EQ(assignment, expected_assignment);
+    EXPECT_NEAR(result.params.signal_mu, 0.19306303931238833, 1e-6);
+    EXPECT_NEAR(result.params.signal_sigma, 0.1177901622243064, 1e-6);
+    EXPECT_NEAR(result.params.noise_mu, 0.6935851572866298, 1e-6);
+    EXPECT_NEAR(result.params.noise_sigma, 0.03358834820916101, 1e-6);
 }
 
 TEST(NoiseEstimation, JuliaParityWithPriorFloor) {
@@ -2270,17 +2257,17 @@ TEST(NoiseEstimation, JuliaParityWithPriorFloor) {
         edge_lengths, baysor_test::as_graph(adj), &min_confidence, /*max_iters=*/10000,
         /*tol=*/0.005, /*verbose=*/false);
 
-    std::vector<double> signal_probs(edge_lengths.size());
-    for (int i = 0; i < result.assignment_probs.rows(); ++i) {
-        signal_probs[i] = result.assignment_probs(i, 0);
-    }
-
+    const std::vector<double>& signal_probs = result.signal_probs;
     expect_vector_near(signal_probs, expected_signal_probs, 1e-6);
-    EXPECT_EQ(result.assignment, expected_assignment);
-    EXPECT_NEAR(result.signal_mu, 0.2661977673836133, 1e-6);
-    EXPECT_NEAR(result.signal_sigma, 0.2039598662891038, 1e-6);
-    EXPECT_NEAR(result.noise_mu, 0.7831762164017797, 1e-6);
-    EXPECT_LE(result.noise_sigma, 1e-9);
+    std::vector<int> assignment(signal_probs.size());
+    for (std::size_t i = 0; i < signal_probs.size(); ++i) {
+        assignment[i] = signal_probs[i] >= 0.5 ? 1 : 2;
+    }
+    EXPECT_EQ(assignment, expected_assignment);
+    EXPECT_NEAR(result.params.signal_mu, 0.2661977673836133, 1e-6);
+    EXPECT_NEAR(result.params.signal_sigma, 0.2039598662891038, 1e-6);
+    EXPECT_NEAR(result.params.noise_mu, 0.7831762164017797, 1e-6);
+    EXPECT_LE(result.params.noise_sigma, 1e-9);
 }
 
 // ============================================================================

@@ -57,13 +57,9 @@ PolygonCollection boundary_polygons(
     const std::vector<int>& cell_labels,
     const std::vector<std::string>* cell_names = nullptr,
     double offset_rel = 0.01,
-    PolygonStyle style = PolygonStyle::Smooth
-);
-
-/// Estimate polygons from a grid-based segmentation mask
-std::vector<Eigen::MatrixXd> boundary_polygons_from_grid(
-    const Eigen::Matrix<uint32_t, Eigen::Dynamic, Eigen::Dynamic>& grid_labels,
-    int grid_step = 1
+    /// The style is the caller's: the output stages and the reports pass the
+    /// parsed `[plotting] polygon_style`; the default is the option's own.
+    PolygonStyle style = PolygonStyle::Legacy
 );
 
 /// Auto boundary estimation with optional per-z-slice polygons for 3D data.
@@ -80,7 +76,7 @@ std::pair<PolygonCollection, PolygonStack> boundary_polygons_auto(
     const std::vector<std::string>* cell_names = nullptr,
     bool verbose = true,
     int max_z_slices = 10,
-    PolygonStyle style = PolygonStyle::Smooth,
+    PolygonStyle style = PolygonStyle::Legacy,
     const std::vector<double>* z_breaks = nullptr
 );
 

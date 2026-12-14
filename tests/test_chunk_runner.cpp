@@ -196,19 +196,13 @@ MonolithReference run_monolith(MoleculeData data, int nn_id, double psc, int n_c
     MonolithReference out;
     reset_global_xoshiro_rng();
     std::vector<NarrowMoleculeIndex> order = spatial_molecule_order<NarrowMoleculeIndex>(data);
-    if (!order.empty()) {
-        permute_molecules(data, order);
-        permute_to_order(data.input_row, order);
-    }
+    if (!order.empty()) permute_molecules(data, order);
     const std::int64_t n = data.n_molecules();
     auto details = estimate_confidence_details<NarrowMoleculeIndex>(data, nn_id, psc);
-    data.confidence.resize(static_cast<std::size_t>(n));
-    for (std::int64_t i = 0; i < n; ++i) {
-        data.confidence[static_cast<std::size_t>(i)] = details.fit_result.assignment_probs(i, 0);
-    }
+    data.confidence = details.fit_result.signal_probs;
     GraphParams graph_params;
     MoleculeGraph<NarrowMoleculeIndex> graph = build_molecule_graph_compact<NarrowMoleculeIndex>(
-        data, /*filter=*/true, AdjacencyType::Auto, std::move(details.adjacency),
+        data, /*filter=*/true, std::move(details.adjacency),
         nullptr, &graph_params);
 
     ClusteringOptions clustering_opts;

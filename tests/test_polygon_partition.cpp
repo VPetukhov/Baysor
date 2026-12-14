@@ -336,11 +336,11 @@ TEST(PolygonPartition, ResultDoesNotDependOnTheThreadCount) {
     PolygonCollection one, three;
     {
         PoolSizeGuard g(1);
-        one = baysor::boundary_polygons(d.pos, d.labels);
+        one = baysor::boundary_polygons(d.pos, d.labels, nullptr, 0.01, PolygonStyle::Smooth);
     }
     {
         PoolSizeGuard g(3);
-        three = baysor::boundary_polygons(d.pos, d.labels);
+        three = baysor::boundary_polygons(d.pos, d.labels, nullptr, 0.01, PolygonStyle::Smooth);
     }
     EXPECT_TRUE(same_polygons(one, three));
 }
@@ -391,7 +391,8 @@ TEST(PolygonPartition, SmoothPolygonsHaveFewerSharpCornersThanLegacy) {
         }
         return double(sharp) / total;
     };
-    const double smooth = sharp_fraction(baysor::boundary_polygons(d.pos, d.labels));
+    const double smooth =
+        sharp_fraction(baysor::boundary_polygons(d.pos, d.labels, nullptr, 0.01, PolygonStyle::Smooth));
     const double legacy = sharp_fraction(
         baysor::boundary_polygons(d.pos, d.labels, nullptr, 0.01, PolygonStyle::Legacy));
     EXPECT_LT(smooth, 0.6 * legacy);

@@ -1220,14 +1220,7 @@ ChunkedReportOutputs generate_chunked_reports(const ChunkedReportInputs& inputs)
     if (main_fit != nullptr) {
         const ChunkComponentFit& fit = *main_fit;
         if (fit.params.noise) {
-            noise.signal_mu = fit.params.noise->signal_mu;
-            noise.signal_sigma = fit.params.noise->signal_sigma;
-            noise.noise_mu = fit.params.noise->noise_mu;
-            noise.noise_sigma = fit.params.noise->noise_sigma;
-            noise.q10 = fit.params.noise->q10;
-            noise.q90 = fit.params.noise->q90;
-            noise.signal_count = fit.params.noise->signal_count;
-            noise.molecule_count = fit.params.noise->molecule_count;
+            noise.params = *fit.params.noise;
             has_noise = true;
         }
         if (!fit.profile_above_tol_fracs.empty()) {

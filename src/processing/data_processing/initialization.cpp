@@ -26,8 +26,8 @@ namespace baysor {
 
 // select_ids_uniformly: evenly-spaced sample from molecules sorted by coordinate-sum.
 // confidence_threshold=0.25 for initialization (much lower than for colors).
-// IdxT is the run's molecule-ID type: the candidate list holds one ID per
-// molecule, so it stays 32-bit below 2^31 molecules.
+// IdxT is the run's molecule-ID type: the (sum, id) pairs hold one ID per
+// molecule, so they stay 32-bit below 2^31 molecules.
 template<class IdxT>
 static std::vector<IdxT> select_ids_uniformly(
     const Eigen::MatrixXd& pos_data,
@@ -42,46 +42,61 @@ static std::vector<IdxT> select_ids_uniformly(
 
     const std::int64_t total = static_cast<std::int64_t>(pos_data.cols());
 
-    // Collect high-confidence molecule indices.
-    std::vector<IdxT> high_conf_ids;
-    high_conf_ids.reserve(static_cast<std::size_t>(total));
-    if (confidences != nullptr && !confidences->empty()) {
-        for (std::int64_t i = 0; i < total; ++i) {
-            if ((*confidences)[static_cast<std::size_t>(i)] >= confidence_threshold) {
-                high_conf_ids.push_back(static_cast<IdxT>(i));
-            }
+    // The candidates as a total order (coordinate sum, then molecule id), one
+    // pair per molecule. The pairs are a total order, so the element at each
+    // rank below is the sorted array's element.
+    std::vector<std::pair<double, IdxT>> sum_ids;
+    sum_ids.reserve(static_cast<std::size_t>(total));
+    for (std::int64_t i = 0; i < total; ++i) {
+        if (confidences != nullptr && !confidences->empty() &&
+            (*confidences)[static_cast<std::size_t>(i)] < confidence_threshold) {
+            continue;
         }
-    } else {
-        high_conf_ids.resize(static_cast<std::size_t>(total));
-        std::iota(high_conf_ids.begin(), high_conf_ids.end(), IdxT{0});
+        sum_ids.emplace_back(pos_data.col(i).sum(), static_cast<IdxT>(i));
     }
 
-    if (static_cast<std::int64_t>(high_conf_ids.size()) < n) {
+    const std::int64_t hc = static_cast<std::int64_t>(sum_ids.size());
+    if (hc < n) {
         spdlog::warn("n={} > high_conf molecules ({}). Using all high-conf molecules.", // GCOVR_EXCL_LINE: dead GCC block; the call executes and is counted on the following line(s)
-                     n, high_conf_ids.size());
-        n = static_cast<int>(high_conf_ids.size());
+                     n, sum_ids.size());
+        n = static_cast<int>(hc);
     }
     if (n <= 0) return {};
 
-    if (n == 1) return {high_conf_ids[0]};  // a single high-confidence molecule
+    if (n == 1) return {sum_ids[0].second};  // a single high-confidence molecule
 
-    // Sort high_conf_ids by sum of coordinates
-    std::vector<std::pair<double, IdxT>> sum_ids(high_conf_ids.size());
-    for (std::size_t k = 0; k < high_conf_ids.size(); ++k) {
-        sum_ids[k] = {pos_data.col(high_conf_ids[k]).sum(), high_conf_ids[k]};
-    }
-    std::sort(sum_ids.begin(), sum_ids.end());
-
-    const std::int64_t hc = static_cast<std::int64_t>(sum_ids.size());
-    // Pick n evenly-spaced indices (matches Julia's unique(round.(range(1, len, length=n))))
-    std::vector<IdxT> result;
-    result.reserve(static_cast<std::size_t>(n));
+    // Pick n evenly-spaced ranks (matches Julia's unique(round.(range(1, len,
+    // length=n)))); the ranks rise with i, and several i may name one rank.
+    std::vector<std::int64_t> ranks(static_cast<std::size_t>(n));
     for (int i = 0; i < n; ++i) {
-        const std::int64_t idx =
+        ranks[static_cast<std::size_t>(i)] =
             static_cast<std::int64_t>(std::round(static_cast<double>(i) *
                                                 static_cast<double>(hc - 1) /
                                                 static_cast<double>(n - 1)));
-        result.push_back(sum_ids[static_cast<std::size_t>(idx)].second);
+    }
+    // Only the wanted ranks are selected (nth_element at the middle wanted
+    // rank, then the two halves): O(n log k) instead of the full sort.
+    std::vector<std::int64_t> wanted = ranks;
+    std::sort(wanted.begin(), wanted.end());
+    wanted.erase(std::unique(wanted.begin(), wanted.end()), wanted.end());
+    struct Select {
+        std::vector<std::pair<double, IdxT>>& v;
+        const std::vector<std::int64_t>& wanted;
+        void operator()(std::int64_t lo, std::int64_t hi, std::int64_t w0, std::int64_t w1) const {
+            if (w0 >= w1) return;
+            const std::int64_t mid = (w0 + w1) / 2;
+            const std::int64_t rank = wanted[static_cast<std::size_t>(mid)];
+            std::nth_element(v.begin() + lo, v.begin() + rank, v.begin() + hi);
+            operator()(lo, rank, w0, mid);
+            operator()(rank + 1, hi, mid + 1, w1);
+        }
+    };
+    Select{sum_ids, wanted}(0, hc, 0, static_cast<std::int64_t>(wanted.size()));
+
+    std::vector<IdxT> result;
+    result.reserve(static_cast<std::size_t>(n));
+    for (std::int64_t rank : ranks) {
+        result.push_back(sum_ids[static_cast<std::size_t>(rank)].second);
     }
     return result;
 }
@@ -138,30 +153,30 @@ template<class IdxT>
 MoleculeGraph<IdxT> build_molecule_graph_compact(
     const MoleculeData& data,
     bool filter,
-    AdjacencyType type,
     std::optional<AdjacencyResult<IdxT>> precomputed_edges,
     const GraphParams* fixed_graph,
     GraphParams* recorded_graph
 ) {
-    if (precomputed_edges.has_value() && precomputed_edges->normalize_rng_draws == 0) {
-        if (filter) {
-            filter_long_edges(*precomputed_edges, /*n_mads=*/2.0, fixed_graph,
-                              precomputed_edges->normalization_factor, recorded_graph);
-        }
-        return build_molecule_graph_compact_from_edges<IdxT>(
-            *precomputed_edges, data.n_molecules(), fixed_graph, recorded_graph);
+    // The confidence stage's edges are the segmentation graph's when nothing
+    // was jittered; otherwise the same duplicate points are moved again with
+    // the next draws, so only the duplicate search is not repeated.
+    if (!precomputed_edges.has_value()) {
+        precomputed_edges = adjacency_list<IdxT>(data.position_matrix(), /*filter=*/false);
+    } else if (!precomputed_edges->duplicates.empty()) {
+        AdjacencyPreparation preparation;
+        preparation.duplicates = std::move(precomputed_edges->duplicates);
+        Eigen::MatrixXd points = data.position_matrix();
+        double normalization_factor = 1.0;
+        normalize_points_only(points, &normalization_factor);
+        precomputed_edges = adjacency_list_normalized<IdxT>(
+            std::move(points), preparation, /*filter=*/false, normalization_factor);
     }
-
-    precomputed_edges.reset();
-    AdjacencyResult<IdxT> edges =
-        adjacency_list<IdxT>(data.position_matrix(), /*filter=*/false, /*n_mads=*/2.0,
-                             /*k_adj=*/5, type);
     if (filter) {
-        filter_long_edges(edges, /*n_mads=*/2.0, fixed_graph,
-                          edges.normalization_factor, recorded_graph);
+        filter_long_edges(*precomputed_edges, /*n_mads=*/2.0, fixed_graph,
+                          precomputed_edges->normalization_factor, recorded_graph);
     }
     return build_molecule_graph_compact_from_edges<IdxT>(
-        edges, data.n_molecules(), fixed_graph, recorded_graph);
+        *precomputed_edges, data.n_molecules(), fixed_graph, recorded_graph);
 }
 
 // ============================================================================
@@ -178,6 +193,9 @@ InitialParams<N> cell_centers_uniformly(
 ) {
     using Mat = Eigen::Matrix<double, N, N>;
 
+    if (!(scale > 0.0)) {
+        throw std::invalid_argument("cell_centers_uniformly: the cell scale must be positive");
+    }
     const std::int64_t n_mols = static_cast<std::int64_t>(pos_data.cols());
     n_clusters = static_cast<int>(std::min<std::int64_t>(n_clusters, n_mols));
 
@@ -212,63 +230,10 @@ InitialParams<N> cell_centers_uniformly(
             static_cast<int>(knn.idx_row(i)[0]) + 1;  // 1-based
     }
 
-    // Build covariances
-    std::vector<Mat> covs(n_clusters);
-
-    if (scale > 0.0) {
-        // Isotropic: scale^2 * Identity
-        Mat cov = Mat::Identity() * (scale * scale);
-        for (auto& c : covs) c = cov;
-    } else {
-        // Compute sample covariance per cluster
-        auto ids_by_cluster = split_ids<IdxT>(cluster_labels, n_clusters);
-
-        // First pass: compute per-cluster sample covariances
-        std::vector<bool> valid(n_clusters, false);
-        for (int ci = 0; ci < n_clusters; ++ci) {
-            const auto& ids = ids_by_cluster[static_cast<std::size_t>(ci)];
-            const std::int64_t np = static_cast<std::int64_t>(ids.size());
-            if (np <= N) continue;
-
-            // Mean
-            Eigen::Matrix<double, N, 1> mu = Eigen::Matrix<double, N, 1>::Zero();
-            for (IdxT i : ids) mu += pos_data.col(i).template head<N>();
-            mu /= np;
-
-            // Covariance
-            covs[ci].setZero();
-            for (IdxT i : ids) {
-                auto dx = (pos_data.col(i).template head<N>() - mu).eval();
-                covs[ci] += dx * dx.transpose();
-            }
-            covs[ci] /= np;
-            valid[ci] = true;
-        }
-
-        // Compute median eigenvalues across valid clusters for fallback
-        std::vector<double> all_eigs;
-        for (int ci = 0; ci < n_clusters; ++ci) {
-            if (!valid[ci]) continue;
-            Eigen::SelfAdjointEigenSolver<Mat> es(covs[ci]);
-            for (int j = 0; j < N; ++j) {
-                all_eigs.push_back(es.eigenvalues()[j]);
-            }
-        }
-
-        Eigen::Matrix<double, N, 1> median_eigvals = Eigen::Matrix<double, N, 1>::Ones();
-        if (!all_eigs.empty()) {
-            // Use median of all eigenvalues as fallback variance
-            std::sort(all_eigs.begin(), all_eigs.end());
-            double med_eig = all_eigs[all_eigs.size() / 2];
-            for (int j = 0; j < N; ++j) median_eigvals[j] = std::max(med_eig, 1.0);
-        }
-        Mat fallback_cov = median_eigvals.asDiagonal();
-
-        // Assign fallback to small clusters
-        for (int ci = 0; ci < n_clusters; ++ci) {
-            if (!valid[ci]) covs[ci] = fallback_cov;
-        }
-    }
+    // Isotropic covariances: scale^2 * Identity. Production always has a
+    // positive scale (main.cpp and the chunk runner take it from the data or
+    // the piece), so a per-cluster sample covariance is never estimated.
+    std::vector<Mat> covs(n_clusters, Mat::Identity() * (scale * scale));
 
     InitialParams<N> result;
     result.centers = center_mat.transpose();  // n_clusters x N
@@ -330,11 +295,9 @@ BmmData<N, IdxT> initialize_bmm_data(
         std::exp(-0.5 * N * 9.0)
         / std::pow(2.0 * kPi * scale * scale, N / 2.0);
 
-    // Build Component objects
-    // Each component: MvNormal(center_i, cov_i) + CategoricalSmoothed with all-ones counts
-    // shared ShapePrior (non-owning pointer, so we keep it alive in BmmData via a side structure)
-    // Each Component owns its ShapePrior by value (std::optional<ShapePrior<N>>),
-    // so there are no pointer lifetime concerns when BmmData is moved.
+    // Build Component objects: MvNormal(center_i, cov_i) + CategoricalSmoothed
+    // with all-ones counts, and its own copy of the ShapePrior, so nothing
+    // points into this function's locals when BmmData is moved.
     std::vector<Component<N>> components;
     components.reserve(actual_n_cells);
 
@@ -359,10 +322,8 @@ BmmData<N, IdxT> initialize_bmm_data(
     // The matrix of the initial placement is the same matrix; hand it over
     // instead of building a second copy of the coordinates.
     bm_data.position_data = std::move(pos);
-    bm_data.composition_data = mol_data.gene;  // 1-based gene IDs → pass as 0-based below
-
-    // Convert gene IDs from 1-based to 0-based for internal use
-    // CategoricalSmoothed uses 0-based gene IDs
+    // CategoricalSmoothed counts 0-based genes, the loaded rows are 1-based.
+    bm_data.composition_data = mol_data.gene;
     for (int& g : bm_data.composition_data) {
         g = (g > 0) ? g - 1 : -1;
     }
@@ -416,8 +377,8 @@ template InitialParams<3> cell_centers_uniformly<3, WideMoleculeIndex>(
     template MoleculeGraph<IDXT> build_molecule_graph_compact_from_edges<IDXT>(            \
         const AdjacencyResult<IDXT>&, std::int64_t, const GraphParams*, GraphParams*);     \
     template MoleculeGraph<IDXT> build_molecule_graph_compact<IDXT>(                       \
-        const MoleculeData&, bool, AdjacencyType,                                          \
-        std::optional<AdjacencyResult<IDXT>>, const GraphParams*, GraphParams*);           \
+        const MoleculeData&, bool, std::optional<AdjacencyResult<IDXT>>,                   \
+        const GraphParams*, GraphParams*);                                                 \
     template BmmData<2, IDXT> initialize_bmm_data<2, IDXT>(                                \
         const MoleculeData&, MoleculeGraph<IDXT>, int, double, const std::string&, double,  \
         int, bool, const std::vector<IDXT>*);                                              \

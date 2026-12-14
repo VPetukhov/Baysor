@@ -196,8 +196,8 @@ std::string noise_model_chart(const Context& c) {
     ChartLine sig{"Intracellular", "#59a14f", {}, {}}, noi{"Background", "#e15759", {}, {}};
     for (int i = 0; i <= 200; ++i) {
         const double x = x_max * i / 200.0;
-        sig.x.push_back(x); sig.y.push_back(w1 * pdf(x, c.in.noise->signal_mu, c.in.noise->signal_sigma));
-        noi.x.push_back(x); noi.y.push_back(w2 * pdf(x, c.in.noise->noise_mu, c.in.noise->noise_sigma));
+        sig.x.push_back(x); sig.y.push_back(w1 * pdf(x, c.in.noise->params.signal_mu, c.in.noise->params.signal_sigma));
+        noi.x.push_back(x); noi.y.push_back(w2 * pdf(x, c.in.noise->params.noise_mu, c.in.noise->params.noise_sigma));
     }
     ChartOptions o;
     o.title = "Noise model";

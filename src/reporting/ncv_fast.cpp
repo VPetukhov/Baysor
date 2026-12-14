@@ -696,8 +696,7 @@ std::vector<std::string> fast_ncv_colors(
         Xoshiro256pp& rng = global_xoshiro_rng();
         const auto rng_state = rng.state();
         {
-            const AdjacencyResult<IdxT> edges = adjacency_list<IdxT>(
-                std::move(pos), /*filter=*/true, /*n_mads=*/2.0, /*k_adj=*/5, AdjacencyType::Auto);
+            const AdjacencyResult<IdxT> edges = adjacency_list<IdxT>(std::move(pos), /*filter=*/true);
             own_graph = build_molecule_graph_compact_from_edges<IdxT>(edges, data.n_molecules());
         }
         rng.set_state(rng_state);

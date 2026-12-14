@@ -127,7 +127,8 @@ TEST(Cov165Consistency, CsvAndPolygonsCellSetsMatchAllFormats) {
     ASSERT_EQ(csv_cells, std::set<std::string>(kCellNames.begin(), kCellNames.end()));
 
     const auto joined = baysor::boundary_polygons_auto(
-        data.position_matrix(), kAssignment, /*estimate_per_z=*/false, &kCellNames, /*verbose=*/false).first;
+        data.position_matrix(), kAssignment, /*estimate_per_z=*/false, &kCellNames, /*verbose=*/false,
+        /*max_z_slices=*/10, baysor::PolygonStyle::Smooth).first;
 
     const std::vector<std::pair<std::string, std::string>> formats = {
         {"FeatureCollection", "FeatureCollection"},
@@ -162,7 +163,8 @@ TEST(Cov165Consistency, CsvAndPolygonsCellSetsMatchIn3D) {
     const auto csv_cells = csv_assigned_cells(csv_path);
 
     auto [joined, stack] = baysor::boundary_polygons_auto(
-        data.position_matrix(), kAssignment, /*estimate_per_z=*/true, &kCellNames, /*verbose=*/false);
+        data.position_matrix(), kAssignment, /*estimate_per_z=*/true, &kCellNames, /*verbose=*/false,
+        /*max_z_slices=*/10, baysor::PolygonStyle::Smooth);
 
     baysor::OutputPaths paths;
     paths.polygons_2d = tmp.file("polygons_2d.json");
@@ -184,7 +186,7 @@ TEST(Cov165Consistency, DegenerateCellGetsFallbackPolygon) {
             0.0,   0.0,   0.0,   0.0,   0.0;
     std::vector<int> labels(5, 1);
 
-    auto polys = baysor::boundary_polygons(pos, labels);
+    auto polys = baysor::boundary_polygons(pos, labels, nullptr, 0.01, baysor::PolygonStyle::Smooth);
     ASSERT_EQ(polys.count("1"), 1u);
     EXPECT_GE(polys.at("1").cols(), 3);
     EXPECT_GT(baysor::polygon_area(polys.at("1")), 0.0);
@@ -198,7 +200,7 @@ TEST(Cov165Consistency, OutOfRangeCellNamesFallBackToCsvNames) {
     std::vector<int> labels = {1, 1, 1, 1, 2, 2, 2, 2};
     std::vector<std::string> names = {"cell_1"};
 
-    auto polys = baysor::boundary_polygons(pos, labels, &names);
+    auto polys = baysor::boundary_polygons(pos, labels, &names, 0.01, baysor::PolygonStyle::Smooth);
     ASSERT_EQ(polys.size(), 2u);
     // Must match the CSV writer naming, not the bare-integer default.
     EXPECT_EQ(polys.count("cell_1"), 1u);

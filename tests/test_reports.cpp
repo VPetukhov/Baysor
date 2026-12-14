@@ -371,8 +371,8 @@ Synthetic make_synthetic(bool with_z = true, unsigned seed = 7, double W = 200, 
         s.ncv.push_back(s.data.x[i] < W / 2 ? "#d04030" : "#3060d0");
         s.edges.push_back(s.assignment[i] > 0 ? 1.5 + 0.1 * (i % 7) : 6.0 + (i % 5));
     }
-    s.noise.signal_mu = 1.8; s.noise.signal_sigma = 0.3;
-    s.noise.noise_mu = 7.0; s.noise.noise_sigma = 1.5;
+    s.noise.params.signal_mu = 1.8; s.noise.params.signal_sigma = 0.3;
+    s.noise.params.noise_mu = 7.0; s.noise.params.noise_sigma = 1.5;
 
     s.cell_names = {"x", "y", "cluster", "n_transcripts", "density", "elongation", "area", "avg_confidence",
                     "avg_assignment_confidence", "max_cluster_frac", "lifespan"};
