@@ -955,7 +955,6 @@ struct ChunkedRun {
         check_chunked_prior(store, chunk_work, opts);
 
         create_piece_paths();
-        assign_cell_offsets(runs);
         fit_pieces();
         plan_report_sample();
 
@@ -964,6 +963,9 @@ struct ChunkedRun {
         run_control::set_exit_note(
             "The finished chunks are kept: re-run with --resume to continue the run.");
         for (int c = 1; c <= static_cast<int>(runs.size()); ++c) run_piece(c);
+        // The pieces' cell numbers: the run report and the merge number them
+        // the same way (a piece's cells come after the earlier pieces').
+        assign_cell_offsets(runs);
         run_control::set_exit_note(
             "The pieces are complete and kept; --resume finishes the run: " +
             checkpoints.resume_command());
