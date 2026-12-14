@@ -668,8 +668,11 @@ TEST(Cov5CliRun, ZeroCellsGuardStopsBeforeOutputs) {
     const fs::path path = tmp.write("isolated.csv", csv);
     const fs::path out = tmp.path / "seg";
 
+    // --no-components: the guard is the subject, not the 7 s of tissue-piece
+    // detection on this huge sparse area (TRUN-2).
     auto r = run_cli(tmp, "run '" + path.string() +
-                          "' -m 5 -s 1 --iters 5 --skip-ncv-color -o '" + out.string() + "'");
+                          "' -m 5 -s 1 --iters 5 --skip-ncv-color --no-components -o '" +
+                          out.string() + "'");
     EXPECT_EQ(r.exit_code, 1) << r.out << r.err;
     EXPECT_NE(r.err.find("segmentation finished with 0 cells"), std::string::npos) << r.err;
     EXPECT_NE(r.err.find("units"), std::string::npos) << r.err;
