@@ -343,8 +343,7 @@ std::vector<int> encode_prior_labels(
         label_map[sorted_labels[i]] = i + 1;  // 1-based
     }
 
-    // Map raw values to integer labels (0 = unassigned). `n` and the loop
-    // index are molecule counts (int64): an int bound ran past INT_MAX.
+    // Map raw values to integer labels (0 = unassigned), by their count.
     std::vector<int> result(static_cast<std::size_t>(n), 0);
     std::int64_t n_unassigned = 0;
     for (std::int64_t i = 0; i < n; ++i) {
@@ -437,7 +436,7 @@ std::pair<double, double> median_and_mad(std::vector<double> values) {
     for (int i = 0; i < n; ++i) abs_devs[static_cast<std::size_t>(i)] = std::abs(values[static_cast<std::size_t>(i)] - median);
     std::sort(abs_devs.begin(), abs_devs.end());
     const double mad = n % 2 == 0 ? (abs_devs[n / 2 - 1] + abs_devs[n / 2]) / 2.0 : abs_devs[n / 2];
-    return {median, 1.4826 * mad};  // normalize=true in Julia's mad()
+    return {median, 1.4826 * mad};  // the normalised MAD
 }
 
 std::pair<double, double> scale_from_centres(const Eigen::MatrixXd& centres) {
@@ -747,8 +746,6 @@ ImageSegResult load_prior_from_image(
         std::vector<uint8_t> visited(mask.size(), 0);
         std::vector<std::pair<size_t, int>> labelled_pixels;   // (pixel, component label)
         int next_label = 1;
-        // pixel_areas (foreground pixel count per CC label, 1-based) declared at function scope
-
         for (std::int64_t i = 0; i < n_mols; ++i) {
             int c0 = mol_col(i), r0 = mol_row(i);
             if (!in_bounds(r0, c0)) continue;
@@ -803,16 +800,15 @@ ImageSegResult load_prior_from_image(
         int n_labels = next_label - 1;
         spdlog::info("Connected-component labelling: {} nuclei found", n_labels);
 
-        // Match Julia: estimate scale only from components that survive
-        // the molecule-overlap filtering applied to the prior labels.
+        // The scale is estimated from the components that survive the
+        // molecule-overlap filtering applied to the labels.
         filter_component_pixel_areas_by_molecules(
             pixel_areas, segment_per_molecule, min_molecules_per_segment);
 
     } else {
         // ---------------------------------------------------------------
-        // Multi-label mask: pixel values directly encode cell IDs.
-        // Preserve those labels and estimate scale from per-label pixel areas,
-        // matching Julia's labeled-mask path.
+        // Multi-label mask: pixel values directly encode cell IDs. Preserve
+        // those labels and estimate the scale from the per-label pixel areas.
         // ---------------------------------------------------------------
         spdlog::info("Multi-label TIFF mask detected; preserving label values...");
 
@@ -966,8 +962,8 @@ std::pair<double, double> load_prior_segmentation(
 
     if (!prior_opts.estimate_scale_from_prior) return {-1.0, -1.0};
     try {
-        // An image prior: sqrt(area/pi) radii of its cells, matching Julia's
-        // image-prior path, or the assignment when no cell area survived.
+        // An image prior: the sqrt(area/pi) radii of its cells, or the
+        // assignment when no cell area survived.
         const auto [scale, scale_std] = pixel_areas.empty()
             ? estimate_scale_from_assignment(data, data.prior_segmentation, min_molecules_per_cell)
             : estimate_scale_from_image_areas(pixel_areas);

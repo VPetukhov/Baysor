@@ -30,10 +30,7 @@ std::vector<int> encode_prior_labels(
     int min_molecules_per_segment = 0
 );
 
-/// Load prior segmentation from a TIFF label mask (the only image format read).
-/// Returns (segment_per_molecule, optional_label_matrix).
-/// Maps molecules to pixels via coordinate rounding.
-/// Filters segments with fewer than min_molecules_per_segment molecules.
+/// A prior loaded from a TIFF label mask.
 struct ImageSegResult {
     std::vector<int> segment_per_molecule;
     /// Pixel area (foreground pixel count) for each connected component,
@@ -50,6 +47,9 @@ std::pair<double, double> estimate_scale_from_image_areas(
     const std::vector<size_t>& component_pixel_areas
 );
 
+/// Load prior segmentation from a TIFF label mask (the only image format read):
+/// molecules map to pixels by coordinate rounding, and segments with fewer
+/// than min_molecules_per_segment molecules are dropped.
 ImageSegResult load_prior_from_image(
     const std::string& image_path,
     const std::vector<double>& mol_x,

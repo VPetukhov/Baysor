@@ -60,7 +60,6 @@ struct InputFormat {
 
 /// The format of a tabular input from its extension. Throws for anything
 /// but CSV/TSV (plain or compressed) and uncompressed Parquet.
-
 InputFormat input_format(const std::string& path) {
     InputFormat f;
     std::string lower = to_lower(path);
