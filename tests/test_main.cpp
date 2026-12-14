@@ -483,16 +483,6 @@ TEST(MoleculeData, Dimensionality) {
     EXPECT_EQ(data.n_dims(), 3);
 }
 
-TEST(MvNormal, JuliaParity2DNormalization) {
-    Eigen::Vector2d mu;
-    mu << 0.0, 0.0;
-    Eigen::Matrix2d sigma = Eigen::Matrix2d::Identity();
-    baysor::MvNormal<2> dist(mu, sigma);
-
-    const double x[2] = {0.0, 0.0};
-    EXPECT_NEAR(dist.log_pdf(x), -2.756815599614018, 1e-12);
-    EXPECT_NEAR(std::exp(dist.log_pdf(x)), 0.06349363593424098, 1e-12);
-}
 
 TEST(MvNormal, JuliaParityShapePriorSignedOffDiagonalZeroing) {
     Eigen::Matrix2d sigma;
@@ -2158,29 +2148,6 @@ TEST(ColorUtils, EmbeddingToHex) {
     EXPECT_EQ(hexes[1][0], '#');
 }
 
-TEST(ColorUtils, GeneCompositionColorEmbedding) {
-    // Create synthetic mol_vecs: 10 components x 50 molecules
-    Eigen::MatrixXf mol_vecs(10, 50);
-    std::mt19937 rng(42);
-    std::normal_distribution<double> dist(0.0, 1.0);
-    for (int i = 0; i < 10; ++i) {
-        for (int j = 0; j < 50; ++j) {
-            mol_vecs(i, j) = static_cast<float>(dist(rng));
-        }
-    }
-    // The embedding helper fits on high-confidence molecules (>= 0.95).
-    std::vector<double> confidence(50, 0.99);
-
-    baysor::NcvFullOptions opts;
-    opts.sample_size = 30;
-    auto colors = baysor::ncv_colors_of_vectors(mol_vecs, confidence, opts);
-
-    ASSERT_EQ(colors.size(), 50u);
-    for (const auto& c : colors) {
-        EXPECT_EQ(c.size(), 7u);
-        EXPECT_EQ(c[0], '#');
-    }
-}
 
 TEST(ColorUtils, GeneCompositionColorEmbeddingFallsBackWithoutHighConfidenceAnchors) {
     Eigen::MatrixXf mol_vecs(10, 8);

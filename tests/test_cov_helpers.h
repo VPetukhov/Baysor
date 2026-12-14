@@ -149,6 +149,15 @@ inline std::string toml_value(const std::string& toml, const std::string& key) {
     return toml.substr(pos, toml.find('\n', pos) - pos);
 }
 
+/// `colors` holds `expected_n` strings of the form "#rrggbb".
+inline void expect_valid_hex_colors(const std::vector<std::string>& colors, std::size_t expected_n) {
+    ASSERT_EQ(colors.size(), expected_n);
+    for (const auto& c : colors) {
+        ASSERT_EQ(c.size(), 7u) << "bad colour: " << c;
+        EXPECT_EQ(c[0], '#') << "bad colour: " << c;
+    }
+}
+
 /// Names of the output files of a run directory (logs skipped).
 inline std::vector<std::string> output_files(const fs::path& dir) {
     std::vector<std::string> names;

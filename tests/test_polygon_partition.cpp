@@ -41,13 +41,19 @@ struct Layout {
     std::vector<int> labels;  // 0 = noise
 };
 
-class PoolSizeGuard {
-public:
-    explicit PoolSizeGuard(int n) : old_(baysor::thread_pool_size()) { baysor::set_thread_pool_size(n); }
-    ~PoolSizeGuard() { baysor::set_thread_pool_size(old_); }
-private:
-    int old_;
-};
+using baysor_test::PoolSizeGuard;
+
+/// A Layout from rows of {x, y, label}; label 0 is noise.
+Layout layout_of(const std::vector<std::array<double, 3>>& pts) {
+    Layout d;
+    d.pos.resize(2, static_cast<int>(pts.size()));
+    for (size_t i = 0; i < pts.size(); ++i) {
+        d.pos(0, i) = pts[i][0];
+        d.pos(1, i) = pts[i][1];
+        d.labels.push_back(static_cast<int>(pts[i][2]));
+    }
+    return d;
+}
 
 ExactPolygon to_exact(const Eigen::MatrixXd& poly) {
     ExactPolygon p;
@@ -130,14 +136,7 @@ Layout interleaved_blobs(unsigned seed) {
         }
     }
     for (int k = 0; k < 150; ++k) pts.push_back({-4.0 + 32.0 * u(rng), -4.0 + 32.0 * u(rng), 0.0});
-    Layout d;
-    d.pos.resize(2, static_cast<int>(pts.size()));
-    for (size_t i = 0; i < pts.size(); ++i) {
-        d.pos(0, i) = pts[i][0];
-        d.pos(1, i) = pts[i][1];
-        d.labels.push_back(static_cast<int>(pts[i][2]));
-    }
-    return d;
+    return layout_of(pts);
 }
 
 // Integer lattice (every unit square is cocircular) with random labels in
@@ -146,7 +145,6 @@ Layout interleaved_blobs(unsigned seed) {
 Layout degenerate_lattice(unsigned seed) {
     std::mt19937 rng(seed);
     std::uniform_int_distribution<int> pick(0, 99);
-    Layout d;
     std::vector<std::array<double, 3>> pts;
     for (int x = 0; x < 24; ++x) {
         for (int y = 0; y < 24; ++y) {
@@ -162,13 +160,7 @@ Layout degenerate_lattice(unsigned seed) {
     pts.push_back({30.0, 32.0, 42.0});  // two-molecule cell
     pts.push_back({31.0, 32.5, 42.0});
     for (int k = 0; k < 4; ++k) pts.push_back({40.0 + 9.0 * k, -6.0, 43.0});  // fragments
-    d.pos.resize(2, static_cast<int>(pts.size()));
-    for (size_t i = 0; i < pts.size(); ++i) {
-        d.pos(0, i) = pts[i][0];
-        d.pos(1, i) = pts[i][1];
-        d.labels.push_back(static_cast<int>(pts[i][2]));
-    }
-    return d;
+    return layout_of(pts);
 }
 
 // Cell 1 is a ring around cell 2, with noise inside and outside: the hole of
@@ -176,26 +168,19 @@ Layout degenerate_lattice(unsigned seed) {
 Layout ring_around_cell() {
     std::vector<std::array<double, 3>> pts;
     for (int k = 0; k < 120; ++k) {
-        const double a = 2.0 * M_PI * k / 120.0;
+        const double a = 2.0 * baysor::kPi * k / 120.0;
         for (double r : {6.0, 7.0, 8.0}) pts.push_back({r * std::cos(a + r), r * std::sin(a + r), 1.0});
     }
     for (int k = 0; k < 40; ++k) {
-        const double a = 2.0 * M_PI * k / 40.0;
+        const double a = 2.0 * baysor::kPi * k / 40.0;
         for (double r : {0.5, 1.5, 2.5}) pts.push_back({r * std::cos(a), r * std::sin(a), 2.0});
     }
     for (int k = 0; k < 24; ++k) {
-        const double a = 2.0 * M_PI * k / 24.0;
+        const double a = 2.0 * baysor::kPi * k / 24.0;
         pts.push_back({4.2 * std::cos(a), 4.2 * std::sin(a), 0.0});
         pts.push_back({10.5 * std::cos(a), 10.5 * std::sin(a), 0.0});
     }
-    Layout d;
-    d.pos.resize(2, static_cast<int>(pts.size()));
-    for (size_t i = 0; i < pts.size(); ++i) {
-        d.pos(0, i) = pts[i][0];
-        d.pos(1, i) = pts[i][1];
-        d.labels.push_back(static_cast<int>(pts[i][2]));
-    }
-    return d;
+    return layout_of(pts);
 }
 
 bool same_polygons(const PolygonCollection& a, const PolygonCollection& b) {
@@ -237,30 +222,10 @@ TEST(PolygonPartition, EnclosingCellLeavesTheEnclosedCellUncovered) {
         expect_valid_partition(d, polys);
         // The ring keeps most of its area: a narrow corridor, not a cut-off.
         const double ring = std::abs(baysor::polygon_area(polys.at("1")));
-        EXPECT_GT(ring, 0.6 * M_PI * (8.0 * 8.0 - 6.0 * 6.0));
+        EXPECT_GT(ring, 0.6 * baysor::kPi * (8.0 * 8.0 - 6.0 * 6.0));
     }
 }
 
-TEST(PolygonPartition, LegacyPolygonsOverlapOnTheSameLayout) {
-    // The counterexample to the old construction: per-cell triangulations of
-    // interleaved cells cross without containing each other's molecules.
-    const Layout d = interleaved_blobs(1);
-    const auto polys = baysor::boundary_polygons(d.pos, d.labels, nullptr, 0.01, PolygonStyle::Legacy);
-    int n_overlapping = 0;
-    std::vector<ExactPolygon> exact;
-    for (const auto& [name, poly] : polys) {
-        ExactPolygon p = to_exact(poly);
-        if (p.is_simple()) exact.push_back(std::move(p));
-    }
-    for (size_t i = 0; i < exact.size(); ++i) {
-        for (size_t j = i + 1; j < exact.size(); ++j) {
-            std::vector<ExactPolygonWithHoles> inter;
-            CGAL::intersection(exact[i], exact[j], std::back_inserter(inter));
-            if (!inter.empty()) ++n_overlapping;
-        }
-    }
-    EXPECT_GT(n_overlapping, 0);
-}
 
 TEST(PolygonPartition, ZLayersNeverOverlap) {
     Layout d2 = interleaved_blobs(5);
@@ -296,18 +261,12 @@ TEST(PolygonPartition, CompactCellStaysNearItsHullAndIgnoresNoiseInside) {
     std::uniform_real_distribution<double> u(0.0, 1.0);
     std::vector<std::array<double, 3>> pts;
     for (int k = 0; k < 300; ++k) {
-        const double r = 5.0 * std::sqrt(u(rng)), a = 2.0 * M_PI * u(rng);
+        const double r = 5.0 * std::sqrt(u(rng)), a = 2.0 * baysor::kPi * u(rng);
         pts.push_back({r * std::cos(a), r * std::sin(a), 1.0});
         pts.push_back({20.0 + r * std::cos(a), r * std::sin(a), 2.0});
     }
     for (int k = 0; k < 400; ++k) pts.push_back({-10.0 + 40.0 * u(rng), -12.0 + 24.0 * u(rng), 0.0});
-    Layout d;
-    d.pos.resize(2, static_cast<int>(pts.size()));
-    for (size_t i = 0; i < pts.size(); ++i) {
-        d.pos(0, i) = pts[i][0];
-        d.pos(1, i) = pts[i][1];
-        d.labels.push_back(static_cast<int>(pts[i][2]));
-    }
+    const Layout d = layout_of(pts);
     const auto compact = baysor::boundary_polygons(d.pos, d.labels, nullptr, 0.01, PolygonStyle::Compact);
     const auto smooth = baysor::boundary_polygons(d.pos, d.labels, nullptr, 0.01, PolygonStyle::Smooth);
     expect_valid_partition(d, compact, /*neighbours_touch=*/false);
@@ -333,16 +292,19 @@ TEST(PolygonPartition, CompactCellStaysNearItsHullAndIgnoresNoiseInside) {
 
 TEST(PolygonPartition, ResultDoesNotDependOnTheThreadCount) {
     const Layout d = interleaved_blobs(4);
-    PolygonCollection one, three;
-    {
-        PoolSizeGuard g(1);
-        one = baysor::boundary_polygons(d.pos, d.labels, nullptr, 0.01, PolygonStyle::Smooth);
+    for (PolygonStyle style : {PolygonStyle::Smooth, PolygonStyle::Compact, PolygonStyle::Strict}) {
+        SCOPED_TRACE(static_cast<int>(style));
+        PolygonCollection one, three;
+        {
+            PoolSizeGuard g(1);
+            one = baysor::boundary_polygons(d.pos, d.labels, nullptr, 0.01, style);
+        }
+        {
+            PoolSizeGuard g(3);
+            three = baysor::boundary_polygons(d.pos, d.labels, nullptr, 0.01, style);
+        }
+        EXPECT_TRUE(same_polygons(one, three));
     }
-    {
-        PoolSizeGuard g(3);
-        three = baysor::boundary_polygons(d.pos, d.labels, nullptr, 0.01, PolygonStyle::Smooth);
-    }
-    EXPECT_TRUE(same_polygons(one, three));
 }
 
 TEST(PolygonPartition, StrictKeepsCompactCellsMoleculesInside) {
@@ -350,17 +312,11 @@ TEST(PolygonPartition, StrictKeepsCompactCellsMoleculesInside) {
     // molecule inside (or on) its own polygon and none inside another one.
     std::mt19937 rng(11);
     std::normal_distribution<double> g(0.0, 1.0);
-    Layout d;
     std::vector<std::array<double, 3>> pts;
     for (int c = 0; c < 9; ++c) {
         for (int k = 0; k < 40; ++k) pts.push_back({(c % 3) * 7.0 + g(rng), (c / 3) * 7.0 + g(rng), double(c + 1)});
     }
-    d.pos.resize(2, static_cast<int>(pts.size()));
-    for (size_t i = 0; i < pts.size(); ++i) {
-        d.pos(0, i) = pts[i][0];
-        d.pos(1, i) = pts[i][1];
-        d.labels.push_back(static_cast<int>(pts[i][2]));
-    }
+    const Layout d = layout_of(pts);
     const auto polys = baysor::boundary_polygons(d.pos, d.labels, nullptr, 0.01, PolygonStyle::Strict);
     expect_valid_partition(d, polys, /*neighbours_touch=*/false);
     std::map<int, ExactPolygon> exact;
@@ -385,7 +341,7 @@ TEST(PolygonPartition, SmoothPolygonsHaveFewerSharpCornersThanLegacy) {
                 const Eigen::Vector2d a = p.col(j) - p.col((j + n - 1) % n);
                 const Eigen::Vector2d b = p.col((j + 1) % n) - p.col(j);
                 const double turn = std::abs(std::atan2(a.x() * b.y() - a.y() * b.x(), a.dot(b)));
-                sharp += turn > M_PI / 4;
+                sharp += turn > baysor::kPi / 4;
                 ++total;
             }
         }

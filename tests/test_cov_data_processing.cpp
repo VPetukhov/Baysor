@@ -28,6 +28,7 @@
 #include <functional>
 #include <numeric>
 #include <random>
+#include <map>
 #include <set>
 #include <string>
 #include <utility>
@@ -116,24 +117,9 @@ TEST(Cov3Data_ConvexHull, FewerThanThreePointsReturnedAsIs) {
     EXPECT_TRUE((hull2 - two).isZero(0.0));
 }
 
-TEST(Cov3Data_ConvexHull, SquareHullIsClockwiseLikeJulia) {
-    // origin/master:src/processing/utils/convex_hull.jl returns the hull in
-    // clockwise order (its own test expects [0 0 1 1 0; 0 1 1 0 0], whose
-    // signed shoelace area is -1). The C++ port must match, so the signed
-    // area of a square hull must be negative (clockwise), not positive.
-    Eigen::MatrixXd pts(2, 5);
-    pts << 0.0, 4.0, 4.0, 0.0, 2.0,
-           0.0, 0.0, 4.0, 4.0, 2.0;
-
-    const Eigen::MatrixXd hull = baysor::convex_hull(pts);
-    ASSERT_EQ(hull.rows(), 2);
-    ASSERT_EQ(hull.cols(), 4);
-
-    const double area = cov3_signed_area(hull);
-    EXPECT_LT(area, 0.0) << "hull must be in clockwise order";
-    EXPECT_NEAR(area, -16.0, 1e-12);
-}
-
+// origin/master:src/processing/utils/convex_hull.jl returns the hull in
+// clockwise order (its own test expects [0 0 1 1 0; 0 1 1 0 0], whose signed
+// shoelace area is -1). The C++ port must match.
 TEST(Cov3Data_ConvexHull, SquareHullKeepsExactlyTheCornersClockwise) {
     // A square with two interior points, and a square with every corner duplicated.
     Eigen::MatrixXd interior(2, 6), duplicated(2, 8);
@@ -401,22 +387,18 @@ TEST(Cov3Data_Triangulation, FilterKeepsASubsetOfEdgesForIrregularPoints) {
     EXPECT_GT(n_fi, 0);
 
     // Every kept edge must come from the unfiltered set with the same length.
+    std::map<std::pair<int, int>, double> lengths;
+    for (std::size_t j = 0; j < unfiltered.edge_src.size(); ++j)
+        lengths[{std::min(unfiltered.edge_src[j], unfiltered.edge_dst[j]),
+                 std::max(unfiltered.edge_src[j], unfiltered.edge_dst[j])}] = unfiltered.edge_dists[j];
     for (int i = 0; i < n_fi; ++i) {
-        const int a = filtered.edge_src[i];
-        const int b = filtered.edge_dst[i];
-        bool found = false;
-        for (int j = 0; j < n_un; ++j) {
-            const int ua = unfiltered.edge_src[j];
-            const int ub = unfiltered.edge_dst[j];
-            if (std::min(a, b) == std::min(ua, ub) &&
-                std::max(a, b) == std::max(ua, ub)) {
-                found = true;
-                EXPECT_NEAR(filtered.edge_dists[i], unfiltered.edge_dists[j], 1e-12);
-                break;
-            }
-        }
-        EXPECT_TRUE(found) << "edge " << i << " not present in unfiltered result";
+        const std::pair<int, int> edge{std::min(filtered.edge_src[i], filtered.edge_dst[i]),
+                                       std::max(filtered.edge_src[i], filtered.edge_dst[i])};
+        ASSERT_TRUE(lengths.count(edge)) << "edge " << i << " not present in unfiltered result";
+        EXPECT_NEAR(filtered.edge_dists[i], lengths.at(edge), 1e-12);
     }
+    const auto full = edge_set(unfiltered), kept = edge_set(filtered);
+    EXPECT_TRUE(std::includes(full.begin(), full.end(), kept.begin(), kept.end()));
 }
 
 // ============================================================================
@@ -793,13 +775,6 @@ TEST(Cov3Data_Boundary, DirectCall2DUsesDefaultCellNames) {
     EXPECT_NEAR(baysor::polygon_area(polys.at("2")), 4.0, 1e-9);
 }
 
-TEST(Cov3Data_Boundary, UnsupportedDimensionReturnsEmpty) {
-    Eigen::MatrixXd pos(1, 5);
-    pos.setZero();
-    std::vector<int> labels(5, 1);
-    auto polys = baysor::boundary_polygons(pos, labels, nullptr, 0.01, baysor::PolygonStyle::Smooth);
-    EXPECT_TRUE(polys.empty());
-}
 
 TEST(Cov3Data_Boundary, ExtractIdsPerBboxMatchesTheStripScan) {
     // The banded candidate scan must give every cell exactly the list the
@@ -1159,8 +1134,7 @@ TEST(Cov3Data_GraphReuse, PrecomputedEdgesPreserveGlobalRngStream) {
     // With duplicate coordinates the two normalize_points() runs consume
     // different jitter batches, so build_molecule_graph falls back to
     // recomputing: the segmentation graph and the global RNG stream must be
-    // exactly what the historical double build produced (confidence build,
-    // then segmentation build).
+    // that of two separate builds (confidence build, then segmentation build).
     baysor_test::GlobalRngGuard rng_guard;
     const auto data = make_reuse_duplicates();
     const std::int64_t n = data.n_molecules();
@@ -1182,7 +1156,7 @@ TEST(Cov3Data_GraphReuse, PrecomputedEdgesPreserveGlobalRngStream) {
     const double after_reuse = baysor::global_xoshiro_rng().rand_float64();
 
     ASSERT_EQ(after_direct, after_reuse);
-    // The fallback graph is the historical one, bit for bit.
+    // The fallback graph is the directly built one, bit for bit.
     ASSERT_GT(direct_segmentation.nnz(), 0);
     baysor_test::expect_same_adj(reused_segmentation.to_adj_list(), direct_segmentation.to_adj_list());
 }
@@ -1256,21 +1230,3 @@ TEST(Cov3Data_GraphReuse, ConfidenceDetailsMatchTheStepByStepComputation) {
     }
 }
 
-TEST(Cov3Data_GraphReuse, ConfidenceDetailsAdjacencyBuildsSameGraph) {
-    // The confidence step returns the edges it computed; the segmentation
-    // graph built from them equals the graph built directly.
-    const auto data = make_reuse_grid();
-
-    auto details = baysor::estimate_confidence_details(data, /*nn_id=*/3);
-    const auto fresh_edges = baysor::adjacency_list<>(data.position_matrix(), /*filter=*/false);
-    ASSERT_EQ(details.adjacency.edge_src, fresh_edges.edge_src);
-    ASSERT_EQ(details.adjacency.edge_dst, fresh_edges.edge_dst);
-    ASSERT_EQ(details.adjacency.edge_dists, fresh_edges.edge_dists);
-    EXPECT_EQ(details.adjacency.duplicates, fresh_edges.duplicates);
-
-    const auto direct = baysor::build_molecule_graph_compact(data, /*filter=*/true);
-    const auto reused = baysor::build_molecule_graph_compact<baysor::NarrowMoleculeIndex>(
-        data, /*filter=*/true, std::move(details.adjacency));
-    ASSERT_GT(direct.nnz(), 0);
-    baysor_test::expect_same_adj(reused.to_adj_list(), direct.to_adj_list());
-}

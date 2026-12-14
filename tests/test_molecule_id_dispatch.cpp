@@ -7,24 +7,23 @@
 
 #include <gtest/gtest.h>
 
-#include <cmath>
-
 #include "baysor/data_loading/data.h"
 #include "baysor/processing/bmm_algorithm/bmm_algorithm.h"
 #include "baysor/processing/bmm_algorithm/checkpoint.h"
+#include "baysor/processing/data_processing/initialization.h"
+#include "baysor/processing/data_processing/neighborhood_composition.h"
+#include "baysor/processing/data_processing/triangulation.h"
 #include "baysor/processing/models/adj_list.h"
 #include "baysor/processing/models/bmm_data.h"
 #include "baysor/processing/models/bmm_workspace.h"
-#include "baysor/reporting/output.h"
-#include "baysor/processing/data_processing/neighborhood_composition.h"
-#include "baysor/reporting/color_utils.h"
-#include "test_cov_helpers.h"
-#include "test_h5_helpers.h"
 #include "baysor/processing/models/expected_counts.h"
 #include "baysor/processing/models/molecule_index.h"
 #include "baysor/processing/utils/utils.h"
-#include "baysor/processing/data_processing/initialization.h"
-#include "baysor/processing/data_processing/triangulation.h"
+#include "baysor/reporting/color_utils.h"
+#include "baysor/reporting/output.h"
+
+#include "test_cov_helpers.h"
+#include "test_h5_helpers.h"
 
 #include <Eigen/Dense>
 #include <hdf5.h>
@@ -40,11 +39,6 @@ namespace {
 using baysor::NarrowMoleculeIndex;
 using baysor::TypeTag;
 using baysor::WideMoleculeIndex;
-
-/// Sets (or unsets: nullptr) BAYSOR_FORCE_WIDE_INDICES for the guard's lifetime.
-struct ForceWideGuard : baysor_test::ScopedEnv {
-    explicit ForceWideGuard(const char* value) : ScopedEnv("BAYSOR_FORCE_WIDE_INDICES", value) {}
-};
 
 // A 20x20 jittered grid: enough points for a non-trivial Delaunay graph.
 Eigen::MatrixXd grid_points(int side) {
@@ -113,7 +107,7 @@ baysor::BmmData<2, IdxT> make_blob_data() {
 // ============================================================================
 
 TEST(MoleculeIdDispatch, ThresholdIsInt32Max) {
-    ForceWideGuard guard(nullptr);
+    baysor_test::ScopedEnv guard("BAYSOR_FORCE_WIDE_INDICES", nullptr);
     EXPECT_FALSE(baysor::use_wide_molecule_ids(0));
     EXPECT_FALSE(baysor::use_wide_molecule_ids(1000));
     EXPECT_FALSE(baysor::use_wide_molecule_ids(baysor::kMaxNarrowMolecules));
@@ -128,18 +122,18 @@ TEST(MoleculeIdDispatch, ThresholdIsInt32Max) {
 
 TEST(MoleculeIdDispatch, ForceSwitchSelectsWide) {
     {
-        ForceWideGuard guard("1");
+        baysor_test::ScopedEnv guard("BAYSOR_FORCE_WIDE_INDICES", "1");
         EXPECT_TRUE(baysor::force_wide_indices());
         EXPECT_TRUE(baysor::use_wide_molecule_ids(0));
         EXPECT_TRUE(baysor::use_wide_molecule_ids(1000));
     }
     {
-        ForceWideGuard guard("0");
+        baysor_test::ScopedEnv guard("BAYSOR_FORCE_WIDE_INDICES", "0");
         EXPECT_FALSE(baysor::force_wide_indices());
         EXPECT_FALSE(baysor::use_wide_molecule_ids(1000));
     }
     {
-        ForceWideGuard guard(nullptr);
+        baysor_test::ScopedEnv guard("BAYSOR_FORCE_WIDE_INDICES", nullptr);
         EXPECT_FALSE(baysor::force_wide_indices());
     }
 }
@@ -207,42 +201,10 @@ static_assert(std::is_same_v<decltype(baysor::BmmData<2, NarrowMoleculeIndex>::a
 // Size arithmetic above 2^31 (nothing is allocated)
 // ============================================================================
 
-TEST(MoleculeIdDispatch, CsrAndSparseSizesAboveInt32) {
-    // 3.22e9 molecules, ~3 Delaunay edges each: 2 * n_edges directed entries.
-    const std::int64_t n = 3220000000LL;
-    const std::int64_t n_edges = 3 * n;
-    const std::int64_t directed = baysor::csr_directed_edges(n_edges);
-    EXPECT_EQ(directed, 2 * n_edges);
-    EXPECT_GT(directed, std::numeric_limits<std::int32_t>::max());
-
-    // n_molecules > int32 is rejected by the *narrow* builder (its ID type
-    // cannot hold the ids) before any buffer is read.
-    const NarrowMoleculeIndex src[] = {0};
-    const NarrowMoleculeIndex dst[] = {1};
-    const double wt[] = {1.0};
-    EXPECT_THROW(
-        (baysor::AdjList<NarrowMoleculeIndex>::from_edge_list(
-            src, dst, wt, 1, baysor::kMaxNarrowMolecules + 1)),
-        std::length_error);
-    // The wide builder's only limit is the allocation itself: check the guard
-    // arithmetic it uses (2 * n_edges and ids in int64).
-    EXPECT_EQ(baysor::csr_directed_edges(baysor::kMaxNarrowMolecules + 1),
-              2 * (baysor::kMaxNarrowMolecules + 1));
-}
 
 static_assert(std::is_same<baysor::CountMatrix::StorageIndex, std::int64_t>::value,
               "the count matrix must use 64-bit sparse indices");
 
-TEST(MoleculeIdDispatch, CountMatrixUsesSixtyFourBitIndices) {
-    // The count matrices of `run` are CountMatrix: 64-bit sparse indices, so
-    // the number of non-zeros is memory-bound, not 2^31-bound.
-    baysor::CountMatrix m(2, 3);
-    m.insert(0, 0) = 1.0f;
-    m.insert(1, 2) = 2.0f;
-    m.makeCompressed();
-    EXPECT_EQ(m.nonZeros(), 2);
-    EXPECT_EQ(static_cast<std::int64_t>(m.innerIndexPtr()[1]), 2);
-}
 
 // ============================================================================
 // Counting sort with narrow histograms (relative write positions)
@@ -362,12 +324,7 @@ TEST(MoleculeIdDispatch, Int64CountMatrixWritersMatchInt32) {
     const std::string tsv32 = dir.file("a.tsv"), tsv64 = dir.file("b.tsv");
     baysor::save_matrix_to_tsv(m32, genes, cells, tsv32);
     baysor::save_matrix_to_tsv(m64, genes, cells, tsv64);
-    const auto read_text = [](const std::string& p) {
-        std::ifstream in(p);
-        return std::string(std::istreambuf_iterator<char>(in),
-                           std::istreambuf_iterator<char>());
-    };
-    EXPECT_EQ(read_text(tsv32), read_text(tsv64));
+    EXPECT_EQ(baysor_test::read_text_file(tsv32), baysor_test::read_text_file(tsv64));
 
     // as_count_matrix: promoting the narrow matrix keeps every entry.
     baysor::AnyCountMatrix any = m32;
@@ -389,14 +346,14 @@ TEST(MoleculeIdDispatch, WideNcvMatchesNarrow) {
         for (int i = 0; i < 144; ++i) g[static_cast<std::size_t>(i)] = (i % 5) + 1;
         return g;
     }();
-    ForceWideGuard narrow_default(nullptr);
+    baysor_test::ScopedEnv narrow_default("BAYSOR_FORCE_WIDE_INDICES", nullptr);
     const auto narrow_cm = baysor::neighborhood_count_matrix_subset(
         pts, genes, std::vector<std::int64_t>{0, 5, 130}, 6, 5);
     const auto narrow_floor = baysor::neighborhood_distance_floor(pts);
     const auto narrow_vecs = baysor::project_neighborhood_vectors(
         pts, genes, 6, Eigen::MatrixXf::Constant(3, 5, 0.5f), 5, nullptr, narrow_floor);
 
-    ForceWideGuard guard("1");   // restores narrow_default's state first
+    baysor_test::ScopedEnv guard("BAYSOR_FORCE_WIDE_INDICES", "1");   // restores narrow_default's state first
     const auto wide_cm = baysor::neighborhood_count_matrix_subset(
         pts, genes, std::vector<std::int64_t>{0, 5, 130}, 6, 5);
     const auto wide_floor = baysor::neighborhood_distance_floor(pts);

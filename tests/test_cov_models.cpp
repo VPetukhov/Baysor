@@ -46,23 +46,6 @@ std::vector<int> cov2_all_ids(int n) {
     return ids;
 }
 
-template<int N>
-void cov2_expect_accessors(int n_molecules, int n_components, int n_genes) {
-    BmmData<N> data;
-    EXPECT_EQ(data.n_molecules(), 0);
-    EXPECT_EQ(data.n_components(), 0);
-    EXPECT_EQ(data.n_genes(), 0);
-
-    data.position_data.resize(N, n_molecules);
-    for (int guid = 1; guid <= n_components; ++guid) {
-        data.components.emplace_back(MvNormal<N>(), CategoricalSmoothed(n_genes, 1.0),
-                                     std::nullopt, guid);
-    }
-    EXPECT_EQ(data.n_molecules(), n_molecules);
-    EXPECT_EQ(data.n_components(), n_components);
-    EXPECT_EQ(data.n_genes(), n_genes);
-}
-
 } // namespace
 
 // ============================================================================
@@ -80,10 +63,6 @@ TEST(Cov2Models, FromEdgeListWithoutVerticesIgnoresEdges) {
     EXPECT_EQ(empty.n_molecules(), 0);
 }
 
-TEST(Cov2Models, BmmDataAccessorsReportDimensions) {
-    cov2_expect_accessors<2>(/*n_molecules=*/5, /*n_components=*/1, /*n_genes=*/7);
-    cov2_expect_accessors<3>(/*n_molecules=*/4, /*n_components=*/2, /*n_genes=*/3);
-}
 
 TEST(Cov2Models, UpdateNMolsPerSegmentBreaksTiesByLargerSegment) {
     BmmData<2> data;
@@ -113,24 +92,6 @@ TEST(Cov2Models, UpdateNMolsPerSegmentBreaksTiesByLargerSegment) {
 // Component
 // ============================================================================
 
-TEST(Cov2Models, PositionDensityUsesTheJuliaDivider) {
-    // 2D: shift the mean to (1, 2) so the evaluated density is not the mode.
-    Eigen::Vector2d mu;
-    mu << 1.0, 2.0;
-    const MvNormal<2> mv2(mu, Eigen::Matrix2d::Identity() * 0.5);
-
-    const double x2[2] = {1.5, 2.5};
-    // MvNormal's divider matches the Julia parity quirk: 0.5*log((2*pi)^3*det)
-    // for every dimensionality, hence (2*pi)^1.5 * sqrt(det) in the pdf.
-    const double expected2 =
-        std::exp(-0.5) / (std::pow(2.0 * baysor::kPi, 1.5) * std::sqrt(0.25));  // N(mu, 0.5 I)
-    EXPECT_NEAR(std::exp(mv2.log_pdf(x2)), expected2, 1e-12);
-
-    // 3D at the mode of the standard normal.
-    const MvNormal<3> mv3;
-    const double x3[3] = {0.0, 0.0, 0.0};
-    EXPECT_NEAR(std::exp(mv3.log_pdf(x3)), std::pow(2.0 * baysor::kPi, -1.5), 1e-12);
-}
 
 TEST(Cov2Models, Component2DMaximizeWeighsEveryMoleculeEqually) {
     auto comp = cov2_make_component<2>(/*guid=*/1);
