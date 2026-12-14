@@ -2484,8 +2484,7 @@ struct ComponentAcc {
 /// The columns of an input pass that read the column prior of `spec`.
 ScanColumns prior_scan_columns(const ChunkScanSpec& spec) {
     ScanColumns cols;
-    cols.prior = spec.prior.type == PriorInputType::Column && !spec.prior.column_name.empty();
-    cols.prior_column = spec.prior.column_name;
+    if (spec.prior.type == PriorInputType::Column) cols.prior_column = spec.prior.column_name;
     cols.prior_fov_column = spec.prior.fov_column;
     cols.prior_unassigned_label = spec.prior.unassigned_label;
     return cols;

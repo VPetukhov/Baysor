@@ -20,6 +20,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstring>
 #include <climits>
 #include <deque>
 #include <limits>
@@ -79,14 +80,12 @@ InputFormat input_format(const std::string& path) {
     return f;
 }
 
-/// Macro-like helper: check Arrow status/result
-#define ARROW_CHECK_OK(expr)                                                   \
-    do {                                                                        \
-        auto _s = (expr);                                                       \
-        if (!_s.ok())                                                           \
-            throw std::runtime_error(std::string("Arrow error: ") +            \
-                                     _s.ToString());                            \
-    } while (0)
+/// An Arrow status that must be OK: throws with Arrow's message otherwise.
+void arrow_unwrap(const arrow::Status& status) {
+    if (!status.ok()) {
+        throw std::runtime_error(std::string("Arrow error: ") + status.ToString());
+    }
+}
 
 template <typename T>
 T arrow_unwrap(arrow::Result<T>&& result) {
@@ -126,7 +125,7 @@ arrow::Result<std::shared_ptr<arrow::csv::StreamingReader>> probe_csv(
     const arrow::csv::ConvertOptions& convert_options) {
     auto input = open_input_stream(path, fmt.compression);
     auto first_block = arrow_unwrap(input->Read(static_cast<int64_t>(read_options.block_size) + 1));
-    ARROW_CHECK_OK(input->Close());
+    arrow_unwrap(input->Close());
     return arrow::csv::StreamingReader::Make(
         arrow::io::default_io_context(), std::make_shared<arrow::io::BufferReader>(first_block),
         read_options, fmt.parse_options(), convert_options);
@@ -155,7 +154,7 @@ bool has_column(const std::shared_ptr<arrow::Schema>& schema, const std::string&
 std::shared_ptr<parquet::arrow::FileReader> open_parquet_reader(const std::string& path) {
     auto input = arrow_unwrap(arrow::io::ReadableFile::Open(path));
     parquet::arrow::FileReaderBuilder builder;
-    ARROW_CHECK_OK(builder.Open(input));
+    arrow_unwrap(builder.Open(input));
     auto reader = arrow_unwrap(builder.Build());
     reader->set_use_threads(true);
     reader->set_batch_size(65536);
@@ -166,7 +165,7 @@ std::shared_ptr<arrow::Schema> get_parquet_schema(
     const std::shared_ptr<parquet::arrow::FileReader>& reader
 ) {
     std::shared_ptr<arrow::Schema> schema;
-    ARROW_CHECK_OK(reader->GetSchema(&schema));
+    arrow_unwrap(reader->GetSchema(&schema));
     return schema;
 }
 
@@ -588,23 +587,10 @@ std::vector<std::regex> compile_gene_patterns(const std::vector<std::string>& pa
     for (const auto& pat : patterns) {
         std::string re_str;
         for (char c : pat) {
-            switch (c) {
-                case '*': re_str += ".*"; break;
-                case '?': re_str += "."; break;
-                case '.': re_str += "\\."; break;
-                case '+': re_str += "\\+"; break;
-                case '(': re_str += "\\("; break;
-                case ')': re_str += "\\)"; break;
-                case '[': re_str += "\\["; break;
-                case ']': re_str += "\\]"; break;
-                case '{': re_str += "\\{"; break;
-                case '}': re_str += "\\}"; break;
-                case '^': re_str += "\\^"; break;
-                case '$': re_str += "\\$"; break;
-                case '|': re_str += "\\|"; break;
-                case '\\': re_str += "\\\\"; break;
-                default: re_str += c; break;
-            }
+            if (c == '*') { re_str += ".*"; continue; }   // the wildcards
+            if (c == '?') { re_str += "."; continue; }
+            if (c != '\0' && std::strchr(".+()[]{}^$|\\", c)) re_str += '\\';
+            re_str += c;
         }
         regexes.emplace_back(re_str, std::regex::ECMAScript);
     }
@@ -915,7 +901,7 @@ std::vector<std::shared_ptr<arrow::ChunkedArray>> read_table_columns(
         indices.reserve(names.size());
         for (const auto& name : names) indices.push_back(find_column_index(schema, name));
         std::shared_ptr<arrow::Table> table;
-        ARROW_CHECK_OK(reader->ReadTable(indices, &table));
+        arrow_unwrap(reader->ReadTable(indices, &table));
         for (std::size_t i = 0; i < names.size(); ++i) {
             columns.push_back(table->column(static_cast<int>(i)));
         }
@@ -1007,7 +993,7 @@ bool column_sample_has_fraction(const std::string& path, const std::string& colu
         stream = arrow_unwrap(probe_csv(path, fmt, read, convert));
     }
     std::shared_ptr<arrow::RecordBatch> batch;
-    ARROW_CHECK_OK(stream->ReadNext(&batch));
+    arrow_unwrap(stream->ReadNext(&batch));
     if (!fmt.parquet()) drain(*stream);
     if (!batch) return false;
     NumericArrayView view(batch->column(0));
@@ -1075,7 +1061,7 @@ struct MoleculeTable::Impl {
         const auto& is_gene = atera->is_gene();
         std::int64_t n = 0;
         TableRow row;
-        row.has_prior_id = columns.prior;
+        row.has_prior_id = !columns.prior_column.empty();
         row.has_transcript_id = with_ids;
         atera->scan([&](const AteraRow& r) {
             ++n;
@@ -1093,7 +1079,7 @@ struct MoleculeTable::Impl {
             row.prior_id = r.cell_id;
             row.transcript_id = r.transcript_id;
             callback(row);
-        }, columns.prior, with_ids);
+        }, !columns.prior_column.empty(), with_ids);
         validator.total_rows = n;
     }
 };
@@ -1146,7 +1132,7 @@ void MoleculeTable::for_each_row(const ScanColumns& columns,
         t.scan_atera(columns, callback);
         return;
     }
-    const bool prior = columns.prior && !columns.prior_column.empty();
+    const bool prior = !columns.prior_column.empty();
     Projection p = molecule_projection(t.schema, t.opts, prior ? columns.prior_column : "",
                                        prior ? columns.prior_fov_column : "");
     // The optional columns: decoded while they hold numbers; text-typed ones
@@ -1181,7 +1167,7 @@ void MoleculeTable::for_each_row(const ScanColumns& columns,
     std::string fov_buffer;
     std::shared_ptr<arrow::RecordBatch> batch;
     while (true) {
-        ARROW_CHECK_OK(stream->ReadNext(&batch));
+        arrow_unwrap(stream->ReadNext(&batch));
         if (!batch) break;
         for (std::size_t c = 0; c < checked.size(); ++c) {
             if (!checked[c] || !t.numeric[c]) continue;
@@ -1416,8 +1402,7 @@ MoleculeData load_molecules(
     const bool with_prior = prior_opts.type == PriorInputType::Column && !prior_opts.column_name.empty();
     if (table.is_atera()) check_atera_options(table, opts, prior_opts, with_prior, path);
     ScanColumns columns;
-    columns.prior = with_prior;
-    columns.prior_column = prior_opts.column_name;
+    columns.prior_column = with_prior ? prior_opts.column_name : "";
     columns.prior_fov_column = prior_opts.fov_column;
     columns.prior_unassigned_label = prior_opts.unassigned_label;
     columns.transcript_id = columns.confidence = columns.cluster = true;
@@ -1432,7 +1417,8 @@ MoleculeData load_molecules(
     const bool census = !table.is_csv();
     if (census) {
         ScanColumns census_columns = columns;
-        census_columns.prior = false;
+        census_columns.prior_column.clear();
+        census_columns.prior_fov_column.clear();
         census_columns.census = true;
         std::vector<std::int64_t> counts;
         table.for_each_row(census_columns, [&](const TableRow& r) {

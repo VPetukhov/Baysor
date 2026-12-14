@@ -155,7 +155,8 @@ std::vector<double> column_numbers(const std::shared_ptr<arrow::ChunkedArray>& c
 /// What a pass over a `MoleculeTable` reads besides x, y and the gene (and z
 /// and qv when they are present and used).
 struct ScanColumns {
-    bool prior = false;
+    /// A column prior: the column read, with its FOV column and unassigned
+    /// label. Empty: no column prior.
     std::string prior_column;
     std::string prior_fov_column;
     std::string prior_unassigned_label = "0";
