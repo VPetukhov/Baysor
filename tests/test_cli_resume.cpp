@@ -319,7 +319,7 @@ TEST(CliCheckpoints, NoCheckpointsWarnsAboutAStaleCheckpoint) {
 // checkpoint and exits with 143. The run has no vote window to reach
 // (--iters 100000), so the signal always lands where a checkpoint is
 // possible; the resume itself is covered by the tests above.
-TEST(CliCheckpoints, SigtermStopsAtTheNextIterationAndResumes) {
+TEST(CliCheckpoints, SigtermStopsAtTheNextIterationAndSavesACheckpoint) {
     TempDir tmp("cli_ckpt_sigterm");
     const auto csv = write_cells_csv(tmp, "mols.csv", 3, 3);
     const fs::path out = tmp.path / "out";

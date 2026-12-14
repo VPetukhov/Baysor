@@ -548,7 +548,7 @@ TEST(Cov1Data_Prior, SpecParsingEdgeCases) {
     EXPECT_EQ(baysor::parse_prior_input_spec("").type, baysor::PriorInputType::None);
 }
 
-TEST(Cov1Data_Prior, EncodePriorLabelsFilteringAndWarnings) {
+TEST(Cov1Data_Prior, EncodePriorLabelsFiltering) {
     // Small segments are zeroed out.
     std::vector<std::string> raw = {"a", "a", "b", "0", "a", "c"};
     auto encoded = baysor::encode_prior_labels(raw, "0", /*min_molecules_per_segment=*/3);
@@ -749,7 +749,7 @@ TEST(Cov1Data_Prior, TiffWithoutMoleculesInBounds) {
     EXPECT_EQ(res.segment_per_molecule[1], 0);
 }
 
-TEST(Cov1Data_Prior, TiffFullImageWindowLogs) {
+TEST(Cov1Data_Prior, TiffFullImageWindow) {
     TempDir dir("cov1_data");
     // Molecules at the extreme corners -> window equals the full image.
     std::vector<uint8_t> px(6 * 6, 255);
