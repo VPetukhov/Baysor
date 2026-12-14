@@ -16,28 +16,6 @@ namespace baysor::report {
 
 namespace {
 
-// Tissue mask on 20 um bins (bins with at least 10% of the 90th percentile count).
-struct TissueMask {
-    Grid grid;
-    std::vector<uint8_t> tissue;
-};
-
-TissueMask tissue_mask(const Context& c) {
-    TissueMask m;
-    m.grid = make_grid(c.box, 20.0);
-    std::vector<double> cnt(m.grid.size(), 0.0);
-    for (std::size_t i = 0; i < c.d.x.size(); ++i) {
-        const std::int64_t k = m.grid.cell(c.d.x[i], c.d.y[i]);
-        if (k >= 0) cnt[static_cast<size_t>(k)] += 1;
-    }
-    std::vector<double> nz;
-    for (double v : cnt) if (v > 0) nz.push_back(v);
-    const double thr = nz.empty() ? 1.0 : std::max(1.0, 0.1 * finite_quantile(nz, 0.9));
-    m.tissue.resize(cnt.size());
-    for (size_t k = 0; k < cnt.size(); ++k) m.tissue[k] = cnt[k] >= thr;
-    return m;
-}
-
 struct Profile {
     std::vector<double> pos, density;
     double period = 0.0, strength = 0.0;
@@ -45,28 +23,24 @@ struct Profile {
 
 // Molecule density along one axis (per um^2 of tissue), plus the strongest
 // autocorrelation peak of the detrended profile between 40 and 600 um.
-Profile density_profile(const Context& c, const TissueMask& m, bool along_x) {
+Profile profile_from_counts(const Context& c, const Grid& grid,
+                            const std::vector<uint8_t>& mask,
+                            const std::vector<double>& cnt, bool along_x) {
     Profile p;
     const double bin = 2.0;
     const double lo = along_x ? c.box.x_min : c.box.y_min;
     const double len = along_x ? c.box.width() : c.box.height();
     const int nb = std::max(1, static_cast<int>(len / bin) + 1);
-    std::vector<double> cnt(nb, 0.0), area(nb, 0.0);
-    for (std::size_t i = 0; i < c.d.x.size(); ++i) {
-        const std::int64_t k = m.grid.cell(c.d.x[i], c.d.y[i]);
-        if (k < 0 || !m.tissue[static_cast<size_t>(k)]) continue;
-        const int b = std::clamp(static_cast<int>(((along_x ? c.d.x[i] : c.d.y[i]) - lo) / bin), 0, nb - 1);
-        cnt[b] += 1;
-    }
+    std::vector<double> area(nb, 0.0);
     // Tissue extent across the profile for every coarse row/column.
-    const int ncoarse = along_x ? m.grid.nx : m.grid.ny;
+    const int ncoarse = along_x ? grid.nx : grid.ny;
     std::vector<double> coarse_area(ncoarse, 0.0);
-    for (int k = 0; k < m.grid.size(); ++k) {
-        if (!m.tissue[k]) continue;
-        coarse_area[along_x ? k % m.grid.nx : k / m.grid.nx] += m.grid.bin;
+    for (int k = 0; k < grid.size(); ++k) {
+        if (!mask[static_cast<size_t>(k)]) continue;
+        coarse_area[along_x ? k % grid.nx : k / grid.nx] += grid.bin;
     }
     for (int b = 0; b < nb; ++b) {
-        const int cc = std::clamp(static_cast<int>((b + 0.5) * bin / m.grid.bin), 0, ncoarse - 1);
+        const int cc = std::clamp(static_cast<int>((b + 0.5) * bin / grid.bin), 0, ncoarse - 1);
         area[b] = coarse_area[cc] * bin;
     }
     std::vector<double> dens(nb, std::numeric_limits<double>::quiet_NaN());
@@ -104,6 +78,27 @@ Profile density_profile(const Context& c, const TissueMask& m, bool along_x) {
         if (acf > p.strength) { p.strength = acf; p.period = lag * bin; }
     }
     return p;
+}
+
+/// Both molecule-density profiles, counting the molecules in one pass over the
+/// shared 20 um tissue mask.
+std::pair<Profile, Profile> density_profiles(const Context& c) {
+    const double bin = 2.0;
+    const Grid& grid = c.tissue_grid;
+    const std::vector<uint8_t>& mask = c.tissue_mask;
+    const int nbx = std::max(1, static_cast<int>(c.box.width() / bin) + 1);
+    const int nby = std::max(1, static_cast<int>(c.box.height() / bin) + 1);
+    std::vector<double> cx(nbx, 0.0), cy(nby, 0.0);
+    for (std::size_t i = 0; i < c.d.x.size(); ++i) {
+        const std::int64_t k = grid.cell(c.d.x[i], c.d.y[i]);
+        if (k < 0 || !mask[static_cast<size_t>(k)]) continue;
+        const int bx = std::clamp(static_cast<int>((c.d.x[i] - c.box.x_min) / bin), 0, nbx - 1);
+        const int by = std::clamp(static_cast<int>((c.d.y[i] - c.box.y_min) / bin), 0, nby - 1);
+        cx[bx] += 1;
+        cy[by] += 1;
+    }
+    return {profile_from_counts(c, grid, mask, cx, true),
+            profile_from_counts(c, grid, mask, cy, false)};
 }
 
 std::vector<double> box_blur(const std::vector<double>& v, int nx, int ny) {
@@ -213,7 +208,7 @@ struct DatasetStats {
     bool many = false;         ///< z is continuous (more than 64 distinct planes)
 };
 
-DatasetStats dataset_statistics(const Context& c, const TissueMask& tm) {
+DatasetStats dataset_statistics(const Context& c) {
     const MoleculeData& d = c.d;
     const std::int64_t n = d.n_molecules();
     const int G = d.n_genes();
@@ -223,8 +218,9 @@ DatasetStats dataset_statistics(const Context& c, const TissueMask& tm) {
     s.expected_noise = n > 0 ? noise_sum / n : 0.0;
     const std::vector<double>& gene_cnt = c.gene_total;
     for (int g = 1; g < G; ++g) if (gene_cnt[g] > gene_cnt[s.top_gene]) s.top_gene = g;
-    s.px = density_profile(c, tm, true);
-    s.py = density_profile(c, tm, false);
+    auto profiles = density_profiles(c);
+    s.px = std::move(profiles.first);
+    s.py = std::move(profiles.second);
     // Distinct z planes (or "continuous"), shared by the summary row and the chart.
     if (d.is_3d()) {
         for (double z : d.z) { if (!s.many) { s.zs[z]++; if (s.zs.size() > 64) s.many = true; } }
@@ -904,8 +900,7 @@ std::string genes_section(const Context& c, const std::string& gene_maps) {
 
 ReportSections dataset_report_sections(Context& c, const std::vector<Inset>& insets) {
     ReportSections out;
-    const TissueMask tm = tissue_mask(c);
-    const DatasetStats st = dataset_statistics(c, tm);
+    const DatasetStats st = dataset_statistics(c);
     out.warnings = dataset_warnings(c, st);
     dataset_summary_rows(c, st, out.rows);
     out.overview = overview_section(c, insets);

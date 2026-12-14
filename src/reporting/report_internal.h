@@ -72,6 +72,8 @@ struct Context {
     const ReportSettings& st;
 
     BBox box;
+    Grid tissue_grid;                ///< 20 um bins of the tissue mask
+    std::vector<uint8_t> tissue_mask;  ///< 1: bins above 10% of the 90th-percentile count
     SpatialIndex index;
     std::vector<double> gene_total;  ///< molecules per gene over the report's molecules
     MoleculeMaps maps;               ///< the fused molecule map rasters
