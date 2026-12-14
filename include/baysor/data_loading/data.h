@@ -51,6 +51,22 @@ struct MoleculeData {
     /// Return position data as Eigen matrix (dims x n_molecules), column-major.
     /// Each column is one molecule's coordinates.
     Eigen::MatrixXd position_matrix() const;
+
+    /// Call `f(column)` for every per-molecule column, in this order: x, y, z,
+    /// gene, confidence, cluster, prior_segmentation, source_transcript_id,
+    /// input_row (a column that is not filled is passed empty).
+    template <class F>
+    void for_each_column(F&& f) {
+        f(x);
+        f(y);
+        f(z);
+        f(gene);
+        f(confidence);
+        f(cluster);
+        f(prior_segmentation);
+        f(source_transcript_id);
+        f(input_row);
+    }
 };
 
 /// Load molecule data from CSV, Parquet or a native Atera transcript ZIP.

@@ -826,7 +826,7 @@ namespace {
 /// Keeps the molecules whose `keep(i)` is true, in place: element i moves to
 /// the running write position, so no per-molecule index array is materialised
 /// (that array would be 4-8 bytes per molecule before the run's molecule-ID
-/// type is known).
+/// type is known). Every per-molecule column is compacted alike.
 void compact_molecules(MoleculeData& data,
                                const std::function<bool(std::int64_t)>& keep) {
     const std::int64_t n = data.n_molecules();
@@ -834,43 +834,13 @@ void compact_molecules(MoleculeData& data,
     for (std::int64_t i = 0; i < n; ++i) {
         if (!keep(i)) continue;
         if (kept != i) {
-            data.x[static_cast<std::size_t>(kept)] = data.x[static_cast<std::size_t>(i)];
-            data.y[static_cast<std::size_t>(kept)] = data.y[static_cast<std::size_t>(i)];
-            if (!data.z.empty()) {
-                data.z[static_cast<std::size_t>(kept)] = data.z[static_cast<std::size_t>(i)];
-            }
-            if (!data.confidence.empty()) {
-                data.confidence[static_cast<std::size_t>(kept)] =
-                    data.confidence[static_cast<std::size_t>(i)];
-            }
-            if (!data.cluster.empty()) {
-                data.cluster[static_cast<std::size_t>(kept)] =
-                    data.cluster[static_cast<std::size_t>(i)];
-            }
-            if (!data.prior_segmentation.empty()) {
-                data.prior_segmentation[static_cast<std::size_t>(kept)] =
-                    data.prior_segmentation[static_cast<std::size_t>(i)];
-            }
-            if (!data.source_transcript_id.empty()) {
-                data.source_transcript_id[static_cast<std::size_t>(kept)] =
-                    data.source_transcript_id[static_cast<std::size_t>(i)];
-            }
-            if (!data.input_row.empty()) {
-                data.input_row[static_cast<std::size_t>(kept)] =
-                    data.input_row[static_cast<std::size_t>(i)];
-            }
-            data.gene[static_cast<std::size_t>(kept)] = data.gene[static_cast<std::size_t>(i)];
+            data.for_each_column([&](auto& column) {
+                if (!column.empty()) column[static_cast<std::size_t>(kept)] = column[static_cast<std::size_t>(i)];
+            });
         }
         ++kept;
     }
-    const auto shrink = [kept](auto& vec) {
-        vec.resize(static_cast<std::size_t>(kept));
-    };
-    shrink(data.x); shrink(data.y); shrink(data.z);
-    shrink(data.confidence); shrink(data.cluster); shrink(data.prior_segmentation);
-    shrink(data.source_transcript_id);
-    shrink(data.input_row);
-    shrink(data.gene);
+    data.for_each_column([kept](auto& column) { column.resize(static_cast<std::size_t>(kept)); });
 }
 
 } // namespace
