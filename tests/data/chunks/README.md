@@ -9,11 +9,11 @@ budget, the partition of every piece and the halo on them:
 | `atera_breast.bin` | `atera_breast` |
 | `atera_kidney.bin` | `atera_kidney` |
 | `xenium_prime_ovarian.bin` | `xenium_prime_ovarian` |
-| `xenium_breast_rep1.bin` | `xenium_breast_rep1` |
-| `xenium_breast_rep2.bin` | `xenium_breast_rep2` |
-| `xenium_lung_cancer.bin` | `xenium_lung_cancer` |
 
-One file per slide: the tests pass the molecule budget from their own tables
+Three real-slide grids (owner decision E-30 / TCHUNK-OD-1): the planner tests
+need real tissue shapes, and `atera_breast` is the only test input whose total
+mass exceeds 2^31; `xenium_breast_rep1`, `xenium_breast_rep2` and
+`xenium_lung_cancer` were dropped with their study cells. One file per slide: the tests pass the molecule budget from their own tables
 (the prototype's parity cells were removed with PLAN-8), so the grid serves
 every budget of its slide. The labels of the Python prototype's plans are not
 stored (nothing reads them since the prototype's cut mode was removed).

@@ -34,15 +34,12 @@ import common_chunks as C   # noqa: E402
 
 OUT = os.environ.get("PARITY_FIXTURE_DIR", HERE)
 
-# The slides of the study: one grid fixture per slide (the test tables set
-# the budgets; a slide's grid is the same at every budget).
+# The slides of the study kept by owner decision E-30 (TCHUNK-OD-1): three
+# real-slide grids; the other three slides of the study were dropped.
 SLIDES = [
     "atera_breast",
     "atera_kidney",
     "xenium_prime_ovarian",
-    "xenium_breast_rep1",
-    "xenium_breast_rep2",
-    "xenium_lung_cancer",
 ]
 
 

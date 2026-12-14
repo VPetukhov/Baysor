@@ -365,14 +365,8 @@ TEST(ChunksPlanner, PlansOnTheStudySlides) {
     const Cell cells[] = {
         {"atera_kidney.bin", "atera_kidney", 16'000'000, false},
         {"atera_breast.bin", "atera_breast", 16'000'000, false},
-        {"xenium_prime_ovarian.bin", "xenium_prime_ovarian", 4'000'000, false},
+        {"xenium_prime_ovarian.bin", "xenium_prime_ovarian", 4'000'000, true},
         {"xenium_prime_ovarian.bin", "xenium_prime_ovarian", 16'000'000, false},
-        {"xenium_breast_rep1.bin", "xenium_breast_rep1", 2'000'000, false},
-        {"xenium_breast_rep1.bin", "xenium_breast_rep1", 4'000'000, false},
-        {"xenium_breast_rep2.bin", "xenium_breast_rep2", 2'000'000, false},
-        {"xenium_breast_rep2.bin", "xenium_breast_rep2", 4'000'000, true},
-        {"xenium_lung_cancer.bin", "xenium_lung_cancer", 2'000'000, false},
-        {"xenium_lung_cancer.bin", "xenium_lung_cancer", 4'000'000, false},
     };
     for (const auto& cell : cells) {
         const GridFixture f = read_fixture(cell.fixture);
@@ -1146,8 +1140,6 @@ TEST(ChunksPlanner, DefaultMemoryLimitOnTheStudySlides) {
              "atera_kidney.bin",
              "atera_breast.bin",
              "xenium_prime_ovarian.bin",
-             "xenium_breast_rep1.bin",
-             "xenium_breast_rep2.bin",
          }) {
         const GridFixture f = read_fixture(name);
         const ChunkGrid grid = grid_of(f);
