@@ -97,6 +97,19 @@ private:
 /// Populates data.gene and data.gene_names.
 void encode_genes(MoleculeData& data, const std::vector<std::string>& gene_strings);
 
+/// The genes a per-gene molecule census keeps: those with enough molecules and
+/// without a name --exclude-genes matches, in name order and numbered 1..N.
+/// `counts` is indexed like `names` (the reader's gene indices).
+struct KeptGenes {
+    std::vector<std::string> names;
+    std::vector<std::int64_t> molecules;  ///< molecules of each kept gene
+    std::vector<int> id;                  ///< census index -> final id (0: dropped)
+    std::int64_t total = 0;               ///< molecules of the kept genes
+};
+KeptGenes keep_genes(const std::vector<std::int64_t>& counts,
+                     const std::vector<std::string>& names, int min_molecules_per_gene,
+                     const std::function<bool(const std::string&)>& excluded = {});
+
 /// Sort the gene names and renumber the IDs (1-based) in that order, dropping
 /// the genes with fewer than min_molecules_per_gene molecules (when it is
 /// above 1) and their molecules.

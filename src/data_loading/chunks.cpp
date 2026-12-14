@@ -2491,28 +2491,18 @@ ScanColumns prior_scan_columns(const ChunkScanSpec& spec) {
     return cols;
 }
 
-/// The gene tables of the pieces: the monolith loader's gene list after
-/// --exclude-genes and --min-molecules-per-gene.
+/// The gene tables of the pieces: the monolith loader's gene filter over the
+/// piece's own counts (excluded genes were never counted).
 void finish_gene_tables(const ChunkScanSpec& spec, const MoleculeTable& input,
                         const std::vector<ComponentAcc>& acc, int max_component,
                         bool prior_column, ChunkTableResult& result) {
-    const std::int64_t min_genes = std::max<std::int64_t>(1, spec.molecules.min_molecules_per_gene);
     for (int c = 1; c <= max_component; ++c) {
-        const ComponentAcc& a = acc[idx(c)];
         ChunkComponentTable table;
         table.component = c;
-        std::vector<std::pair<std::string, std::int64_t>> genes;
-        for (std::size_t g = 0; g < a.genes.size(); ++g) {
-            if (a.genes[g] > 0 && a.genes[g] >= min_genes) genes.emplace_back(input.gene_names()[g], a.genes[g]);
-        }
-        std::sort(genes.begin(), genes.end(),
-                  [](const auto& l, const auto& r) { return l.first < r.first; });
-        table.gene_names.reserve(genes.size());
-        table.gene_counts.reserve(genes.size());
-        for (const auto& [name, count] : genes) {
-            table.gene_names.push_back(name);
-            table.gene_counts.push_back(count);
-        }
+        KeptGenes genes = keep_genes(acc[idx(c)].genes, input.gene_names(),
+                                     spec.molecules.min_molecules_per_gene);
+        table.gene_names = std::move(genes.names);
+        table.gene_counts = std::move(genes.molecules);
         table.has_prior_column = prior_column;
         result.components.push_back(std::move(table));
     }

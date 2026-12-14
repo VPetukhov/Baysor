@@ -875,32 +875,45 @@ void compact_molecules(MoleculeData& data,
 
 } // namespace
 
+KeptGenes keep_genes(const std::vector<std::int64_t>& counts,
+                     const std::vector<std::string>& names, int min_molecules_per_gene,
+                     const std::function<bool(const std::string&)>& excluded) {
+    const std::int64_t min_molecules = std::max<std::int64_t>(1, min_molecules_per_gene);
+    std::vector<std::size_t> kept;
+    for (std::size_t g = 0; g < counts.size(); ++g) {
+        if (counts[g] < min_molecules) continue;
+        if (excluded && excluded(names[g])) continue;
+        kept.push_back(g);
+    }
+    std::sort(kept.begin(), kept.end(),
+              [&](std::size_t l, std::size_t r) { return names[l] < names[r]; });
+    KeptGenes out;
+    out.names.reserve(kept.size());
+    out.molecules.reserve(kept.size());
+    out.id.assign(counts.size(), 0);
+    for (std::size_t rank = 0; rank < kept.size(); ++rank) {
+        out.names.push_back(names[kept[rank]]);
+        out.molecules.push_back(counts[kept[rank]]);
+        out.id[kept[rank]] = static_cast<int>(rank) + 1;
+        out.total += counts[kept[rank]];
+    }
+    return out;
+}
+
 void filter_genes_by_count(MoleculeData& data, int min_molecules_per_gene) {
     const int n_genes = data.n_genes();
     std::vector<std::int64_t> counts(static_cast<std::size_t>(n_genes), 0);
     for (int g : data.gene) {
         if (g > 0 && g <= n_genes) ++counts[static_cast<std::size_t>(g - 1)];
     }
-    // The kept genes by name; new_id maps an old id to its rank (0: dropped).
-    std::vector<int> kept;
-    for (int g = 0; g < n_genes; ++g) {
-        if (min_molecules_per_gene <= 1 || counts[static_cast<std::size_t>(g)] >= min_molecules_per_gene) {
-            kept.push_back(g);
-        }
-    }
-    std::sort(kept.begin(), kept.end(), [&](int a, int b) { return data.gene_names[a] < data.gene_names[b]; });
-    std::vector<int> new_id(static_cast<std::size_t>(n_genes) + 1, 0);
-    std::vector<std::string> names;
-    names.reserve(kept.size());
-    for (std::size_t rank = 0; rank < kept.size(); ++rank) {
-        new_id[static_cast<std::size_t>(kept[rank]) + 1] = static_cast<int>(rank) + 1;
-        names.push_back(std::move(data.gene_names[static_cast<std::size_t>(kept[rank])]));
-    }
-    data.gene_names = std::move(names);
-    for (int& g : data.gene) g = g > 0 && g <= n_genes ? new_id[static_cast<std::size_t>(g)] : 0;
+    const KeptGenes kept = keep_genes(counts, data.gene_names, min_molecules_per_gene);
+    data.gene_names = kept.names;
+    for (int& g : data.gene) g = g > 0 && g <= n_genes ? kept.id[static_cast<std::size_t>(g - 1)] : 0;
     // Molecules of dropped genes go, and then those without a gene too.
-    if (static_cast<int>(kept.size()) < n_genes) {
-        compact_molecules(data, [&](std::int64_t i) { return data.gene[static_cast<std::size_t>(i)] != 0; });
+    if (static_cast<int>(kept.names.size()) < n_genes) {
+        compact_molecules(data, [&](std::int64_t i) {
+            return data.gene[static_cast<std::size_t>(i)] != 0;
+        });
     }
 }
 
@@ -1342,22 +1355,18 @@ DatasetSummary summarize_dataset(const std::string& path, const MoleculeInputOpt
     std::vector<std::int64_t> counts;
     ZVariation z;
     table.for_each_row(ScanColumns{}, [&](const TableRow& row) {
-        if (static_cast<std::size_t>(row.gene) >= counts.size()) counts.resize(static_cast<std::size_t>(row.gene) + 1, 0);
-        ++counts[static_cast<std::size_t>(row.gene)];
+        const auto g = static_cast<std::size_t>(row.gene);
+        if (g >= counts.size()) counts.resize(g + 1, 0);
+        ++counts[g];
         if (has_z) z.add(row.gene, row.z);
     });
     table.check_input(false);
     summary.n_rows = table.n_rows();
-    const auto excluded = gene_exclusion_predicate(opts.exclude_genes);
-    std::vector<char> kept(counts.size(), 0);
-    for (std::size_t g = 0; g < counts.size(); ++g) {
-        if (counts[g] == 0 || counts[g] < opts.min_molecules_per_gene) continue;
-        if (excluded(table.gene_names()[g])) continue;
-        kept[g] = 1;
-        summary.n_genes++;
-        summary.n_molecules += counts[g];
-    }
-    summary.has_z = z.varies([&](int g) { return kept[static_cast<std::size_t>(g)] != 0; });
+    const KeptGenes kept = keep_genes(counts, table.gene_names(), opts.min_molecules_per_gene,
+                                      gene_exclusion_predicate(opts.exclude_genes));
+    summary.n_genes = static_cast<int>(kept.names.size());
+    summary.n_molecules = kept.total;
+    summary.has_z = z.varies([&](int g) { return kept.id[static_cast<std::size_t>(g)] != 0; });
     return summary;
 }
 
@@ -1492,20 +1501,12 @@ MoleculeData load_molecules(
             ++counts[static_cast<std::size_t>(r.gene)];
         });
         table.check_input(true);
-        const auto& names = table.gene_names();
-        std::int64_t kept = 0;
-        for (std::size_t g = 0; g < counts.size(); ++g) {
-            if (counts[g] == 0 || counts[g] < opts.min_molecules_per_gene || excluded(names[g])) continue;
-            data.gene_names.push_back(names[g]);
-            kept += counts[g];
-        }
-        std::sort(data.gene_names.begin(), data.gene_names.end());
-        gene_ids.assign(counts.size(), 0);
-        for (std::size_t g = 0; g < counts.size(); ++g) {
-            const auto it = std::lower_bound(data.gene_names.begin(), data.gene_names.end(), names[g]);
-            if (it != data.gene_names.end() && *it == names[g]) gene_ids[g] = static_cast<int>(it - data.gene_names.begin()) + 1;
-        }
-        const auto n = static_cast<std::size_t>(kept);
+        // The loader's gene filter, once: the kept genes in name order and the
+        // final id of every gene of the table.
+        KeptGenes kept = keep_genes(counts, table.gene_names(), opts.min_molecules_per_gene, excluded);
+        data.gene_names = std::move(kept.names);
+        gene_ids = std::move(kept.id);
+        const auto n = static_cast<std::size_t>(kept.total);
         data.x.reserve(n);
         data.y.reserve(n);
         data.gene.reserve(n);
