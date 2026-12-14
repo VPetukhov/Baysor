@@ -473,6 +473,16 @@ TEST(ChunkCli, SeveralChunksWriteOneSetOfOutputsAndResume) {
     // piece (the chunks' markers only keep their fragments).
     EXPECT_NE((r.out + r.err).find("finalised by an earlier run"), std::string::npos)
         << r.out << r.err;
+    // TCHUNK-1: the resumed run keeps every chunk and the stitch instead of
+    // recomputing them -- one "finished by an earlier run" per chunk.
+    const std::string log = r.out + r.err;
+    std::size_t kept_chunks = 0;
+    for (std::size_t at = log.find("finished by an earlier run"); at != std::string::npos;
+         at = log.find("finished by an earlier run", at + 1)) {
+        ++kept_chunks;
+    }
+    EXPECT_EQ(kept_chunks, chunks.size()) << log;
+    EXPECT_NE(log.find("stitched by an earlier run"), std::string::npos) << log;
     EXPECT_TRUE(fs::exists(fs::path(scratch) / "final" / "piece-1.json"));
     EXPECT_EQ(read_text_file(o / "segmentation.csv"), molecules);
     EXPECT_EQ(read_text_file(o / "segmentation_cell_stats.csv"), stats);
