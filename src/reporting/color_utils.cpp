@@ -71,24 +71,6 @@ std::vector<std::size_t> even_subsample(std::size_t n, std::int64_t m) {
 // Standard LAB → XYZ → linear RGB pipeline
 // Reference white: D65 (X=0.95047, Y=1.0, Z=1.08883)
 
-static inline double lab_f_inv(double t) {
-    constexpr double delta = 6.0 / 29.0;
-    if (t > delta) return t * t * t;
-    return 3.0 * delta * delta * (t - 4.0 / 29.0);
-}
-
-std::array<double, 3> lab_to_linear_rgb(double L, double a, double b) {
-    const double fy = (L + 16.0) / 116.0;
-    const double fx = a / 500.0 + fy;
-    const double fz = fy - b / 200.0;
-    const double X = 0.95047 * lab_f_inv(fx);
-    const double Y = 1.00000 * lab_f_inv(fy);
-    const double Z = 1.08883 * lab_f_inv(fz);
-    return {3.2404542 * X - 1.5371385 * Y - 0.4985314 * Z,
-            -0.9692660 * X + 1.8760108 * Y + 0.0415560 * Z,
-            0.0556434 * X - 0.2040259 * Y + 1.0572252 * Z};
-}
-
 static inline double srgb_gamma(double c) {
     if (c <= 0.0031308) return 12.92 * c;
     return 1.055 * std::pow(c, 1.0 / 2.4) - 0.055;
@@ -104,11 +86,12 @@ std::vector<std::string> embedding_to_hex(const Eigen::MatrixXd& lab_embedding) 
     const std::int64_t n = static_cast<std::int64_t>(lab_embedding.cols());
     std::vector<std::string> colors(static_cast<std::size_t>(n));
     parallel_for(0, n, 4096, [&](std::int64_t i) {
-        const std::array<double, 3> rgb = lab_to_linear_rgb(
-            lab_embedding(0, i), lab_embedding(1, i), lab_embedding(2, i));
+        double r = 0.0, g = 0.0, b = 0.0;
+        lab_to_linear_rgb(lab_embedding(0, i), lab_embedding(1, i), lab_embedding(2, i), r, g, b);
+        const double rgb[3] = {r, g, b};
         char hex[7] = {'#'};
         for (int c = 0; c < 3; ++c) {
-            const int byte = clamp_byte(srgb_gamma(rgb[static_cast<std::size_t>(c)]));
+            const int byte = clamp_byte(srgb_gamma(rgb[c]));
             hex[1 + 2 * c] = kHex[byte >> 4];
             hex[2 + 2 * c] = kHex[byte & 15];
         }
