@@ -2,6 +2,7 @@
 
 #include "baysor/data_loading/chunk_fits.h"
 #include "baysor/data_loading/data.h"
+#include "baysor/data_loading/dataset_checks.h"
 #include "baysor/data_loading/prior_segmentation.h"
 #include "baysor/processing/bmm_algorithm/bmm_algorithm.h"
 #include "baysor/processing/bmm_algorithm/checkpoint.h"
@@ -37,6 +38,8 @@
 #include <functional>
 #include <optional>
 #include <sstream>
+
+#include <fmt/format.h>
 #include <stdexcept>
 #include <string>
 #include <tuple>
@@ -72,6 +75,65 @@ PriorLabelCounts count_prior_labels(const std::vector<int>& prior) {
     return counts;
 }
 
+/// The text of a `Prior diagnostics:` line after the percentage: the box the
+/// molecules span, and z for 3D data.
+std::string molecule_bbox_extent(const MoleculeData& data) {
+    const auto [min_x, max_x] = std::minmax_element(data.x.begin(), data.x.end());
+    const auto [min_y, max_y] = std::minmax_element(data.y.begin(), data.y.end());
+    std::ostringstream bbox;
+    bbox << ", molecule bbox x=[" << fmt::format("{:.4g}", *min_x) << ", "
+         << fmt::format("{:.4g}", *max_x) << "], y=[" << fmt::format("{:.4g}", *min_y) << ", "
+         << fmt::format("{:.4g}", *max_y) << "]";
+    if (!data.z.empty()) {
+        bbox << ", z=[" << *std::min_element(data.z.begin(), data.z.end())
+             << ", " << *std::max_element(data.z.begin(), data.z.end()) << "]";
+    }
+    return bbox.str();
+}
+
+/// The box of the loaded molecules, for the scale/parameter warning.
+MoleculeExtent molecule_extent(const MoleculeData& data) {
+    MoleculeExtent extent;
+    if (data.x.empty()) {
+        extent.known = false;
+        return extent;
+    }
+    const auto [min_x, max_x] = std::minmax_element(data.x.begin(), data.x.end());
+    const auto [min_y, max_y] = std::minmax_element(data.y.begin(), data.y.end());
+    extent.dx = *max_x - *min_x;
+    extent.dy = *max_y - *min_y;
+    extent.is_3d = !data.z.empty();
+    if (extent.is_3d) {
+        const auto [min_z, max_z] = std::minmax_element(data.z.begin(), data.z.end());
+        extent.dz = *max_z - *min_z;
+    }
+    return extent;
+}
+
+/// The scale sanity checks of the confidence stage: the median distance of the
+/// edges the noise model calls signal, then the warnings of dataset_checks.h.
+void check_scale_units(const std::vector<double>& signal_probs,
+                       const std::vector<double>& edge_lengths,
+                       double signal_mu,
+                       const MoleculeData& data,
+                       const RunOptions& opts) {
+    std::vector<double> signal_dists;
+    const std::int64_t n_fit = static_cast<std::int64_t>(signal_probs.size());
+    for (std::int64_t i = 0; i < n_fit; ++i) {
+        if (signal_probs[static_cast<std::size_t>(i)] >= 0.5) {
+            signal_dists.push_back(edge_lengths[static_cast<std::size_t>(i)]);
+        }
+    }
+    double median_signal_nn = 0.0;
+    if (!signal_dists.empty()) {
+        median_signal_nn = median(std::move(signal_dists));
+    } else if (signal_mu > 0) {
+        median_signal_nn = signal_mu;
+    }
+    warn_about_scale(opts.segmentation.scale, median_signal_nn, data.n_molecules(),
+                     molecule_extent(data), opts.molecules.min_molecules_per_cell);
+}
+
 /// Load the prior segmentation of a run: its labels, the scale it estimates
 /// when `--estimate-scale-from-prior` is set, and after it the diagnostics and
 /// the coverage check (a prior that covers almost no molecule is a unit or
@@ -100,52 +162,19 @@ PriorLabelCounts load_prior_stage(MoleculeData& data, RunOptions& opts) {
     // many molecules carry a prior label and the molecule bounding box. The
     // image loader logs the mask size next to it, so a unit or origin mismatch
     // is visible at a glance.
-    const int64_t n_molecules = data.n_molecules();
-    const int64_t n_with_prior = counts.labelled;
     if (!data.prior_segmentation.empty()) {
-        const auto [min_x, max_x] = std::minmax_element(data.x.begin(), data.x.end());
-        const auto [min_y, max_y] = std::minmax_element(data.y.begin(), data.y.end());
-        const double pct = n_molecules > 0
-            ? 100.0 * static_cast<double>(n_with_prior) / static_cast<double>(n_molecules)
-            : 0.0;
-        std::string z_bbox;
-        if (!data.z.empty()) {
-            std::ostringstream zs;
-            zs << ", z=[" << *std::min_element(data.z.begin(), data.z.end())
-               << ", " << *std::max_element(data.z.begin(), data.z.end()) << "]";
-            z_bbox = zs.str();
-        }
-        spdlog::info(
-            "Prior diagnostics: type={}, segments={}, molecules inside the prior={}/{} "
-            "({:.2f}%), molecule bbox x=[{:.4g}, {:.4g}], y=[{:.4g}, {:.4g}]{}",
-            to_string(opts.prior.type), counts.n_segments, n_with_prior, n_molecules, pct,
-            *min_x, *max_x, *min_y, *max_y, z_bbox);
+        log_prior_diagnostics(opts.prior.type,
+                              PriorFigures{counts.labelled, counts.n_segments,
+                                           data.n_molecules()},
+                              molecule_bbox_extent(data));
     }
 
     // Prior sanity: check it even when -s was given, so that a silently ignored
     // prior cannot happen.
-    const bool coverage_low =
-        !data.prior_segmentation.empty() && n_molecules > 0 &&
-        static_cast<double>(n_with_prior) < 0.01 * static_cast<double>(n_molecules);
-    if (coverage_low) {
-        char pct_buf[32];
-        std::snprintf(pct_buf, sizeof(pct_buf), "%.2f",
-                      100.0 * static_cast<double>(n_with_prior) /
-                          static_cast<double>(n_molecules));
-        std::string msg =
-            "Prior segmentation covers only " + std::to_string(n_with_prior) +
-            " of " + std::to_string(n_molecules) + " molecules (" + pct_buf +
-            "%). This usually means the prior and the molecule coordinates use "
-            "different units (um vs pixels) or a different origin. Check the prior "
-            "file, or pass --ignore-input-errors to continue with this prior anyway.";
-        if (opts.segmentation.scale <= 0) {
-            msg = "Scale could not be determined. " + msg;
-        }
-        if (!opts.molecules.ignore_input_errors) {
-            throw InputValidationError(msg);
-        }
-        spdlog::warn("{}", msg);
-    } else if (prior_load_error) {
+    const PriorFigures figures{counts.labelled, counts.n_segments, data.n_molecules()};
+    if (!check_prior_coverage(figures, opts.segmentation.scale,
+                              opts.molecules.ignore_input_errors) &&
+        prior_load_error) {
         throw std::runtime_error(*prior_load_error);
     }
     return counts;
@@ -169,73 +198,6 @@ void infer_initial_cells(MoleculeData& data, RunOptions& opts, const PriorLabelC
     }
 
     opts.segmentation.n_cells_init = inferred_n_cells_init;
-}
-
-/// Scale/unit sanity. The signal nearest-neighbour distance is in coordinate
-/// units, so its ratio to `scale` exposes a pixel/micron mix-up; the implied
-/// molecules per cell catches a scale that is orders of magnitude away from
-/// `-m`.
-void check_scale_units(const std::vector<double>& signal_probs,
-                       const std::vector<double>& edge_lengths,
-                       double signal_mu,
-                       const MoleculeData& data,
-                       const RunOptions& opts) {
-    std::vector<double> signal_dists;
-    const std::int64_t n_fit = static_cast<std::int64_t>(signal_probs.size());
-    for (std::int64_t i = 0; i < n_fit; ++i) {
-        if (signal_probs[static_cast<std::size_t>(i)] >= 0.5) {
-            signal_dists.push_back(edge_lengths[static_cast<std::size_t>(i)]);
-        }
-    }
-    double median_signal_nn = 0.0;
-    if (!signal_dists.empty()) {
-        median_signal_nn = median(std::move(signal_dists));
-    } else if (signal_mu > 0) {
-        median_signal_nn = signal_mu;
-    }
-
-    const double scale = opts.segmentation.scale;
-    if (median_signal_nn > 0 && scale > 0) {
-        const double ratio = scale / median_signal_nn;
-        if (ratio < 0.3 || ratio > 30.0) {
-            spdlog::warn(
-                "Scale/unit check: scale={:.4g} is {:.4g}x the median signal nearest-neighbour "
-                "distance ({:.4g}). A ratio outside 0.3-30 usually means the scale and the "
-                "coordinates use different units (um vs pixels) or the prior is misaligned. "
-                "Check --scale and the coordinate units.",
-                scale, ratio, median_signal_nn);
-        }
-    }
-
-    if (scale > 0 && !data.x.empty()) {
-        const auto [min_x, max_x] = std::minmax_element(data.x.begin(), data.x.end());
-        const auto [min_y, max_y] = std::minmax_element(data.y.begin(), data.y.end());
-        const double dx = *max_x - *min_x;
-        const double dy = *max_y - *min_y;
-        double cell_volume = 0.0, bbox_volume = 0.0;
-        if (data.z.empty()) {
-            cell_volume = kPi * scale * scale;
-            bbox_volume = dx * dy;
-        } else {
-            const auto [min_z, max_z] = std::minmax_element(data.z.begin(), data.z.end());
-            cell_volume = (4.0 / 3.0) * kPi * scale * scale * scale;
-            bbox_volume = dx * dy * (*max_z - *min_z);
-        }
-        if (bbox_volume > 0) {
-            const double expected =
-                static_cast<double>(data.n_molecules()) * cell_volume / bbox_volume;
-            const double m = static_cast<double>(opts.molecules.min_molecules_per_cell);
-            if (expected < 0.5 * m || expected > 20.0 * m) {
-                spdlog::warn(
-                    "Scale/parameter check: scale={:.4g} and the molecule density imply about "
-                    "{:.4g} molecules per cell, while -m is {}. {}",
-                    scale, expected, opts.molecules.min_molecules_per_cell,
-                    expected < 0.5 * m
-                        ? "Cells will often fall below -m; the scale may be too small."
-                        : "The scale may be too large (cells merge) or -m too low.");
-            }
-        }
-    }
 }
 
 /// The pipeline of one segmentation, dispatched on the dimensionality `N` and

@@ -8,6 +8,7 @@
 #include "baysor/data_loading/chunk_stitch.h"
 #include "baysor/data_loading/chunks.h"
 #include "baysor/data_loading/data.h"
+#include "baysor/data_loading/dataset_checks.h"
 #include "baysor/data_loading/split_run.h"
 #include "baysor/processing/bmm_algorithm/checkpoint.h"
 #include "baysor/reporting/chunk_report.h"
@@ -31,6 +32,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <numeric>
+#include <set>
 #include <optional>
 #include <string>
 #include <utility>
@@ -412,6 +414,60 @@ ChunkStoreMeta store_chunks(
     return meta;
 }
 
+/// The prior checks of docs/run.md for a chunked run: the diagnostics line and
+/// the coverage error, from the molecules of the tables pass (`store`: the
+/// stored molecules of the pieces) and of the store's component tables. The
+/// pieces above the cap are every piece of the dataset, so these are the run's
+/// numbers.
+void check_chunked_prior(const ChunkStoreMeta& store, const ChunkPreparation& chunk_work,
+                         const RunOptions& opts) {
+    if (opts.prior.type != PriorInputType::Column || opts.prior.column_name.empty()) return;
+    PriorFigures figures;
+    figures.total = std::accumulate(store.components.begin(), store.components.end(),
+                                    std::int64_t{0},
+                                    [](std::int64_t n, const ChunkStoreComponent& c) {
+                                        return n + c.n_molecules;
+                                    });
+    // A label may cross pieces (it is then in two tables): count it once.
+    std::set<std::string> labels;
+    for (const auto& table : chunk_work.tables.components) {
+        for (std::size_t label = 1; label < table.prior_counts.size(); ++label) {
+            if (table.prior_counts[label] <= 0) continue;
+            figures.labelled += table.prior_counts[label];
+            if (label < table.prior_names.size()) labels.insert(table.prior_names[label]);
+        }
+    }
+    figures.segments = static_cast<std::int64_t>(labels.size());
+    log_prior_diagnostics(opts.prior.type, figures, /*extent=*/"");
+    check_prior_coverage(figures, opts.segmentation.scale, opts.molecules.ignore_input_errors);
+}
+
+/// The scale/unit and scale/parameter warnings of docs/run.md for one chunked
+/// piece: its fitted scale, the signal mean of its noise fit (the chunked path
+/// keeps no per-edge distances) and its plan territory box.
+void check_chunked_scale(const ChunkComponentFit& fit, const ChunkStoreComponent& piece,
+                         const ChunkPlan& plan, const RunOptions& opts) {
+    if (!fit.params.noise) return;
+    MoleculeExtent extent;
+    extent.is_3d = piece.is_3d;
+    bool have_box = false;
+    for (const auto& chunk : plan.chunks) {
+        if (chunk.component != fit.component) continue;
+        if (!have_box) {
+            extent.dx = chunk.x_max - chunk.x_min;
+            extent.dy = chunk.y_max - chunk.y_min;
+            have_box = true;
+            continue;
+        }
+        extent.dx = std::max(extent.dx, chunk.x_max - chunk.x_min);
+        extent.dy = std::max(extent.dy, chunk.y_max - chunk.y_min);
+    }
+    // The plan's territory boxes are 2D; a 3D piece has no z extent here.
+    warn_about_scale(fit.params.scale > 0 ? fit.params.scale : opts.segmentation.scale,
+                     fit.params.noise->signal_mu, piece.n_molecules, extent,
+                     opts.molecules.min_molecules_per_cell);
+}
+
 /// The chunked path: every piece of the dataset goes through the chunk store,
 /// the shared fits, the per-chunk segmentation, the stitch and the per-chunk
 /// finalisation. A dataset of one piece writes the top-level files; several
@@ -481,6 +537,10 @@ int run_chunked_run(
         remove_chunk_stitch(scratch_dir);
         remove_chunk_final(scratch_dir);
     }
+    // The prior checks docs/run.md promises for every run with a prior, on the
+    // numbers of the tables pass: a prior that covers almost no molecule stops
+    // the run here, before the fits.
+    check_chunked_prior(store, chunk_work, opts);
 
     // The output directory of every piece: the top level for one piece, the
     // per-component directories (like a split run) for several.
@@ -622,6 +682,7 @@ int run_chunked_run(
         piece_opts.segmentation.scale = piece_scale;
         piece_opts.segmentation.scale_std = piece_scale_std;
         if (fit && fit->n_cells_init > 0) piece_opts.segmentation.n_cells_init = fit->n_cells_init;
+        if (fit) check_chunked_scale(*fit, *piece, chunk_work.plan, opts);
         save_params_toml(piece_opts, cli_cmd, run.paths.params_dump);
         std::optional<ComponentLogScope> log_scope;
         if (split) {

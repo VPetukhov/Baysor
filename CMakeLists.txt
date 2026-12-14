@@ -242,6 +242,7 @@ add_library(baysor_lib
     src/data_loading/chunks.cpp
     src/data_loading/components.cpp
     src/data_loading/crop.cpp
+    src/data_loading/dataset_checks.cpp
     src/data_loading/data.cpp
     src/data_loading/platform.cpp
     src/data_loading/prior_segmentation.cpp
