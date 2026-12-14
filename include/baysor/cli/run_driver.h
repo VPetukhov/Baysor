@@ -19,6 +19,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -66,6 +67,25 @@ struct TissueComponents {
     int n_dims = 2;
     int n_genes = 0;
 };
+
+/// The tissue pieces of an input and the dataset summary, from one streaming
+/// pass: the numbers `--dry-run` prints and the run's own detection and split.
+struct TissueDetection {
+    DatasetSummary summary;
+    std::optional<ComponentDetection> det;  ///< empty with --no-components
+    ComponentPeaks peaks;
+    ChunkGrid plan_grid;                    ///< empty when chunking is off
+
+    /// The pieces as the chunk planner and the split run see them.
+    TissueComponents tissue() const {
+        return {*det, peaks, plan_grid, summary.has_z ? 3 : 2, summary.n_genes};
+    }
+};
+
+/// Find the tissue pieces of the input without logging or writing anything:
+/// `--dry-run` and report_tissue_components share this pass.
+TissueDetection detect_tissue(const std::string& coordinates, const RunOptions& opts,
+                              const std::string& ncv_method, bool plot, int n_threads);
 
 /// Thread-pool size: --threads (or config `threads`), else OMP_NUM_THREADS
 /// (kept for existing scripts), else the physical cores.

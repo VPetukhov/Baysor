@@ -39,8 +39,7 @@ ChunkPreparation prepare_chunks(
     const TissueComponents& tissue,
     const std::string& coordinates,
     const RunOptions& opts,
-    bool need_tables,
-    bool log_table = true);
+    bool need_tables);
 
 /// Write the store of a prepared plan (with `reuse`, a resumed run, keep the
 /// store of the earlier attempt when it was written for the same input, options
@@ -88,6 +87,13 @@ void remove_stale_component_dirs(const std::string& output, std::size_t n_pieces
 /// so a text `transcript_id` that holds numbers is a field of the record), which
 /// a probe of the first batch decides.
 std::int64_t store_record_bytes(const std::string& input, const RunOptions& opts, bool has_z);
+
+/// The plan's log/stdout lines: the summary, the prior cells (`chunk_prior_cells_summary`,
+/// when there are any) and the chunk table.
+std::vector<std::string> chunk_plan_lines(const ChunkPlan& plan);
+
+/// The largest `predicted_peak_bytes` of the plan (0 for a plan of no chunk).
+std::int64_t largest_chunk_peak(const ChunkPlan& plan);
 
 /// The report sample stride for a plan whose pieces hold `cells` initial cells:
 /// the report stage's model (its fixed block, its measured per-sample-row cost

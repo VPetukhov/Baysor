@@ -126,17 +126,29 @@ static double chunk_cells_per_row(const std::vector<std::int64_t>& masses,
     return cells_per_row;
 }
 
+std::vector<std::string> chunk_plan_lines(const ChunkPlan& plan) {
+    std::vector<std::string> lines{chunk_summary(plan)};
+    const std::string prior_line = chunk_prior_cells_summary(plan);
+    if (!prior_line.empty()) lines.push_back(prior_line);
+    for (const auto& line : format_chunk_table(plan)) lines.push_back(line);
+    return lines;
+}
+
+std::int64_t largest_chunk_peak(const ChunkPlan& plan) {
+    if (plan.chunks.empty()) return 0;
+    return std::max_element(plan.chunks.begin(), plan.chunks.end(),
+                            [](const ChunkInfo& a, const ChunkInfo& b) {
+                                return a.predicted_peak_bytes < b.predicted_peak_bytes;
+                            })->predicted_peak_bytes;
+}
+
 /// The plan's notes, and the warnings when the limit or the largest chunk's
 /// predicted peak is above the machine's available memory or the peak above the
 /// limit.
 static void warn_about_the_chunk_plan(const ChunkPlan& plan, const RunOptions& opts) {
     for (const auto& note : plan.notes) spdlog::warn("Chunk plan: {}", note);
     const MemoryBudget budget = query_memory_budget();
-    const std::int64_t largest = plan.chunks.empty() ? 0
-        : std::max_element(plan.chunks.begin(), plan.chunks.end(),
-            [](const ChunkInfo& a, const ChunkInfo& b) {
-                return a.predicted_peak_bytes < b.predicted_peak_bytes;
-            })->predicted_peak_bytes;
+    const std::int64_t largest = largest_chunk_peak(plan);
     if (budget.known && !opts.chunks.force_single &&
         static_cast<double>(opts.chunks.memory_limit) > budget.available_bytes) {
         spdlog::warn("Chunk plan: --memory-limit is {} but the machine has {} available; a chunk "
@@ -167,8 +179,7 @@ ChunkPreparation prepare_chunks(
     const TissueComponents& tissue,
     const std::string& coordinates,
     const RunOptions& opts,
-    bool need_tables,
-    bool log_table
+    bool need_tables
 ) {
     ChunkPreparation out;
     // The cap has a per-cell term (the segmentation and the finalisation hold
@@ -361,12 +372,7 @@ ChunkPreparation prepare_chunks(
     // The peak of every chunk by the chunk model: the chunk's share of the
     // piece's initial cells and the binding stage (core + halo rows).
     predict_chunk_peaks(out.plan, tissue.n_genes, tissue.n_dims, cells_per_row);
-    if (log_table) {
-        spdlog::info("{}", chunk_summary(out.plan));
-        const std::string prior_line = chunk_prior_cells_summary(out.plan);
-        if (!prior_line.empty()) spdlog::info("{}", prior_line);
-        for (const auto& line : format_chunk_table(out.plan)) spdlog::info("{}", line);
-    }
+    for (const auto& line : chunk_plan_lines(out.plan)) spdlog::info("{}", line);
     warn_about_the_chunk_plan(out.plan, opts);
     return out;
 }
