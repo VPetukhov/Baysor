@@ -40,30 +40,30 @@ struct MoleculeBounds2D {
     double max_y = 0.0;
 };
 
+/// The molecules' bounding box (invalid for an empty input).
 MoleculeBounds2D compute_molecule_bounds(
     const std::vector<double>& mol_x,
     const std::vector<double>& mol_y)
 {
     MoleculeBounds2D bounds;
     if (mol_x.empty() || mol_y.empty()) return bounds;
+    const auto x = std::minmax_element(mol_x.begin(), mol_x.end());
+    const auto y = std::minmax_element(mol_y.begin(), mol_y.end());
     bounds.valid = true;
-    bounds.min_x = bounds.max_x = mol_x[0];
-    bounds.min_y = bounds.max_y = mol_y[0];
-    for (size_t i = 1; i < mol_x.size(); ++i) {
-        bounds.min_x = std::min(bounds.min_x, mol_x[i]);
-        bounds.max_x = std::max(bounds.max_x, mol_x[i]);
-        bounds.min_y = std::min(bounds.min_y, mol_y[i]);
-        bounds.max_y = std::max(bounds.max_y, mol_y[i]);
-    }
+    bounds.min_x = *x.first;
+    bounds.max_x = *x.second;
+    bounds.min_y = *y.first;
+    bounds.max_y = *y.second;
     return bounds;
 }
 
+/// Drops the polygons whose box does not overlap the molecules' box.
 void filter_boundary_polygons_to_molecule_bounds(
     std::vector<BoundaryPolygon>& polygons,
     const MoleculeBounds2D& bounds)
 {
     if (!bounds.valid || polygons.empty()) return;
-    size_t before = polygons.size();
+    const std::size_t before = polygons.size();
     polygons.erase(
         std::remove_if(
             polygons.begin(), polygons.end(),
@@ -72,18 +72,9 @@ void filter_boundary_polygons_to_molecule_bounds(
                        poly.max_y < bounds.min_y || poly.min_y > bounds.max_y;
             }),
         polygons.end());
-
-    if (polygons.size() != before) {
-        spdlog::info( // GCOVR_EXCL_LINE: gcov artifact
-            "Filtered boundary priors to {} polygons overlapping molecule bounds "
-            "[x=({:.2f}, {:.2f}), y=({:.2f}, {:.2f})] from {} total",
-            polygons.size(), bounds.min_x, bounds.max_x, bounds.min_y, bounds.max_y, before);
-    } else {
-        spdlog::info(
-            "All {} boundary polygons overlap molecule bounds "
-            "[x=({:.2f}, {:.2f}), y=({:.2f}, {:.2f})]",
-            before, bounds.min_x, bounds.max_x, bounds.min_y, bounds.max_y);
-    }
+    spdlog::info("{} of {} boundary polygons overlap the molecules' bounds "
+                 "[x=({:.2f}, {:.2f}), y=({:.2f}, {:.2f})]",
+                 polygons.size(), before, bounds.min_x, bounds.max_x, bounds.min_y, bounds.max_y);
 }
 
 bool point_in_polygon(const BoundaryPolygon& poly, double x, double y) {
@@ -388,43 +379,38 @@ std::pair<double, double> estimate_scale_from_assignment(
     }
 
     // One pass over the molecule coordinates: per-label coordinate sums and
-    // counts, accumulated in ascending molecule index.
+    // counts, accumulated in ascending molecule index (one matrix, not a heap
+    // vector per label).
     const int n_dims = data.n_dims();
-    std::vector<Eigen::VectorXd> sums(
-        static_cast<std::size_t>(max_label), Eigen::VectorXd::Zero(n_dims));
+    Eigen::MatrixXd sums = Eigen::MatrixXd::Zero(n_dims, max_label);
     std::vector<std::int64_t> counts(static_cast<std::size_t>(max_label), 0);
     for (std::size_t i = 0; i < assignment.size(); ++i) {
         const int label = assignment[i];
         if (label <= 0 || label > max_label) continue;
-        Eigen::VectorXd& sum = sums[static_cast<std::size_t>(label - 1)];
-        sum(0) += data.x[i];
-        sum(1) += data.y[i];
-        if (n_dims == 3) sum(2) += data.z[i];
+        const auto col = static_cast<Eigen::Index>(label - 1);
+        sums(0, col) += data.x[i];
+        sums(1, col) += data.y[i];
+        if (n_dims == 3) sums(2, col) += data.z[i];
         ++counts[static_cast<std::size_t>(label - 1)];
     }
 
     // Centers of the groups that pass the size threshold
-    std::vector<Eigen::VectorXd> centers;
-    centers.reserve(static_cast<std::size_t>(max_label));
+    std::vector<int> kept;
     for (int k = 0; k < max_label; ++k) {
-        const auto count = counts[static_cast<std::size_t>(k)];
-        if (count < min_molecules_per_cell) continue;
-        centers.push_back(std::move(sums[static_cast<std::size_t>(k)]) /
-                          static_cast<double>(count));
+        if (counts[static_cast<std::size_t>(k)] >= min_molecules_per_cell) kept.push_back(k);
     }
-
-    const int n_centers = static_cast<int>(centers.size());
-    if (n_centers < 3) {
+    if (kept.size() < 3) {
         throw std::runtime_error(
             "Not enough prior cells pass the min_molecules_per_cell threshold (" +
-            std::to_string(n_centers) + " < 3). Please specify scale manually.");
+            std::to_string(kept.size()) + " < 3). Please specify scale manually.");
     }
-
-    Eigen::MatrixXd center_mat(n_dims, n_centers);
-    for (int i = 0; i < n_centers; ++i) {
-        center_mat.col(i) = centers[i];
+    Eigen::MatrixXd centers(n_dims, static_cast<Eigen::Index>(kept.size()));
+    for (std::size_t i = 0; i < kept.size(); ++i) {
+        const auto count = static_cast<double>(counts[static_cast<std::size_t>(kept[i])]);
+        centers.col(static_cast<Eigen::Index>(i)) =
+            sums.col(static_cast<Eigen::Index>(kept[i])) / count;
     }
-    return scale_from_centres(center_mat);
+    return scale_from_centres(centers);
 }
 
 std::pair<double, double> median_and_mad(std::vector<double> values) {
@@ -841,44 +827,32 @@ ImageSegResult load_prior_from_image(
                 TIFFClose(tif); // GCOVR_EXCL_LINE: unreachable
                 throw std::runtime_error("Error reading TIFF scanline " + std::to_string(row)); // GCOVR_EXCL_LINE: unreachable
             }
-            int local_row = static_cast<int>(row - window.row0);
-
-            if (bps == 8) {
-                for (uint32_t c = window.col0; c <= window.col1; ++c) {
-                    uint32_t val = row_buf[c];
-                    if (val > 0) pixel_areas_by_label[val]++;
+            const int local_row = static_cast<int>(row - window.row0);
+            // The image's own label of a column of this scanline, 8, 16 or 32
+            // bits per sample.
+            const auto pixel = [&](uint32_t c) -> std::uint32_t {
+                return bps == 8 ? row_buf[c]
+                     : bps == 16 ? reinterpret_cast<const uint16_t*>(row_buf.data())[c]
+                                 : reinterpret_cast<const uint32_t*>(row_buf.data())[c];
+            };
+            for (uint32_t c = window.col0; c <= window.col1; ++c) {
+                const std::uint32_t val = pixel(c);
+                if (bps == 32 && val > static_cast<std::uint32_t>(std::numeric_limits<int>::max())) {
+                    TIFFClose(tif);
+                    throw std::runtime_error(
+                        "Prior image label " + std::to_string(val) +
+                        " exceeds the 32-bit prior-label limit (2147483647)");
                 }
-            } else if (bps == 16) {
-                const uint16_t* src = reinterpret_cast<const uint16_t*>(row_buf.data());
-                for (uint32_t c = window.col0; c <= window.col1; ++c) {
-                    uint32_t val = src[c];
-                    if (val > 0) pixel_areas_by_label[val]++;
-                }
-            } else if (bps == 32) {
-                const uint32_t* src = reinterpret_cast<const uint32_t*>(row_buf.data());
-                for (uint32_t c = window.col0; c <= window.col1; ++c) {
-                    uint32_t val = src[c];
-                    if (val > static_cast<uint32_t>(std::numeric_limits<int>::max())) {
-                        TIFFClose(tif);
-                        throw std::runtime_error(
-                            "Prior image label " + std::to_string(val) +
-                            " exceeds the 32-bit prior-label limit (2147483647)");
-                    }
-                    if (val > 0) pixel_areas_by_label[val]++;
-                }
+                if (val > 0) pixel_areas_by_label[val]++;
             }
 
             while (mol_ptr < static_cast<std::int64_t>(mol_by_row.size()) &&
                    mol_by_row[static_cast<std::size_t>(mol_ptr)].first == local_row) {
                 const std::int64_t mi = mol_by_row[static_cast<std::size_t>(mol_ptr)].second;
-                int c  = mol_col(mi);
+                const int c = mol_col(mi);
                 if (in_bounds(local_row, c)) {
-                    uint32_t val = 0;
-                    uint32_t src_col = static_cast<uint32_t>(c) + window.col0;
-                    if (bps == 8)       val = row_buf[src_col];
-                    else if (bps == 16) val = reinterpret_cast<const uint16_t*>(row_buf.data())[src_col];
-                    else if (bps == 32) val = reinterpret_cast<const uint32_t*>(row_buf.data())[src_col];
-                    segment_per_molecule[mi] = static_cast<int>(val);
+                    segment_per_molecule[mi] = static_cast<int>(
+                        pixel(static_cast<uint32_t>(c) + window.col0));
                 }
                 ++mol_ptr;
             }
