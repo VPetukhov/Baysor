@@ -2703,33 +2703,21 @@ static std::string shell_quote(const std::string& arg) {
 /// columns the chunk tables pass finds, here from a schema peek (no scan). 72,
 /// the previous fixed guess (an upper bound per record), when the schema
 /// cannot be read.
+/// Bytes per stored molecule the chunk store would write: the flags of its
+/// record layout. The optional columns follow the loader's rule (the #189 rule,
+/// so a text `transcript_id` that holds numbers is a field of the record), which
+/// a probe of the first batch decides.
 static std::int64_t store_record_bytes(const std::string& input, const RunOptions& opts,
                                        bool has_z) {
-    try {
-        int flags = has_z && !opts.molecules.force_2d ? kChunkHasZ : 0;
-        const bool prior = opts.prior.type == PriorInputType::Column &&
-                           !opts.prior.column_name.empty();
-        if (is_atera_transcripts(input)) {
-            flags |= kChunkHasTranscriptId | (prior ? kChunkHasPrior : 0);
-        } else {
-            const std::vector<TableColumn> columns = peek_table_columns(input);
-            auto find = [&](const std::string& name) -> const TableColumn* {
-                for (const auto& c : columns) if (c.name == name) return &c;
-                return nullptr;
-            };
-            if (prior && find(opts.prior.column_name) != nullptr) flags |= kChunkHasPrior;
-            if (const TableColumn* c = find("transcript_id")) {
-                if (c->kind == ColumnKind::Integer || c->kind == ColumnKind::Float) {
-                    flags |= kChunkHasTranscriptId;
-                }
-            }
-            if (find("confidence") != nullptr) flags |= kChunkHasConfidence;
-            if (find("cluster") != nullptr) flags |= kChunkHasCluster;
-        }
-        return ChunkRecordLayout::from_flags(flags).bytes;
-    } catch (const std::exception&) {
-        return 72;
+    int flags = has_z && !opts.molecules.force_2d ? kChunkHasZ : 0;
+    if (opts.prior.type == PriorInputType::Column && !opts.prior.column_name.empty()) {
+        flags |= kChunkHasPrior;
     }
+    const OptionalColumns optional = probe_optional_columns(input);
+    if (optional.transcript_id) flags |= kChunkHasTranscriptId;
+    if (optional.confidence) flags |= kChunkHasConfidence;
+    if (optional.cluster) flags |= kChunkHasCluster;
+    return ChunkRecordLayout::from_flags(flags).bytes;
 }
 
 static int dry_run(

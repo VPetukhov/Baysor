@@ -301,4 +301,16 @@ std::vector<TableColumn> peek_table_columns(const std::string& path);
 /// value (a bounded sample; unparsable values are skipped).
 bool column_sample_has_fraction(const std::string& path, const std::string& column);
 
+/// The optional columns a run keeps (`transcript_id`, `confidence`, `cluster`):
+/// each is present and its first batch holds only numbers or null markers (the
+/// loader's #189 rule ignores a column with a text value whole). A later text
+/// value can still make the loader drop it, so a true here can overstate the
+/// record of a memory estimate, never understate it.
+struct OptionalColumns {
+    bool transcript_id = false;
+    bool confidence = false;
+    bool cluster = false;
+};
+OptionalColumns probe_optional_columns(const std::string& path);
+
 } // namespace baysor

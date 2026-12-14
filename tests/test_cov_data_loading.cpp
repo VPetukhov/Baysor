@@ -232,6 +232,27 @@ TEST(Cov1Data_Readers, TablesAreReadColumnByColumnInTheRequestedOrder) {
                      "Column 'nope' not found in the data");
 }
 
+TEST(Cov1Data_Readers, OptionalColumnsFollowTheLoaderRule) {
+    // A text `transcript_id` that holds numbers is kept by the loader (and is a
+    // field of the chunk store's record); one with text values is ignored whole.
+    TempDir dir("cov1_data");
+    auto numeric_text = arr_str({"1000", "1001"});
+    auto text = arr_str({"high", "low"});
+    auto path = write_parquet(dir, "opt.parquet",
+                              {{"transcript_id", numeric_text}, {"confidence", text}});
+    const auto columns = baysor::probe_optional_columns(path);
+    EXPECT_TRUE(columns.transcript_id);
+    EXPECT_FALSE(columns.confidence);
+    EXPECT_FALSE(columns.cluster);
+
+    // A null marker is no text value; a CSV column of numbers is kept.
+    const auto csv = dir.write("opt.csv", "x,y,gene,cluster,confidence\n1,1,G,NA,0.5\n2,2,G,2,0.6\n");
+    const auto from_csv = baysor::probe_optional_columns(csv);
+    EXPECT_TRUE(from_csv.cluster);
+    EXPECT_TRUE(from_csv.confidence);
+    EXPECT_FALSE(from_csv.transcript_id);
+}
+
 TEST(Cov1Data_Readers, FloatLabelColumnTextIsTheScalarsText) {
     // A float-typed label column (pandas ids with missing values) is read
     // without a Scalar per cell; the text must be the one Scalar::ToString

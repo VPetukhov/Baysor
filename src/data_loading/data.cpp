@@ -1034,6 +1034,44 @@ std::shared_ptr<arrow::RecordBatchReader> open_csv_stream(const std::string& pat
 
 }  // namespace
 
+OptionalColumns probe_optional_columns(const std::string& path) {
+    OptionalColumns columns;
+    if (is_atera_transcripts(path)) {
+        columns.transcript_id = true;   // the reader's ids are always numbers
+        return columns;
+    }
+    const InputFormat fmt = input_format(path);
+    std::shared_ptr<arrow::Schema> schema;
+    std::shared_ptr<parquet::arrow::FileReader> parquet_reader;
+    if (fmt.parquet()) {
+        parquet_reader = open_parquet_reader(path);
+        schema = get_parquet_schema(parquet_reader);
+    } else {
+        schema = csv_header(path, fmt);
+    }
+    // The present columns, by kOptionalNames order.
+    Projection p;
+    std::vector<std::size_t> present;
+    for (std::size_t c = 0; c < kOptionalNames.size(); ++c) {
+        if (!has_column(schema, kOptionalNames[c])) continue;
+        p.add(kOptionalRoles[c], schema, kOptionalNames[c]);
+        present.push_back(c);
+    }
+    if (present.empty()) return columns;
+    std::shared_ptr<arrow::RecordBatchReader> stream;
+    if (fmt.parquet()) stream = p.read(*parquet_reader, schema);
+    else stream = open_csv_stream(path, fmt, p);
+    std::shared_ptr<arrow::RecordBatch> batch;
+    arrow_unwrap(stream->ReadNext(&batch));
+    if (!fmt.parquet()) drain(*stream);   // no read-ahead outlives the probe
+    if (!batch) return columns;
+    bool* const slots[] = {&columns.transcript_id, &columns.confidence, &columns.cluster};
+    for (const std::size_t c : present) {
+        *slots[c] = column_is_numeric(p.column(*batch, kOptionalRoles[c]));
+    }
+    return columns;
+}
+
 struct MoleculeTable::Impl {
     std::string path;
     MoleculeInputOptions opts;
