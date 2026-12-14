@@ -12,6 +12,7 @@
 #include "baysor/reporting/component_merge.h"
 #include "baysor/reporting/output.h"
 #include "baysor/reporting/output_stage.h"
+#include "baysor/reporting/report_image.h"
 #include "baysor/reporting/qc_flags.h"
 #include "baysor/utils/checkpoint_io.h"
 #include "baysor/utils/general.h"
@@ -818,7 +819,8 @@ void write_molecule_table(const std::string& dir, const ChunkStoreMeta& meta,
         out.z = row.z;
         out.confidence = mol.confidence;
         out.cluster = seg_cluster ? mol.cluster : row.cluster;
-        out.ncv_color = std::string_view(mol.ncv_color.data(), mol.ncv_color.size());
+        out.ncv_color =
+            packed_hex_color(std::string_view(mol.ncv_color.data(), mol.ncv_color.size()));
         out.assignment_confidence = mol.assignment_confidence;
         out.prior = row.prior;
         writer.add(out);

@@ -82,7 +82,7 @@ struct MoleculeTableRow {
     double x = 0, y = 0, z = 0;
     double confidence = 0;
     int cluster = 0;
-    std::string_view ncv_color;
+    std::uint32_t ncv_color = 0;  ///< packed 0xRRGGBB; the writers format #RRGGBB
     double assignment_confidence = 0;
     std::int32_t prior = 0;
 };
@@ -122,15 +122,15 @@ private:
 };
 
 /// The molecule table of a run held in memory (the molecules in input order).
-/// `ncv_color`, `assignment_confidence` and `cluster` are optional columns
-/// (null or empty: absent); `transcript_id`, `confidence`, `z` and
-/// `prior_segmentation` come from `data` when it has them.
+/// `ncv_color` (packed 0xRRGGBB), `assignment_confidence` and `cluster` are
+/// optional columns (null or empty: absent); `transcript_id`, `confidence`, `z`
+/// and `prior_segmentation` come from `data` when it has them.
 void save_molecule_table(const MoleculeData& data,
                          const std::vector<int>& assignment,
                          const std::vector<std::string>& gene_names,
                          OutputStyle style,
                          const std::string& path,
-                         const std::vector<std::string>* ncv_color = nullptr,
+                         const std::vector<std::uint32_t>* ncv_color = nullptr,
                          const std::vector<double>* assignment_confidence = nullptr,
                          const std::vector<int>* cluster = nullptr);
 

@@ -60,14 +60,18 @@ NcvColorModel finalize_ncv_color_model(
 /// LAB (D65 reference white) to linear sRGB, without gamma and clamping.
 std::array<double, 3> lab_to_linear_rgb(double L, double a, double b);
 
-/// Convert a 3 x n LAB embedding to `#RRGGBB` strings (rows L, a, b), one per
-/// column, through the thread pool.
+/// Convert a 3 x n LAB embedding to packed 0xRRGGBB colours (rows L, a, b),
+/// one per column, through the thread pool.
+std::vector<std::uint32_t> embedding_to_rgb(const Eigen::MatrixXd& lab_embedding);
+
+/// The `#RRGGBB` strings of an embedding (hex_color of every colour): the
+/// seven bytes the `.seg` patch of the chunk runner writes.
 std::vector<std::string> embedding_to_hex(const Eigen::MatrixXd& lab_embedding);
 
 /// The colours of a block of query molecules: `first` is the position of the
 /// block's first molecule in the query list.
 using NcvColorSink =
-    std::function<void(std::int64_t first, const std::vector<std::string>& colors)>;
+    std::function<void(std::int64_t first, const std::vector<std::uint32_t>& colors)>;
 
 /// The projected vectors of a block, for callers that accumulate more than
 /// colours (the reports sum them per gene). `first` is the position of the
@@ -101,7 +105,7 @@ struct NcvReportEmbedding {
     std::vector<std::int64_t> gene_molecules;
     std::vector<double> gene_umap_x;
     std::vector<double> gene_umap_y;
-    std::vector<std::string> gene_colors;
+    std::vector<std::uint32_t> gene_colors;  ///< packed 0xRRGGBB
 };
 
 /// Fills `report` from `gene_sum` (n_components x n_genes) and
@@ -117,7 +121,7 @@ void fill_gene_report_points(const NcvColorModel& model,
 /// graph clustering; otherwise fitted here), the colour model on its anchors
 /// and the projection of every molecule. `report` (optional) receives the
 /// gene points.
-std::vector<std::string> ncv_full_colors(
+std::vector<std::uint32_t> ncv_full_colors(
     const Eigen::MatrixXd& pos_data,
     const std::vector<int>& genes,
     int n_genes,
@@ -130,7 +134,7 @@ std::vector<std::string> ncv_full_colors(
 
 /// The full colours of molecules whose NCV vectors are given (`segfree`):
 /// every molecule is an anchor of the colour model.
-std::vector<std::string> ncv_colors_of_vectors(
+std::vector<std::uint32_t> ncv_colors_of_vectors(
     const Eigen::MatrixXf& mol_vecs,
     const std::vector<double>& confidence,
     const NcvFullOptions& opts = {}
@@ -139,6 +143,9 @@ std::vector<std::string> ncv_colors_of_vectors(
 /// The confidence thresholds of the NCV anchors, tried in order.
 inline constexpr std::array<double, 8> kNcvConfidenceLadder = {0.95, 0.90, 0.85, 0.80,
                                                                0.75, 0.70, 0.60, 0.50};
+
+/// The packed "no colour" grey of every NCV fallback path (0xRRGGBB).
+inline constexpr std::uint32_t kNcvFallbackColor = 0x808080u;
 
 /// The ladder level of the anchors: the first threshold with at least
 /// `target` molecules (`counts[t]` molecules have confidence >=

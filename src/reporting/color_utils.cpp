@@ -1,4 +1,5 @@
 #include "baysor/reporting/color_utils.h"
+#include "baysor/reporting/report_image.h"
 #include "baysor/processing/data_processing/neighborhood_composition.h"
 #include "baysor/processing/data_processing/umap_wrappers.h"
 #include "baysor/processing/models/adj_list.h"
@@ -57,8 +58,6 @@ std::vector<std::size_t> even_subsample(std::size_t n, std::int64_t m) {
 
 namespace {
 
-constexpr const char* NCV_FALLBACK_COLOR = "#808080";
-
 inline double lab_f_inv(double t) {
     constexpr double delta = 6.0 / 29.0;
     if (t > delta) return t * t * t;
@@ -89,22 +88,27 @@ std::array<double, 3> lab_to_linear_rgb(double L, double a, double b) {
             0.0556434 * X - 0.2040259 * Y + 1.0572252 * Z};
 }
 
-std::vector<std::string> embedding_to_hex(const Eigen::MatrixXd& lab_embedding) {
-    static constexpr char kHex[] = "0123456789ABCDEF";
+std::vector<std::uint32_t> embedding_to_rgb(const Eigen::MatrixXd& lab_embedding) {
     const std::int64_t n = static_cast<std::int64_t>(lab_embedding.cols());
-    std::vector<std::string> colors(static_cast<std::size_t>(n));
+    std::vector<std::uint32_t> colors(static_cast<std::size_t>(n));
     parallel_for(0, n, 4096, [&](std::int64_t i) {
         const std::array<double, 3> rgb = lab_to_linear_rgb(
             lab_embedding(0, i), lab_embedding(1, i), lab_embedding(2, i));
-        char hex[7] = {'#'};
+        std::uint32_t packed = 0;
         for (int c = 0; c < 3; ++c) {
-            const int byte = clamp_byte(srgb_gamma(rgb[static_cast<std::size_t>(c)]));
-            hex[1 + 2 * c] = kHex[byte >> 4];
-            hex[2 + 2 * c] = kHex[byte & 15];
+            packed = (packed << 8) | static_cast<std::uint32_t>(
+                clamp_byte(srgb_gamma(rgb[static_cast<std::size_t>(c)])));
         }
-        colors[static_cast<std::size_t>(i)].assign(hex, sizeof(hex));
+        colors[static_cast<std::size_t>(i)] = packed;
     });
     return colors;
+}
+
+std::vector<std::string> embedding_to_hex(const Eigen::MatrixXd& lab_embedding) {
+    const std::vector<std::uint32_t> colors = embedding_to_rgb(lab_embedding);
+    std::vector<std::string> hex(colors.size());
+    for (std::size_t i = 0; i < colors.size(); ++i) hex[i] = hex_color(colors[i]);
+    return hex;
 }
 
 // ============================================================================
@@ -442,8 +446,8 @@ void project_ncv_colors_streaming(
         }
         constexpr std::int64_t block = 32768;
         for (std::int64_t start = 0; start < n_query; start += block) {
-            const std::vector<std::string> fallback(
-                static_cast<std::size_t>(std::min(block, n_query - start)), NCV_FALLBACK_COLOR);
+            const std::vector<std::uint32_t> fallback(
+                static_cast<std::size_t>(std::min(block, n_query - start)), kNcvFallbackColor);
             sink(start, fallback);
         }
         return;
@@ -463,7 +467,7 @@ void project_ncv_colors_streaming(
             if (vecs_sink) vecs_sink(block_start, block_ids, block_vecs);
             Eigen::MatrixXd emb = interpolate_ncv_embedding(interp, anchor_index, block_vecs);
             apply_lab_normalization_params(emb, lab);
-            sink(block_start, embedding_to_hex(emb));
+            sink(block_start, embedding_to_rgb(emb));
         }
     );
 }
@@ -506,7 +510,7 @@ void fill_gene_report_points(const NcvColorModel& model,
     }
     Eigen::MatrixXd gene_emb = interpolate_ncv_embedding(colour, mean_vecs);
     apply_lab_normalization_params(gene_emb, lab_of(model));
-    report.gene_colors = embedding_to_hex(gene_emb);
+    report.gene_colors = embedding_to_rgb(gene_emb);
     const Eigen::MatrixXd gene_xy = interpolate_ncv_embedding(position, mean_vecs);
 
     report.gene_ids = std::move(ids);
@@ -520,7 +524,7 @@ void fill_gene_report_points(const NcvColorModel& model,
     }
 }
 
-std::vector<std::string> ncv_full_colors(
+std::vector<std::uint32_t> ncv_full_colors(
     const Eigen::MatrixXd& pos_data,
     const std::vector<int>& genes,
     int n_genes,
@@ -531,7 +535,7 @@ std::vector<std::string> ncv_full_colors(
     NcvReportEmbedding* report
 ) {
     const std::int64_t n_mols = static_cast<std::int64_t>(genes.size());
-    std::vector<std::string> colors(static_cast<std::size_t>(n_mols), NCV_FALLBACK_COLOR);
+    std::vector<std::uint32_t> colors(static_cast<std::size_t>(n_mols), kNcvFallbackColor);
     if (n_mols == 0 || n_genes <= 0) return colors;
 
     // The basis: graph clustering's, when its neighbourhood is this one.
@@ -577,7 +581,7 @@ std::vector<std::string> ncv_full_colors(
     }
     project_ncv_colors_streaming(
         model, pos_data, genes, model_genes, nullptr,
-        [&](std::int64_t first, const std::vector<std::string>& block) {
+        [&](std::int64_t first, const std::vector<std::uint32_t>& block) {
             std::copy(block.begin(), block.end(),
                       colors.begin() + static_cast<std::ptrdiff_t>(first));
         },
@@ -595,14 +599,14 @@ std::vector<std::string> ncv_full_colors(
     return colors;
 }
 
-std::vector<std::string> ncv_colors_of_vectors(
+std::vector<std::uint32_t> ncv_colors_of_vectors(
     const Eigen::MatrixXf& mol_vecs,
     const std::vector<double>& confidence,
     const NcvFullOptions& opts
 ) {
     const std::int64_t n_mols = static_cast<std::int64_t>(mol_vecs.cols());
     if (n_mols == 0 || mol_vecs.rows() < 3) {
-        return std::vector<std::string>(static_cast<std::size_t>(n_mols), NCV_FALLBACK_COLOR);
+        return std::vector<std::uint32_t>(static_cast<std::size_t>(n_mols), kNcvFallbackColor);
     }
     // Every molecule is an anchor: the model's Lab colours of its anchors are
     // the molecules' colours.
@@ -614,9 +618,9 @@ std::vector<std::string> ncv_colors_of_vectors(
         spdlog::warn("NCV color embedding fallback: insufficient anchor molecules after adaptive "
                      "thresholding (threshold={:.2f}, anchors={}).",
                      model.chosen_threshold, model.anchor_count);
-        return std::vector<std::string>(static_cast<std::size_t>(n_mols), NCV_FALLBACK_COLOR);
+        return std::vector<std::uint32_t>(static_cast<std::size_t>(n_mols), kNcvFallbackColor);
     }
-    return embedding_to_hex(lab);
+    return embedding_to_rgb(lab);
 }
 
 NcvBasisModel fit_ncv_basis_model(

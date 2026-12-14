@@ -316,7 +316,7 @@ void write_tiff(const std::string& path, const TiffSpec& s, const std::function<
 
 struct Synthetic {
     baysor::MoleculeData data;
-    std::vector<std::string> ncv;
+    std::vector<std::uint32_t> ncv;
     std::vector<double> edges;
     baysor::NoiseFitResult noise;
     std::vector<int> assignment, clusters;
@@ -368,7 +368,7 @@ Synthetic make_synthetic(bool with_z = true, unsigned seed = 7, double W = 200, 
     for (int i = 0; i < n; ++i) {
         s.data.confidence.push_back(s.assignment[i] > 0 ? 0.97 : 0.2);
         s.assign_conf.push_back(s.assignment[i] > 0 ? 0.9 : 0.4);
-        s.ncv.push_back(s.data.x[i] < W / 2 ? "#d04030" : "#3060d0");
+        s.ncv.push_back(s.data.x[i] < W / 2 ? 0xd04030u : 0x3060d0u);
         s.edges.push_back(s.assignment[i] > 0 ? 1.5 + 0.1 * (i % 7) : 6.0 + (i % 5));
     }
     s.noise.signal_mu = 1.8; s.noise.signal_sigma = 0.3;
@@ -1189,7 +1189,7 @@ TEST(Reports, TabInventoryFoldsAndMergedSummary) {
     nr.gene_molecules = {10, 20, 30};
     nr.gene_umap_x = {0.0, 1.0, 2.0};
     nr.gene_umap_y = {1.0, 0.0, 1.0};
-    nr.gene_colors = {"#ff0000", "#00ff00", "#0000ff"};
+    nr.gene_colors = {0xff0000u, 0x00ff00u, 0x0000ffu};
     in.ncv_report = &nr;
     const auto out = baysor::generate_reports(in, true);
     const std::string& h = out.html;
@@ -1242,7 +1242,7 @@ TEST(Reports, GeneManifoldHasOnePointPerGeneAndBothViews) {
     nr.gene_molecules = {10, 20, 30};
     nr.gene_umap_x = {0.5, 1.5, 2.5};
     nr.gene_umap_y = {1.5, 0.5, 1.5};
-    nr.gene_colors = {"#ff0000", "#00ff00", "#0000ff"};
+    nr.gene_colors = {0xff0000u, 0x00ff00u, 0x0000ffu};
     in.ncv_report = &nr;
 
     baysor::ClusteringResult clustering;
@@ -1282,7 +1282,7 @@ TEST(Reports, GeneManifoldFallbackUsesClusterShareNotRawCounts) {
     nr.gene_molecules = {10, 20, 30};
     nr.gene_umap_x = {0.0, 1.0, 2.0};
     nr.gene_umap_y = {0.0, 1.0, 2.0};
-    nr.gene_colors = {"#ff0000", "#00ff00", "#0000ff"};
+    nr.gene_colors = {0xff0000u, 0x00ff00u, 0x0000ffu};
     in.ncv_report = &nr;
 
     const auto out = baysor::generate_reports(in, true);

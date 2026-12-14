@@ -129,7 +129,7 @@ std::string gene_manifold_figure(const Context& c) {
     array("x", [&](int i) { j << json_number(nr->gene_umap_x[static_cast<size_t>(i)]); });
     array("y", [&](int i) { j << json_number(nr->gene_umap_y[static_cast<size_t>(i)]); });
     array("c", [&](int i) {
-        j << packed_hex_color(nr->gene_colors[static_cast<size_t>(i)], 0x4e79a7u);
+        j << nr->gene_colors[static_cast<size_t>(i)];
     });
     array("q", [&](int i) { j << nr->gene_molecules[static_cast<size_t>(i)]; });
     array("k", [&](int i) { j << gene_cluster[static_cast<size_t>(i)]; });

@@ -1419,7 +1419,7 @@ static int segment_dataset(
                 "outputs.");
         }
 
-        std::vector<std::string> ncv_color;
+        std::vector<std::uint32_t> ncv_color;
         std::optional<NcvReportEmbedding> ncv_report;
         const bool fast_ncv = opts.plotting.ncv_method == "fast";
         if (!args.skip_ncv_color) {
@@ -2997,7 +2997,7 @@ int cmd_preview(
     // structure embedding store molecule IDs.
     std::optional<NoiseFitResult> noise_result;
     GeneStructureEmbedding gene_structure;
-    std::vector<std::string> gene_colors;
+    std::vector<std::uint32_t> gene_colors;
     std::vector<double> edge_lengths_out;
     auto preview_with_ids = [&](auto idx_tag) {
         using IdxT = typename decltype(idx_tag)::type;
@@ -3144,7 +3144,10 @@ int cmd_segfree(
     Eigen::SparseMatrix<float> ncv_mat = neighb_cm.transpose();
 
     LoomColAttrs col_attrs;
-    col_attrs["ncv_color"]  = gene_colors;  // vector<string>
+    std::vector<std::string> ncv_hex;
+    ncv_hex.reserve(gene_colors.size());
+    for (std::uint32_t rgb : gene_colors) ncv_hex.push_back(hex_color(rgb));
+    col_attrs["ncv_color"]  = std::move(ncv_hex);
     col_attrs["confidence"] = std::vector<double>(data.confidence.begin(),
                                                    data.confidence.end());
 

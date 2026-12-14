@@ -38,7 +38,7 @@ struct OutputStageInputs {
     const std::vector<int>* cell_lifespan = nullptr;
     /// NCV colours for the molecule table; freed before the polygons when
     /// `!plot` (nothing reads them then).
-    std::vector<std::string>* ncv_color = nullptr;
+    std::vector<std::uint32_t>* ncv_color = nullptr;  ///< packed 0xRRGGBB
     /// The expected-count matrix (absent with --no-expected-counts).
     const std::optional<AnyCountMatrix>* expected_counts = nullptr;
     int n_cells = 0;

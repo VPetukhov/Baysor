@@ -23,6 +23,7 @@
 #include "baysor/processing/distributions/mv_normal.h"
 #include "baysor/processing/distributions/categorical_smoothed.h"
 #include "baysor/reporting/color_utils.h"
+#include "baysor/reporting/report_image.h"
 #include "baysor/reporting/output.h"
 
 #include <Eigen/Dense>
@@ -2838,8 +2839,8 @@ TEST(ColorUtils, GeneCompositionColorEmbedding) {
 
     ASSERT_EQ(colors.size(), 50u);
     for (const auto& c : colors) {
-        EXPECT_EQ(c.size(), 7u);
-        EXPECT_EQ(c[0], '#');
+        EXPECT_EQ(baysor::hex_color(c).size(), 7u);
+        EXPECT_EQ(baysor::hex_color(c)[0], '#');
     }
 }
 
@@ -2860,7 +2861,7 @@ TEST(ColorUtils, GeneCompositionColorEmbeddingFallsBackWithoutHighConfidenceAnch
 
     ASSERT_EQ(colors.size(), static_cast<size_t>(mol_vecs.cols()));
     for (const auto& c : colors) {
-        EXPECT_EQ(c, "#808080");
+        EXPECT_EQ(c, 0x808080u);
     }
 }
 
@@ -2884,9 +2885,9 @@ TEST(ColorUtils, GeneCompositionColorEmbeddingLowersThresholdWhenNeeded) {
     ASSERT_EQ(colors.size(), static_cast<size_t>(mol_vecs.cols()));
     bool saw_non_fallback = false;
     for (const auto& c : colors) {
-        EXPECT_EQ(c.size(), 7u);
-        EXPECT_EQ(c[0], '#');
-        if (c != "#808080") saw_non_fallback = true;
+        EXPECT_EQ(baysor::hex_color(c).size(), 7u);
+        EXPECT_EQ(baysor::hex_color(c)[0], '#');
+        if (c != 0x808080u) saw_non_fallback = true;
     }
     EXPECT_TRUE(saw_non_fallback);
 }
@@ -2918,11 +2919,11 @@ TEST(ColorUtils, GeneCompositionColorEmbeddingStreamingDoesNotCollapseToSingleCo
                                           /*k_neighbors=*/8, opts);
 
     ASSERT_EQ(colors.size(), static_cast<size_t>(n));
-    std::set<std::string> unique(colors.begin(), colors.end());
+    std::set<std::uint32_t> unique(colors.begin(), colors.end());
     EXPECT_GT(unique.size(), 1u);
     for (const auto& c : colors) {
-        EXPECT_EQ(c.size(), 7u);
-        EXPECT_EQ(c[0], '#');
+        EXPECT_EQ(baysor::hex_color(c).size(), 7u);
+        EXPECT_EQ(baysor::hex_color(c)[0], '#');
     }
 }
 

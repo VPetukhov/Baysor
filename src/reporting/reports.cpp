@@ -44,14 +44,7 @@ Context::Context(const ReportInputs& inputs) : in(inputs), d(*inputs.data), st(i
     index = SpatialIndex(d.x, d.y, std::max(5.0, std::sqrt(area / 40000.0)));
 
     has_ncv = inputs.ncv_color && static_cast<std::int64_t>(inputs.ncv_color->size()) == n && n > 0;
-    if (has_ncv) {
-        ncv_rgb.resize(static_cast<std::size_t>(n));
-        for (std::size_t i = 0; i < ncv_rgb.size(); ++i) {
-            Rgb c{150, 150, 150};
-            parse_hex_color((*inputs.ncv_color)[i], c);
-            ncv_rgb[i] = pack_rgb(c);
-        }
-    }
+    if (has_ncv) ncv_rgb = *inputs.ncv_color;
     has_assignment = inputs.assignment && static_cast<std::int64_t>(inputs.assignment->size()) == n;
     has_clusters = inputs.molecule_clusters && static_cast<std::int64_t>(inputs.molecule_clusters->size()) == n && n > 0;
     if (has_clusters) {

@@ -105,18 +105,18 @@ void write_molecule_table(const OutputStageInputs& in, MoleculeData& data,
                           const std::vector<int>& assignment,
                           const std::vector<double>& assignment_confidence,
                           const std::vector<int>& cluster_per_molecule,
-                          std::vector<std::string>& ncv_color) {
+                          std::vector<std::uint32_t>& ncv_color) {
     run_control::set_stage("writing the molecule table");
     run_control::test_fail_point("molecule_table");
     spdlog::info("Saving segmented molecule table...");
     save_molecule_table(data, assignment, data.gene_names, in.output_style,
                         in.paths->segmented_df, &ncv_color, &assignment_confidence,
                         cluster_per_molecule.empty() ? nullptr : &cluster_per_molecule);
-    // The molecule table is the last reader of the NCV colour strings and the
+    // The molecule table is the last reader of the NCV colours and the
     // transcript IDs without --plot (the reports read both). Release them
     // before the polygon estimation, whose transient is the outputs-stage peak.
     if (!in.plot) {
-        if (in.ncv_color) std::vector<std::string>().swap(*in.ncv_color);
+        if (in.ncv_color) std::vector<std::uint32_t>().swap(*in.ncv_color);
         std::vector<std::uint64_t>().swap(data.source_transcript_id);
         release_free_heap();
     }
@@ -271,7 +271,6 @@ OutputStageResult write_output_stage(const OutputStageInputs& in) {
     const std::vector<int>& assignment = *in.assignment;
     static const std::vector<double> kNoConfidence;
     static const std::vector<int> kNoInts;
-    static const std::vector<std::string> kNoColor;
     const std::vector<double>& assignment_confidence =
         in.assignment_confidence ? *in.assignment_confidence : kNoConfidence;
     const std::vector<int>& cluster_per_molecule =
@@ -279,8 +278,8 @@ OutputStageResult write_output_stage(const OutputStageInputs& in) {
     const std::vector<int>& cluster_per_cell =
         in.cluster_per_cell ? *in.cluster_per_cell : kNoInts;
     const std::vector<int>& cell_lifespan = in.cell_lifespan ? *in.cell_lifespan : kNoInts;
-    std::vector<std::string> unused_color;
-    std::vector<std::string>& ncv_color = in.ncv_color ? *in.ncv_color : unused_color;
+    std::vector<std::uint32_t> unused_color;
+    std::vector<std::uint32_t>& ncv_color = in.ncv_color ? *in.ncv_color : unused_color;
     const int n_cells = in.n_cells;
     // Names are indexed by cell id. They cover every assigned label so the
     // polygons are named exactly like the molecule table (#165); the cell-stats

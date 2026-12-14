@@ -88,7 +88,7 @@ struct InsetMolecules {
 /// the first block.
 struct ReportInputs {
     const MoleculeData* data = nullptr;              ///< required; confidence must be filled
-    const std::vector<std::string>* ncv_color = nullptr;
+    const std::vector<std::uint32_t>* ncv_color = nullptr;  ///< packed 0xRRGGBB
     const std::vector<double>* edge_lengths = nullptr;
     const NoiseFitResult* noise = nullptr;
     int confidence_nn_id = 0;
