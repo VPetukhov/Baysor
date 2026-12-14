@@ -50,12 +50,19 @@
 #include "baysor/reporting/gene_structure.h"
 #include "baysor/utils/options.h"
 #include "baysor/utils/thread_pool.h"
+#include "test_chunk_helpers.h"
 #include "test_cov_helpers.h"
 
 namespace {
 
 using namespace baysor;
+using baysor_test::build_store;
+using baysor_test::chunk_ids;
+using baysor_test::fixture_molecule_options;
+using baysor_test::fixture_prior_options;
 using baysor_test::PoolSizeGuard;
+using baysor_test::read_binary;
+using baysor_test::StoreFixture;
 using baysor_test::TempDir;
 
 // ---------------------------------------------------------------------------
@@ -87,12 +94,6 @@ void expect_vector_bitwise(const std::vector<double>& a, const std::vector<doubl
     EXPECT_EQ(std::memcmp(a.data(), b.data(), a.size() * sizeof(double)), 0);
 }
 
-void expect_probs_bitwise(const Eigen::MatrixXd& a, const Eigen::MatrixXd& b) {
-    ASSERT_EQ(a.rows(), b.rows());
-    ASSERT_EQ(a.cols(), b.cols());
-    EXPECT_EQ(std::memcmp(a.data(), b.data(),
-                          static_cast<std::size_t>(a.size()) * sizeof(double)), 0);
-}
 
 // ---------------------------------------------------------------------------
 // Blocks for the noise-EM tests
@@ -127,115 +128,6 @@ BlockData make_block(std::int64_t n, unsigned seed, int nn_id) {
         edges, n, nullptr, nullptr);
     block.min_confidence.assign(static_cast<std::size_t>(n), 0.0);
     return block;
-}
-
-// ---------------------------------------------------------------------------
-// A synthetic tissue piece and its store
-// ---------------------------------------------------------------------------
-
-/// A CSV of cells on a jittered lattice plus a little uniform background.
-std::string write_tissue(const TempDir& dir, int n_side, double step, double jitter,
-                         int molecules_per_cell, unsigned seed, int n_gene_names = 7,
-                         double quantum = 0.0, int n_isolated = 0) {
-    std::mt19937 rng(seed);
-    std::normal_distribution<double> offset(0.0, jitter);
-    std::uniform_real_distribution<double> unif(0.0, 1.0);
-    std::vector<std::string> genes;
-    for (int g = 0; g < n_gene_names; ++g) {
-        genes.push_back("G" + std::to_string(g + 1));
-    }
-    std::vector<std::string> lines;
-    lines.push_back("x,y,gene,prior");
-    auto add = [&](double x, double y, int prior) {
-        // A grid of `quantum`: many molecules share a coordinate sum.
-        if (quantum > 0.0) {
-            x = std::round(x / quantum) * quantum;
-            y = std::round(y / quantum) * quantum;
-        }
-        char buffer[160];
-        std::snprintf(buffer, sizeof(buffer), "%.17g,%.17g,%s,%d", x, y,
-                      genes[static_cast<std::size_t>(rng() % genes.size())].c_str(), prior);
-        lines.push_back(buffer);
-    };
-    for (int cj = 0; cj < n_side; ++cj) {
-        for (int ci = 0; ci < n_side; ++ci) {
-            const int prior = 1 + ci + n_side * cj;
-            const double cx = static_cast<double>(ci) * step + unif(rng) * 0.2 * step;
-            const double cy = static_cast<double>(cj) * step + unif(rng) * 0.2 * step;
-            for (int m = 0; m < molecules_per_cell; ++m) {
-                add(cx + offset(rng), cy + offset(rng), prior);
-            }
-        }
-    }
-    for (int i = 0; i < 300; ++i) {
-        add(unif(rng) * step * static_cast<double>(n_side),
-            unif(rng) * step * static_cast<double>(n_side), 0);
-    }
-    // Isolated molecules beside the tissue (glass): their neighbourhoods are
-    // wider than a chunk's halo.
-    for (int i = 0; i < n_isolated; ++i) {
-        add(-45.0 - 9.0 * static_cast<double>(i % 3),
-            step * static_cast<double>(n_side) * (static_cast<double>(i) + 0.5) /
-                static_cast<double>(n_isolated), 0);
-    }
-    std::string text;
-    for (const auto& line : lines) text += line + "\n";
-    return dir.write("molecules.csv", text);
-}
-
-struct StoreFixture {
-    std::string csv;
-    std::string store;
-    std::int64_t budget = 0;
-    double halo_um = 0;
-};
-
-/// Plan and write a chunk store for the one piece of the CSV. `single_chunk`
-/// uses a planner that never cuts (the piece stays one chunk). `halo_um`
-/// larger than the piece makes every halo cover the whole piece.
-StoreFixture build_store(const TempDir& dir, int n_side, double step, bool single_chunk,
-                         double halo_um, std::int64_t budget, int min_molecules_per_gene = 1,
-                         int n_gene_names = 7, double quantum = 0.0, int n_isolated = 0,
-                         bool with_prior = true) {
-    StoreFixture fixture;
-    fixture.csv = write_tissue(dir, n_side, step, 1.2, 12, 7u, n_gene_names, quantum, n_isolated);
-    fixture.budget = budget;
-    fixture.halo_um = halo_um;
-    MoleculeInputOptions mol;
-    mol.record_input_rows = true;
-    mol.min_molecules_per_gene = min_molecules_per_gene;
-    PriorInputOptions prior;
-    if (with_prior) {
-        prior.type = PriorInputType::Column;
-        prior.column_name = "prior";
-        prior.min_molecules_per_segment = 3;
-    }
-    DatasetSummary summary;
-    FineGrid fine;
-    const ComponentParams cparams;
-    const DensityGrid density = scan_density_grid(fixture.csv, mol, cparams, &summary, &fine);
-    const ComponentDetection det = detect_components(density, &fine, cparams);
-    EXPECT_EQ(det.map.n_components, 1);
-    const ChunkGrid grid = chunk_grid_from_detection(density, fine, det);
-    ChunkParams params;
-    params.molecule_budget = single_chunk ? 1 : budget;
-    params.single_chunk = single_chunk;
-    params.halo_um = halo_um;
-    ChunkScanSpec spec;
-    spec.input = fixture.csv;
-    spec.molecules = mol;
-    spec.prior = prior;
-    spec.components = det.map;
-    spec.min_molecules_per_segment = prior.min_molecules_per_segment;
-    spec.min_molecules_per_cell = 20;
-    spec.need_prior_counts = true;
-    const ChunkTableResult info = scan_chunk_tables(spec);
-    const ChunkPlan plan = plan_chunks(grid, params, /*scale=*/-1.0);
-    EXPECT_FALSE(plan.chunks.empty());
-    if (single_chunk) EXPECT_EQ(plan.chunks.size(), 1u);
-    fixture.store = dir.file("store");
-    write_chunk_store(plan, spec, info, fixture.store);
-    return fixture;
 }
 
 /// What a monolith run on `data` computes: the confidence stage's fit and the
@@ -284,15 +176,6 @@ ChunkFitOptions fit_options(int nn_id) {
     return opts;
 }
 
-std::vector<double> read_conf(const std::string& path, std::size_t n) {
-    std::vector<double> out(n);
-    std::ifstream in(path, std::ios::binary);
-    in.read(reinterpret_cast<char*>(out.data()),
-            static_cast<std::streamsize>(sizeof(double) * n));
-    EXPECT_TRUE(in.good()) << path;
-    return out;
-}
-
 /// The store row of every processing-order row, from the `.nbr` header.
 std::vector<std::int32_t> read_store_rows(const std::string& path, std::size_t n) {
     std::vector<std::int32_t> out(n);
@@ -305,15 +188,6 @@ std::vector<std::int32_t> read_store_rows(const std::string& path, std::size_t n
     std::int64_t row_offset = 0;
     std::memcpy(&row_offset, header.data() + 12 + 6 * 4 + 11 * 8, 8);
     in.seekg(row_offset);
-    in.read(reinterpret_cast<char*>(out.data()),
-            static_cast<std::streamsize>(sizeof(std::int32_t) * n));
-    EXPECT_TRUE(in.good()) << path;
-    return out;
-}
-
-std::vector<std::int32_t> read_labels(const std::string& path, std::size_t n) {
-    std::vector<std::int32_t> out(n);
-    std::ifstream in(path, std::ios::binary);
     in.read(reinterpret_cast<char*>(out.data()),
             static_cast<std::streamsize>(sizeof(std::int32_t) * n));
     EXPECT_TRUE(in.good()) << path;
@@ -339,7 +213,8 @@ void expect_labels_match(const std::string& dir, int chunk_id, const MoleculeDat
     ChunkStore store(dir);
     const MoleculeData stored = store.load_chunk(chunk_id);
     const std::vector<std::int32_t> labels =
-        read_labels(chunk_labels_path(dir, chunk_id), static_cast<std::size_t>(stored.n_molecules()));
+        read_binary<std::int32_t>(chunk_labels_path(dir, chunk_id),
+                                  static_cast<std::int64_t>(stored.n_molecules()));
     std::int64_t max_row = 0;
     for (std::int64_t row : stored.input_row) max_row = std::max(max_row, row);
     for (std::int64_t row : monolith.input_row) max_row = std::max(max_row, row);
@@ -362,16 +237,6 @@ ChunkFitOptions mrf_fit_options(bool keep = true) {
     return opts;
 }
 
-/// The bytes of a file (empty when it does not exist), for the byte-identity
-/// checks of the residency modes.
-std::string read_file_text(const std::string& path) {
-    std::ifstream in(path, std::ios::binary);
-    if (!in) return std::string();
-    std::ostringstream out;
-    out << in.rdbuf();
-    return out.str();
-}
-
 /// What the EM fits give: the MRF trajectory (recorded through the test
 /// hook), the labels and confidence files of every chunk (concatenated in the
 /// caller's id order) and the parameters file, for the byte-identity checks
@@ -388,13 +253,13 @@ FitOutputs collect_outputs(const std::string& dir, const ChunkStore& store,
                            std::vector<Eigen::MatrixXd> trajectory) {
     FitOutputs out;
     out.trajectory = std::move(trajectory);
-    out.profiles = read_file_text(chunk_component_params_path(dir, 1));
+    out.profiles = baysor_test::read_text_file(chunk_component_params_path(dir, 1));
     for (int id : ids) {
         const MoleculeData data = store.load_chunk(id);
-        const std::vector<std::int32_t> part = read_labels(
-            chunk_labels_path(dir, id), static_cast<std::size_t>(data.n_molecules()));
+        const std::vector<std::int32_t> part = read_binary<std::int32_t>(
+            chunk_labels_path(dir, id), static_cast<std::int64_t>(data.n_molecules()));
         out.labels.insert(out.labels.end(), part.begin(), part.end());
-        out.confidences += read_file_text(chunk_confidence_path(dir, id));
+        out.confidences += baysor_test::read_text_file(chunk_confidence_path(dir, id));
     }
     return out;
 }
@@ -495,18 +360,13 @@ TEST(ChunkFits, ExactQuantilesMatchTheMonolith) {
     // monolith's own values, bit for bit.
     const StoreFixture fixture = build_store(dir, 3, 60.0, /*single_chunk=*/false,
                                              /*halo_um=*/1000.0, /*budget=*/300);
-    MoleculeInputOptions mol;
-    mol.record_input_rows = true;
-    PriorInputOptions prior;
-    prior.type = PriorInputType::Column;
-    prior.column_name = "prior";
-    prior.min_molecules_per_segment = 3;
+    const MoleculeInputOptions mol = fixture_molecule_options();
+    const PriorInputOptions prior = fixture_prior_options();
     MoleculeData all = load_molecules(fixture.csv, mol, prior);
     const MonolithRun mono = run_monolith(std::move(all), /*nn_id=*/10, 0.2);
 
     ChunkStore store(fixture.store);
-    std::vector<int> ids;
-    for (const auto& chunk : store.meta().chunks) ids.push_back(chunk.id);
+    const std::vector<int> ids = chunk_ids(store);
     ASSERT_GE(ids.size(), 2u);
     const std::vector<ChunkPhase1Info> phase1 = write_chunk_phase1(fixture.store, ids, 10);
     const double piece_factor = piece_normalization_factor(phase1);
@@ -532,12 +392,8 @@ TEST(ChunkFits, SingleChunkReproducesTheMonolithParamsAndConfidences) {
     TempDir dir("chunk_single");
     const StoreFixture fixture = build_store(dir, 3, 60.0, /*single_chunk=*/true,
                                              /*halo_um=*/100.0, /*budget=*/1);
-    MoleculeInputOptions mol;
-    mol.record_input_rows = true;
-    PriorInputOptions prior;
-    prior.type = PriorInputType::Column;
-    prior.column_name = "prior";
-    prior.min_molecules_per_segment = 3;
+    const MoleculeInputOptions mol = fixture_molecule_options();
+    const PriorInputOptions prior = fixture_prior_options();
     MoleculeData all = load_molecules(fixture.csv, mol, prior);
     ASSERT_GT(all.n_molecules(), 0);
     const std::int64_t n = all.n_molecules();
@@ -579,7 +435,7 @@ TEST(ChunkFits, SingleChunkReproducesTheMonolithParamsAndConfidences) {
     if (!mono.order.empty()) {
         permute_to_input_order(expected, mono.order);
     }
-    const std::vector<double> stored = read_conf(chunk_confidence_path(fixture.store, 1),
+    const std::vector<double> stored = read_binary<double>(chunk_confidence_path(fixture.store, 1),
                                                  static_cast<std::size_t>(n));
     for (std::int64_t i = 0; i < n; ++i) {
         EXPECT_EQ(std::memcmp(&stored[static_cast<std::size_t>(i)],
@@ -596,12 +452,8 @@ TEST(ChunkFits, SingleChunkWithDuplicatePointsRecordsTheSecondAdjacencysThreshol
                                              /*halo_um=*/100.0, /*budget=*/1,
                                              /*min_molecules_per_gene=*/1, /*n_gene_names=*/7,
                                              /*quantum=*/2.0);
-    MoleculeInputOptions mol;
-    mol.record_input_rows = true;
-    PriorInputOptions prior;
-    prior.type = PriorInputType::Column;
-    prior.column_name = "prior";
-    prior.min_molecules_per_segment = 3;
+    const MoleculeInputOptions mol = fixture_molecule_options();
+    const PriorInputOptions prior = fixture_prior_options();
     MoleculeData all = load_molecules(fixture.csv, mol, prior);
     const MonolithRun mono = run_monolith(std::move(all), /*nn_id=*/10, 0.2);
 
@@ -627,8 +479,7 @@ TEST(ChunkFits, NoiseCacheStorageModesAgreeAndReportTheirIo) {
     const StoreFixture fixture = build_store(dir, 3, 60.0, /*single_chunk=*/false,
                                              /*halo_um=*/40.0, /*budget=*/300);
     ChunkStore store(fixture.store);
-    std::vector<int> ids;
-    for (const auto& chunk : store.meta().chunks) ids.push_back(chunk.id);
+    const std::vector<int> ids = chunk_ids(store);
     ASSERT_GE(ids.size(), 2u);
 
     auto run = [&](int graphs_in_memory) {
@@ -741,7 +592,7 @@ void expect_monolith_initial_cells(double quantum) {
     for (const auto& chunk : store.meta().chunks) {
         MoleculeData data = store.load_chunk(chunk.id);
         store.load_flags(chunk.id, &core);
-        const std::vector<double> conf = read_conf(chunk_confidence_path(fixture.store, chunk.id),
+        const std::vector<double> conf = read_binary<double>(chunk_confidence_path(fixture.store, chunk.id),
                                                    static_cast<std::size_t>(data.n_molecules()));
         for (std::int64_t i = 0; i < data.n_molecules(); ++i) {
             const auto k = static_cast<std::size_t>(i);
@@ -834,12 +685,8 @@ TEST(ChunkFits, IsolatedMoleculesGetTheMonolithsDistance) {
                                              /*halo_um=*/12.0, /*budget=*/300,
                                              /*min_molecules_per_gene=*/1, /*n_gene_names=*/7,
                                              /*quantum=*/0.0, /*n_isolated=*/12);
-    MoleculeInputOptions mol;
-    mol.record_input_rows = true;
-    PriorInputOptions prior;
-    prior.type = PriorInputType::Column;
-    prior.column_name = "prior";
-    prior.min_molecules_per_segment = 3;
+    const MoleculeInputOptions mol = fixture_molecule_options();
+    const PriorInputOptions prior = fixture_prior_options();
     const MoleculeData all = load_molecules(fixture.csv, mol, prior);
     const int nn_id = 10;
     // The monolith's k-th neighbour distance of every molecule, by input row.
@@ -885,12 +732,8 @@ TEST(MrfChunks, SingleChunkMatchesMonolithTrajectoryLabelsAndMatrix) {
     TempDir dir("mrf_single");
     const StoreFixture fixture = build_store(dir, 3, 60.0, /*single_chunk=*/true,
                                              /*halo_um=*/100.0, /*budget=*/1);
-    MoleculeInputOptions mol;
-    mol.record_input_rows = true;
-    PriorInputOptions prior;
-    prior.type = PriorInputType::Column;
-    prior.column_name = "prior";
-    prior.min_molecules_per_segment = 3;
+    const MoleculeInputOptions mol = fixture_molecule_options();
+    const PriorInputOptions prior = fixture_prior_options();
     MoleculeData all = load_molecules(fixture.csv, mol, prior);
     const MonolithRun mono = run_monolith(std::move(all), /*nn_id=*/10, 0.2);
 
@@ -921,8 +764,7 @@ TEST(MrfChunks, SingleChunkMatchesMonolithTrajectoryLabelsAndMatrix) {
 
     // The summed gene-pair matrix of the single chunk is the monolith's own.
     ChunkStore store(fixture.store);
-    std::vector<int> ids;
-    for (const auto& chunk : store.meta().chunks) ids.push_back(chunk.id);
+    const std::vector<int> ids = chunk_ids(store);
     const std::vector<ChunkPhase1Info> phase1 = write_chunk_phase1(fixture.store, ids, 10);
     const double piece_factor = piece_normalization_factor(phase1);
     const ChunkQuantiles quantiles = compute_chunk_quantiles(
@@ -942,8 +784,7 @@ TEST(MrfChunks, SeveralChunksDoNotDependOnThreadsOrProbabilityStorage) {
     const StoreFixture fixture = build_store(dir, 3, 60.0, /*single_chunk=*/false,
                                              /*halo_um=*/40.0, /*budget=*/300);
     ChunkStore store(fixture.store);
-    std::vector<int> ids;
-    for (const auto& chunk : store.meta().chunks) ids.push_back(chunk.id);
+    const std::vector<int> ids = chunk_ids(store);
     ASSERT_GE(ids.size(), 2u);
 
     auto run = [&](int threads, int in_memory) {
@@ -956,9 +797,9 @@ TEST(MrfChunks, SeveralChunksDoNotDependOnThreadsOrProbabilityStorage) {
         std::vector<std::int32_t> labels;
         for (int id : ids) {
             const MoleculeData data = store.load_chunk(id);
-            const std::vector<std::int32_t> part =
-                read_labels(chunk_labels_path(fixture.store, id),
-                            static_cast<std::size_t>(data.n_molecules()));
+            const std::vector<std::int32_t> part = read_binary<std::int32_t>(
+                chunk_labels_path(fixture.store, id),
+                static_cast<std::int64_t>(data.n_molecules()));
             labels.insert(labels.end(), part.begin(), part.end());
         }
         return std::make_pair(trajectory, labels);
@@ -980,8 +821,7 @@ TEST(MrfChunks, GraphStorageModesMatchAndReportTheirIo) {
     const StoreFixture fixture = build_store(dir, 3, 60.0, /*single_chunk=*/false,
                                              /*halo_um=*/40.0, /*budget=*/300);
     ChunkStore store(fixture.store);
-    std::vector<int> ids;
-    for (const auto& chunk : store.meta().chunks) ids.push_back(chunk.id);
+    const std::vector<int> ids = chunk_ids(store);
     ASSERT_GE(ids.size(), 2u);
 
     auto run = [&](int graphs_in_memory, int probs_in_memory) {
@@ -994,9 +834,9 @@ TEST(MrfChunks, GraphStorageModesMatchAndReportTheirIo) {
         std::vector<std::int32_t> labels;
         for (int id : ids) {
             const MoleculeData data = store.load_chunk(id);
-            const std::vector<std::int32_t> part =
-                read_labels(chunk_labels_path(fixture.store, id),
-                            static_cast<std::size_t>(data.n_molecules()));
+            const std::vector<std::int32_t> part = read_binary<std::int32_t>(
+                chunk_labels_path(fixture.store, id),
+                static_cast<std::int64_t>(data.n_molecules()));
             labels.insert(labels.end(), part.begin(), part.end());
         }
         return std::make_tuple(trajectory, labels, fit);
@@ -1035,8 +875,7 @@ TEST(MrfChunks, MrfInputStoresTheExactGenesAndConfidences) {
     const StoreFixture fixture = build_store(dir, 3, 60.0, /*single_chunk=*/false,
                                              /*halo_um=*/40.0, /*budget=*/300);
     ChunkStore store(fixture.store);
-    std::vector<int> ids;
-    for (const auto& chunk : store.meta().chunks) ids.push_back(chunk.id);
+    const std::vector<int> ids = chunk_ids(store);
     ASSERT_GE(ids.size(), 2u);
     const std::vector<ChunkPhase1Info> phase1 = write_chunk_phase1(fixture.store, ids, 10);
     ChunkFitOptions opts = mrf_fit_options();
@@ -1102,7 +941,7 @@ TEST(MrfChunks, MrfInputStoresTheExactGenesAndConfidences) {
         ASSERT_TRUE(in) << path;
         const MoleculeData data = store.load_chunk(info.chunk_id);
         const std::vector<double> confidence =
-            read_conf(chunk_confidence_path(fixture.store, info.chunk_id),
+            read_binary<double>(chunk_confidence_path(fixture.store, info.chunk_id),
                       static_cast<std::size_t>(n_rows));
         // The file is in the chunk's processing order; the store and the
         // confidence are in the store's row order, so the comparison goes
@@ -1138,8 +977,7 @@ TEST(MrfChunks, TheImageCacheIsSmallerThanThePlainGraph) {
     const StoreFixture fixture = build_store(dir, 3, 60.0, /*single_chunk=*/false,
                                              /*halo_um=*/40.0, /*budget=*/300);
     ChunkStore store(fixture.store);
-    std::vector<int> ids;
-    for (const auto& chunk : store.meta().chunks) ids.push_back(chunk.id);
+    const std::vector<int> ids = chunk_ids(store);
     ASSERT_GE(ids.size(), 2u);
     const std::vector<ChunkPhase1Info> phase1 = write_chunk_phase1(fixture.store, ids, 10);
 
@@ -1187,8 +1025,7 @@ TEST(MrfChunks, TheCacheStoresTheImageAndItsCounts) {
     const StoreFixture fixture = build_store(dir, 3, 60.0, /*single_chunk=*/false,
                                              /*halo_um=*/40.0, /*budget=*/300);
     ChunkStore store(fixture.store);
-    std::vector<int> ids;
-    for (const auto& chunk : store.meta().chunks) ids.push_back(chunk.id);
+    const std::vector<int> ids = chunk_ids(store);
     ASSERT_GE(ids.size(), 2u);
     const std::vector<ChunkPhase1Info> phase1 = write_chunk_phase1(fixture.store, ids, 10);
     ChunkFitOptions opts = mrf_fit_options();
@@ -1442,12 +1279,8 @@ TEST(MrfChunks, SingleChunkSparseMatrixMatchesMonolith) {
                                              /*halo_um=*/100.0, /*budget=*/1,
                                              /*min_molecules_per_gene=*/1,
                                              /*n_gene_names=*/3500);
-    MoleculeInputOptions mol;
-    mol.record_input_rows = true;
-    PriorInputOptions prior;
-    prior.type = PriorInputType::Column;
-    prior.column_name = "prior";
-    prior.min_molecules_per_segment = 3;
+    const MoleculeInputOptions mol = fixture_molecule_options();
+    const PriorInputOptions prior = fixture_prior_options();
     MoleculeData all = load_molecules(fixture.csv, mol, prior);
     const MonolithRun mono = run_monolith(std::move(all), /*nn_id=*/10, 0.2);
     const ChunkFitOptions opts = mrf_fit_options();
@@ -1455,8 +1288,7 @@ TEST(MrfChunks, SingleChunkSparseMatrixMatchesMonolith) {
     ASSERT_EQ(fit.chunks.size(), 1u);
 
     ChunkStore store(fixture.store);
-    std::vector<int> ids;
-    for (const auto& chunk : store.meta().chunks) ids.push_back(chunk.id);
+    const std::vector<int> ids = chunk_ids(store);
     const std::vector<ChunkPhase1Info> phase1 = write_chunk_phase1(fixture.store, ids, 10);
     const double piece_factor = piece_normalization_factor(phase1);
     const ChunkQuantiles quantiles = compute_chunk_quantiles(
@@ -1981,8 +1813,7 @@ TEST(MrfChunks, TheFillRuleFillsTheBudgetAndKeepsTheResults) {
     const StoreFixture fixture = build_store(dir, 3, 60.0, /*single_chunk=*/false,
                                              /*halo_um=*/40.0, /*budget=*/300);
     ChunkStore store(fixture.store);
-    std::vector<int> ids;
-    for (const auto& chunk : store.meta().chunks) ids.push_back(chunk.id);
+    const std::vector<int> ids = chunk_ids(store);
     ASSERT_GE(ids.size(), 2u);
 
     // One short fit writes the caches; the fill rule's per-chunk bytes are the
@@ -2103,8 +1934,7 @@ TEST(ChunkFits, TheNoiseFillRuleFillsTheBudgetAndKeepsTheResults) {
     const StoreFixture fixture = build_store(dir, 3, 60.0, /*single_chunk=*/false,
                                              /*halo_um=*/40.0, /*budget=*/300);
     ChunkStore store(fixture.store);
-    std::vector<int> ids;
-    for (const auto& chunk : store.meta().chunks) ids.push_back(chunk.id);
+    const std::vector<int> ids = chunk_ids(store);
     ASSERT_GE(ids.size(), 2u);
 
     const ChunkComponentFit first = fit_chunk_component(fixture.store, 1, fit_options(10));
@@ -2140,7 +1970,7 @@ TEST(ChunkFits, TheNoiseFillRuleFillsTheBudgetAndKeepsTheResults) {
         const ChunkComponentFit fit = fit_chunk_component(fixture.store, 1, opts);
         std::string confidences;
         for (int id : ids)
-            confidences += read_file_text(chunk_confidence_path(fixture.store, id));
+            confidences += baysor_test::read_text_file(chunk_confidence_path(fixture.store, id));
         return std::make_pair(fit, confidences);
     };
 

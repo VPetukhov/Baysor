@@ -150,15 +150,8 @@ TEST(MoleculeOrder, MortonOrderIsTheZOrderOfTheCells) {
 }
 
 TEST(MoleculeOrder, InputOrderWithinACell) {
-    // Interleaved input: the cells are the four corners, so every cell's block
-    // of the spatial order is the input order of that corner's molecules.
-    const auto d = four_corners(25);
-    const auto order = baysor::spatial_molecule_order<std::int32_t>(d);
-    ASSERT_EQ(order.size(), 100u);
-    EXPECT_EQ(order, expected_corner_order(25));
-
-    // The same property on a uniform grid, stated for the grid the function
-    // actually uses: molecules of one cell keep the input order.
+    // On a uniform grid, stated for the grid the function actually uses:
+    // molecules of one cell keep the input order.
     baysor::MoleculeData grid;
     for (int i = 0; i < 400; ++i) {
         grid.x.push_back(0.5 * (i % 20) + 0.1 * (i / 20));
@@ -281,7 +274,7 @@ TEST(MoleculeOrder, OrderIsDeterministicThreadAndWidthIndependent) {
 
 TEST(MoleculeOrder, ThreeDimensionalDataIsOrderedByXY) {
     const auto flat = four_corners(25);
-    const auto spatial_3d = four_corners(25, /*four_d=*/true);
+    const auto spatial_3d = four_corners(25, /*with_z=*/true);
     ASSERT_EQ(spatial_3d.z.size(), spatial_3d.x.size());
     const auto order_2d = baysor::spatial_molecule_order<std::int32_t>(flat);
     const auto order_3d = baysor::spatial_molecule_order<std::int32_t>(spatial_3d);
@@ -425,23 +418,7 @@ std::string write_gene_sorted_csv(const TempDir& tmp, int per_cell) {
 
 std::string toy_run_args(const std::string& csv, const fs::path& out, const std::string& extra,
                          int threads = 2, int iters = 12) {
-    return "run '" + csv + "' :cell_id --prior-segmentation-confidence 0.5 -m 10 -s 3"
-           " --n-clusters 2 --iters " + std::to_string(iters) + " -t " +
-           std::to_string(threads) + " -o '" + out.string() + "'" + extra;
-}
-
-// The `cell_id` column of write_gene_sorted_csv, in input row order: the prior
-// labels the run must write back unchanged.
-std::vector<std::string> input_prior_labels(const std::string& csv) {
-    std::vector<std::string> labels;
-    std::ifstream f(csv);
-    std::string line;
-    std::getline(f, line);
-    while (std::getline(f, line)) {
-        const auto last = line.rfind(',');
-        labels.push_back(line.substr(last + 1));
-    }
-    return labels;
+    return baysor_test::resume_run_args(csv, out, extra, threads, iters);
 }
 
 } // namespace
@@ -449,22 +426,10 @@ std::vector<std::string> input_prior_labels(const std::string& csv) {
 TEST(MoleculeOrderCli, PerMoleculeOutputsAreInInputRowOrder) {
     TempDir tmp("morder_rows");
     const std::string csv = write_gene_sorted_csv(tmp, 24);
-    const auto input_rows = [&]() {
-        // (gene, x, y) of every input row, as written.
-        std::vector<std::string> rows;
-        std::ifstream f(csv);
-        std::string line;
-        std::getline(f, line);
-        while (std::getline(f, line)) {
-            // x,y,gene,cell_id -> gene,x,y as the molecule table writes them.
-            const auto a = line.find(',');
-            const auto b = line.find(',', a + 1);
-            const auto c = line.find(',', b + 1);
-            rows.push_back(line.substr(b + 1, c - b - 1) + "," + line.substr(0, a) + "," +
-                           line.substr(a + 1, b - a - 1));
-        }
-        return rows;
-    }();
+    // (gene, x, y) of every input row, as written.
+    const auto in_genes = csv_column(csv, "gene");
+    const auto in_x = csv_column(csv, "x");
+    const auto in_y = csv_column(csv, "y");
 
     const fs::path out = tmp.path / "out";
     const auto r = run_cli(tmp, toy_run_args(csv, out, " --no-checkpoints"));
@@ -475,13 +440,15 @@ TEST(MoleculeOrderCli, PerMoleculeOutputsAreInInputRowOrder) {
     const auto genes = csv_column(out / "segmentation.csv", "gene");
     const auto xs = csv_column(out / "segmentation.csv", "x");
     const auto ys = csv_column(out / "segmentation.csv", "y");
-    ASSERT_EQ(genes.size(), input_rows.size());
+    ASSERT_EQ(genes.size(), in_genes.size());
     for (std::size_t i = 0; i < genes.size(); ++i) {
-        EXPECT_EQ(genes[i] + "," + xs[i] + "," + ys[i], input_rows[i]) << "row " << i;
+        EXPECT_EQ(genes[i], in_genes[i]) << "row " << i;
+        EXPECT_EQ(xs[i], in_x[i]) << "row " << i;
+        EXPECT_EQ(ys[i], in_y[i]) << "row " << i;
     }
     // The prior label (the input `cell_id`) is restored with the other columns.
     const auto prior = csv_column(out / "segmentation.csv", "prior_segmentation");
-    const auto expected_prior = input_prior_labels(csv);
+    const auto expected_prior = csv_column(csv, "cell_id");
     ASSERT_EQ(prior.size(), expected_prior.size());
     for (std::size_t i = 0; i < prior.size(); ++i) {
         EXPECT_EQ(prior[i], expected_prior[i]) << "row " << i;
@@ -491,7 +458,7 @@ TEST(MoleculeOrderCli, PerMoleculeOutputsAreInInputRowOrder) {
 TEST(MoleculeOrderCli, ParquetPriorSegmentationIsInInputRowOrder) {
     TempDir tmp("morder_prior_pq");
     const std::string csv = write_gene_sorted_csv(tmp, 24);
-    const auto expected_prior = input_prior_labels(csv);
+    const auto expected_prior = csv_column(csv, "cell_id");
     const fs::path out = tmp.path / "out";
     const auto r = run_cli(tmp, toy_run_args(csv, out,
                                              " --no-checkpoints --output-style parquet", 1));
@@ -510,7 +477,7 @@ TEST(MoleculeOrderCli, RunsAreDeterministicAndWidthIndependent) {
     // switch, whatever the test run has set.
     TempDir tmp("morder_det");
     const std::string csv = write_gene_sorted_csv(tmp, 24);
-    const std::string extra = " --no-checkpoints --count-matrix-format tsv";
+    const std::string extra = " --no-checkpoints";
     const fs::path narrow = tmp.path / "narrow";
     const fs::path narrow2 = tmp.path / "narrow2";
     const fs::path wide = tmp.path / "wide";

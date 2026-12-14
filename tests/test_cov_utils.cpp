@@ -297,9 +297,14 @@ TEST(Cov1Utils_Options, FillAndCheckPlottingOptions) {
 TEST(Cov1Utils_Options, LoadConfigMissingFileThrows) {
     EXPECT_THROW_MSG(baysor::load_config("/nonexistent/dir/config.toml"),
                      std::runtime_error, "Cannot open config file");
-    // Empty path returns defaults without touching the filesystem.
+    // Empty path returns defaults without touching the filesystem: absent keys
+    // keep their defaults (matching Julia, where missing TOML keys fall back
+    // to the @option defaults).
     auto defaults = baysor::load_config("");
     EXPECT_EQ(defaults.molecules.x_col, "x");
+    EXPECT_DOUBLE_EQ(defaults.molecules.min_qv, -1.0);
+    EXPECT_EQ(defaults.segmentation.iters, 500);        // default cap
+    EXPECT_TRUE(defaults.segmentation.iters_auto);      // key absent -> automatic
 }
 
 TEST(Cov1Utils_Options, LoadConfigDataSectionAndTypedValues) {
@@ -344,7 +349,7 @@ TEST(Cov1Utils_Options, LoadConfigDataSectionAndTypedValues) {
     EXPECT_EQ(opts.molecules.gene_col, "feature");
     EXPECT_EQ(opts.molecules.min_molecules_per_gene, 2);
     // Well-formed int/float values parse (unparsable ones now raise an error,
-    // see Bug3_ConfigErrors in tests/test_bugfix_correctness.cpp).
+    // see ConfigValues below).
     EXPECT_EQ(opts.molecules.min_molecules_per_cell, 5);
     EXPECT_DOUBLE_EQ(opts.molecules.min_qv, 10.5);
     // force_2d = "1" parses as true.
@@ -414,7 +419,7 @@ TEST(Cov1Utils_Options, LoadConfigBooleanParsing) {
     TempDir dir("cov1_utils");
     // "true"/"false" cover both accepting branches of the TOML bool parser;
     // unrecognised bool text now raises an error instead of silently keeping
-    // the default (see Bug3_ConfigErrors in tests/test_bugfix_correctness.cpp).
+    // the default (see ConfigValues below).
     const auto path = dir.write("bools.toml",
         "[molecules]\n"
         "force_2d = true\n"
@@ -697,4 +702,74 @@ TEST(Cov1Utils_Config, UnknownKeyAndSectionAreErrors) {
     }
 }
 
+// ----------------------------------------------------------------------------
+// Config value parsing (moved from test_bugfix_config_ints.cpp and
+// test_config_errors.cpp; the suites moved and were renamed).
+// ----------------------------------------------------------------------------
 
+namespace {
+
+baysor::RunOptions load_config_text(const std::string& content) {
+    baysor_test::TempDir dir("config_text");
+    return baysor::load_config(dir.write("cfg.toml", content));
+}
+
+}  // namespace
+
+TEST(ConfigValues, IntegralFloatsAndDigitSeparatorsAreAccepted) {
+    const std::pair<const char*, int> int_cases[] = {
+        {"50.0", 50}, {"1e2", 100}, {"1_000", 1000},
+    };
+    for (const auto& [value, expected] : int_cases) {
+        const auto opts = load_config_text(std::string("[molecules]\nmin_molecules_per_cell = ") + value + "\n");
+        EXPECT_EQ(opts.molecules.min_molecules_per_cell, expected) << value;
+    }
+    // The separator grammar applies to float keys as well.
+    EXPECT_DOUBLE_EQ(load_config_text("[molecules]\nx_min = 1_234.5\n").molecules.x_min, 1234.5);
+}
+
+TEST(ConfigValues, NonIntegralOutOfRangeAndMalformedValuesAreRejected) {
+    const struct {
+        std::string section, key, value;
+    } cases[] = {
+        {"molecules", "min_molecules_per_cell", "50.5"},
+        {"segmentation", "n_clusters", "2147483648.0"},  // one past INT_MAX
+        {"molecules", "min_molecules_per_cell", "1__000"},  // separators must sit between digits
+    };
+    for (const auto& c : cases) {
+        EXPECT_THROW_MSG(load_config_text("[" + c.section + "]\n" + c.key + " = " + c.value + "\n"),
+                         std::runtime_error,
+                         "Invalid value '" + c.value + "' for config key '" + c.key + "': expected an integer");
+    }
+}
+
+// Values that fail to parse raise a clear error naming the key, the value and
+// the expected type.
+TEST(ConfigValues, UnparsableValuesNameKeyValueAndType) {
+    // `12abc`: std::stoi would return 12, but Julia's TOML parser rejects it.
+    const struct {
+        const char* toml;
+        std::vector<std::string> expected;  // substrings of the error message
+    } cases[] = {
+        {"[molecules]\nmin_molecules_per_cell = notanint\n",
+         {"min_molecules_per_cell", "notanint", "integer"}},
+        {"[segmentation]\niters = 12abc\n", {"iters", "12abc", "integer"}},
+        {"[segmentation]\nn_clusters = 99999999999\n", {"n_clusters", "99999999999", "integer"}},
+        {"[molecules]\nmin_qv = notafloat\n", {"min_qv", "notafloat", "number"}},
+        {"[segmentation]\nestimate_scale_from_centers = bogus\n",
+         {"estimate_scale_from_centers", "bogus", "boolean"}},
+        {"[prior]\ntype = \"bogus\"\n", {"'type'", "bogus", "'column'", "'boundary'"}},
+    };
+    for (const auto& c : cases) {
+        bool threw = false;
+        try {
+            (void)load_config_text(c.toml);
+        } catch (const std::runtime_error& e) {
+            threw = true;
+            for (const auto& part : c.expected) {
+                EXPECT_NE(std::string(e.what()).find(part), std::string::npos) << e.what();
+            }
+        }
+        EXPECT_TRUE(threw) << "silently kept the default: " << c.toml;
+    }
+}

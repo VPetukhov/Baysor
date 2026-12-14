@@ -36,12 +36,15 @@
 #include "baysor/reporting/output.h"
 
 #include "test_cov_helpers.h"
+#include "test_h5_helpers.h"
 
 namespace {
 
 namespace fs = std::filesystem;
 
 using baysor_test::read_text_file;
+using baysor_test::h5_numbers;
+using baysor_test::h5_strings;
 
 class Cov4OutputFiles : public ::testing::Test {
 protected:
@@ -134,57 +137,6 @@ std::string parquet_footer_kv(const std::string& path, const std::string& key) {
     return {};
 }
 
-/// RAII wrapper for HDF5 handles: closes with the matching H5*close function
-/// on scope exit, including early returns.
-struct H5Handle {
-    hid_t id = -1;
-    herr_t (*closer)(hid_t) = nullptr;
-
-    H5Handle() = default;
-    H5Handle(hid_t handle, herr_t (*close_fn)(hid_t)) : id(handle), closer(close_fn) {}
-    ~H5Handle() {
-        if (id >= 0 && closer != nullptr) closer(id);
-    }
-    H5Handle(const H5Handle&) = delete;
-    H5Handle& operator=(const H5Handle&) = delete;
-    operator hid_t() const { return id; }
-};
-
-std::vector<std::string> h5_read_vlen_strings(hid_t fid, const std::string& ds_path) {
-    H5Handle ds(H5Dopen2(fid, ds_path.c_str(), H5P_DEFAULT), H5Dclose);
-    EXPECT_GE(ds.id, 0) << ds_path;
-    if (ds.id < 0) return {};
-    H5Handle space(H5Dget_space(ds), H5Sclose);
-    hsize_t dim = 0;
-    H5Sget_simple_extent_dims(space, &dim, nullptr);
-    H5Handle type(H5Dget_type(ds), H5Tclose);
-    std::vector<char*> buf(static_cast<size_t>(dim), nullptr);
-    EXPECT_GE(H5Dread(ds, type, H5S_ALL, H5S_ALL, H5P_DEFAULT, buf.data()), 0) << ds_path;
-    std::vector<std::string> out;
-    for (hsize_t i = 0; i < dim; ++i) out.emplace_back(buf[i] ? buf[i] : "");
-    // The strings were allocated by the HDF5 library: reclaim them (otherwise
-    // AddressSanitizer reports the leak); the RAII handles close afterwards.
-#if H5_VERSION_GE(1, 12, 0)
-    H5Treclaim(type, space, H5P_DEFAULT, buf.data());
-#else
-    H5Dvlen_reclaim(type, space, H5P_DEFAULT, buf.data());
-#endif
-    return out;
-}
-
-std::vector<double> h5_read_doubles(hid_t fid, const std::string& ds_path) {
-    H5Handle ds(H5Dopen2(fid, ds_path.c_str(), H5P_DEFAULT), H5Dclose);
-    EXPECT_GE(ds.id, 0) << ds_path;
-    if (ds.id < 0) return {};
-    H5Handle space(H5Dget_space(ds), H5Sclose);
-    hsize_t dim = 0;
-    H5Sget_simple_extent_dims(space, &dim, nullptr);
-    std::vector<double> out(static_cast<size_t>(dim), 0.0);
-    EXPECT_GE(H5Dread(ds, H5T_NATIVE_DOUBLE, H5S_ALL, H5S_ALL, H5P_DEFAULT, out.data()), 0)
-        << ds_path;
-    return out;
-}
-
 /// The loom /matrix dataset (genes x cells, row-major).
 struct LoomMatrix {
     hsize_t rows = 0, cols = 0;
@@ -193,10 +145,10 @@ struct LoomMatrix {
 
 LoomMatrix h5_read_matrix(hid_t fid) {
     LoomMatrix m;
-    H5Handle ds(H5Dopen2(fid, "/matrix", H5P_DEFAULT), H5Dclose);
+    baysor_test::H5Handle ds(H5Dopen2(fid, "/matrix", H5P_DEFAULT), H5Dclose);
     EXPECT_GE(ds.id, 0);
     if (ds.id < 0) return m;
-    H5Handle space(H5Dget_space(ds), H5Sclose);
+    baysor_test::H5Handle space(H5Dget_space(ds), H5Sclose);
     hsize_t dims[2] = {0, 0};
     EXPECT_EQ(H5Sget_simple_extent_dims(space, dims, nullptr), 2);
     m.rows = dims[0];
@@ -204,15 +156,6 @@ LoomMatrix h5_read_matrix(hid_t fid) {
     m.values.assign(static_cast<size_t>(m.rows * m.cols), -1.0f);
     EXPECT_GE(H5Dread(ds, H5T_NATIVE_FLOAT, H5S_ALL, H5S_ALL, H5P_DEFAULT, m.values.data()), 0);
     return m;
-}
-
-baysor::PolygonCollection make_triangle_collection(const std::string& cell_name) {
-    baysor::PolygonCollection coll;
-    Eigen::MatrixXd tri(2, 3);
-    tri << 0.0, 1.0, 0.0,
-           0.0, 0.0, 1.0;
-    coll[cell_name] = tri;
-    return coll;
 }
 
 } // namespace
@@ -230,11 +173,19 @@ TEST(Cov4OutputStyle, ToStringAndParseRoundTrip) {
               baysor::to_string(baysor::OutputStyle::Parquet));
 
     EXPECT_THROW_MSG(baysor::parse_output_style("csv"), std::invalid_argument, "Unknown output style: csv");
+    EXPECT_THROW_MSG(baysor::parse_output_style("xenium"), std::invalid_argument,
+                     "Unknown output style: xenium");
 }
 
-TEST_F(Cov4OutputFiles, GetOutputPathsSupportsLoomCountMatrixAndBackslashBase) {
+TEST_F(Cov4OutputFiles, GetOutputPathsSupportsBothStyles) {
     auto p = baysor::get_output_paths("out", baysor::OutputStyle::Legacy, "loom");
+    EXPECT_EQ(p.segmented_df, "out/segmentation.csv");
+    EXPECT_EQ(p.cell_stats, "out/segmentation_cell_stats.csv");
+    EXPECT_EQ(p.polygons_2d, "out/segmentation_polygons_2d.json");
+    EXPECT_EQ(p.polygons_3d, "out/segmentation_polygons_3d.json");
     EXPECT_EQ(p.counts, "out/segmentation_counts.loom");
+    EXPECT_EQ(p.params_dump, "out/segmentation_params.dump.toml");
+    EXPECT_EQ(p.log_file, "out/segmentation_log.log");
     EXPECT_EQ(p.report, "out/report.html");
 
     // Trailing backslash is stripped as well as '/'.
@@ -242,7 +193,13 @@ TEST_F(Cov4OutputFiles, GetOutputPathsSupportsLoomCountMatrixAndBackslashBase) {
     EXPECT_EQ(q.counts, "out/segmentation_counts.tsv");
 
     auto r = baysor::get_output_paths("out", baysor::OutputStyle::Parquet, "loom");
+    EXPECT_EQ(r.segmented_df, "out/molecules.parquet");
+    EXPECT_EQ(r.cell_stats, "out/cells.parquet");
+    EXPECT_EQ(r.polygons_2d, "out/cell_boundaries.parquet");
+    EXPECT_EQ(r.polygons_3d, "out/cell_boundaries_3d.parquet");
     EXPECT_EQ(r.counts, "out/feature_matrix.h5");
+    EXPECT_EQ(r.params_dump, "out/run_params.toml");
+    EXPECT_EQ(r.log_file, "out/run.log");
     EXPECT_EQ(r.report, "out/report.html");
 }
 
@@ -294,6 +251,26 @@ TEST_F(Cov4OutputFiles, SaveSegmentedDf3DWithAllOptionalColumns) {
               "assignment_confidence,is_noise\n"
               "101,cell_1,A,1,2,10,0.95,3,#FF0000,0.9,false\n"
               "102,0,A,2,3,20,0.4,0,#00FF00,0.75,true\n");
+}
+
+// Xenium transcript ids above 2^32 (2^48) are written as integers, not as
+// exponent notation, in the legacy CSV.
+TEST_F(Cov4OutputFiles, SaveSegmentedDfWritesWideTranscriptIds) {
+    baysor::MoleculeData data;
+    data.x = {1.0, 2.0};
+    data.y = {3.0, 4.0};
+    data.gene = {1, 1};
+    data.gene_names = {"MALAT1"};
+    data.source_transcript_id = {281474976710656ULL, 281474976710657ULL};
+
+    std::vector<int> assignment = {1, 0};
+    const std::string out = path("wide_ids.csv");
+    baysor::save_molecule_table(data, assignment, data.gene_names, baysor::OutputStyle::Legacy, out);
+
+    EXPECT_EQ(read_text_file(out),
+              "transcript_id,cell,gene,x,y,is_noise\n"
+              "281474976710656,cell_1,MALAT1,1,3,false\n"
+              "281474976710657,0,MALAT1,2,4,true\n");
 }
 
 // The prior label each molecule was loaded with: written next to the other
@@ -516,7 +493,7 @@ TEST_F(Cov4OutputFiles, SaveMatrixToTsvRejectsMismatchedNames) {
 // ============================================================================
 
 TEST_F(Cov4OutputFiles, SavePolygonsGeoJsonGeometryCollection) {
-    auto coll = make_triangle_collection("cell_1");
+    auto coll = baysor_test::triangle_polygon("cell_1");
     const std::string out = path("geom.json");
     baysor::save_polygons_geojson(coll, out, baysor::PolygonFormat::GeometryCollection);
 
@@ -569,10 +546,12 @@ TEST_F(Cov4OutputFiles, SavePolygonsGeoJsonSkipsTinyFeaturesAndRingsAreClosed) {
 }
 
 TEST_F(Cov4OutputFiles, SavePolygonsGeoJsonNoOpFormatsWriteNothing) {
-    auto coll = make_triangle_collection("cell_1");
-    const std::string none_out = path("none.json");
-    baysor::save_polygons_geojson(coll, none_out, baysor::PolygonFormat::None);
-    EXPECT_FALSE(fs::exists(none_out));
+    auto coll = baysor_test::triangle_polygon("cell_1");
+    for (const char* name : {"none.json", "none_upper.json"}) {
+        const std::string none_out = path(name);
+        baysor::save_polygons_geojson(coll, none_out, baysor::PolygonFormat::None);
+        EXPECT_FALSE(fs::exists(none_out));
+    }
 
     const std::string empty_out = path("empty.json");
     baysor::save_polygons_geojson(baysor::PolygonCollection{}, empty_out,
@@ -629,6 +608,17 @@ TEST_F(Cov4OutputFiles, SavePolygonsGeoParquetSkipsDegenerate) {
     const std::string geo = parquet_footer_kv(out, "geo");
     EXPECT_NE(geo.find("\"primary_column\":\"geom\""), std::string::npos);
     EXPECT_NE(geo.find("\"encoding\":\"WKB\""), std::string::npos);
+
+    // The default call writes the same layout with its own column name.
+    const std::string default_out = path("boundaries_default.parquet");
+    baysor::save_polygons_geoparquet(coll, default_out);
+    auto default_table = read_parquet(default_out);
+    ASSERT_NE(default_table, nullptr);
+    EXPECT_EQ(field_names(*default_table),
+              (std::vector<std::string>{"cell", "n_vertices", "geometry"}));
+    EXPECT_EQ(int32_column(*default_table, "n_vertices"), (std::vector<int32_t>{3}));
+    EXPECT_NE(parquet_footer_kv(default_out, "geo").find("\"primary_column\":\"geometry\""),
+              std::string::npos);
 }
 
 // The polygon files are streamed in record batches: a file above one batch
@@ -669,7 +659,7 @@ TEST_F(Cov4OutputFiles, SavePolygonsGeoParquetStreamsRecordBatches) {
     baysor::OutputPaths paths;
     paths.polygons_2d = path("batched_2d.parquet");
     paths.polygons_3d = path("batched_3d.parquet");
-    baysor::PolygonStack stack = {{"2d", make_triangle_collection("cell_2d")}, {"z0", coll}, {"z1", coll}};
+    baysor::PolygonStack stack = {{"2d", baysor_test::triangle_polygon("cell_2d")}, {"z0", coll}, {"z1", coll}};
     baysor::save_polygon_stack_geoparquet(stack, paths, "geom");
     auto t3d = read_parquet(paths.polygons_3d);
     ASSERT_NE(t3d, nullptr);
@@ -699,8 +689,8 @@ TEST_F(Cov4OutputFiles, SavePolygonsGeoParquetWritesNothingWithoutValidCells) {
 // ============================================================================
 
 TEST_F(Cov4OutputFiles, SavePolygonStackGeoJsonWrites2dAnd3dOutputs) {
-    auto coll2d = make_triangle_collection("cell_2d");
-    auto coll_z = make_triangle_collection("cell_z");
+    auto coll2d = baysor_test::triangle_polygon("cell_2d");
+    auto coll_z = baysor_test::triangle_polygon("cell_z");
 
     baysor::OutputPaths paths;
     paths.polygons_2d = path("stack_2d.json");
@@ -719,7 +709,7 @@ TEST_F(Cov4OutputFiles, SavePolygonStackGeoJsonWrites2dAnd3dOutputs) {
 }
 
 TEST_F(Cov4OutputFiles, SavePolygonStackGeoJsonEdgeCases) {
-    auto coll2d = make_triangle_collection("cell_2d");
+    auto coll2d = baysor_test::triangle_polygon("cell_2d");
 
     // 2D-only stack: 3D file must not be created.
     baysor::OutputPaths only2d;
@@ -743,8 +733,8 @@ TEST_F(Cov4OutputFiles, SavePolygonStackGeoJsonEdgeCases) {
 }
 
 TEST_F(Cov4OutputFiles, SavePolygonStackGeoParquetSplitsLayers) {
-    auto coll2d = make_triangle_collection("cell_2d");
-    auto coll_z = make_triangle_collection("cell_z");
+    auto coll2d = baysor_test::triangle_polygon("cell_2d");
+    auto coll_z = baysor_test::triangle_polygon("cell_z");
     Eigen::MatrixXd bad(3, 3);
     bad.setZero();
     coll_z["cell_bad"] = bad;
@@ -773,7 +763,7 @@ TEST_F(Cov4OutputFiles, SavePolygonStackGeoParquetSplitsLayers) {
 }
 
 TEST_F(Cov4OutputFiles, SavePolygonStackGeoParquetEdgeCases) {
-    auto coll2d = make_triangle_collection("cell_2d");
+    auto coll2d = baysor_test::triangle_polygon("cell_2d");
 
     // 2D-only stack: no 3D parquet output.
     baysor::OutputPaths only2d;
@@ -812,17 +802,17 @@ TEST_F(Cov4OutputFiles, SaveLoomWithColAttrsWritesStringAndDoubleDatasets) {
     const std::string out = path("counts.loom");
     baysor::save_matrix_to_loom(matrix, genes, cells, out, col_attrs);
 
-    H5Handle fid(H5Fopen(out.c_str(), H5F_ACC_RDONLY, H5P_DEFAULT), H5Fclose);
+    baysor_test::H5Handle fid = baysor_test::h5_open(out);
     ASSERT_GE(fid.id, 0);
-    EXPECT_EQ(h5_read_vlen_strings(fid, "/attrs/LOOM_SPEC_VERSION"),
+    EXPECT_EQ(h5_strings(fid, "/attrs/LOOM_SPEC_VERSION"),
               std::vector<std::string>{"3.0.0"});
-    EXPECT_EQ(h5_read_vlen_strings(fid, "/row_attrs/Name"), genes);
-    EXPECT_EQ(h5_read_vlen_strings(fid, "/col_attrs/Name"), cells);
-    EXPECT_EQ(h5_read_vlen_strings(fid, "/col_attrs/ncv_color"),
+    EXPECT_EQ(h5_strings(fid, "/row_attrs/Name"), genes);
+    EXPECT_EQ(h5_strings(fid, "/col_attrs/Name"), cells);
+    EXPECT_EQ(h5_strings(fid, "/col_attrs/ncv_color"),
               (std::vector<std::string>{"#aabbcc", "#ddeeff"}));
-    EXPECT_EQ(h5_read_doubles(fid, "/col_attrs/confidence"),
+    EXPECT_EQ(h5_numbers<double>(fid, "/col_attrs/confidence"),
               (std::vector<double>{0.9, 0.1}));
-    EXPECT_EQ(h5_read_doubles(fid, "/col_attrs/CellID"),
+    EXPECT_EQ(h5_numbers<double>(fid, "/col_attrs/CellID"),
               (std::vector<double>{1.0, 2.0}));
 
     // Loom matrix is stored genes x cells; the empty cell is an all-zero column.
@@ -846,9 +836,9 @@ TEST_F(Cov4OutputFiles, SaveLoomColMajorOverloadWithColAttrs) {
     const std::string out = path("counts_cm.loom");
     baysor::save_matrix_to_loom(matrix, {"G1", "G2", "G3"}, {"c1", "c2"}, out, col_attrs);
 
-    H5Handle fid(H5Fopen(out.c_str(), H5F_ACC_RDONLY, H5P_DEFAULT), H5Fclose);
+    baysor_test::H5Handle fid = baysor_test::h5_open(out);
     ASSERT_GE(fid.id, 0);
-    EXPECT_EQ(h5_read_vlen_strings(fid, "/col_attrs/ncv_color"),
+    EXPECT_EQ(h5_strings(fid, "/col_attrs/ncv_color"),
               (std::vector<std::string>{"x", "y"}));
     // Gene G2 in cell c2 only.
     const auto m = h5_read_matrix(fid);
@@ -869,6 +859,29 @@ TEST_F(Cov4OutputFiles, SaveLoomRejectsMismatchedNames) {
                      std::runtime_error, "gene_names length mismatch");
     EXPECT_THROW_MSG(baysor::save_matrix_to_loom(matrix, {"G1", "G2", "G3"}, {"c1", "c2", "c3"}, out),
                      std::runtime_error, "cell_names length mismatch");
+    baysor::LoomColAttrs short_attr;
+    short_attr["confidence"] = std::vector<double>{0.5};
+    EXPECT_THROW(baysor::save_matrix_to_loom(matrix, {"G1", "G2", "G3"}, {"c1", "c2"}, path("bad_attr.loom"),
+                                             short_attr),
+                 std::runtime_error);
+}
+
+// The in-memory 10x writer: shape (genes x cells), one data value per nonzero
+// and one name per gene.
+TEST_F(Cov4OutputFiles, SaveMatrixTo10xH5WritesExpectedStructure) {
+    Eigen::SparseMatrix<float, Eigen::RowMajor> matrix(2, 3);  // cells x genes
+    std::vector<Eigen::Triplet<float>> trips = {{0, 0, 2.0f}, {0, 2, 5.0f}, {1, 1, 7.0f}};
+    matrix.setFromTriplets(trips.begin(), trips.end());
+    matrix.makeCompressed();
+
+    const std::string out = path("counts.h5");
+    baysor::save_matrix_to_10x_h5(matrix, {"G1", "G2", "G3"}, {"cell_1", "cell_2"}, out);
+
+    baysor_test::H5Handle fid = baysor_test::h5_open(out);
+    ASSERT_GE(fid.id, 0);
+    EXPECT_EQ(h5_numbers<std::int64_t>(fid, "/matrix/shape"), (std::vector<std::int64_t>{3, 2}));
+    EXPECT_EQ(h5_dims(fid, "/matrix/data"), (std::vector<hsize_t>{3}));
+    EXPECT_EQ(h5_dims(fid, "/matrix/features/name"), (std::vector<hsize_t>{3}));
 }
 
 // ============================================================================
@@ -945,18 +958,6 @@ private:
     baysor::CountMatrixRow row_;
 };
 
-template <class T>
-std::vector<T> read_h5_dataset(hid_t file, const char* name, hid_t type) {
-    hid_t ds = H5Dopen2(file, name, H5P_DEFAULT);
-    EXPECT_GE(ds, 0) << name;
-    hid_t space = H5Dget_space(ds);
-    std::vector<T> values(static_cast<std::size_t>(H5Sget_simple_extent_npoints(space)));
-    EXPECT_GE(H5Dread(ds, type, H5S_ALL, H5S_ALL, H5P_DEFAULT, values.data()), 0) << name;
-    H5Sclose(space);
-    H5Dclose(ds);
-    return values;
-}
-
 }  // namespace
 
 // WRITE-1 / WRITE-18: the streaming 10x writer gives the arrays of the in-memory writer, with
@@ -990,20 +991,20 @@ TEST_F(Cov4OutputFiles, StreamedTenXMatrixEqualsTheInMemoryWriter) {
         hid_t b = H5Fopen(streamed.c_str(), H5F_ACC_RDONLY, H5P_DEFAULT);
         ASSERT_GE(a, 0);
         ASSERT_GE(b, 0);
-        const auto indptr = read_h5_dataset<std::int64_t>(b, "matrix/indptr", H5T_NATIVE_INT64);
+        const auto indptr = h5_numbers<std::int64_t>(b, "matrix/indptr", H5T_NATIVE_INT64);
         ASSERT_EQ(indptr.size(), static_cast<std::size_t>(n_cells) + 1) << n_cells;
         EXPECT_EQ(indptr.front(), 0) << n_cells;
         EXPECT_EQ(indptr.back(), matrix.nonZeros()) << n_cells;
-        EXPECT_EQ(indptr, read_h5_dataset<std::int64_t>(a, "matrix/indptr", H5T_NATIVE_INT64))
+        EXPECT_EQ(indptr, h5_numbers<std::int64_t>(a, "matrix/indptr", H5T_NATIVE_INT64))
             << n_cells;
-        EXPECT_EQ(read_h5_dataset<std::int32_t>(a, "matrix/indices", H5T_NATIVE_INT32),
-                  read_h5_dataset<std::int32_t>(b, "matrix/indices", H5T_NATIVE_INT32))
+        EXPECT_EQ(h5_numbers<std::int32_t>(a, "matrix/indices", H5T_NATIVE_INT32),
+                  h5_numbers<std::int32_t>(b, "matrix/indices", H5T_NATIVE_INT32))
             << n_cells;
-        EXPECT_EQ(read_h5_dataset<std::int32_t>(a, "matrix/data", H5T_NATIVE_INT32),
-                  read_h5_dataset<std::int32_t>(b, "matrix/data", H5T_NATIVE_INT32))
+        EXPECT_EQ(h5_numbers<std::int32_t>(a, "matrix/data", H5T_NATIVE_INT32),
+                  h5_numbers<std::int32_t>(b, "matrix/data", H5T_NATIVE_INT32))
             << n_cells;
-        EXPECT_EQ(read_h5_dataset<std::int64_t>(a, "matrix/shape", H5T_NATIVE_INT64),
-                  read_h5_dataset<std::int64_t>(b, "matrix/shape", H5T_NATIVE_INT64))
+        EXPECT_EQ(h5_numbers<std::int64_t>(a, "matrix/shape", H5T_NATIVE_INT64),
+                  h5_numbers<std::int64_t>(b, "matrix/shape", H5T_NATIVE_INT64))
             << n_cells;
         H5Fclose(a);
         H5Fclose(b);

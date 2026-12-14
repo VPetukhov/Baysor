@@ -430,16 +430,28 @@ TEST(Components, EmptyAndTinyInputs) {
 }
 
 // ---------------------------------------------------------------------------
+/// The indices 0..n-1 in a shuffled order, fixed by `seed`.
+std::vector<std::size_t> shuffled_order(const Points& pts, unsigned seed) {
+    std::vector<std::size_t> perm(pts.x.size());
+    std::iota(perm.begin(), perm.end(), 0);
+    std::shuffle(perm.begin(), perm.end(), std::mt19937(seed));
+    return perm;
+}
+
+/// `pts` with its rows in the shuffled order of `seed`.
+Points shuffled_points(const Points& pts, unsigned seed) {
+    Points shuffled;
+    for (auto k : shuffled_order(pts, seed)) shuffled.add(pts.x[k], pts.y[k], pts.piece[k]);
+    return shuffled;
+}
+
+// ---------------------------------------------------------------------------
 // Grid: order, coarsening, gene filter
 // ---------------------------------------------------------------------------
 
 TEST(Components, IndependentOfRowOrder) {
     const Points pts = four_pieces(10);
-    std::vector<std::size_t> perm(pts.x.size());
-    std::iota(perm.begin(), perm.end(), 0);
-    std::shuffle(perm.begin(), perm.end(), std::mt19937(11));
-    Points shuffled;
-    for (auto k : perm) shuffled.add(pts.x[k], pts.y[k], pts.piece[k]);
+    const Points shuffled = shuffled_points(pts, 11);
     for (std::int64_t max_bins : {std::int64_t{1} << 22, std::int64_t{300}, std::int64_t{40}}) {
         ComponentParams params;
         params.max_bins = max_bins;
@@ -606,9 +618,7 @@ std::string write_csv(const TempDir& tmp, const std::string& name, const Points&
 TEST(Components, ScanMatchesSummaryAndIsIndependentOf2D3DAndOrder) {
     TempDir tmp("components");
     const Points pts = four_pieces(16);
-    std::vector<std::size_t> perm(pts.x.size());
-    std::iota(perm.begin(), perm.end(), 0);
-    std::shuffle(perm.begin(), perm.end(), std::mt19937(17));
+    const std::vector<std::size_t> perm = shuffled_order(pts, 17);
     const std::string f2 = write_csv(tmp, "a2d.csv", pts, false);
     const std::string f3 = write_csv(tmp, "a3d.csv", pts, true);
     const std::string f3p = write_csv(tmp, "a3d_perm.csv", pts, true, perm);
@@ -1041,11 +1051,7 @@ TEST(ComponentsMask, GridCapAndDeterminism) {
     // The fine grid never exceeds the cap; a coarsened grid still gives a cut in
     // coordinate units, and the mask does not depend on the row order.
     const Points pts = four_pieces(33);
-    std::vector<std::size_t> perm(pts.x.size());
-    std::iota(perm.begin(), perm.end(), 0);
-    std::shuffle(perm.begin(), perm.end(), std::mt19937(34));
-    Points shuffled;
-    for (auto k : perm) shuffled.add(pts.x[k], pts.y[k], pts.piece[k]);
+    const Points shuffled = shuffled_points(pts, 34);
     for (std::int64_t max_bins : {std::int64_t{1} << 26, std::int64_t{300}, std::int64_t{40}}) {
         ComponentParams params;
         params.mask_max_bins = max_bins;

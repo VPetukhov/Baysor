@@ -33,21 +33,20 @@
 #include "baysor/reporting/output.h"
 #include "test_components_helpers.h"
 #include "test_cov_helpers.h"
+#include "test_h5_helpers.h"
+#include "test_image_helpers.h"
 
 namespace {
 
 using namespace baysor;
 using baysor_test::TempDir;
+using baysor_test::csv_column;
+using baysor_test::lines_of;
 using baysor_test::read_text_file;
+using baysor_test::h5_numbers;
+using baysor_test::h5_strings;
 namespace fs = std::filesystem;
 
-std::vector<std::string> lines_of(const std::string& text) {
-    std::vector<std::string> lines;
-    std::istringstream in(text);
-    std::string line;
-    while (std::getline(in, line)) lines.push_back(line);
-    return lines;
-}
 
 using CountMatrix = Eigen::SparseMatrix<float, Eigen::RowMajor, int>;
 
@@ -57,34 +56,6 @@ CountMatrix counts(int n_cells, int n_genes, const std::vector<std::tuple<int, i
     CountMatrix m(n_cells, n_genes);
     m.setFromTriplets(t.begin(), t.end());
     return m;
-}
-
-std::vector<std::string> h5_strings(hid_t f, const char* name) {
-    hid_t ds = H5Dopen2(f, name, H5P_DEFAULT);
-    hid_t space = H5Dget_space(ds);
-    const auto n = static_cast<std::size_t>(H5Sget_simple_extent_npoints(space));
-    hid_t type = H5Tcopy(H5T_C_S1);
-    H5Tset_size(type, H5T_VARIABLE);
-    H5Tset_cset(type, H5T_CSET_UTF8);
-    std::vector<char*> buf(n);
-    H5Dread(ds, type, H5S_ALL, H5S_ALL, H5P_DEFAULT, buf.data());
-    std::vector<std::string> out(buf.begin(), buf.end());
-    H5Treclaim(type, space, H5P_DEFAULT, buf.data());
-    H5Tclose(type);
-    H5Sclose(space);
-    H5Dclose(ds);
-    return out;
-}
-
-template<class T>
-std::vector<T> h5_numbers(hid_t f, const char* name, hid_t type) {
-    hid_t ds = H5Dopen2(f, name, H5P_DEFAULT);
-    hid_t space = H5Dget_space(ds);
-    std::vector<T> out(static_cast<std::size_t>(H5Sget_simple_extent_npoints(space)));
-    H5Dread(ds, type, H5S_ALL, H5S_ALL, H5P_DEFAULT, out.data());
-    H5Sclose(space);
-    H5Dclose(ds);
-    return out;
 }
 
 // ---------------------------------------------------------------------------
@@ -497,23 +468,22 @@ TEST(ComponentSplitCli, SplitRunEqualsSeparateRunsAndMerges) {
     ASSERT_FALSE(mol.empty());
     EXPECT_EQ(mol[0], "transcript_id,cell,gene,x,y,confidence,cluster,ncv_color,assignment_confidence,"
                       "component,is_noise");
+    const auto mol_cell = csv_column(o / "segmentation.csv", "cell");
+    const auto mol_x = csv_column(o / "segmentation.csv", "x");
+    const auto mol_y = csv_column(o / "segmentation.csv", "y");
+    const auto mol_component = csv_column(o / "segmentation.csv", "component");
+    const auto mol_noise = csv_column(o / "segmentation.csv", "is_noise");
     std::map<std::string, int> cell_component;
-    std::size_t n_rows = 0;
-    for (std::size_t k = 1; k < mol.size(); ++k) {
-        std::vector<std::string> fields;
-        std::istringstream row(mol[k]);
-        std::string field;
-        while (std::getline(row, field, ',')) fields.push_back(field);
-        ASSERT_EQ(fields.size(), 11u);
-        EXPECT_TRUE(fields[10] == "true" || fields[10] == "false") << mol[k];
-        const int c = std::stoi(fields[9]);
-        EXPECT_EQ(map.component_of(std::stod(fields[3]), std::stod(fields[4])), c);
-        if (fields[1] != "0") {
-            auto [it, inserted] = cell_component.emplace(fields[1], c);
-            EXPECT_EQ(it->second, c) << fields[1];
+    for (std::size_t k = 0; k < mol_cell.size(); ++k) {
+        EXPECT_TRUE(mol_noise[k] == "true" || mol_noise[k] == "false") << mol[k + 1];
+        const int c = std::stoi(mol_component[k]);
+        EXPECT_EQ(map.component_of(std::stod(mol_x[k]), std::stod(mol_y[k])), c);
+        if (mol_cell[k] != "0") {
+            auto [it, inserted] = cell_component.emplace(mol_cell[k], c);
+            EXPECT_EQ(it->second, c) << mol_cell[k];
         }
-        ++n_rows;
     }
+    const std::size_t n_rows = mol_cell.size();
     EXPECT_EQ(n_rows + 1, in_lines.size());  // no gene filter: every molecule
     const auto cells = lines_of(read_text_file(o / "segmentation_cell_stats.csv"));
     std::set<std::string> names;
@@ -716,18 +686,7 @@ void write_label_tiff(const std::string& path, std::uint32_t width, std::uint32_
             if (dx * dx + dy * dy <= 16) px[r * width + c] = static_cast<std::uint16_t>(j * nx + i + 1);
         }
     }
-    TIFF* tif = TIFFOpen(path.c_str(), "w");
-    ASSERT_NE(tif, nullptr);
-    TIFFSetField(tif, TIFFTAG_IMAGEWIDTH, width);
-    TIFFSetField(tif, TIFFTAG_IMAGELENGTH, height);
-    TIFFSetField(tif, TIFFTAG_SAMPLESPERPIXEL, 1);
-    TIFFSetField(tif, TIFFTAG_BITSPERSAMPLE, 16);
-    TIFFSetField(tif, TIFFTAG_ORIENTATION, ORIENTATION_TOPLEFT);
-    TIFFSetField(tif, TIFFTAG_PLANARCONFIG, PLANARCONFIG_CONTIG);
-    TIFFSetField(tif, TIFFTAG_PHOTOMETRIC, PHOTOMETRIC_MINISBLACK);
-    TIFFSetField(tif, TIFFTAG_ROWSPERSTRIP, height);
-    for (std::uint32_t r = 0; r < height; ++r) TIFFWriteScanline(tif, px.data() + r * width, r, 0);
-    TIFFClose(tif);
+    baysor_test::write_tiff_mask(path, px, width, height);
 }
 
 TEST(ComponentSplitCli, ImagePriorWithEstimatedScale) {
