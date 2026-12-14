@@ -537,7 +537,7 @@ TEST(ComponentSplitCli, SplitRunEqualsSeparateRunsAndMerges) {
     ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
     EXPECT_EQ(read_text_file(o / "segmentation.csv"), merged);
     const std::string log = read_text_file(o / "segmentation_log.log");
-    EXPECT_NE(log.find("Component 1/2: finished by an earlier run"), std::string::npos) << log;
+    EXPECT_NE(log.find("Piece 1/2: finished by an earlier run"), std::string::npos) << log;
     // Other parameters: the finished component is not reused.
     r = run_cli(tmp, "run '" + f + "' -m 10 -s 7 --iters 20 -t 1 --n-clusters 2 -o '" + out + "' --resume");
     EXPECT_NE(r.exit_code, 0);
@@ -602,7 +602,7 @@ TEST(ComponentSplitCli, PieceThatFailsADatasetCheckIsReportedAndTheOthersAreMerg
 
     r = run_cli(tmp, "run '" + f + "'" + args + " -o '" + out + "' --resume");
     EXPECT_EQ(r.exit_code, 3) << r.out << r.err;
-    EXPECT_NE(read_text_file(o / "segmentation_log.log").find("Component 1/2: finished by an earlier run"),
+    EXPECT_NE(read_text_file(o / "segmentation_log.log").find("Piece 1/2: finished by an earlier run"),
               std::string::npos);
 }
 
@@ -629,7 +629,7 @@ TEST(ComponentSplitCli, ResumeOfAFinishedRunComparesParametersLikeACheckpoint) {
     r = run_cli(tmp, "run '" + f + "'" + args + " -t 2 --resume -o '" + out + "'");
     ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
     EXPECT_EQ(read_text_file(o / "segmentation.csv"), merged);
-    EXPECT_NE(log_of_last_run().find("Component 2/2: finished by an earlier run"), std::string::npos);
+    EXPECT_NE(log_of_last_run().find("Piece 2/2: finished by an earlier run"), std::string::npos);
 
     r = run_cli(tmp, "run '" + f + "'" + args + " -t 1 --ncv-method no --resume -o '" + out + "'");
     ASSERT_EQ(r.exit_code, 0) << r.out << r.err;

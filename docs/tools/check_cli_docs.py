@@ -124,6 +124,10 @@ def extract_baysor_options():
     """Long names of the CLI11 options and flags in src/cli/main.cpp."""
     src = (REPO / "src" / "cli" / "main.cpp").read_text()
     specs = re.findall(r"->add_(?:option|flag)(?:_function<[^>]+>)?\(\s*\"([^\"]+)\"", src)
+    # add_flag_off(sub, "--no-x", field, ...): a flag that turns a field off,
+    # written as a helper because a negated CLI11 flag (!--no-x) would print its
+    # default in --help.
+    specs += re.findall(r"add_flag_off\(\s*[^,]+,\s*\"([^\"]+)\"", src)
     return {n.strip() for spec in specs for n in spec.split(",") if n.strip().startswith("--")}
 
 
