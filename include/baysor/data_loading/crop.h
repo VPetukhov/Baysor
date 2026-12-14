@@ -33,7 +33,6 @@ struct AutoCropResult {
     std::int64_t target_molecules = 0;  ///< requested target (N)
     double gene_correlation = 1.0;  ///< Pearson correlation of gene frequencies vs the whole dataset
     double occupancy = 1.0;         ///< fraction of window grid bins with at least one molecule
-    double window_area = 0;         ///< µm^2 in 2D, µm^3 in 3D (coordinate units)
     int candidates = 0;             ///< windows that were compared
 };
 

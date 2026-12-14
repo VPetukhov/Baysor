@@ -790,34 +790,6 @@ Eigen::MatrixXd MoleculeData::position_matrix() const {
 }
 
 // ============================================================================
-// Gene encoding
-// ============================================================================
-
-void encode_genes(MoleculeData& data, const std::vector<std::string>& gene_strings) {
-    // Collect unique names and sort alphabetically
-    std::set<std::string> unique_set;
-    for (const auto& g : gene_strings) {
-        if (!g.empty()) unique_set.insert(g);
-    }
-
-    data.gene_names.assign(unique_set.begin(), unique_set.end());
-
-    // Build name -> 1-based ID map
-    std::unordered_map<std::string, int> gene_id_map;
-    gene_id_map.reserve(data.gene_names.size());
-    for (int i = 0; i < static_cast<int>(data.gene_names.size()); ++i) {
-        gene_id_map[data.gene_names[i]] = i + 1; // 1-based
-    }
-
-    // Encode
-    data.gene.resize(gene_strings.size());
-    for (size_t i = 0; i < gene_strings.size(); ++i) {
-        auto it = gene_id_map.find(gene_strings[i]);
-        data.gene[i] = (it != gene_id_map.end()) ? it->second : 0;
-    }
-}
-
-// ============================================================================
 // Gene filtering
 // ============================================================================
 
@@ -911,8 +883,6 @@ ColumnKind column_kind(const std::shared_ptr<arrow::DataType>& type) {
         case arrow::Type::BINARY:
         case arrow::Type::LARGE_BINARY:
             return ColumnKind::String;
-        case arrow::Type::BOOL:
-            return ColumnKind::Bool;
         default:
             return ColumnKind::Other;
     }

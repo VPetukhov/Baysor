@@ -108,11 +108,6 @@ private:
     std::unordered_map<std::string_view, int> index_;
 };
 
-/// Encode gene name strings to integer IDs (1-based).
-/// Sorts unique names alphabetically, assigns 1..N.
-/// Populates data.gene and data.gene_names.
-void encode_genes(MoleculeData& data, const std::vector<std::string>& gene_strings);
-
 /// The genes a per-gene molecule census keeps: those with enough molecules and
 /// without a name --exclude-genes matches, in name order and numbered 1..N.
 /// `counts` is indexed like `names` (the reader's gene indices).
@@ -268,7 +263,6 @@ struct DatasetSummary {
     std::int64_t n_molecules = 0;   ///< rows that survive the filters and gene selection
     int n_genes = 0;                ///< genes after --min-molecules-per-gene / --exclude-genes
     bool has_z = false;             ///< z varies over the kept molecules
-    bool rows_from_metadata = false;  ///< never set today: n_rows always comes from the scan
 };
 
 /// Count molecules and genes the way `load_molecules` would, without holding
@@ -290,7 +284,7 @@ void release_reader_memory();
 std::vector<double> read_double_column(const std::string& path, const std::string& col_name);
 
 /// Value kind of a table column, as `peek_table_columns` sees it.
-enum class ColumnKind { Integer, Float, String, Bool, Other };
+enum class ColumnKind { Integer, Float, String, Other };
 
 struct TableColumn {
     std::string name;

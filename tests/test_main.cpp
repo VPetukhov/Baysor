@@ -503,46 +503,6 @@ static baysor::BmmData<2> make_noise_density_skip_empty_component_data() {
 }
 
 // ============================================================================
-// Gene encoding
-// ============================================================================
-
-TEST(GeneEncoding, BasicEncoding) {
-    baysor::MoleculeData data;
-    std::vector<std::string> genes = {"GeneC", "GeneA", "GeneB", "GeneA", "GeneC"};
-    baysor::encode_genes(data, genes);
-
-    // gene_names should be sorted alphabetically
-    ASSERT_EQ(data.gene_names.size(), 3u);
-    EXPECT_EQ(data.gene_names[0], "GeneA");
-    EXPECT_EQ(data.gene_names[1], "GeneB");
-    EXPECT_EQ(data.gene_names[2], "GeneC");
-
-    // gene IDs should be 1-based
-    ASSERT_EQ(data.gene.size(), 5u);
-    EXPECT_EQ(data.gene[0], 3);  // GeneC -> 3
-    EXPECT_EQ(data.gene[1], 1);  // GeneA -> 1
-    EXPECT_EQ(data.gene[2], 2);  // GeneB -> 2
-    EXPECT_EQ(data.gene[3], 1);  // GeneA -> 1
-    EXPECT_EQ(data.gene[4], 3);  // GeneC -> 3
-}
-
-TEST(GeneEncoding, EmptyGenes) {
-    baysor::MoleculeData data;
-    std::vector<std::string> genes = {"A", "", "B"};
-    baysor::encode_genes(data, genes);
-
-    // Empty string is skipped from gene_names
-    ASSERT_EQ(data.gene_names.size(), 2u);
-    EXPECT_EQ(data.gene_names[0], "A");
-    EXPECT_EQ(data.gene_names[1], "B");
-
-    // Empty string maps to 0
-    EXPECT_EQ(data.gene[0], 1);
-    EXPECT_EQ(data.gene[1], 0);
-    EXPECT_EQ(data.gene[2], 2);
-}
-
-// ============================================================================
 // Gene filtering by count
 // ============================================================================
 
@@ -550,8 +510,8 @@ TEST(GeneFiltering, FilterByCount) {
     baysor::MoleculeData data;
     data.x = {1, 2, 3, 4, 5, 6, 7};
     data.y = {1, 2, 3, 4, 5, 6, 7};
-    std::vector<std::string> genes = {"A", "A", "A", "B", "C", "C", "C"};
-    baysor::encode_genes(data, genes);
+    data.gene_names = {"A", "B", "C"};
+    data.gene = {1, 1, 1, 2, 3, 3, 3};
 
     // A: 3, B: 1, C: 3 — filter with min=2 should remove B
     baysor::filter_genes_by_count(data, 2);
@@ -566,8 +526,8 @@ TEST(GeneFiltering, FilterByCountNoOp) {
     baysor::MoleculeData data;
     data.x = {1, 2, 3};
     data.y = {1, 2, 3};
-    std::vector<std::string> genes = {"A", "B", "A"};
-    baysor::encode_genes(data, genes);
+    data.gene_names = {"A", "B"};
+    data.gene = {1, 2, 1};
 
     // A: 2, B: 1 — min=1 should not filter anything
     baysor::filter_genes_by_count(data, 1);
@@ -580,8 +540,8 @@ TEST(GeneFiltering, FilterByCountCompactsMetadata) {
     data.x = {1, 2, 3, 4};
     data.y = {1, 2, 3, 4};
     data.confidence = {0.9, 0.8, 0.7, 0.6};
-    std::vector<std::string> genes = {"A", "B", "A", "A"};
-    baysor::encode_genes(data, genes);
+    data.gene_names = {"A", "B"};
+    data.gene = {1, 2, 1, 1};
 
     // A: 3, B: 1 — filter min=2 removes molecule 1 (index 1, gene B)
     baysor::filter_genes_by_count(data, 2);
