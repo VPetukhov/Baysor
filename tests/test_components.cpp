@@ -1120,10 +1120,8 @@ TEST(ComponentsCli, RunWritesMapAndTableIndependentOfThreads) {
     for (int threads : {1, 6}) {
         const std::string out = tmp.file("out" + std::to_string(threads));
         // Stop right after the detection (the simulated failure of loading).
-        setenv("BAYSOR_TEST", "fail_at=load", 1);
         const auto r = run_cli(tmp, "run '" + f + "' -m 5 -s 5 --threads " + std::to_string(threads) +
-                                    " -o '" + out + "'");
-        unsetenv("BAYSOR_TEST");
+                                    " -o '" + out + "'", "BAYSOR_TEST=fail_at=load");
         EXPECT_NE(r.exit_code, 0);
         json[k] = read_text_file(std::filesystem::path(out) / "components.json");
         ASSERT_FALSE(json[k].empty()) << r.out << r.err;
@@ -1142,11 +1140,10 @@ TEST(ComponentsCli, NoComponentMaskTurnsTheMaskOff) {
     const Points pts = four_pieces(20);
     const std::string f = write_csv(tmp, "m.csv", pts, false);
     const std::string on = tmp.file("on"), off = tmp.file("off");
-    setenv("BAYSOR_TEST", "fail_at=load", 1);
-    auto r = run_cli(tmp, "run '" + f + "' -m 5 -s 5 -o '" + on + "'");
+    auto r = run_cli(tmp, "run '" + f + "' -m 5 -s 5 -o '" + on + "'", "BAYSOR_TEST=fail_at=load");
     EXPECT_NE(r.exit_code, 0);
-    r = run_cli(tmp, "run '" + f + "' -m 5 -s 5 --no-component-mask -o '" + off + "'");
-    unsetenv("BAYSOR_TEST");
+    r = run_cli(tmp, "run '" + f + "' -m 5 -s 5 --no-component-mask -o '" + off + "'",
+                "BAYSOR_TEST=fail_at=load");
     EXPECT_NE(r.exit_code, 0);
     const std::string json_on = read_text_file(std::filesystem::path(on) / "components.json");
     const std::string json_off = read_text_file(std::filesystem::path(off) / "components.json");
@@ -1171,10 +1168,8 @@ TEST(ComponentsCli, ResumeReproducesTheMap) {
     const std::string out = tmp.file("out");
     std::string json[2];
     for (int run = 0; run < 2; ++run) {
-        setenv("BAYSOR_TEST", "fail_at=load", 1);
         const auto r = run_cli(tmp, "run '" + f + "' -m 5 -s 5 -o '" + out + "'" +
-                                    (run == 0 ? "" : " --resume"));
-        unsetenv("BAYSOR_TEST");
+                                    (run == 0 ? "" : " --resume"), "BAYSOR_TEST=fail_at=load");
         EXPECT_NE(r.exit_code, 0);
         json[run] = read_text_file(std::filesystem::path(out) / "components.json");
         ASSERT_FALSE(json[run].empty()) << r.out << r.err;
@@ -1195,9 +1190,8 @@ TEST(ComponentsCli, DryRunPrintsTableAndWritesNothing) {
     // same tissue-mask line (the mask is fitted in the counting pass).
     {
         const std::string run_out = tmp.file("run");
-        setenv("BAYSOR_TEST", "fail_at=load", 1);
-        const auto rr = run_cli(tmp, "run '" + f + "' -m 5 -s 5 -o '" + run_out + "'");
-        unsetenv("BAYSOR_TEST");
+        const auto rr = run_cli(tmp, "run '" + f + "' -m 5 -s 5 -o '" + run_out + "'",
+                                "BAYSOR_TEST=fail_at=load");
         EXPECT_NE(rr.exit_code, 0);
         const std::string log = read_text_file(std::filesystem::path(run_out) / "segmentation_log.log");
         const std::string title = log.substr(log.find("Tissue pieces: "),
