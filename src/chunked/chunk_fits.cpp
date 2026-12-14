@@ -1,7 +1,7 @@
 #include "baysor/chunked/chunk_fits.h"
 
 #include "baysor/chunked/chunk_graph_cache.h"
-#include "baysor/data_loading/chunk_io.h"
+#include "baysor/utils/page_cache.h"
 #include "baysor/chunked/chunk_ncv.h"
 #include "baysor/chunked/chunks.h"
 #include "baysor/data_loading/data.h"
@@ -2203,7 +2203,7 @@ ProfileFitResult fit_profile_chunks(const std::string& dir,
         probs_bytes - residency.resident_probability_bytes;
 
     // Warm the next streamed chunk's files on a helper thread while this one
-    // computes (see chunk_io.h). A fit with everything resident starts no
+    // computes (see utils/page_cache.h). A fit with everything resident starts no
     // request; the wait is logged per iteration.
     PageCachePrefetcher prefetcher;
     auto prefetch_next = [&](std::size_t c) {

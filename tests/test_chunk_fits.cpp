@@ -33,7 +33,7 @@
 #include <vector>
 
 #include "baysor/chunked/chunk_fits.h"
-#include "baysor/data_loading/chunk_io.h"
+#include "baysor/utils/page_cache.h"
 #include "baysor/chunked/chunks.h"
 #include "baysor/data_loading/components.h"
 #include "baysor/data_loading/data.h"
