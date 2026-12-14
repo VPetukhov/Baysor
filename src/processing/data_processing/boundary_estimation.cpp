@@ -373,7 +373,7 @@ PolygonCollection build_polygons_for_cells(
     const Eigen::MatrixXd& pos2d = pos_data.rows() == 2 ? pos_data : pos2d_copy;
     const Eigen::MatrixXd norm_pts = normalize_points(pos2d);
 
-    auto mids_per_cell = split_ids<IdxT>(cell_labels, max_label, /*drop_zero=*/true);
+    auto mids_per_cell = split_ids<IdxT>(cell_labels, max_label);
     auto bboxes = boundary_boxes_per_cell<IdxT>(pos2d, mids_per_cell);
     auto ids_per_bbox = internal::extract_ids_per_bbox<IdxT>(pos2d, bboxes);
 
@@ -823,7 +823,7 @@ Envelopes build_envelopes(const Eigen::MatrixXd& pos2d, const std::vector<int>& 
             cnt[u]++;
         }
     }
-    auto ids = split_ids(labels, max_label, /*drop_zero=*/true);
+    auto ids = split_ids(labels, max_label);
     std::vector<std::vector<int>> verts(max_label);
     for (int v = 0; v < n_vert; ++v) if (base.lab[v] > 0 && cnt[v] > 0) verts[base.lab[v] - 1].push_back(v);
 
@@ -1657,7 +1657,7 @@ PolygonCollection build_partition_polygons(
     const std::int64_t n = pos_data.cols();
     if (n == 0) return {};
     detail::check_partition_polygon_size(n, 0);  // the triangulation's vertex ids
-    const int max_label = static_cast<int>(count_array(cell_labels, -1, /*drop_zero=*/true).size());
+    const int max_label = static_cast<int>(count_array(cell_labels, -1).size());
     if (max_label <= 0) return {};
     Params prm;
     if (!filter_labels) prm.label_iterations = 0;
@@ -1698,7 +1698,7 @@ PolygonCollection build_partition_polygons(
     slide(part, prm);
     const Chains chains = build_chains(part, prm, prm.tolerance * edge_len);
 
-    const auto mids_per_cell = split_ids(cell_labels, max_label, /*drop_zero=*/true);
+    const auto mids_per_cell = split_ids(cell_labels, max_label);
     std::vector<Eigen::MatrixXd> polygons_by_cell(max_label);
     parallel_for(0, max_label, 16, [&](std::int64_t c) {
         // Final vertices: the junctions and, for every run of crossing points

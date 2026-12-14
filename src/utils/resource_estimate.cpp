@@ -27,29 +27,78 @@ bool read_small_file(const std::string& path, std::string& out) {
     return true;
 }
 
-std::string trim(const std::string& s) {
-    size_t b = s.find_first_not_of(" \t\r\n");
-    if (b == std::string::npos) return "";
-    size_t e = s.find_last_not_of(" \t\r\n");
-    return s.substr(b, e - b + 1);
-}
-
 } // namespace
 
 // ============================================================================
 // The model
 // ============================================================================
 
+// The constants of the fitted model: they live here, where the model is, so
+// that a refit touches one file. RUNCTL-26 drops the workspace paths below.
+namespace resource_model {
+
+// Peak RSS: base + n_molecules * per_molecule + gene term.
+inline constexpr double rss_base_bytes = 115.0 * 1048576.0;
+inline constexpr double rss_per_molecule_bytes = 517.0;
+inline constexpr double rss_per_molecule_z_bytes = 8.0;  ///< extra per molecule for a z coordinate in 3D
+/// Extra per molecule in wide mode (64-bit molecule IDs, i.e. above
+/// 2^31 - 1 molecules or with BAYSOR_FORCE_WIDE_INDICES=1): the molecule-ID
+/// arrays (kNN/Delaunay edge list, CSR neighbour IDs, per-cell groupings,
+/// the all-molecule NCV query list) double from 4 to 8 bytes per element.
+/// The cost is proportional to the edges per molecule: a 2D Delaunay graph
+/// has ~3, a 3D Atera kNN graph 6. Measured: +32 B/molecule on a 2D Xenium
+/// slide, +62 B on a 13.4 M 3D Atera crop, +74 B at 1.08e9 (the Atera
+/// ladder). 3D keeps the larger term (an upper bound for 2D, whose Delaunay
+/// graph has half the edges).
+inline constexpr double rss_per_molecule_wide_2d_bytes = 36.0;
+inline constexpr double rss_per_molecule_wide_3d_bytes = 68.0;
+/// Dense gene x gene ICA co-occurrence matrices (3 copies), only below
+/// `dense_ica_max_genes`; above it the sparse truncated solver is used.
+inline constexpr double dense_ica_bytes_per_gene_squared = 24.0;
+inline constexpr double sparse_ica_bytes_per_gene_squared = 0.012;
+inline constexpr int dense_ica_max_genes = 3000;
+inline constexpr double gene_term_bytes_per_gene_squared = 2.5;
+inline constexpr double rss_ncv_color_factor = 1.09;   ///< NCV colour embedding overhead
+inline constexpr double rss_plot_factor = 1.05;        ///< -p diagnostic report overhead
+/// Expected-count accumulator during the segmentation: 4 (GUID, sum)
+/// slots and a noise sum per molecule.
+inline constexpr double rss_expected_counts_bytes_per_molecule = 36.0;
+
+// CPU time: fixed startup + per-molecule terms + NCV colour embedding.
+inline constexpr double cpu_fixed_seconds = 20.0;
+inline constexpr double cpu_panel_minutes_per_million = 3.2;      ///< gene-panel part at 1,000 genes
+inline constexpr double cpu_panel_exponent = 0.55;
+inline constexpr double cpu_size_minutes_per_million = 4.4;       ///< super-linear part (clustering)
+inline constexpr double cpu_size_exponent = 0.47;
+inline constexpr double cpu_ncv_fixed_seconds = 13.0;
+inline constexpr double cpu_ncv_seconds_per_million = 75.0;
+/// Deltas: 1.6 s at 19,297/141 and 14.8 s at 123,066/2,479 molecules/genes;
+/// 64-77 s at 2.1 M/12,690; the model splits the capped rotation from the
+/// ~21 s gene-UMAP cost.
+inline constexpr double cpu_ncv_fast_seconds_per_million = 20.0;
+inline constexpr double cpu_ncv_fast_rotation_seconds = 15.0;
+inline constexpr double cpu_ncv_fast_rotation_sample_molecules = 200000.0;
+inline constexpr double cpu_ncv_fast_umap_seconds_per_thousand_genes = 1.7;
+
+// Wall time: cpu * (serial + (1 - serial) / threads).
+inline constexpr double wall_serial_floor = 0.07;
+inline constexpr double wall_serial_amplitude = 0.5;
+inline constexpr double wall_serial_scale_molecules = 200000.0;
+// Multiplicative uncertainty band around each prediction.
+inline constexpr double rss_band_low = 0.6;
+inline constexpr double rss_band_high = 1.5;
+inline constexpr double cpu_band_low = 0.55;
+inline constexpr double cpu_band_high = 1.8;
+inline constexpr double wall_band_low = 0.5;
+inline constexpr double wall_band_high = 2.0;
+
+} // namespace resource_model
+
 namespace {
 
 double wide_per_molecule_bytes(int n_dims) {
     return n_dims >= 3 ? resource_model::rss_per_molecule_wide_3d_bytes
                        : resource_model::rss_per_molecule_wide_2d_bytes;
-}
-
-double expected_counts_bytes_per_molecule(const ResourceEstimateInputs& inputs) {
-    if (!inputs.expected_counts) return 0.0;
-    return resource_model::rss_expected_counts_bytes_per_molecule;
 }
 
 }  // namespace
@@ -94,7 +143,7 @@ ResourceEstimate estimate_resources(const ResourceEstimateInputs& inputs) {
     }
     if (inputs.ncv_colors && inputs.ncv_full) rss *= resource_model::rss_ncv_color_factor;
     if (inputs.plot) rss *= resource_model::rss_plot_factor;
-    if (inputs.expected_counts) rss += n * expected_counts_bytes_per_molecule(inputs);
+    if (inputs.expected_counts) rss += n * resource_model::rss_expected_counts_bytes_per_molecule;
     e.peak_rss_bytes = rss;
 
     // --- CPU time ---------------------------------------------------------
@@ -151,7 +200,7 @@ double parse_meminfo_mem_available(const std::string& text) {
 }
 
 double parse_cgroup_bytes(const std::string& text, double invalid) {
-    const std::string s = trim(text);
+    const std::string s = strip(text);
     if (s == "max") return -1;
     try {
         size_t used = 0;
@@ -235,8 +284,7 @@ std::string format_estimate_summary(const ResourceEstimate& e) {
 }
 
 std::string format_estimate_verdict(double peak_rss_bytes, double chunk_peak_bytes,
-                                    double limit_bytes) {
-    const MemoryBudget budget = query_memory_budget();
+                                    double limit_bytes, const MemoryBudget& budget) {
     const bool chunked = chunk_peak_bytes >= 0.0;
     const double peak = chunked ? chunk_peak_bytes : peak_rss_bytes;
     const std::string label = chunked ? "Chunk verdict        " : "Verdict              ";
@@ -296,7 +344,8 @@ std::string format_estimate_report(const ResourceEstimate& e, bool verdict) {
     os << "  plot report      " << (in.plot ? "on (-p)" : "off") << "\n";
     os << "  expected counts  ";
     if (in.expected_counts) {
-        os << "on (" << expected_counts_bytes_per_molecule(in) << " B per molecule)\n\n";
+        os << "on (" << resource_model::rss_expected_counts_bytes_per_molecule
+           << " B per molecule)\n\n";
     } else {
         os << "off (--no-expected-counts)\n\n";
     }
@@ -321,9 +370,12 @@ std::string format_estimate_report(const ResourceEstimate& e, bool verdict) {
        << (use_wide_molecule_ids(in.n_molecules)
                ? " (+ " + format_bytes(wide_per_molecule_bytes(in.n_dims)) + " in wide mode)"
                : "")
-       << (in.n_dims >= 3 ? " (+8 B for z)" : "")
+       << (in.n_dims >= 3 ? " (+" + format_number(resource_model::rss_per_molecule_z_bytes, 10) + " B for z)" : "")
        << " + gene term";
-    if (in.expected_counts) os << " + molecules x " << expected_counts_bytes_per_molecule(in) << " B expected counts";
+    if (in.expected_counts) {
+        os << " + molecules x " << resource_model::rss_expected_counts_bytes_per_molecule
+           << " B expected counts";
+    }
     if (in.ncv_colors && in.ncv_full)
         os << "; full NCV colour embedding multiplies RSS by " << resource_model::rss_ncv_color_factor;
     os << "; CPU = " << resource_model::cpu_fixed_seconds << " s + per-molecule terms";
@@ -352,47 +404,11 @@ std::string format_estimate_report(const ResourceEstimate& e, bool verdict) {
                 os << ", in use " << format_bytes(budget.cgroup_used_bytes);
         }
         os << "\n";
-        if (verdict) os << format_estimate_verdict(e.peak_rss_bytes);
+        if (verdict) os << format_estimate_verdict(e.peak_rss_bytes, -1.0, 0.0, budget);
     } else {
         os << "Memory available     unknown (no /proc/meminfo or cgroup limit).\n";
     }
     return os.str();
-}
-
-std::int64_t chunk_scratch_bytes(std::int64_t rows, int n_chunks, std::int64_t record_bytes,
-                                 double edges_per_row, bool expected_counts) {
-    const std::int64_t edges = static_cast<std::int64_t>(
-        static_cast<double>(rows) * edges_per_row + 0.5);
-    const std::int64_t half_edges = 2 * edges;
-    // Every file a chunked run leaves in the scratch directory at its peak
-    // (the finalisation runs before the fit files and the store are removed):
-    // the store, the phase-1 distance/edge files, the two adjacency files, the
-    // fits' caches (the noise graph and the filtered MRF graph), the per-row
-    // intermediates of the fits and of the segmentation, and the streams the
-    // finalisation writes (the stitch labels and the cells/polygon fragments;
-    // the count matrices are written straight into the piece's output, not
-    // into the scratch). A file-mode fit's probability files are smaller than
-    // the caches and are released before the segmentation.
-    std::int64_t bytes = rows * (record_bytes + 4);   // .mol records + .gene side file
-    bytes += (rows + edges) * 17;                     // .nbr: 17 B per row and per edge
-    bytes += edges * 16;                              // .mgraph: the graph stage's adjacency
-    // The half lists of the two caches (.nzg, .mrfg): a 4 B id per half-edge,
-    // one unit-weight bit per 64 of them and a double for the quarter of the
-    // edges that do not weigh exactly 1.0 (the measured whole-slide Atera
-    // graphs: 6-9 %, so a quarter is the conservative case).
-    constexpr std::int64_t kHalfEdgeBytes = 4 + 8 / 8 + 8 / 4;
-    bytes += rows * 10 + half_edges * kHalfEdgeBytes;  // .nzg: distances, flags, half list
-    bytes += rows * 5 + half_edges * kHalfEdgeBytes;   // .mrfg: core, offsets, half list
-    bytes += rows * (8 + 12 + 4);                     // .conf, .mrf input, .labels
-    bytes += rows * 32;                               // .seg molecule records
-    if (expected_counts) bytes += rows * 13;          // .seg expected-count block
-    bytes += rows * 4;                                // .fin stitch labels
-    // The cell map and the finalisation's cells and polygon fragments: 2.2 kB
-    // per cell on the measured 25.1 M crop (42 k cells).
-    const std::int64_t cells = rows / 600 + static_cast<std::int64_t>(n_chunks);
-    bytes += cells * (4 + 2304);                      // .map, final/<chunk>.*
-    bytes += static_cast<std::int64_t>(n_chunks) * 4096 + 1048576;  // file headers
-    return bytes;
 }
 
 std::int64_t process_high_water_rss_bytes() {
@@ -438,13 +454,9 @@ MemoryStage::MemoryStage(std::string name, int piece, int chunk, std::int64_t ro
     if (!enabled()) return;
     open_ = true;
     // The peak since the previous stage ended (or since the start): the gaps
-    // between stages are part of the run's peak too. `process_peak_rss_bytes`
-    // keeps the run's true peak over every reset.
+    // between stages are part of the run's peak too, and the reset keeps it.
     gap_peak_ = process_peak_rss_bytes();
-    // "5" resets the high-water RSS to the current RSS (Linux >= 4.0).
-    std::ofstream clear("/proc/self/clear_refs");
-    if (clear) clear << "5";
-    clear.close();
+    reset_process_high_water_rss();
     start_rss_ = process_high_water_rss_bytes();
 }
 

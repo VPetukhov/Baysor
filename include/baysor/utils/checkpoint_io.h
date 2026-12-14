@@ -1,8 +1,8 @@
 #pragma once
 
 // Low-level file I/O for checkpoints and outputs: atomic replacement of files,
-// checked stream writes, a zlib-compressed binary stream with a readable JSON
-// header, and a fast 64-bit hash for input fingerprints.
+// checked stream writes, a block-compressed binary stream (c-blosc2 with zstd)
+// with a readable JSON header, and a fast 64-bit hash for input fingerprints.
 
 #include <cstddef>
 #include <cstdint>
@@ -21,11 +21,9 @@ namespace baysor {
 /// creates and fills the temporary file, which then replaces `path` by a
 /// rename. If `write` throws, the temporary file is removed and a
 /// std::runtime_error naming `path` is thrown; `path` is not touched. If
-/// `write` creates no file (e.g. nothing to write), nothing happens. With
-/// `sync`, the data and the directory entry are flushed to disk (fsync).
+/// `write` creates no file (e.g. nothing to write), nothing happens.
 void write_file_atomically(const std::string& path,
-                           const std::function<void(const std::string& tmp_path)>& write,
-                           bool sync = false);
+                           const std::function<void(const std::string& tmp_path)>& write);
 
 /// write_file_atomically() of a string.
 void write_text_file_atomically(const std::string& path, const std::string& content);
@@ -99,10 +97,9 @@ public:
     template<class T>
     void vec(const std::vector<T>& v) { span(v.data(), v.size()); }
 
-    /// Writes the last block and the end marker, then closes the file; with
-    /// `sync`, also flushes it to disk (fsync). Throws std::runtime_error
-    /// naming the file on any I/O error.
-    void finish(bool sync = true);
+    /// Writes the last block and the end marker, then closes the file. Throws
+    /// std::runtime_error naming the file on any I/O error.
+    void finish();
     std::uint64_t bytes_written() const;
     std::uint64_t bytes_uncompressed() const;
 

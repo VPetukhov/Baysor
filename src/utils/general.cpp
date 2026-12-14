@@ -31,11 +31,6 @@ Xoshiro256pp& global_rng_storage() {
 
 // --- Checked buffer sizes ---
 
-std::size_t image_pixel_count(std::uint32_t width, std::uint32_t height) {
-    return checked_mul(static_cast<std::size_t>(width),
-                       static_cast<std::size_t>(height), "image pixels");
-}
-
 std::size_t checked_mul(std::size_t a, std::size_t b, const char* what) {
     if (a != 0 && b > std::numeric_limits<std::size_t>::max() / a) throw_size_overflow(what);
     return a * b;
@@ -54,7 +49,7 @@ std::int64_t checked_mul_i64(std::int64_t a, std::int64_t b, const char* what) {
 
 // --- Counting ---
 
-std::vector<int> count_array(const std::vector<int>& values, int max_value, bool drop_zero) {
+std::vector<int> count_array(const std::vector<int>& values, int max_value) {
     if (values.empty()) return {};
 
     if (max_value <= 0) {
@@ -63,39 +58,9 @@ std::vector<int> count_array(const std::vector<int>& values, int max_value, bool
     if (max_value <= 0) return {};
 
     std::vector<int> counts(max_value, 0);
-    bool has_zero = false;
     for (int v : values) {
-        if (v == 0) {
-            has_zero = true;
-            continue;
-        }
         if (v > 0 && v <= max_value) {
             counts[v - 1]++;
-        }
-    }
-    // Note: Julia's count_array warns on zero values if !drop_zero.
-    // We skip that for now (caller handles).
-    (void)has_zero;
-    (void)drop_zero;
-    return counts;
-}
-
-std::vector<double> count_array_weighted(const std::vector<int>& values,
-                                          const std::vector<double>& weights,
-                                          int max_value, bool drop_zero) {
-    if (values.empty()) return {};
-
-    if (max_value <= 0) {
-        max_value = *std::max_element(values.begin(), values.end());
-    }
-    if (max_value <= 0) return {};
-
-    std::vector<double> counts(max_value, 0.0);
-    for (size_t i = 0; i < values.size(); ++i) {
-        int v = values[i];
-        if (v == 0) continue;
-        if (v > 0 && v <= max_value) {
-            counts[v - 1] += weights[i];
         }
     }
     return counts;
@@ -104,8 +69,7 @@ std::vector<double> count_array_weighted(const std::vector<int>& values,
 // --- Group-by / split ---
 
 template<class IdxT>
-std::vector<std::vector<IdxT>> split_ids(const std::vector<int>& factor,
-                                         int max_factor, [[maybe_unused]] bool drop_zero) {
+std::vector<std::vector<IdxT>> split_ids(const std::vector<int>& factor, int max_factor) {
     if (factor.empty()) return {};
 
     if (max_factor <= 0) {
@@ -142,9 +106,9 @@ std::vector<std::vector<IdxT>> split_ids(const std::vector<int>& factor,
 }
 
 template std::vector<std::vector<std::int32_t>> split_ids<std::int32_t>(
-    const std::vector<int>&, int, bool);
+    const std::vector<int>&, int);
 template std::vector<std::vector<std::int64_t>> split_ids<std::int64_t>(
-    const std::vector<int>&, int, bool);
+    const std::vector<int>&, int);
 
 // --- Weighted sampling ---
 
@@ -189,56 +153,6 @@ Xoshiro256pp& global_xoshiro_rng() {
 
 void reset_global_xoshiro_rng(std::uint64_t seed) {
     global_rng_storage().seed(seed);
-}
-
-// --- Weighted statistics ---
-
-double wmean(const double* values, const double* weights, int n) {
-    double s = 0.0, ws = 0.0;
-    for (int i = 0; i < n; ++i) {
-        s += values[i] * weights[i];
-        ws += weights[i];
-    }
-    return ws > 0.0 ? s / ws : 0.0;
-}
-
-std::pair<double, double> wmean_std(const double* values, const double* weights, std::int64_t n) {
-    double w = 0.0, wx = 0.0, wxx = 0.0;
-    for (std::int64_t i = 0; i < n; ++i) {
-        double wi = weights[i];
-        double xi = values[i];
-        w += wi;
-        wx += wi * xi;
-        wxx += wi * xi * xi;
-    }
-    if (w <= 0.0) return {0.0, 0.0};
-    double m = wx / w;
-    double s2 = (wxx / w) - m * m;
-    return {m, std::sqrt(std::max(s2, 0.0))};
-}
-
-// --- Convergence ---
-
-ConvergenceResult estimate_difference_l0(
-    const double* m1, const double* m2, int rows, int cols,
-    const double* col_weights, double change_threshold
-) {
-    double max_diff = 0.0;
-    int n_changed = 0;
-
-    for (int ci = 0; ci < cols; ++ci) {
-        double c_max = 0.0;
-        for (int ri = 0; ri < rows; ++ri) {
-            int idx = ri + ci * rows; // column-major
-            double d = std::abs(m1[idx] - m2[idx]);
-            if (d > c_max) c_max = d;
-        }
-        if (col_weights) c_max *= col_weights[ci];
-        if (c_max > change_threshold) n_changed++;
-        if (c_max > max_diff) max_diff = c_max;
-    }
-
-    return {max_diff, cols > 0 ? static_cast<double>(n_changed) / cols : 0.0};
 }
 
 // --- String utilities ---

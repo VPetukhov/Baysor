@@ -357,18 +357,19 @@ add_executable(baysor
 
 target_link_libraries(baysor PRIVATE baysor_lib)
 target_compile_definitions(baysor PRIVATE BAYSOR_VERSION="${PROJECT_VERSION}")
-# Provenance: the git commit is recorded in run_info.json and the log.
+# Provenance: the git commit is recorded in run_info.json and the log, so it
+# must be the commit of the build and not of the last configure: the target
+# runs on every build and rewrites the header only when the commit changed.
 # "unknown" in a source tarball without a git checkout.
-execute_process(
-    COMMAND git rev-parse --short HEAD
-    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
-    OUTPUT_VARIABLE BAYSOR_GIT_COMMIT
-    OUTPUT_STRIP_TRAILING_WHITESPACE
-    ERROR_QUIET)
-if(NOT BAYSOR_GIT_COMMIT)
-    set(BAYSOR_GIT_COMMIT "unknown")
-endif()
-target_compile_definitions(baysor PRIVATE BAYSOR_GIT_COMMIT="${BAYSOR_GIT_COMMIT}")
+add_custom_target(baysor_git_commit
+    COMMAND ${CMAKE_COMMAND}
+            -DREPO_DIR=${CMAKE_CURRENT_SOURCE_DIR}
+            -DOUT_FILE=${CMAKE_CURRENT_BINARY_DIR}/git_commit.h
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/git_commit.cmake
+    BYPRODUCTS ${CMAKE_CURRENT_BINARY_DIR}/git_commit.h
+    COMMENT "Recording the git commit")
+add_dependencies(baysor baysor_git_commit)
+target_include_directories(baysor PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
 install(TARGETS baysor RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 
 # Release binaries (packaging/) ship the VC++ runtime DLLs next to baysor.exe;

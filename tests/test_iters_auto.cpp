@@ -255,7 +255,7 @@ TEST(ItersAutoCli, StopEqualsFixedIterationsAndResumes) {
         SCOPED_TRACE("interrupt at " + std::to_string(stop_at));
         const std::string out = "int_" + std::to_string(i++);
         const auto first = run_cli(tmp, args(out, "auto:400", " --checkpoint-interval 0.001s"),
-                                   "BAYSOR_TEST_INTERRUPT_AT=bmm:" + std::to_string(stop_at));
+                                   "BAYSOR_TEST=interrupt_at=bmm:" + std::to_string(stop_at));
         ASSERT_EQ(first.exit_code, 143) << first.all();
         const auto resumed = run_cli(tmp, args(out, "auto:400", " --checkpoint-interval 0.001s --resume"));
         ASSERT_EQ(resumed.exit_code, 0) << resumed.all();
