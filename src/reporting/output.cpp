@@ -251,7 +251,7 @@ void write_geojson_members(std::ostream& out, const PolygonCollection& polygons,
 // Count matrices (rows in cell order)
 // ============================================================================
 //
-// Loom (https://linnarssonlab.org/loompy/format/index.html), as Julia wrote it:
+// Loom (https://linnarssonlab.org/loompy/format/index.html):
 //   /matrix and /layers/<name>  float32 n_genes x n_cells (chunked, shuffle + deflate 3)
 //   /row_attrs/Name, /col_attrs/Name  variable-length UTF-8 strings
 //   /col_attrs/CellID  float64, 1-based; /col_attrs/<key>  float64 or strings

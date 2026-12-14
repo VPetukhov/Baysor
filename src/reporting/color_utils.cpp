@@ -18,8 +18,6 @@
 
 namespace baysor {
 
-static constexpr const char* NCV_FALLBACK_COLOR = "#808080";
-
 // ============================================================================
 // Ladder and sampling helpers
 // ============================================================================
@@ -57,11 +55,27 @@ std::vector<std::size_t> even_subsample(std::size_t n, std::int64_t m) {
 // Standard LAB → XYZ → linear RGB pipeline
 // Reference white: D65 (X=0.95047, Y=1.0, Z=1.08883)
 
-static inline double lab_f_inv(double t) {
+namespace {
+
+constexpr const char* NCV_FALLBACK_COLOR = "#808080";
+
+inline double lab_f_inv(double t) {
     constexpr double delta = 6.0 / 29.0;
     if (t > delta) return t * t * t;
     return 3.0 * delta * delta * (t - 4.0 / 29.0);
 }
+
+inline double srgb_gamma(double c) {
+    if (c <= 0.0031308) return 12.92 * c;
+    return 1.055 * std::pow(c, 1.0 / 2.4) - 0.055;
+}
+
+inline int clamp_byte(double v) {
+    int b = static_cast<int>(std::round(v * 255.0));
+    return std::max(0, std::min(255, b));
+}
+
+} // namespace
 
 std::array<double, 3> lab_to_linear_rgb(double L, double a, double b) {
     const double fy = (L + 16.0) / 116.0;
@@ -73,16 +87,6 @@ std::array<double, 3> lab_to_linear_rgb(double L, double a, double b) {
     return {3.2404542 * X - 1.5371385 * Y - 0.4985314 * Z,
             -0.9692660 * X + 1.8760108 * Y + 0.0415560 * Z,
             0.0556434 * X - 0.2040259 * Y + 1.0572252 * Z};
-}
-
-static inline double srgb_gamma(double c) {
-    if (c <= 0.0031308) return 12.92 * c;
-    return 1.055 * std::pow(c, 1.0 / 2.4) - 0.055;
-}
-
-static inline int clamp_byte(double v) {
-    int b = static_cast<int>(std::round(v * 255.0));
-    return std::max(0, std::min(255, b));
 }
 
 std::vector<std::string> embedding_to_hex(const Eigen::MatrixXd& lab_embedding) {

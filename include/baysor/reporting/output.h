@@ -310,7 +310,7 @@ void save_polygons_geoparquet(const PolygonCollection& polygons,
                               const std::string& path,
                               const std::string& geometry_name = "geometry");
 
-/// Save a 3D polygon stack as Julia-style split outputs:
+/// Save a 3D polygon stack as split outputs:
 /// 2D polygons go to polygons_2d, per-z polygons go to polygons_3d.
 void save_polygon_stack_geojson(const PolygonStack& polygons,
                                 const OutputPaths& out_paths, PolygonFormat format);
