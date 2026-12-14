@@ -28,6 +28,7 @@
 #include "baysor/utils/options.h"
 #include "test_arrow_helpers.h"
 #include "test_cov_helpers.h"
+#include "test_image_helpers.h"
 
 namespace {
 
@@ -69,19 +70,16 @@ bool has_control_gene(const baysor::MoleculeData& data) {
     return false;
 }
 
-/// A 4 x 4 uncompressed 8-bit TIFF.
+/// A 4 x 4 uncompressed 8-bit TIFF of the grey ramp 0, 64, 128, 255.
 void write_small_tiff(const fs::path& path) {
-    TIFF* tif = TIFFOpen(path.string().c_str(), "w");
-    ASSERT_NE(tif, nullptr);
-    TIFFSetField(tif, TIFFTAG_IMAGEWIDTH, 4);
-    TIFFSetField(tif, TIFFTAG_IMAGELENGTH, 4);
-    TIFFSetField(tif, TIFFTAG_BITSPERSAMPLE, 8);
-    TIFFSetField(tif, TIFFTAG_SAMPLESPERPIXEL, 1);
-    TIFFSetField(tif, TIFFTAG_PHOTOMETRIC, PHOTOMETRIC_MINISBLACK);
-    TIFFSetField(tif, TIFFTAG_ROWSPERSTRIP, 4);
-    uint8_t row[4] = {0, 64, 128, 255};
-    for (uint32_t r = 0; r < 4; ++r) TIFFWriteScanline(tif, row, r, 0);
-    TIFFClose(tif);
+    std::vector<uint8_t> pixels(16);
+    for (int r = 0; r < 4; ++r) {
+        pixels[r * 4 + 0] = 0;
+        pixels[r * 4 + 1] = 64;
+        pixels[r * 4 + 2] = 128;
+        pixels[r * 4 + 3] = 255;
+    }
+    baysor_test::write_tiff_mask(path, pixels, 4, 4);
 }
 
 /// A 1 x 1 TIFF whose compression tag says JPEG 2000 (34712), like the

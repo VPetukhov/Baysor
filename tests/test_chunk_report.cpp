@@ -15,6 +15,7 @@
 
 #include "baysor/chunked/chunks.h"
 #include "baysor/chunked/chunk_report.h"
+#include "test_chunk_helpers.h"
 #include "test_cov_helpers.h"
 
 #include <nlohmann/json.hpp>
@@ -24,36 +25,9 @@ namespace {
 using namespace baysor;
 using baysor_test::TempDir;
 using baysor_test::read_text_file;
+using baysor_test::write_field;
 using baysor_test::cli::run_cli;
 namespace fs = std::filesystem;
-
-std::string write_field(const TempDir& tmp, const std::string& name) {
-    // A 10 x 8-cell lattice with 200 ambient molecules (3,400 rows): the
-    // report tests compare whole runs, so the field must stay small enough
-    // for the full NCV colours to fit their UMAP quickly (TCHUNK-2).
-    constexpr int kNx = 10, kNy = 8;
-    std::mt19937 rng(11);
-    std::normal_distribution<double> jitter(0.0, 3.0);
-    std::uniform_real_distribution<double> u(0.0, 1.0);
-    std::ofstream f(tmp.path / name);
-    f.precision(10);
-    f << "x,y,gene\n";
-    for (int cj = 0; cj < kNy; ++cj) {
-        for (int ci = 0; ci < kNx; ++ci) {
-            const int g0 = (ci + cj) % 2 == 0 ? 1 : 3;
-            for (int m = 0; m < 40; ++m) {
-                f << ci * 20.0 + 10.0 + jitter(rng) << ','
-                  << cj * 20.0 + 10.0 + jitter(rng) << ",G"
-                  << g0 + (u(rng) < 0.2 ? 1 : 0) << "\n";
-            }
-        }
-    }
-    for (int m = 0; m < 200; ++m) {
-        f << 20.0 * kNx * u(rng) << ',' << 20.0 * kNy * u(rng) << ",G"
-          << (1 + static_cast<int>(4 * u(rng))) << "\n";
-    }
-    return tmp.file(name);
-}
 
 /// Remove one <details> section (with its nested sections) by element id.
 std::string remove_section(std::string html, const std::string& id) {
@@ -258,7 +232,7 @@ TEST(ChunkReport, TheReportSampleForcesTheNcvManifoldRows) {
 // longer reaches the window is still read.
 TEST(ChunkReport, StoreInsetsReadTheChunkBoxesFromDisk) {
     TempDir tmp("chunk_report_store_insets");
-    const std::string f = write_field(tmp, "field.csv");
+    const std::string f = write_field(tmp, "field.csv", 10, 8, 11, 200);
     const std::string opts =
         " -m 5 -s 6 --iters 10 -t 1 --n-clusters 2 --chunk-size 1200 --skip-ncv-color";
     const std::string out = tmp.file("out");
@@ -346,7 +320,7 @@ TEST(ChunkReport, StoreInsetsReadTheChunkBoxesFromDisk) {
 // body and the manifold payload (TCHUNK-2 merged the two pairs).
 TEST(ChunkReportCli, OneChunkReportMatchesTheMonoliths) {
     TempDir tmp("chunk_report_one");
-    const std::string f = write_field(tmp, "field.csv");
+    const std::string f = write_field(tmp, "field.csv", 10, 8, 11, 200);
     // The manifold is the UMAP of the full NCV colours: a chunked piece always
     // uses them, the monolith only with --ncv-method full (fast is its default).
     const std::string opts = " -m 5 -s 6 --iters 10 -t 1 -p --ncv-method full";
@@ -370,7 +344,7 @@ TEST(ChunkReportCli, OneChunkReportMatchesTheMonoliths) {
 
 TEST(ChunkReportCli, SeveralChunksWriteOneReportWithTheSchematic) {
     TempDir tmp("chunk_report_multi");
-    const std::string f = write_field(tmp, "field.csv");
+    const std::string f = write_field(tmp, "field.csv", 10, 8, 11, 200);
     // --ncv-method full: the NCV manifold and its per-gene sums are the full
     // colours' (the fast colours draw no NCV manifold, as in a monolith run).
     const std::string opts =

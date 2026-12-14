@@ -377,6 +377,69 @@ void expect_same(const BmmOutcome& a, const BmmOutcome& b) {
     EXPECT_EQ(a.n_samples, b.n_samples);
 }
 
+/// The two halves of a resume test: the options of each run, its summary
+/// and the outcome the tests compare.
+struct ResumeRun {
+    baysor::BmmOptions full_opts;
+    baysor::BmmOptions resumed_opts;
+    baysor::BmmHistorySummary full_summary;
+    baysor::BmmHistorySummary resumed_summary;
+    BmmOutcome full;
+    BmmOutcome resumed;
+    std::size_t resumed_trace_size = 0;
+};
+
+/// Run to the end, saving the state after iteration `save_at`, then resume
+/// from that state in a fresh initialization with the RNG reset to another
+/// seed (the checkpoint must restore it).
+ResumeRun run_and_resume(const baysor::MoleculeData& mols, double prior_confidence, int save_at,
+                         const baysor::BmmOptions& opts, int threads_save = 2,
+                         int threads_resume = 2,
+                         baysor::ExpectedCountsAccumulator* acc_full = nullptr,
+                         baysor::ExpectedCountsAccumulator* acc_resumed = nullptr) {
+    GlobalRngGuard rng_guard;
+    TempDir tmp("bmm_resume");
+    const std::string path = tmp.file("state.bin");
+    ResumeRun out;
+    out.full_opts = opts;
+    out.resumed_opts = opts;
+    {
+        PoolSizeGuard pool(threads_save);
+        baysor::reset_global_xoshiro_rng(11);
+        auto full = init_bmm(mols, prior_confidence);
+        if (acc_full) full.expected_counts = acc_full;
+        out.full_opts.after_iteration = save_state_at(save_at, path, full);
+        out.full_summary = baysor::bmm(full, out.full_opts);
+        out.full = outcome_of(full, out.full_summary);
+    }
+    EXPECT_TRUE(fs::exists(path));
+
+    PoolSizeGuard pool(threads_resume);
+    baysor::reset_global_xoshiro_rng(999);  // the checkpoint must restore it
+    auto resumed = init_bmm(mols, prior_confidence);
+    if (acc_resumed) resumed.expected_counts = acc_resumed;
+    baysor::CompressedReader r(path);
+    baysor::read_bmm_state(r, resumed);
+    r.expect_end();
+    out.resumed_trace_size = resumed.change_frac_trace.size();
+    out.resumed_opts.start_iter = save_at + 1;
+    out.resumed_summary = baysor::bmm(resumed, out.resumed_opts);
+    out.resumed = outcome_of(resumed, out.resumed_summary);
+    return out;
+}
+
+void expect_same_accumulators(const baysor::ExpectedCountsAccumulator& a,
+                              const baysor::ExpectedCountsAccumulator& b) {
+    ASSERT_EQ(a.size(), b.size());
+    for (int m = 0; m < a.size(); ++m) {
+        ASSERT_EQ(a.noise_sum(m), b.noise_sum(m)) << m;
+        for (int k = 0; k < baysor::ExpectedCountsAccumulator::kSlots; ++k) {
+            ASSERT_EQ(a.slot_guid(m, k), b.slot_guid(m, k)) << m;
+            ASSERT_EQ(a.slot_sum(m, k), b.slot_sum(m, k)) << m;
+        }
+    }
+}
+
 struct BmmResumeCase {
     int threads_save;
     int threads_resume;
@@ -390,31 +453,10 @@ struct BmmResumeCase {
 void check_bmm_resume(const BmmResumeCase& c) {
     SCOPED_TRACE("threads " + std::to_string(c.threads_save) + "->" + std::to_string(c.threads_resume) +
                  ", prior " + std::to_string(c.prior) + ", save at " + std::to_string(c.save_at));
-    GlobalRngGuard rng_guard;
-    TempDir tmp("bmm_resume");
-    const std::string path = tmp.file("state.bin");
     const auto mols = make_molecules(60, c.prior);
-
-    BmmOutcome full;
-    {
-        PoolSizeGuard pool(c.threads_save);
-        baysor::reset_global_xoshiro_rng(11);
-        auto data = init_bmm(mols, c.prior_confidence);
-        baysor::BmmOptions opts = bmm_options();
-        opts.after_iteration = save_state_at(c.save_at, path, data);
-        full = outcome_of(data, baysor::bmm(data, opts));
-    }
-    ASSERT_TRUE(fs::exists(path));
-
-    PoolSizeGuard pool(c.threads_resume);
-    baysor::reset_global_xoshiro_rng(999);  // the checkpoint must restore it
-    auto data = init_bmm(mols, c.prior_confidence);
-    baysor::CompressedReader r(path);
-    baysor::read_bmm_state(r, data);
-    r.expect_end();
-    baysor::BmmOptions opts = bmm_options();
-    opts.start_iter = c.save_at + 1;
-    expect_same(full, outcome_of(data, baysor::bmm(data, opts)));
+    const ResumeRun run = run_and_resume(mols, c.prior_confidence, c.save_at, bmm_options(),
+                                         c.threads_save, c.threads_resume);
+    expect_same(run.full, run.resumed);
 }
 
 TEST(BmmCheckpoint, ResumeIsByteIdentical) {
@@ -628,35 +670,17 @@ TEST(BmmAutoStop, WithoutAPlateauRunsToTheCap) {
 // the restored change-fraction trace) and from the plateau iteration itself
 // (the rule is evaluated again on resume).
 TEST(BmmAutoStop, ResumeBeforeAndAtThePlateauIsByteIdentical) {
+    const auto mols = make_molecules(60, true);
     for (const int save_at : {9, 12, 15}) {
         SCOPED_TRACE("save at " + std::to_string(save_at));
-        GlobalRngGuard rng_guard;
-        PoolSizeGuard pool(2);
-        TempDir tmp("bmm_auto_resume");
-        const std::string path = tmp.file("state.bin");
-        const auto mols = make_molecules(60, true);
-
-        baysor::reset_global_xoshiro_rng(11);
-        auto full = init_bmm(mols, 0.5);
         baysor::BmmOptions opts = bmm_options();
         opts.plateau = quick_plateau();
-        opts.after_iteration = save_state_at(save_at, path, full);
-        const auto full_summary = baysor::bmm(full, opts);
-        ASSERT_EQ(opts.plateau_iter, 15);
-
-        baysor::reset_global_xoshiro_rng(999);
-        auto resumed = init_bmm(mols, 0.5);
-        baysor::CompressedReader r(path);
-        baysor::read_bmm_state(r, resumed);
-        r.expect_end();
-        EXPECT_EQ(resumed.change_frac_trace.size(), static_cast<size_t>(save_at));
-        baysor::BmmOptions opts2 = bmm_options();
-        opts2.plateau = quick_plateau();
-        opts2.start_iter = save_at + 1;
-        const auto resumed_summary = baysor::bmm(resumed, opts2);
-        EXPECT_EQ(opts2.plateau_iter, 15);
-        EXPECT_EQ(opts2.end_iter, 15 + kDepth);
-        expect_same(outcome_of(full, full_summary), outcome_of(resumed, resumed_summary));
+        const ResumeRun run = run_and_resume(mols, 0.5, save_at, opts);
+        ASSERT_EQ(run.full_opts.plateau_iter, 15);
+        EXPECT_EQ(run.resumed_trace_size, static_cast<size_t>(save_at));
+        EXPECT_EQ(run.resumed_opts.plateau_iter, 15);
+        EXPECT_EQ(run.resumed_opts.end_iter, 15 + kDepth);
+        expect_same(run.full, run.resumed);
     }
 }
 
@@ -736,42 +760,18 @@ TEST(BmmCheckpoint, SegmentationResultAndClusteringRoundTrip) {
 // Expected counts: the accumulator lives only inside the history window,
 // after the last BMM checkpoint, so a resumed run rebuilds the same sums.
 TEST(BmmCheckpoint, ExpectedCountsAreRebuiltOnResume) {
+    const auto mols = make_molecules(60, true);
     for (const int save_at : {12, kIters - kDepth}) {
         SCOPED_TRACE("save at " + std::to_string(save_at));
-        GlobalRngGuard rng_guard;
-        PoolSizeGuard pool(2);
-        TempDir tmp("bmm_expected_resume");
-        const std::string path = tmp.file("state.bin");
-        const auto mols = make_molecules(60, true);
-
-        baysor::reset_global_xoshiro_rng(11);
-        auto full = init_bmm(mols, 0.5);
-        baysor::ExpectedCountsAccumulator acc_full;
-        full.expected_counts = &acc_full;
-        baysor::BmmOptions opts = bmm_options();
-        opts.after_iteration = save_state_at(save_at, path, full);
-        baysor::bmm(full, opts);
-
-        baysor::reset_global_xoshiro_rng(999);
-        auto resumed = init_bmm(mols, 0.5);
-        baysor::ExpectedCountsAccumulator acc_resumed;
-        resumed.expected_counts = &acc_resumed;
-        baysor::CompressedReader r(path);
-        baysor::read_bmm_state(r, resumed);
-        r.expect_end();
-        baysor::BmmOptions opts2 = bmm_options();
-        opts2.start_iter = save_at + 1;
-        baysor::bmm(resumed, opts2);
-
+        baysor::ExpectedCountsAccumulator acc_full, acc_resumed;
+        const ResumeRun run = run_and_resume(mols, 0.5, save_at, bmm_options(), 2, 2,
+                                             &acc_full, &acc_resumed);
         ASSERT_EQ(acc_full.size(), mols.n_molecules());
-        ASSERT_EQ(acc_resumed.size(), acc_full.size());
+        expect_same_accumulators(acc_full, acc_resumed);
         double total = 0.0;
         for (int m = 0; m < acc_full.size(); ++m) {
-            ASSERT_EQ(acc_full.noise_sum(m), acc_resumed.noise_sum(m)) << m;
             total += acc_full.noise_sum(m);
             for (int k = 0; k < baysor::ExpectedCountsAccumulator::kSlots; ++k) {
-                ASSERT_EQ(acc_full.slot_guid(m, k), acc_resumed.slot_guid(m, k)) << m;
-                ASSERT_EQ(acc_full.slot_sum(m, k), acc_resumed.slot_sum(m, k)) << m;
                 total += acc_full.slot_sum(m, k);
             }
         }

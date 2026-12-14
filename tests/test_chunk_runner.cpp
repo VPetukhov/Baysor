@@ -41,105 +41,20 @@
 #include "baysor/utils/general.h"
 #include "baysor/utils/options.h"
 #include "baysor/utils/thread_pool.h"
+#include "test_chunk_helpers.h"
 #include "test_cov_helpers.h"
 
 namespace {
 
 using namespace baysor;
+using baysor_test::build_store;
+using baysor_test::chunk_ids;
+using baysor_test::fixture_molecule_options;
+using baysor_test::fixture_prior_options;
 using baysor_test::PoolSizeGuard;
+using baysor_test::read_binary;
+using baysor_test::StoreFixture;
 using baysor_test::TempDir;
-
-// ---------------------------------------------------------------------------
-// A synthetic tissue piece and its store (the fixture of test_chunk_fits.cpp)
-// ---------------------------------------------------------------------------
-
-std::string write_tissue(const TempDir& dir, int n_side, double step, double jitter,
-                         int molecules_per_cell, unsigned seed, int n_gene_names = 7) {
-    std::mt19937 rng(seed);
-    std::normal_distribution<double> offset(0.0, jitter);
-    std::uniform_real_distribution<double> unif(0.0, 1.0);
-    std::vector<std::string> genes;
-    for (int g = 0; g < n_gene_names; ++g) genes.push_back("G" + std::to_string(g + 1));
-    std::vector<std::string> lines;
-    lines.push_back("x,y,gene,prior");
-    auto add = [&](double x, double y, int prior) {
-        char buffer[160];
-        std::snprintf(buffer, sizeof(buffer), "%.17g,%.17g,%s,%d", x, y,
-                      genes[static_cast<std::size_t>(rng() % genes.size())].c_str(), prior);
-        lines.push_back(buffer);
-    };
-    for (int cj = 0; cj < n_side; ++cj) {
-        for (int ci = 0; ci < n_side; ++ci) {
-            const int prior = 1 + ci + n_side * cj;
-            const double cx = static_cast<double>(ci) * step + unif(rng) * 0.2 * step;
-            const double cy = static_cast<double>(cj) * step + unif(rng) * 0.2 * step;
-            for (int m = 0; m < molecules_per_cell; ++m) {
-                add(cx + offset(rng), cy + offset(rng), prior);
-            }
-        }
-    }
-    for (int i = 0; i < 300; ++i) {
-        add(unif(rng) * step * static_cast<double>(n_side),
-            unif(rng) * step * static_cast<double>(n_side), 0);
-    }
-    std::string text;
-    for (const auto& line : lines) text += line + "\n";
-    return dir.write("molecules.csv", text);
-}
-
-struct StoreFixture {
-    std::string csv;
-    std::string store;
-};
-
-MoleculeInputOptions fixture_molecule_options() {
-    MoleculeInputOptions mol;
-    mol.record_input_rows = true;
-    mol.min_molecules_per_gene = 1;
-    return mol;
-}
-
-PriorInputOptions fixture_prior_options() {
-    PriorInputOptions prior;
-    prior.type = PriorInputType::Column;
-    prior.column_name = "prior";
-    prior.min_molecules_per_segment = 3;
-    return prior;
-}
-
-StoreFixture build_store(const TempDir& dir, int n_side, double step, bool single_chunk,
-                         double halo_um, std::int64_t budget) {
-    StoreFixture fixture;
-    fixture.csv = write_tissue(dir, n_side, step, 1.2, 12, 7u);
-    const MoleculeInputOptions mol = fixture_molecule_options();
-    const PriorInputOptions prior = fixture_prior_options();
-    DatasetSummary summary;
-    FineGrid fine;
-    const ComponentParams cparams;
-    const DensityGrid density = scan_density_grid(fixture.csv, mol, cparams, &summary, &fine);
-    const ComponentDetection det = detect_components(density, &fine, cparams);
-    EXPECT_EQ(det.map.n_components, 1);
-    const ChunkGrid grid = chunk_grid_from_detection(density, det);
-    ChunkParams params;
-    params.molecule_budget = single_chunk ? 1 : budget;
-    params.single_chunk = single_chunk;
-    params.halo_um = halo_um;
-    ChunkScanSpec spec;
-    spec.input = fixture.csv;
-    spec.molecules = mol;
-    spec.prior = prior;
-    spec.components = det.map;
-    spec.min_molecules_per_segment = prior.min_molecules_per_segment;
-    spec.min_molecules_per_cell = 20;
-    spec.need_prior_counts = true;
-    const ChunkTableResult info = scan_chunk_tables(spec);
-    const ChunkPlan plan = plan_chunks(grid, params, /*scale=*/-1.0);
-    EXPECT_FALSE(plan.chunks.empty());
-    if (single_chunk) EXPECT_EQ(plan.chunks.size(), 1u);
-    fixture.store = dir.file("store");
-    write_chunk_store(plan, spec, info, fixture.store);
-    return fixture;
-}
 
 ChunkFitOptions mrf_fit_options() {
     ChunkFitOptions opts;
@@ -174,9 +89,6 @@ ChunkSegOptions seg_options(int iters = 20) {
     return opts;
 }
 
-std::string read_file(const std::string& path) {
-    return baysor_test::read_text_file(path);
-}
 
 // ---------------------------------------------------------------------------
 // A monolith reference: the same sequence of calls as cmd_run() between the
@@ -372,16 +284,6 @@ TEST(ChunkRunner, SingleChunkSegmentationMatchesTheMonolith) {
 // NCV colours
 // ===========================================================================
 
-template <class T>
-std::vector<T> read_binary_file(const std::string& path, std::int64_t n) {
-    std::vector<T> out(static_cast<std::size_t>(n));
-    std::ifstream in(path, std::ios::binary);
-    EXPECT_TRUE(in.good()) << path;
-    in.read(reinterpret_cast<char*>(out.data()),
-            static_cast<std::streamsize>(out.size() * sizeof(T)));
-    EXPECT_TRUE(in.good()) << path;
-    return out;
-}
 
 TEST(ChunkRunner, SingleChunkNcvColorsMatchTheMonolith) {
     PoolSizeGuard guard(1);
@@ -483,7 +385,7 @@ TEST(ChunkRunner, ResumeKeepsFinishedChunksAndRecomputesIdentically) {
     std::map<int, std::string> first_by_id;
     for (const auto& result : first) {
         ASSERT_FALSE(result.skipped);
-        first_by_id[result.chunk_id] = read_file(chunk_seg_path(fixture.store, result.chunk_id));
+        first_by_id[result.chunk_id] = baysor_test::read_text_file(chunk_seg_path(fixture.store, result.chunk_id));
     }
 
     // A second run with --resume keeps every finished chunk untouched.
@@ -493,7 +395,7 @@ TEST(ChunkRunner, ResumeKeepsFinishedChunksAndRecomputesIdentically) {
     ASSERT_EQ(kept.size(), first.size());
     for (const auto& result : kept) {
         EXPECT_TRUE(result.skipped) << result.chunk_id;
-        EXPECT_EQ(read_file(chunk_seg_path(fixture.store, result.chunk_id)),
+        EXPECT_EQ(baysor_test::read_text_file(chunk_seg_path(fixture.store, result.chunk_id)),
                   first_by_id[result.chunk_id]);
     }
 
@@ -515,7 +417,7 @@ TEST(ChunkRunner, ResumeKeepsFinishedChunksAndRecomputesIdentically) {
         }
     }
     EXPECT_EQ(n_done, 1);
-    EXPECT_EQ(read_file(chunk_seg_path(fixture.store, missing)), first_by_id[missing]);
+    EXPECT_EQ(baysor_test::read_text_file(chunk_seg_path(fixture.store, missing)), first_by_id[missing]);
 
     // A truncated file is not a finished chunk: it is segmented again.
     {
@@ -528,7 +430,7 @@ TEST(ChunkRunner, ResumeKeepsFinishedChunksAndRecomputesIdentically) {
     for (const auto& result : repaired) {
         if (result.chunk_id == missing) EXPECT_FALSE(result.skipped);
     }
-    EXPECT_EQ(read_file(chunk_seg_path(fixture.store, missing)), first_by_id[missing]);
+    EXPECT_EQ(baysor_test::read_text_file(chunk_seg_path(fixture.store, missing)), first_by_id[missing]);
 }
 
 TEST(ChunkRunner, ResumeRejectsResultsOfAnotherRun) {
@@ -542,7 +444,7 @@ TEST(ChunkRunner, ResumeRejectsResultsOfAnotherRun) {
 
     const ChunkSegOptions fresh = seg_options();
     segment_chunks(fixture.store, fresh);
-    const std::string before = read_file(chunk_seg_path(fixture.store, 1));
+    const std::string before = baysor_test::read_text_file(chunk_seg_path(fixture.store, 1));
 
     ChunkSegOptions other = seg_options(/*iters=*/21);
     other.resume = true;
@@ -552,7 +454,7 @@ TEST(ChunkRunner, ResumeRejectsResultsOfAnotherRun) {
     // Without --resume the chunk is segmented again with the new options.
     other.resume = false;
     segment_chunks(fixture.store, other);
-    EXPECT_NE(read_file(chunk_seg_path(fixture.store, 1)), before);
+    EXPECT_NE(baysor_test::read_text_file(chunk_seg_path(fixture.store, 1)), before);
 }
 
 // CHUNKOUT-4: the summary of a one-chunk piece in a chunked run is sampled with the run's
@@ -602,7 +504,7 @@ TEST(ChunkRunner, TheSegFormatVersionIsChecked) {
     write_chunk_fits_json(fixture.store, {fit_chunk_component(fixture.store, 1, fit_opts)});
     segment_chunks(fixture.store, seg_options());
     const std::string path = chunk_seg_path(fixture.store, 1);
-    const std::string bytes = read_file(path);
+    const std::string bytes = baysor_test::read_text_file(path);
 
     // This build reads its own file back whole.
     const ChunkSegFile seg = read_chunk_seg(path);

@@ -439,10 +439,13 @@ Eigen::MatrixXf average_gene_coordinates(
 
 namespace {
 
-bool lab_in_srgb_gamut(double L, double a, double b) {
-    const std::array<double, 3> rgb = lab_to_linear_rgb(L, a, b);
-    return rgb[0] >= 0.0 && rgb[0] <= 1.0 && rgb[1] >= 0.0 && rgb[1] <= 1.0 && rgb[2] >= 0.0 &&
-           rgb[2] <= 1.0;
+/// Whether Lab (L, a, b) maps into [0, 1]^3 linear sRGB. The conversion is an
+/// inline scalar path (no array, no call): the rotation search runs it for
+/// every molecule of every bisection step.
+inline bool lab_in_srgb_gamut(double L, double a, double b) {
+    double r = 0.0, g = 0.0, bl = 0.0;
+    lab_to_linear_rgb(L, a, b, r, g, bl);
+    return r >= 0.0 && r <= 1.0 && g >= 0.0 && g <= 1.0 && bl >= 0.0 && bl <= 1.0;
 }
 
 /// Median of one row (the mean of the two middle values for even n).
@@ -476,26 +479,46 @@ struct Rotation {
     Rotation(int angle_degrees, int light)
         : c(std::cos(static_cast<double>(angle_degrees) * kPi / 180.0)),
           s(std::sin(static_cast<double>(angle_degrees) * kPi / 180.0)), light_sign(light) {}
-    std::array<double, 3> operator()(double u0, double u1, double u2) const {
-        return {static_cast<double>(light_sign) * u2, c * u0 - s * u1, s * u0 + c * u1};
+    /// The hue-first v = (u2, u0, u1), the a-b plane rotation and the L sign,
+    /// written through the references (the gamut test is the hot loop).
+    void apply(double u0, double u1, double u2, double& wL, double& wa, double& wb) const {
+        wL = static_cast<double>(light_sign) * u2;
+        wa = c * u0 - s * u1;
+        wb = s * u0 + c * u1;
     }
 };
 
-/// Largest shared s with at most `max_outside_share` of the n columns w(i)
-/// outside sRGB; the out-of-gamut count is an integer sum over the pool.
+/// The rotated Lab directions of the columns `ids` (nullptr: all) of u: a
+/// 3 x m matrix. The rotation is the same for every bisection step, so it is
+/// computed once per candidate, as the old code did.
+Eigen::MatrixXd rotated_columns(const Eigen::MatrixXd& u, const Rotation& rot,
+                                const std::vector<std::int64_t>* ids) {
+    const std::int64_t n = static_cast<std::int64_t>(u.cols());
+    const std::int64_t m = ids ? static_cast<std::int64_t>(ids->size()) : n;
+    Eigen::MatrixXd w(3, static_cast<Eigen::Index>(m));
+    for (std::int64_t j = 0; j < m; ++j) {
+        const std::int64_t i = ids ? (*ids)[static_cast<std::size_t>(j)] : j;
+        double wL = 0.0, wa = 0.0, wb = 0.0;
+        rot.apply(u(0, i), u(1, i), u(2, i), wL, wa, wb);
+        w(0, j) = wL;
+        w(1, j) = wa;
+        w(2, j) = wb;
+    }
+    return w;
+}
+
+/// Largest shared s with at most `max_outside_share` of the n columns of w
+/// inside sRGB. W is a 3 x n matrix of rotated directions; the gamut test is
+/// the whole cost, so the count is a plain sequential loop over it (the pool
+/// cost more per element than the test).
 template<class W>
 double fit_scale(std::int64_t n, const W& w, double l0, double max_outside_share, int iterations) {
     if (n == 0) return 0.0;
     auto within = [&](double s) {
-        const std::int64_t outside = parallel_reduce<std::int64_t>(
-            0, n, 65536, 0,
-            [&](std::int64_t begin, std::int64_t end, std::int64_t& count) {
-                for (std::int64_t i = begin; i < end; ++i) {
-                    const std::array<double, 3> wi = w(i);
-                    if (!lab_in_srgb_gamut(l0 + s * wi[0], s * wi[1], s * wi[2])) ++count;
-                }
-            },
-            [](std::int64_t a, std::int64_t b) { return a + b; });
+        std::int64_t outside = 0;
+        for (std::int64_t i = 0; i < n; ++i) {
+            if (!lab_in_srgb_gamut(l0 + s * w(0, i), s * w(1, i), s * w(2, i))) ++outside;
+        }
         return static_cast<double>(outside) / static_cast<double>(n) <= max_outside_share;
     };
 
@@ -526,11 +549,8 @@ double fast_ncv_fit_scale(
     double max_outside_share,
     int iterations
 ) {
-    return fit_scale(static_cast<std::int64_t>(w.cols()),
-                     [&](std::int64_t i) -> std::array<double, 3> {
-                         return {w(0, i), w(1, i), w(2, i)};
-                     },
-                     l0, max_outside_share, iterations);
+    return fit_scale(static_cast<std::int64_t>(w.cols()), w, l0, max_outside_share,
+                     iterations);
 }
 
 FastNcvColorMap fit_fast_ncv_color_map(
@@ -587,13 +607,9 @@ FastNcvColorMap fit_fast_ncv_color_map(
     for (int degrees = 0; degrees < 360; degrees += kFastNcvRotationStepDegrees) {
         for (int light_sign : {1, -1}) {
             const Rotation rot(degrees, light_sign);
+            const Eigen::MatrixXd w = rotated_columns(u, rot, &sample);
             const double scale = fit_scale(
-                n_sample,
-                [&](std::int64_t j) {
-                    const std::int64_t i = sample[static_cast<std::size_t>(j)];
-                    return rot(u(0, i), u(1, i), u(2, i));
-                },
-                l0, max_outside_share, kFastNcvRotationSearchIterations);
+                n_sample, w, l0, max_outside_share, kFastNcvRotationSearchIterations);
             if (best_scale < 0.0 ||
                 scale > best_scale + kFastNcvRotationTieTolerance * scale) {
                 best_scale = scale;
@@ -604,9 +620,9 @@ FastNcvColorMap fit_fast_ncv_color_map(
     }
 
     const Rotation rot(map.angle_degrees, map.light_sign);
-    map.scale = fit_scale(
-        n, [&](std::int64_t i) { return rot(u(0, i), u(1, i), u(2, i)); }, l0, max_outside_share,
-        kFastNcvScaleSearchIterations);
+    const Eigen::MatrixXd w = rotated_columns(u, rot, nullptr);
+    map.scale =
+        fit_scale(n, w, l0, max_outside_share, kFastNcvScaleSearchIterations);
     return map;
 }
 
@@ -620,11 +636,12 @@ Eigen::MatrixXd apply_fast_ncv_color_map(const Eigen::MatrixXf& coords, const Fa
         Eigen::MatrixXd u(3, std::min(kBlock, n - first));
         principal_coordinates(coords, first, map.center, map.axes, u);
         for (Eigen::Index j = 0; j < u.cols(); ++j) {
-            const std::array<double, 3> w = rot(u(0, j) - map.middle(0), u(1, j) - map.middle(1),
-                                                u(2, j) - map.middle(2));
-            lab(0, first + j) = map.scale * w[0] + map.l0;
-            lab(1, first + j) = map.scale * w[1];
-            lab(2, first + j) = map.scale * w[2];
+            double wL = 0.0, wa = 0.0, wb = 0.0;
+            rot.apply(u(0, j) - map.middle(0), u(1, j) - map.middle(1), u(2, j) - map.middle(2),
+                      wL, wa, wb);
+            lab(0, first + j) = map.scale * wL + map.l0;
+            lab(1, first + j) = map.scale * wa;
+            lab(2, first + j) = map.scale * wb;
         }
     });
     return lab;

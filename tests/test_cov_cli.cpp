@@ -25,6 +25,8 @@
 #include "baysor/utils/thread_pool.h"
 #include "test_arrow_helpers.h"
 #include "test_cov_helpers.h"
+#include "test_h5_helpers.h"
+#include "test_image_helpers.h"
 
 namespace {
 
@@ -120,20 +122,7 @@ fs::path write_mask_tiff(const fs::path& path, const MoleculeTable& t, uint32_t 
                 px[static_cast<size_t>(rr) * size + cc] = 1;
     }
 
-    TIFF* tif = TIFFOpen(path.string().c_str(), "w");
-    if (!tif) return path;
-    TIFFSetField(tif, TIFFTAG_IMAGEWIDTH, size);
-    TIFFSetField(tif, TIFFTAG_IMAGELENGTH, size);
-    TIFFSetField(tif, TIFFTAG_SAMPLESPERPIXEL, 1);
-    TIFFSetField(tif, TIFFTAG_BITSPERSAMPLE, 8);
-    TIFFSetField(tif, TIFFTAG_ORIENTATION, ORIENTATION_TOPLEFT);
-    TIFFSetField(tif, TIFFTAG_PLANARCONFIG, PLANARCONFIG_CONTIG);
-    TIFFSetField(tif, TIFFTAG_PHOTOMETRIC, PHOTOMETRIC_MINISBLACK);
-    TIFFSetField(tif, TIFFTAG_ROWSPERSTRIP, size);
-    for (uint32_t row = 0; row < size; ++row) {
-        TIFFWriteScanline(tif, px.data() + static_cast<size_t>(row) * size, row, 0);
-    }
-    TIFFClose(tif);
+    baysor_test::write_tiff_mask(path, px, size, size);
     return path;
 }
 
@@ -1025,14 +1014,29 @@ TEST(Cov5CliRun, QcFlagsInEveryOutputStyleAndTheReportSummary) {
     EXPECT_NE(report.find("<tr><td>QC flags</td><td>"), std::string::npos);
     EXPECT_NE(report.find("<code>qc_flags</code> column"), std::string::npos);
 
+    const auto csv_qc = baysor_test::csv_column(tmp.path / "out" / "segmentation_cell_stats.csv", "qc_flags");
+    ASSERT_FALSE(csv_qc.empty());
+
     const auto pq = run_cli(tmp, resume_run_args(csv, tmp.path / "pq", " --output-style parquet"));
     ASSERT_EQ(pq.exit_code, 0) << pq.all();
-    EXPECT_TRUE(fs::is_regular_file(tmp.path / "pq" / "cells.parquet"));
+    const std::string cells_parquet = (tmp.path / "pq" / "cells.parquet").string();
+    ASSERT_TRUE(fs::is_regular_file(cells_parquet));
+    // The Parquet column holds the same flags, row by row, and not only empties.
+    const auto pq_qc = baysor::read_string_column(cells_parquet, "qc_flags");
+    EXPECT_EQ(pq_qc, csv_qc);
+    EXPECT_TRUE(std::any_of(pq_qc.begin(), pq_qc.end(), [](const std::string& f) { return !f.empty(); }));
+
     const auto loom = run_cli(tmp, "run '" + csv + "' :cell_id -m 10 -s 3 --iters 30 -t 2 -o '" +
                                           (tmp.path / "loom").string() + "'");
     ASSERT_EQ(loom.exit_code, 0) << loom.all();
-    const std::string loom_bytes = read_text_file(tmp.path / "loom" / "segmentation_counts.loom");
-    EXPECT_NE(loom_bytes.find("qc_flags"), std::string::npos);
+    const baysor_test::H5Handle loom_f =
+        baysor_test::h5_open((tmp.path / "loom" / "segmentation_counts.loom").string());
+    ASSERT_GE(loom_f.id, 0);
+    // The loom attribute of this run (its own cells, with a prior column)
+    // carries flags, not only empty strings.
+    const auto loom_qc = baysor_test::h5_strings(loom_f, "col_attrs/qc_flags");
+    EXPECT_FALSE(loom_qc.empty());
+    EXPECT_TRUE(std::any_of(loom_qc.begin(), loom_qc.end(), [](const std::string& f) { return !f.empty(); }));
 }
 
 TEST(Cov5Cli, RunInfoAndPriorDiagnostics) {

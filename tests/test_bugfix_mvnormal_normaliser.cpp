@@ -59,6 +59,11 @@ void expect_default_is_standard_normal(const Eigen::Matrix<double, N, 1>& x) {
 TEST(Bug4_MvNormalNormaliser, DefaultConstructedAgreesWithExplicitAndUpdated) {
     expect_default_is_standard_normal<2>(Eigen::Vector2d(0.4, -0.7));
     expect_default_is_standard_normal<3>(Eigen::Vector3d(0.4, -0.7, 1.1));
+    // The mode of the 2D standard normal (the old Julia parity literal).
+    const MvNormal<2> def;
+    const Eigen::Vector2d zero = Eigen::Vector2d::Zero();
+    EXPECT_NEAR(def.log_pdf(zero.data()), -2.756815599614018, 1e-12);
+    EXPECT_NEAR(std::exp(def.log_pdf(zero.data())), 0.06349363593424098, 1e-12);
 }
 
 // Expected literals computed from Julia's MvNormalF log_pdf formula.

@@ -240,7 +240,7 @@ TEST(NcvFast, ColourMapUsesOneSharedScale) {
     }
     const auto map = baysor::fit_fast_ncv_color_map(coords);
     const Eigen::MatrixXd lab = baysor::apply_fast_ncv_color_map(coords, map);
-    const double theta = static_cast<double>(map.angle_degrees) * 3.14159265358979323846 / 180.0;
+    const double theta = static_cast<double>(map.angle_degrees) * baysor::kPi / 180.0;
     const double c = std::cos(theta), s = std::sin(theta);
     for (int i = 0; i < n; ++i) {
         const Eigen::Vector3d u =
@@ -384,14 +384,18 @@ TEST(NcvFast, ChunkedCalibrationCurveMatchesTheWholeGraph) {
     EXPECT_NEAR(chunked.graph_spread, whole.graph_spread, 1e-6 * whole.graph_spread);
 }
 
-TEST(NcvFast, ChunkedCalibrationCurveKeepsTheOvershootRule) {
+TEST(NcvFast, CalibrationOvershootUsesOneRound) {
+    // k = 1 (the molecule alone, spread 0) is narrower than one round over
+    // the Delaunay neighbours: the calibration overshoots after one round.
     auto d = lattice(20, 20, 1, [](int, int) { return 1; });
     const Graph graph = segmentation_graph(d);
     FastNcvCalibration whole = baysor::fast_ncv_calibration_target(d.position_matrix(), 1, 1.0);
     baysor::calibrate_fast_ncv_rounds(graph, d.x, d.y, d.z, whole);
-    ASSERT_TRUE(whole.overshoot);
+    EXPECT_TRUE(whole.overshoot);
     EXPECT_EQ(whole.rounds, 1);
+    EXPECT_GT(whole.graph_spread, 2.0 * whole.target_spread);
 
+    // The chunked curve keeps the same overshoot rule.
     const std::vector<std::int64_t> sample =
         baysor::even_sample_ids(static_cast<std::int64_t>(d.x.size()), 100);
     baysor::FastNcvCalibrationCurve curve;
@@ -402,18 +406,6 @@ TEST(NcvFast, ChunkedCalibrationCurveKeepsTheOvershootRule) {
     const FastNcvCalibration chunked = baysor::fast_ncv_calibration_from_curve(curve);
     EXPECT_TRUE(chunked.overshoot);
     EXPECT_EQ(chunked.rounds, 1);
-}
-
-TEST(NcvFast, CalibrationOvershootUsesOneRound) {
-    // k = 1 (the molecule alone, spread 0) is narrower than one round over
-    // the Delaunay neighbours.
-    auto d = lattice(20, 20, 1, [](int, int) { return 1; });
-    const Graph graph = segmentation_graph(d);
-    FastNcvCalibration cal = baysor::fast_ncv_calibration_target(d.position_matrix(), 1, 1.0);
-    baysor::calibrate_fast_ncv_rounds(graph, d.x, d.y, d.z, cal);
-    EXPECT_TRUE(cal.overshoot);
-    EXPECT_EQ(cal.rounds, 1);
-    EXPECT_GT(cal.graph_spread, 2.0 * cal.target_spread);
 }
 
 TEST(NcvFast, CalibrationIsCappedAtMaxRounds) {
@@ -588,12 +580,10 @@ bool has_column(const fs::path& csv, const std::string& name) {
     return header.find(name) != std::string::npos;
 }
 
-std::string dumped_ncv_method(const fs::path& out) {
-    const std::string text = baysor_test::read_text_file(out / "segmentation_params.dump.toml");
-    const auto pos = text.find("ncv_method = \"");
-    if (pos == std::string::npos) return "";
-    const auto start = pos + 14;
-    return text.substr(start, text.find('"', start) - start);
+/// The quoted value of `key` in the parameter dump of the run `out`.
+std::string dumped_param(const fs::path& out, const std::string& key) {
+    return baysor_test::toml_value(
+        baysor_test::read_text_file(out / "segmentation_params.dump.toml"), key);
 }
 
 } // namespace
@@ -605,9 +595,9 @@ TEST(NcvFastCli, MethodsAndSkipSynonym) {
     // Default: fast colours, in the molecule table and the dump.
     const fs::path fast = tmp.path / "fast";
     auto r = baysor_test::cli::run_cli(tmp, run_args(csv, fast, ""));
-    ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
+    ASSERT_EQ(r.exit_code, 0) << r.all();
     EXPECT_TRUE(has_column(fast / "segmentation.csv", "ncv_color"));
-    EXPECT_EQ(dumped_ncv_method(fast), "fast");
+    EXPECT_EQ(dumped_param(fast, "ncv_method"), "\"fast\"");
     const std::string log = baysor_test::read_text_file(fast / "segmentation_log.log");
     EXPECT_NE(log.find("NCV colours (fast): T="), std::string::npos);
     EXPECT_NE(log.find("NCV colours (fast): averaging"), std::string::npos);
@@ -617,9 +607,9 @@ TEST(NcvFastCli, MethodsAndSkipSynonym) {
     // full
     const fs::path full = tmp.path / "full";
     r = baysor_test::cli::run_cli(tmp, run_args(csv, full, "--ncv-method full"));
-    ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
+    ASSERT_EQ(r.exit_code, 0) << r.all();
     EXPECT_TRUE(has_column(full / "segmentation.csv", "ncv_color"));
-    EXPECT_EQ(dumped_ncv_method(full), "full");
+    EXPECT_EQ(dumped_param(full, "ncv_method"), "\"full\"");
     // The segmentation does not depend on the colour method.
     EXPECT_EQ(baysor_test::csv_column(fast / "segmentation.csv", "cell"),
               baysor_test::csv_column(full / "segmentation.csv", "cell"));
@@ -628,9 +618,9 @@ TEST(NcvFastCli, MethodsAndSkipSynonym) {
     for (const std::string extra : {"--ncv-method no", "--skip-ncv-color", "--skip-ncv-color --ncv-method no"}) {
         const fs::path out = tmp.path / ("no" + std::to_string(extra.size()));
         r = baysor_test::cli::run_cli(tmp, run_args(csv, out, extra));
-        ASSERT_EQ(r.exit_code, 0) << extra << "\n" << r.out << r.err;
+        ASSERT_EQ(r.exit_code, 0) << extra << "\n" << r.all();
         EXPECT_FALSE(has_column(out / "segmentation.csv", "ncv_color")) << extra;
-        EXPECT_EQ(dumped_ncv_method(out), "no") << extra;
+        EXPECT_EQ(dumped_param(out, "ncv_method"), "\"no\"") << extra;
         EXPECT_EQ(baysor_test::read_text_file(out / "segmentation_log.log").find("neighborhood composition"),
                   std::string::npos) << extra;
     }
@@ -639,12 +629,12 @@ TEST(NcvFastCli, MethodsAndSkipSynonym) {
     const std::string cfg = tmp.write("full.toml", "[plotting]\nncv_method = \"full\"\n");
     const fs::path over = tmp.path / "over";
     r = baysor_test::cli::run_cli(tmp, run_args(csv, over, "-c '" + cfg + "' --ncv-method no"));
-    ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
-    EXPECT_EQ(dumped_ncv_method(over), "no");
+    ASSERT_EQ(r.exit_code, 0) << r.all();
+    EXPECT_EQ(dumped_param(over, "ncv_method"), "\"no\"");
     const fs::path from_cfg = tmp.path / "from_cfg";
     r = baysor_test::cli::run_cli(tmp, run_args(csv, from_cfg, "-c '" + cfg + "' --skip-ncv-color"));
-    ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
-    EXPECT_EQ(dumped_ncv_method(from_cfg), "no");
+    ASSERT_EQ(r.exit_code, 0) << r.all();
+    EXPECT_EQ(dumped_param(from_cfg, "ncv_method"), "\"no\"");
 }
 
 TEST(NcvFastCli, ConflictsAndInvalidValues) {
@@ -654,22 +644,22 @@ TEST(NcvFastCli, ConflictsAndInvalidValues) {
         const auto r = baysor_test::cli::run_cli(
             tmp, run_args(csv, tmp.path / "c", std::string("--skip-ncv-color --ncv-method ") + m));
         EXPECT_NE(r.exit_code, 0) << m;
-        EXPECT_NE((r.out + r.err).find("--skip-ncv-color contradicts --ncv-method"), std::string::npos)
-            << r.out << r.err;
+        EXPECT_NE(r.all().find("--skip-ncv-color contradicts --ncv-method"), std::string::npos)
+            << r.all();
     }
     auto r = baysor_test::cli::run_cli(tmp, run_args(csv, tmp.path / "b", "--ncv-method ri"));
     EXPECT_NE(r.exit_code, 0);
-    EXPECT_NE((r.out + r.err).find("--ncv-method"), std::string::npos) << r.out << r.err;
+    EXPECT_NE(r.all().find("--ncv-method"), std::string::npos) << r.all();
 
     const std::string legacy = tmp.write("legacy.toml", "[plotting]\nncv_method = \"dense\"\n");
     r = baysor_test::cli::run_cli(tmp, run_args(csv, tmp.path / "l", "-c '" + legacy + "'"));
     EXPECT_NE(r.exit_code, 0);
-    EXPECT_NE((r.out + r.err).find("Julia"), std::string::npos) << r.out << r.err;
+    EXPECT_NE(r.all().find("Julia"), std::string::npos) << r.all();
 
     // The Julia-era flags point to --ncv-method no.
     r = baysor_test::cli::run_cli(tmp, run_args(csv, tmp.path / "j", "--no-ncv-estimation"));
     EXPECT_NE(r.exit_code, 0);
-    EXPECT_NE((r.out + r.err).find("use --ncv-method no"), std::string::npos) << r.out << r.err;
+    EXPECT_NE(r.all().find("use --ncv-method no"), std::string::npos) << r.all();
 }
 
 TEST(NcvFastCli, PlotOmitsTheManifoldInFastMode) {
@@ -677,7 +667,7 @@ TEST(NcvFastCli, PlotOmitsTheManifoldInFastMode) {
     const std::string csv = write_two_block_csv(tmp);
     const fs::path out = tmp.path / "plot";
     const auto r = baysor_test::cli::run_cli(tmp, run_args(csv, out, "-p"));
-    ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
+    ASSERT_EQ(r.exit_code, 0) << r.all();
     // The one report.html of the ui-v2 report: the NCV manifold section only
     // points to --ncv-method full, the gene-manifold figure is not drawn.
     ASSERT_TRUE(fs::exists(out / "report.html"));
@@ -695,11 +685,11 @@ TEST(NcvFastCli, ResumeMayChangeTheMethod) {
     const fs::path out = tmp.path / "out";
     const std::string base = "run '" + csv + "' -m 10 -s 3 --iters 5 -t 2 -o '" + out.string() + "'";
     auto r = baysor_test::cli::run_cli(tmp, base, "BAYSOR_TEST=fail_at=ncv");
-    ASSERT_EQ(r.exit_code, 3) << r.out << r.err;
+    ASSERT_EQ(r.exit_code, 3) << r.all();
     for (const std::string extra : {"--ncv-method no", "--skip-ncv-color", "--ncv-method full"}) {
         r = baysor_test::cli::run_cli(tmp, base + " --keep-checkpoints --resume " + extra);
-        ASSERT_EQ(r.exit_code, 0) << extra << "\n" << r.out << r.err;
-        EXPECT_NE(r.out.find("Segmentation restored from the checkpoint"), std::string::npos) << r.out;
+        ASSERT_EQ(r.exit_code, 0) << extra << "\n" << r.all();
+        EXPECT_NE(r.out.find("Segmentation restored from the checkpoint"), std::string::npos) << r.all();
         EXPECT_EQ(has_column(out / "segmentation.csv", "ncv_color"), extra == "--ncv-method full") << extra;
     }
 }
@@ -713,8 +703,8 @@ TEST(NcvFastCli, ChunkedPiecesUseTheFastColours) {
     const std::string note = "NCV colours: the chunked pieces use --ncv-method fast";
     const fs::path def = tmp.path / "default";
     auto r = baysor_test::cli::run_cli(tmp, run_args(csv, def, "--chunks-force"));
-    ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
-    EXPECT_NE(r.out.find(note), std::string::npos) << r.out;
+    ASSERT_EQ(r.exit_code, 0) << r.all();
+    EXPECT_NE(r.out.find(note), std::string::npos) << r.all();
     const auto fast = baysor_test::csv_column(def / "segmentation.csv", "ncv_color");
     ASSERT_FALSE(fast.empty());
     EXPECT_GT(std::set<std::string>(fast.begin(), fast.end()).size(), 1u);
@@ -722,8 +712,8 @@ TEST(NcvFastCli, ChunkedPiecesUseTheFastColours) {
     // --ncv-method full: the same segmentation, another palette.
     const fs::path full = tmp.path / "full";
     r = baysor_test::cli::run_cli(tmp, run_args(csv, full, "--chunks-force --ncv-method full"));
-    ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
-    EXPECT_EQ(r.out.find(note), std::string::npos) << r.out;
+    ASSERT_EQ(r.exit_code, 0) << r.all();
+    EXPECT_EQ(r.out.find(note), std::string::npos) << r.all();
     const auto full_colors = baysor_test::csv_column(full / "segmentation.csv", "ncv_color");
     ASSERT_FALSE(full_colors.empty());
     EXPECT_NE(fast, full_colors);
@@ -733,7 +723,7 @@ TEST(NcvFastCli, ChunkedPiecesUseTheFastColours) {
     // --ncv-method no: no colour column.
     const fs::path none = tmp.path / "none";
     r = baysor_test::cli::run_cli(tmp, run_args(csv, none, "--chunks-force --ncv-method no"));
-    ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
+    ASSERT_EQ(r.exit_code, 0) << r.all();
     EXPECT_FALSE(has_column(none / "segmentation.csv", "ncv_color"));
 
     // --resume keeps the colours of the finished colour stage.
@@ -743,25 +733,25 @@ TEST(NcvFastCli, ChunkedPiecesUseTheFastColours) {
         "run '" + csv + "' -m 10 -s 3 --iters 5 -t 2 --chunks-force --keep-scratch"
         " --chunk-scratch '" + scratch + "'";
     r = baysor_test::cli::run_cli(tmp, resume_args + " -o '" + again.string() + "'");
-    ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
+    ASSERT_EQ(r.exit_code, 0) << r.all();
     r = baysor_test::cli::run_cli(tmp, resume_args + " --resume -o '" + again.string() + "'");
-    ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
+    ASSERT_EQ(r.exit_code, 0) << r.all();
     EXPECT_EQ(baysor_test::csv_column(again / "segmentation.csv", "ncv_color"), fast);
     EXPECT_NE(r.out.find("the fast NCV colours of an earlier run are kept"), std::string::npos)
-        << r.out;
+        << r.all();
 
     // A chunk segmented again on --resume (its .seg was lost) has no colours: the stage is not
     // skipped, and the colours are those of the first run (NCV-2: it wrote zero bytes).
     fs::remove(fs::path(scratch) / "chunk-1.seg");
     r = baysor_test::cli::run_cli(tmp, resume_args + " --resume -o '" + again.string() + "'");
-    ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
+    ASSERT_EQ(r.exit_code, 0) << r.all();
     EXPECT_EQ(baysor_test::csv_column(again / "segmentation.csv", "ncv_color"), fast);
 
     r = baysor_test::cli::run_cli(
         tmp, "run '" + csv + "' -m 10 -s 3 --chunks-force --dry-run -o '" +
                  (tmp.path / "dry").string() + "'");
-    ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
-    EXPECT_NE(r.out.find("NCV colours of the chunked pieces: fast"), std::string::npos) << r.out;
+    ASSERT_EQ(r.exit_code, 0) << r.all();
+    EXPECT_NE(r.out.find("NCV colours of the chunked pieces: fast"), std::string::npos) << r.all();
 }
 
 // A piece cut into several chunks: every chunk averages over its own core +
@@ -790,7 +780,7 @@ TEST(NcvFastCli, SeveralChunksShareOneFastPalette) {
     const fs::path fast = tmp.path / "fast";
     auto r = baysor_test::cli::run_cli(tmp, "run '" + path + "'" + opts + " -o '" +
                                               fast.string() + "'");
-    ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
+    ASSERT_EQ(r.exit_code, 0) << r.all();
     const auto info = nlohmann::json::parse(
         baysor_test::read_text_file(fast / "run_info.json"));
     ASSERT_TRUE(info.contains("chunks"));
@@ -798,10 +788,7 @@ TEST(NcvFastCli, SeveralChunksShareOneFastPalette) {
     const auto colours = baysor_test::csv_column(fast / "segmentation.csv", "ncv_color");
     ASSERT_FALSE(colours.empty());
     EXPECT_GT(std::set<std::string>(colours.begin(), colours.end()).size(), 1u);
-    for (const std::string& c : colours) {
-        ASSERT_EQ(c.size(), 7u) << c;
-        EXPECT_EQ(c[0], '#');
-    }
+    baysor_test::expect_valid_hex_colors(colours, colours.size());
 
     // The title of the test: the chunks share one palette. The checkerboard
     // has two cell types, so the dominant colour of the G1 molecules (and of
@@ -845,7 +832,7 @@ TEST(NcvFastCli, SeveralChunksShareOneFastPalette) {
     const fs::path full = tmp.path / "full";
     r = baysor_test::cli::run_cli(tmp, "run '" + path + "'" + opts +
                                        " --ncv-method full -o '" + full.string() + "'");
-    ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
+    ASSERT_EQ(r.exit_code, 0) << r.all();
     EXPECT_EQ(baysor_test::csv_column(fast / "segmentation.csv", "cell"),
               baysor_test::csv_column(full / "segmentation.csv", "cell"));
     EXPECT_NE(colours,
@@ -859,8 +846,11 @@ TEST(NcvFastCli, PreviewMethods) {
         const fs::path out = tmp.path / (std::string("preview_") + m + ".html");
         const auto r = baysor_test::cli::run_cli(
             tmp, "preview '" + csv + "' -m 10 -t 2 --ncv-method " + std::string(m) + " -o '" + out.string() + "'");
-        ASSERT_EQ(r.exit_code, 0) << m << "\n" << r.out << r.err;
+        ASSERT_EQ(r.exit_code, 0) << m << "\n" << r.all();
         EXPECT_TRUE(fs::exists(out)) << m;
+        const std::string html = baysor_test::read_text_file(out);
+        if (std::string(m) == "no") EXPECT_EQ(html.find("data-k=\"ncv\""), std::string::npos) << m;
+        else EXPECT_NE(html.find("data-k=\"ncv\""), std::string::npos) << m;
     }
 }
 
@@ -873,3 +863,4 @@ TEST(NcvFast, BasisAnchorsFollowThePairBudget) {
     EXPECT_EQ(baysor::fast_ncv_basis_anchors(2000000, 1), 2000000);
     EXPECT_EQ(baysor::fast_ncv_basis_anchors(std::int64_t{20000000000}, 1), 10000000);  // the budget
 }
+

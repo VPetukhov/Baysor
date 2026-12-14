@@ -57,8 +57,24 @@ NcvColorModel finalize_ncv_color_model(
     Eigen::MatrixXd* anchor_lab = nullptr
 );
 
-/// LAB (D65 reference white) to linear sRGB, without gamma and clamping.
-std::array<double, 3> lab_to_linear_rgb(double L, double a, double b);
+/// LAB (D65 reference white) to linear sRGB, without gamma and clamping. The
+/// three components are written through the references: the gamut test calls
+/// it for every molecule of every bisection step, so it must inline.
+inline void lab_to_linear_rgb(double L, double a, double b, double& r, double& g, double& bl) {
+    constexpr double delta = 6.0 / 29.0;
+    auto f_inv = [](double t) {
+        return t > delta ? t * t * t : 3.0 * delta * delta * (t - 4.0 / 29.0);
+    };
+    const double fy = (L + 16.0) / 116.0;
+    const double fx = a / 500.0 + fy;
+    const double fz = fy - b / 200.0;
+    const double X = 0.95047 * f_inv(fx);
+    const double Y = f_inv(fy);
+    const double Z = 1.08883 * f_inv(fz);
+    r = 3.2404542 * X - 1.5371385 * Y - 0.4985314 * Z;
+    g = -0.9692660 * X + 1.8760108 * Y + 0.0415560 * Z;
+    bl = 0.0556434 * X - 0.2040259 * Y + 1.0572252 * Z;
+}
 
 /// Convert a 3 x n LAB embedding to packed 0xRRGGBB colours (rows L, a, b),
 /// one per column, through the thread pool.

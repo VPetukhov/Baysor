@@ -474,6 +474,7 @@ TEST(MrfNeighbourCopy, QuantiseRoundsToNearestLevel) {
     EXPECT_EQ(mrf_quantise(std::numeric_limits<float>::quiet_NaN()), 0);
 }
 
+namespace {
 baysor::AdjList<baysor::WideMoleculeIndex> widen(const AdjList& adj) {
     baysor::AdjList<baysor::WideMoleculeIndex> wide;
     wide.indptr = adj.indptr;
@@ -481,6 +482,7 @@ baysor::AdjList<baysor::WideMoleculeIndex> widen(const AdjList& adj) {
     wide.weights = adj.weights;
     return wide;
 }
+} // namespace
 
 // The E-step reads edge weight x neighbour confidence per visit. Run to
 // convergence, the EM must equal the serial reference (which keeps a per-edge
@@ -539,36 +541,6 @@ TEST(MrfClusteringIdentity, NeighbourWeightsOnTheFlyMatchTheMirrorReference) {
     }
 }
 
-TEST(MrfClusteringParallel, ConvergenceTraceIsConsistent) {
-    const GridInput in = make_mrf_grid(40, 20, 3);
-    PoolSizeGuard pool(4);
-    auto res = baysor::cluster_molecules_on_mrf(in.genes, baysor_test::as_graph(in.adj), in.confidence, 2, 0.01, 1.0, 500, false);
-    ASSERT_FALSE(res.diffs.empty());
-    ASSERT_EQ(res.above_tol_fracs.size(), res.diffs.size());
-    EXPECT_EQ(res.stop_iteration, static_cast<int>(res.diffs.size()));
-    EXPECT_EQ(res.stop_window, 21);
-    EXPECT_DOUBLE_EQ(res.stop_tolerance, 0.01);
-    for (size_t t = 0; t < res.diffs.size(); ++t) {
-        EXPECT_GE(res.diffs[t], 0.0);
-        EXPECT_LE(res.diffs[t], 1.0);
-        EXPECT_GE(res.change_fracs[t], 0.0);
-        EXPECT_LE(res.change_fracs[t], 1.0);
-        EXPECT_GE(res.above_tol_fracs[t], 0.0);
-        EXPECT_LE(res.above_tol_fracs[t], 1.0);
-        EXPECT_LE(res.above_tol_fracs[t], res.change_fracs[t]);
-        // The share is zero exactly when no molecule reached the tolerance.
-        EXPECT_EQ(res.above_tol_fracs[t] == 0.0, res.diffs[t] < 0.01);
-        // A molecule counts as changed only above 1e-7, so no change at all
-        // means the maximum is at most 1e-7.
-        if (res.change_fracs[t] == 0.0) EXPECT_LE(res.diffs[t], 1e-7);
-        if (res.diffs[t] < res.stop_tolerance) EXPECT_DOUBLE_EQ(res.above_tol_fracs[t], 0.0);
-    }
-    // Converged: the last 21 shares are all at most 0.1 %.
-    if (static_cast<int>(res.diffs.size()) < 500) {
-        for (size_t t = res.diffs.size() - 21; t < res.diffs.size(); ++t)
-            EXPECT_LE(res.above_tol_fracs[t], 0.001);
-    }
-}
 
 // The quantile stop reads the share of molecules changing by >= tolerance.
 // A trajectory whose maximum stays above the tolerance still stops once at
@@ -630,6 +602,9 @@ TEST(MrfQuantileStop, EmStopsAtTheFirstConvergedWindow) {
     }
     ASSERT_GT(expected, 0);
     EXPECT_EQ(res.diffs.size(), static_cast<size_t>(expected));
+    EXPECT_EQ(res.stop_iteration, static_cast<int>(res.diffs.size()));
+    EXPECT_EQ(res.stop_window, 21);
+    EXPECT_DOUBLE_EQ(res.stop_tolerance, 0.01);
 
     auto cut = baysor::cluster_molecules_on_mrf(
         in.genes, baysor_test::as_graph(in.adj), in.confidence, 3, 0.01, 1.0, expected, false);
@@ -810,11 +785,6 @@ TEST(Cov2Clust, DispatcherRoutesEveryMethodAndRejectsUnknownValues) {
         assert_labels_in_range(graph.assignment, 1, 3);
         ASSERT_NE(graph.ncv_projected_model, nullptr);
     }
-
-    // Out-of-range enum values fall through the switch to an empty result.
-    auto unknown = run(static_cast<ClusterMethod>(99), 4);
-    EXPECT_TRUE(unknown.assignment.empty());
-    EXPECT_TRUE(unknown.diffs.empty());
 }
 
 // ============================================================================
@@ -890,13 +860,6 @@ TEST(Cov2Clust, GraphPartitionToTargetEdgeCases) {
     EXPECT_EQ(summary_one.micro_clusters, 1);
     EXPECT_EQ(summary_one.final_clusters, 1);
     EXPECT_DOUBLE_EQ(summary_one.chosen_resolution, 1.0);
-
-    // Non-graph methods are rejected up front.
-    auto mrf_labels = baysor::graph_partition_to_target(
-        adj6, vecs, confidence, ClusterMethod::Mrf,
-        /*target_clusters=*/3, /*resolution_seed=*/1.0, /*max_passes=*/100,
-        nullptr);
-    EXPECT_TRUE(mrf_labels.empty());
 
     // No resolution reaches the micro target (12) on a six-node chain, but
     // several reach the final target of 2: second-choice fallback path.

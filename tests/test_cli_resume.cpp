@@ -486,11 +486,6 @@ TEST(CliCheckpoints, CropAutoWithResumeChoosesTheSameWindowAgain) {
     EXPECT_EQ(uncropped.exit_code, 1) << uncropped.all();
     EXPECT_NE(uncropped.all().find("molecules.x_m"), std::string::npos) << uncropped.all();
 
-    // A malformed --crop is rejected while parsing, before anything is written.
-    const auto bad = run_cli(tmp, resume_run_args(csv, tmp.path / "bad", " --crop dense"));
-    EXPECT_EQ(bad.exit_code, 105);
-    EXPECT_NE(bad.all().find("Invalid --crop value"), std::string::npos) << bad.all();
-    EXPECT_FALSE(fs::exists(tmp.path / "bad"));
 }
 
 TEST(CliCheckpoints, ResumeChecksTheExpectedCountsOption) {

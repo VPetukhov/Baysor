@@ -557,8 +557,7 @@ baysor::MoleculeData make_point_data(int dims, int side, bool duplicates) {
 }
 
 template<class IdxT>
-void check_real_builder(int dims, bool duplicates, bool filter, bool reused,
-                        bool force_wide) {
+void check_real_builder(int dims, bool duplicates, bool filter, bool force_wide) {
     const auto data = make_point_data(dims, 14, duplicates);
     const std::int64_t n = data.n_molecules();
     baysor_test::ScopedEnv width("BAYSOR_FORCE_WIDE_INDICES", force_wide ? "1" : nullptr);
@@ -592,7 +591,7 @@ void check_real_builder(int dims, bool duplicates, bool filter, bool reused,
 
     // A direct build gives the same graph (without duplicate coordinates the
     // triangulation draws no RNG, so its edges equal the one computed above).
-    if (reused && !duplicates) {
+    if (!duplicates) {
         baysor::reset_global_xoshiro_rng();
         const auto direct = baysor::build_molecule_graph_compact<IdxT>(
             data, filter);
@@ -608,18 +607,15 @@ TEST(MoleculeGraph, RealBuilderMatchesThePlainForm) {
         for (int dims : {2, 3}) {
             for (bool duplicates : {false, true}) {
                 for (bool filter : {false, true}) {
-                    for (bool reused : {false, true}) {
-                        for (bool force_wide : {false, true}) {
-                            SCOPED_TRACE("dims " + std::to_string(dims) +
-                                         " duplicates " + std::to_string(duplicates) +
-                                         " filter " + std::to_string(filter) +
-                                         " reused " + std::to_string(reused) +
-                                         " wide " + std::to_string(force_wide));
-                            check_real_builder<NarrowMoleculeIndex>(
-                                dims, duplicates, filter, reused, force_wide);
-                            check_real_builder<WideMoleculeIndex>(
-                                dims, duplicates, filter, reused, force_wide);
-                        }
+                    for (bool force_wide : {false, true}) {
+                        SCOPED_TRACE("dims " + std::to_string(dims) +
+                                     " duplicates " + std::to_string(duplicates) +
+                                     " filter " + std::to_string(filter) +
+                                     " wide " + std::to_string(force_wide));
+                        check_real_builder<NarrowMoleculeIndex>(
+                            dims, duplicates, filter, force_wide);
+                        check_real_builder<WideMoleculeIndex>(
+                            dims, duplicates, filter, force_wide);
                     }
                 }
             }

@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <memory>
@@ -18,15 +19,19 @@
 #include <utility>
 #include <vector>
 
+#include <Eigen/Dense>
+
 #include <gtest/gtest.h>
 
 #include <spdlog/sinks/base_sink.h>
 #include <spdlog/spdlog.h>
 
+#include "baysor/processing/data_processing/boundary_estimation.h"
 #include "baysor/processing/distributions/categorical_smoothed.h"
 #include "baysor/processing/models/assignment_vote_table.h"
 #include "baysor/processing/models/molecule_graph.h"
 #include "baysor/utils/general.h"
+#include "baysor/reporting/report_image.h"
 #include "baysor/utils/thread_pool.h"
 
 #include <sys/wait.h>
@@ -147,6 +152,53 @@ inline std::string toml_value(const std::string& toml, const std::string& key) {
     if (pos == std::string::npos) return "";
     pos += prefix.size();
     return toml.substr(pos, toml.find('\n', pos) - pos);
+}
+
+/// The lines of `text`, without line ends.
+inline std::vector<std::string> lines_of(const std::string& text) {
+    std::vector<std::string> lines;
+    std::istringstream in(text);
+    std::string line;
+    while (std::getline(in, line)) lines.push_back(line);
+    return lines;
+}
+
+/// Two double matrices are bitwise equal (NaN-safe).
+inline void expect_probs_bitwise(const Eigen::MatrixXd& a, const Eigen::MatrixXd& b) {
+    ASSERT_EQ(a.rows(), b.rows());
+    ASSERT_EQ(a.cols(), b.cols());
+    EXPECT_EQ(std::memcmp(a.data(), b.data(),
+                          static_cast<std::size_t>(a.size()) * sizeof(double)), 0);
+}
+
+/// `colors` holds `expected_n` packed 0xRRGGBB colours whose hex_color() is
+/// "#rrggbb".
+inline void expect_valid_hex_colors(const std::vector<std::uint32_t>& colors, std::size_t expected_n) {
+    ASSERT_EQ(colors.size(), expected_n);
+    for (const std::uint32_t c : colors) {
+        const std::string hex = baysor::hex_color(c);
+        ASSERT_EQ(hex.size(), 7u) << "bad colour: " << hex;
+        EXPECT_EQ(hex[0], '#') << "bad colour: " << hex;
+    }
+}
+
+/// `colors` holds `expected_n` strings of the form "#rrggbb".
+inline void expect_valid_hex_colors(const std::vector<std::string>& colors, std::size_t expected_n) {
+    ASSERT_EQ(colors.size(), expected_n);
+    for (const auto& c : colors) {
+        ASSERT_EQ(c.size(), 7u) << "bad colour: " << c;
+        EXPECT_EQ(c[0], '#') << "bad colour: " << c;
+    }
+}
+
+/// A one-cell collection with the unit triangle of cells named `cell_name`.
+inline baysor::PolygonCollection triangle_polygon(const std::string& cell_name) {
+    Eigen::MatrixXd tri(2, 3);
+    tri << 0.0, 1.0, 0.0,
+           0.0, 0.0, 1.0;
+    baysor::PolygonCollection coll;
+    coll[cell_name] = tri;
+    return coll;
 }
 
 /// Names of the output files of a run directory (logs skipped).

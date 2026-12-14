@@ -3,9 +3,6 @@
 
 #include <gtest/gtest.h>
 
-#include <CGAL/Delaunay_triangulation_2.h>
-#include <CGAL/Exact_predicates_inexact_constructions_kernel.h>
-#include <CGAL/Triangulation_vertex_base_with_info_2.h>
 #include <Eigen/Dense>
 
 #include <algorithm>
@@ -18,12 +15,10 @@
 #include "baysor/processing/utils/utils.h"
 #include "baysor/utils/general.h"
 #include "baysor/utils/thread_pool.h"
-#include "test_compare_helpers.h"
 #include "test_cov_helpers.h"
 
 namespace {
 
-using baysor::AdjacencyResult;
 using baysor::NarrowMoleculeIndex;
 using baysor::WideMoleculeIndex;
 
@@ -65,12 +60,16 @@ TEST(KnnEdgePairs, PairsEqualTheNeighbourTable) {
     for (int threads : {1, 4}) {
         baysor_test::PoolSizeGuard pool(threads);
         for (int dims : {2, 3}) {
-            for (int n : {1, 2, 5, 1000, 70000}) {
+            for (int n : {1, 2, 5, 1000}) {
                 check_pairs_one<NarrowMoleculeIndex>(dims, n, 6, 17u + static_cast<unsigned>(n) + dims);
                 check_pairs_one<WideMoleculeIndex>(dims, n, 6, 31u + static_cast<unsigned>(n) + dims);
             }
         }
     }
+    // 70,000 points fill three query blocks; once is enough for the pair loop
+    // (the width and dimension loop adds nothing at that size).
+    baysor_test::PoolSizeGuard pool(4);
+    check_pairs_one<NarrowMoleculeIndex>(2, 70000, 6, 17u + 70000u + 2);
 }
 
 TEST(KnnEdgePairs, ZeroQueriesAndNonPositiveKAreNoOps) {

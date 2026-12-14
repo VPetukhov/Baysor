@@ -13,10 +13,14 @@
 #include <string>
 #include <vector>
 
+#include <filesystem>
+
 #include "baysor/processing/models/adj_list.h"
 #include "baysor/processing/color_utils.h"
 #include "baysor/processing/bmm_algorithm/gene_structure.h"
 #include "baysor/reporting/report_image.h"
+
+#include "test_cov_helpers.h"
 
 namespace {
 
@@ -359,4 +363,158 @@ TEST(Cov4GeneStructure, EstimateEmbeddingWithoutPositiveCorrelations) {
         EXPECT_TRUE(std::isfinite(emb.x[i]));
         EXPECT_TRUE(std::isfinite(emb.y[i]));
     }
+}
+
+// ============================================================================
+// BUG-5: tiny datasets in the NCV colour embedding
+// ============================================================================
+//
+// `baysor run` and `segfree` aborted on tiny datasets: the PCA truncation
+// n_pca = min(n_pca_dims, n_components) could exceed the columns of the thin
+// SVD basis (fewer anchors than n_pca_dims), and graph_k <= 0 left the
+// interpolation k-NN empty. The truncation is clamped by the number of
+// anchors and the k-NN k to >= 1. The out-of-bounds reads abort only with
+// Eigen assertions (Debug builds).
+
+namespace {
+
+// 9 molecules spread over a 20x20 window; positions only feed the neighbourhood
+// graphs, but keep them well separated so kNN results are stable.
+Eigen::MatrixXd tiny_positions(int n) {
+    Eigen::MatrixXd pos(2, n);
+    for (int i = 0; i < n; ++i) {
+        pos(0, i) = 2.5 * (i % 4);
+        pos(1, i) = 2.0 * (i / 4) + 0.3 * (i % 3);
+    }
+    return pos;
+}
+
+// The BUG-5 reproducer table: 10 molecules / 5 genes giving 9 NCV anchors.
+std::string tiny_csv_content() {
+    return
+        "x,y,gene\n"
+        "2.687,16.949,A\n"
+        "5.101,9.909,D\n"
+        "9.445,7.592,B\n"
+        "1.877,0.567,D\n"
+        "8.655,15.246,A\n"
+        "13.917,5.327,B\n"
+        "11.823,2.045,C\n"
+        "0.612,0.509,E\n"
+        "0.184,17.625,B\n"
+        "19.381,14.517,E\n";
+}
+
+} // namespace
+
+// The reproducer shape: 20 components, 9 anchors, default n_pca_dims=10.
+TEST(NcvColorTinyInput, EmbeddingWithFewerAnchorsThanPcaDimsExitsCleanly) {
+    const Eigen::MatrixXf mol_vecs = random_vecs(20, 9, 42);
+    const std::vector<double> confidence(9, 0.99);
+
+    auto colors = baysor::ncv_colors_of_vectors(mol_vecs, confidence);
+
+    baysor_test::expect_valid_hex_colors(colors, 9u);
+}
+
+// The same anchors with the 2D report UMAP (include_report_umap=true).
+TEST(NcvColorTinyInput, ReportEmbeddingWithFewerAnchorsThanPcaDimsExitsCleanly) {
+    const Eigen::MatrixXf mol_vecs = random_vecs(20, 9, 42);
+    const std::vector<double> confidence(9, 0.99);
+    std::vector<std::int64_t> ids(9);
+    for (int i = 0; i < 9; ++i) ids[static_cast<std::size_t>(i)] = i;
+
+    Eigen::MatrixXd lab;
+    const auto model = baysor::finalize_ncv_color_model(ids, confidence, mol_vecs, 20000, 42, 10, 15,
+                                                        /*include_report_umap=*/true, &lab);
+
+    baysor_test::expect_valid_hex_colors(baysor::embedding_to_hex(lab), 9u);
+    EXPECT_GT(model.anchor_count, 1);
+    ASSERT_EQ(model.sample_ids.size(), 9u);
+    ASSERT_EQ(model.sample_umap_x.size(), model.sample_ids.size());
+    ASSERT_EQ(model.sample_umap_y.size(), model.sample_ids.size());
+    for (double v : model.sample_umap_x) EXPECT_TRUE(std::isfinite(v));
+    for (double v : model.sample_umap_y) EXPECT_TRUE(std::isfinite(v));
+}
+
+// The streaming entry point used by `baysor run` / `baysor preview`: all 9
+// molecules become anchors.
+TEST(NcvColorTinyInput, StreamingWithFewerAnchorsThanPcaDimsExitsCleanly) {
+    constexpr int n = 9;
+    const Eigen::MatrixXd pos = tiny_positions(n);
+    std::vector<int> genes(n);
+    for (int i = 0; i < n; ++i) genes[i] = i % 5;  // 5 genes, as in tiny.csv
+    const std::vector<double> confidence(n, 0.99);
+
+    baysor::NcvFullOptions opts;
+    opts.basis_sample_size = 20000;
+    auto colors = baysor::ncv_full_colors(pos, genes, /*n_genes=*/5, confidence,
+                                          /*k_neighbors=*/8, opts);
+
+    baysor_test::expect_valid_hex_colors(colors, n);
+}
+
+// Extreme case: the basis is capped at 2 anchors -> UMAP runs with
+// n_neighbors=1 and the PCA basis is clamped to 2 columns.
+TEST(NcvColorTinyInput, StreamingWithTwoAnchorsExitsCleanly) {
+    constexpr int n = 4;
+    const Eigen::MatrixXd pos = tiny_positions(n);
+    std::vector<int> genes(n);
+    for (int i = 0; i < n; ++i) genes[i] = i % 2;
+    const std::vector<double> confidence(n, 0.99);
+
+    baysor::NcvFullOptions opts;
+    opts.basis_sample_size = 2;
+    opts.sample_size = 2;
+    auto colors = baysor::ncv_full_colors(pos, genes, /*n_genes=*/2, confidence,
+                                          /*k_neighbors=*/3, opts);
+
+    baysor_test::expect_valid_hex_colors(colors, n);
+}
+
+// graph_k=0 must not leave the interpolation k-NN empty.
+TEST(NcvColorTinyInput, ZeroGraphKDoesNotReadPastEmptyKnnResults) {
+    const Eigen::MatrixXf mol_vecs = random_vecs(10, 30, 42);
+    const std::vector<double> confidence(30, 0.99);
+
+    baysor::NcvFullOptions opts;
+    opts.graph_k = 0;
+    auto colors = baysor::ncv_colors_of_vectors(mol_vecs, confidence, opts);
+
+    baysor_test::expect_valid_hex_colors(colors, 30u);
+}
+
+// The original reproducer `baysor run tiny.csv -m 2 -s 2.5 -o out`; --iters 10
+// keeps every cluster method cheap.
+TEST(NcvColorCli, TinyDatasetRunExitsCleanlyForAllClusterMethods) {
+    namespace fs = std::filesystem;
+    baysor_test::TempDir tmp("nvccolor_run");
+    const std::string csv = tmp.write("tiny.csv", tiny_csv_content());
+
+    for (const char* method : {"mrf", "louvain", "leiden", "none"}) {
+        const std::string out = (tmp.path / ("seg_" + std::string(method))).string();
+        auto r = baysor_test::cli::run_cli(tmp, "run '" + csv + "' -m 2 -s 2.5 --iters 10 "
+                                                "--cluster-method " + method + " -o '" + out + "'");
+        EXPECT_EQ(r.exit_code, 0) << "cluster-method=" << method
+                                  << " must exit cleanly, not crash"
+                                  << "\n--- stdout ---\n" << r.out
+                                  << "\n--- stderr ---\n" << r.err;
+        EXPECT_TRUE(fs::exists(fs::path(out) / "segmentation.csv"))
+            << "cluster-method=" << method << " produced no segmentation.csv";
+    }
+}
+
+// `baysor segfree` colours the NCV vectors it has computed (ncv_colors_of_vectors).
+TEST(NcvColorCli, TinyDatasetSegfreeExitsCleanly) {
+    namespace fs = std::filesystem;
+    baysor_test::TempDir tmp("nvccolor_segfree");
+    const std::string csv = tmp.write("tiny.csv", tiny_csv_content());
+    const std::string out = (tmp.path / "ncvs.loom").string();
+
+    auto r = baysor_test::cli::run_cli(tmp, "segfree '" + csv + "' -m 2 -o '" + out + "'");
+
+    EXPECT_EQ(r.exit_code, 0) << "segfree must exit cleanly, not crash"
+                              << "\n--- stdout ---\n" << r.out
+                              << "\n--- stderr ---\n" << r.err;
+    EXPECT_TRUE(fs::exists(out)) << "segfree produced no output loom";
 }

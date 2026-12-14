@@ -39,12 +39,6 @@ AdjList<> chain_adj(int n) {
                                      static_cast<int>(src.size()), n);
 }
 
-void expect_probs_bitwise(const Eigen::MatrixXd& a, const Eigen::MatrixXd& b) {
-    ASSERT_EQ(a.rows(), b.rows());
-    ASSERT_EQ(a.cols(), b.cols());
-    EXPECT_EQ(std::memcmp(a.data(), b.data(),
-                          static_cast<std::size_t>(a.size()) * sizeof(double)), 0);
-}
 
 std::vector<std::tuple<int, int, std::uint64_t>> graph_entries(
     const baysor::MoleculeGraph<>& graph
@@ -178,7 +172,7 @@ TEST(GlobalParamsIo, JsonAndTrajectoryRoundTripIncludesTheVersion) {
     EXPECT_EQ(read.cluster_profiles->gene_names, params.cluster_profiles->gene_names);
     ASSERT_EQ(read.cluster_profiles->steps.size(), 2u);
     for (std::size_t i = 0; i < 2; ++i)
-        expect_probs_bitwise(read.cluster_profiles->steps[i], params.cluster_profiles->steps[i]);
+        baysor_test::expect_probs_bitwise(read.cluster_profiles->steps[i], params.cluster_profiles->steps[i]);
 }
 
 // FITSB-5: the parameters written without a trajectory remove the one of an
