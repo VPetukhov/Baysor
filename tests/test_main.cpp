@@ -1795,7 +1795,7 @@ TEST(Output, SavePolygonsGeoJsonKeepsTriangleFeature) {
     polygons["cell_1"] = tri;
 
     const std::string path = write_temp_csv("", ".json");
-    baysor::save_polygons_geojson(polygons, path, "FeatureCollection");
+    baysor::save_polygons_geojson(polygons, path, baysor::PolygonFormat::FeatureCollection);
 
     std::ifstream f(path);
     ASSERT_TRUE(f.good());
@@ -1846,7 +1846,7 @@ TEST(Output, SaveSegmentedDfAddsTranscriptIdForXeniumLikeInput) {
 
     std::vector<int> assignment = {1, 0};
     const std::string path = write_temp_csv("", ".csv");
-    baysor::save_segmented_df(data, assignment, data.gene_names, path);
+    baysor::save_molecule_table(data, assignment, data.gene_names, baysor::OutputStyle::Legacy, path);
 
     std::ifstream f(path);
     ASSERT_TRUE(f.good());

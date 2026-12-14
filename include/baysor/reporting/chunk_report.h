@@ -4,10 +4,9 @@
 //
 // The report stage never loads a whole piece. Every chunk leaves a small
 // report summary next to its scratch results (`chunk-<id>.report`): the core
-// molecules of a deterministic sample (all of them for a one-chunk piece),
-// exact counters and, for a one-chunk piece, the final cells. The polygons are
-// not in the summary: the finalisation writes them to the `<store>/final/`
-// outline sidecar, and the summary only records that the sidecar exists. The
+// molecules of a deterministic sample, exact counters and, for the report's
+// outlines, the `<store>/final/` sidecar (the cells are the finalisation's
+// `.cells` fragments). The
 // summaries are merged into the regular ReportInputs of
 // reports.h, with `molecule_weight` telling the report how many real molecules
 // one sampled row stands for. The convergence traces are per chunk, stored in
@@ -36,35 +35,20 @@
 
 namespace baysor {
 
-/// One sampled core molecule of a chunk's report summary.
+/// One sampled core molecule of a chunk's report summary. The fields are
+/// ordered largest first and `reserved` is the explicit tail padding, so the
+/// struct has no implicit padding and the sample is written as one block.
 struct ChunkReportMolecule {
     double x = 0, y = 0, z = 0;
+    std::int64_t input_row = 0;
     std::int32_t gene = 0;
-    float confidence = 0;
     std::int32_t cluster = 0;
-    float assignment_confidence = 0;
     std::int32_t prior = 0;
     std::int32_t cell = 0;  ///< final cell id in the piece (0 = noise)
+    float confidence = 0;
+    float assignment_confidence = 0;
     std::uint32_t ncv_rgb = 0;  ///< packed 0xRRGGBB, 0 = no colour
-    std::int64_t input_row = 0;
-};
-
-/// One kept final cell of a one-chunk piece (a fallback when the piece's cell
-/// table cannot be read).
-struct ChunkReportCell {
-    std::int32_t id = 0;
-    double x = 0, y = 0, z = 0;
-    double n = 0, area = 0, elongation = 0, density = 0;
-    double purity = 0, assign_conf = 0, avg_confidence = 0, lifespan = 0;
-    std::int32_t cluster = 0;
-    std::int32_t second_cluster_count = -1;
-    std::vector<std::pair<std::int32_t, std::int32_t>> prior_counts;
-};
-
-/// One polygon of a kept final cell (x0, y0, x1, y1, ...).
-struct ChunkReportPolygon {
-    std::int32_t cell = 0;
-    std::vector<double> xy;
+    std::uint32_t reserved = 0;  ///< padding only: always 0
 };
 
 /// A chunk's convergence trace and end-of-run stability.
@@ -73,39 +57,21 @@ struct ChunkReportTrace {
     BmmStabilityStats stability;
 };
 
-/// A chunk's report summary, written during its finalisation.
+/// A chunk's report summary, written during its finalisation: the run's sample
+/// of the chunk's core molecules, the distances the noise chart needs and the
+/// convergence trace.
 struct ChunkReportSummary {
-    std::int32_t version = 1;
     std::int32_t chunk_id = 0;
     std::int32_t component = 0;
-    std::int32_t local_id = 0;
     std::int32_t flags = 0;
-    std::int32_t n_genes = 0;
     bool is_3d = false;
-    std::int64_t n_rows = 0;
     std::int64_t n_core = 0;
-    double x_min = 0, x_max = 0, y_min = 0, y_max = 0;
-    std::int64_t sample_stride = 1;
 
-    std::vector<std::int64_t> gene_counts;  ///< all core rows
-    std::vector<ChunkReportMolecule> molecules;  ///< sample (all for one chunk)
+    std::vector<ChunkReportMolecule> molecules;  ///< the sample
     std::vector<double> distances;  ///< sampled k-th neighbour distances
-    double confidence_sum = 0;
-    std::int64_t n_min_noise = 0;
-    std::int64_t n_noise = 0;
-    std::map<int, long long> prior_totals;
-
-    std::vector<std::string> cell_stat_names; ///< column names of `cells`
-    std::vector<ChunkReportCell> cells;       ///< one-chunk pieces only
-    std::vector<ChunkReportPolygon> polygons; ///< never filled: the outlines are in `final-<id>.outline`
-    QcFlagSummary qc;                         ///< one-chunk pieces only
-    bool has_qc = false;
 
     ChunkReportTrace trace;
     bool has_trace = false;
-
-    bool has_cells() const { return (flags & 1) != 0; }
-    bool has_polygons() const { return (flags & 2) != 0; }
 };
 
 /// `<store>/chunk-<id>.report` and `<store>/chunk-<id>.conv`.
@@ -131,7 +97,6 @@ ChunkNcvGeneSums read_chunk_ncv_gene_sums(const std::string& path);
 /// report never parses a whole piece's GeoJSON).
 std::string chunk_outline_path(const std::string& dir, int chunk_id);
 void write_chunk_outlines(const std::string& path, const PolygonCollection& polygons);
-std::vector<ChunkReportPolygon> read_chunk_outlines(const std::string& path);
 /// Read the outlines of `path` that intersect one of `windows` into `out`
 /// (named `cell_<id + cell_offset>`): the report's streaming outline path, so
 /// that a piece with millions of cells never holds more than one polygon.
@@ -144,13 +109,9 @@ std::size_t read_chunk_outlines_in_windows(const std::string& path,
 /// (`chunk-*.report`, `chunk-*.conv`, `chunk-*.ncs`) of a fresh run.
 void remove_chunk_report_files(const std::string& dir);
 
-/// Write/read one chunk summary (`*.report`). The writer is atomic. The
-/// reader skips the polygon block unless `with_polygons` is set: the report
-/// streams the outline sidecars (`read_chunk_outlines_in_windows`), and the
-/// block is empty in a summary written by the current finalisation.
+/// Write/read one chunk summary (`*.report`). The writer is atomic.
 void write_chunk_report_summary(const std::string& path, const ChunkReportSummary& summary);
-ChunkReportSummary read_chunk_report_summary(const std::string& path,
-                                             bool with_polygons = true);
+ChunkReportSummary read_chunk_report_summary(const std::string& path);
 
 /// Write/read the convergence sidecar of one chunk (`*.conv`).
 void write_chunk_convergence(const std::string& path, const ChunkReportTrace& trace);
@@ -214,29 +175,10 @@ std::size_t read_inset_molecules(const std::string& dir, const ChunkStoreMeta& m
                                  const ChunkInsetMoleculeOptions& options,
                                  InsetMolecules* out);
 
-/// Write the summary of a one-chunk piece from the data the finalisation
-/// already has; the sample is every `sample_stride`-th core molecule plus the
-/// `extra_rows`, like a cut piece's, and the cells and polygons are the
-/// finalisation's own values.
-void write_chunk_report_summary_direct(const std::string& path, int chunk_id, int component,
-                                       int local_id, const ChunkStoreComponent& component_meta,
-                                       const MoleculeData& data, const ChunkSegFile& seg,
-                                       const std::vector<std::int32_t>& fin,
-                                       const Eigen::MatrixXd& cell_stats,
-                                       const std::vector<std::string>& cell_stat_names,
-                                       const PolygonCollection& polygons,
-                                       const QcFlagSummary& qc_summary,
-                                       const std::vector<double>& distances,
-                                       std::int64_t sample_stride,
-                                       const std::vector<std::int64_t>* extra_rows);
-
-/// One piece's merged output files, used by the report builder when the
-/// summaries do not carry cells (a multi-chunk piece).
+/// One piece's merged output files the report builder needs.
 struct ChunkReportComponentOutputs {
     int component = 0;
     std::int64_t cell_offset = 0;
-    std::string cell_stats;
-    std::string polygons_2d;  ///< fallback when the chunk summaries carry no outlines
     std::string molecules;    ///< the piece's merged molecule table (the inset source)
     QcFlagSummary qc;         ///< the piece's QC summary (exact)
 };
@@ -256,9 +198,7 @@ struct ChunkedReportInputs {
     std::int64_t memory_limit = 0;
     /// The run's true process peak (the report states it; 0 = unknown).
     std::int64_t peak_rss_bytes = 0;
-    std::int64_t sample_stride = 1;
     std::vector<std::string> notes;
-    ReportSettings settings;
 };
 
 struct ChunkedReportOutputs {

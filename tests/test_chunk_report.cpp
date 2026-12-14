@@ -134,41 +134,19 @@ TEST(ChunkReport, SummaryRoundTrip) {
     ChunkReportSummary s;
     s.chunk_id = 7;
     s.component = 2;
-    s.local_id = 3;
-    s.n_genes = 2;
-    s.n_rows = 12;
     s.n_core = 10;
-    s.x_min = -1; s.x_max = 4; s.y_min = 2; s.y_max = 8;
-    s.sample_stride = 2;
-    s.gene_counts = {6, 4};
     ChunkReportMolecule m;
     m.x = 1.5; m.y = 2.5; m.z = 3.5; m.gene = 1; m.confidence = 0.25f;
     m.cluster = 2; m.assignment_confidence = 0.75f; m.prior = 9; m.cell = 4;
     m.ncv_rgb = 0x112233; m.input_row = 42;
     s.molecules.push_back(m);
     s.distances = {0.5, 1.5};
-    s.confidence_sum = 2.5;
-    s.n_min_noise = 1;
-    s.n_noise = 3;
-    s.prior_totals[9] = 4;
-    ChunkReportCell c;
-    c.id = 4; c.x = 1; c.y = 2; c.n = 5; c.area = 6; c.elongation = 7;
-    c.density = 8; c.purity = 0.9; c.assign_conf = 0.8; c.cluster = 2;
-    c.second_cluster_count = 1;
-    c.prior_counts = {{9, 3}};
-    s.cells.push_back(c);
-    s.cell_stat_names = {"x", "y", "n_transcripts", "density", "elongation", "area"};
-    s.polygons.push_back({4, {0, 0, 1, 0, 1, 1, 0, 0}});
-    s.qc.n_cells = 1;
-    s.qc.n_flagged_cells = 1;
-    s.qc.per_flag["fragment_prior"] = 1;
-    s.has_qc = true;
     s.trace.n_components = {{10, 50}, {3, 1, 4, 1}};
     s.trace.stability.history_window = 20;
     s.trace.stability.change_frac = 0.125;
     s.trace.stability.cell_drift = 0.02;
     s.has_trace = true;
-    s.flags = 1 | 2 | 4 | 8;
+    s.flags = 8;
 
     const std::string path = tmp.file("chunk-7.report");
     write_chunk_report_summary(path, s);
@@ -176,23 +154,13 @@ TEST(ChunkReport, SummaryRoundTrip) {
     EXPECT_EQ(r.chunk_id, 7);
     EXPECT_EQ(r.component, 2);
     EXPECT_EQ(r.n_core, 10);
-    EXPECT_EQ(r.gene_counts, s.gene_counts);
     ASSERT_EQ(r.molecules.size(), 1u);
     EXPECT_DOUBLE_EQ(r.molecules[0].x, 1.5);
     EXPECT_EQ(r.molecules[0].ncv_rgb, 0x112233u);
-    ASSERT_EQ(r.cells.size(), 1u);
-    EXPECT_DOUBLE_EQ(r.cells[0].purity, 0.9);
-    EXPECT_EQ(r.cell_stat_names, s.cell_stat_names);
-    ASSERT_EQ(r.polygons.size(), 1u);
-    EXPECT_EQ(r.polygons[0].xy.size(), 8u);
-    EXPECT_EQ(r.qc.per_flag.at("fragment_prior"), 1);
     ASSERT_EQ(r.trace.n_components.size(), 2u);
     EXPECT_EQ(r.trace.n_components, s.trace.n_components);
     EXPECT_EQ(r.trace.n_components.count(1, 0), 4);
     EXPECT_DOUBLE_EQ(r.trace.stability.change_frac, 0.125);
-    EXPECT_TRUE(r.has_cells());
-    EXPECT_TRUE(r.has_polygons());
-    EXPECT_TRUE(r.has_qc);
     EXPECT_TRUE(r.has_trace);
 }
 
@@ -246,8 +214,6 @@ TEST(ChunkReport, OutlinesAreReadForTheWindowsOnly) {
     add(3, 1000, 1000);
     const std::string path = tmp.file("final.outline");
     write_chunk_outlines(path, all);
-    // Every outline, without a filter.
-    EXPECT_EQ(read_chunk_outlines(path).size(), 3u);
     // The two windows' outlines, plus the component's cell-id offset.
     std::vector<BBox> windows = {{-5, -5, 5, 5}, {990, 990, 1010, 1010}};
     PolygonCollection kept;
@@ -523,8 +489,21 @@ TEST(ChunkReportCli, TwoPiecesWriteOneReportForTheWholeRun) {
     EXPECT_NE(html.find(" (" + std::to_string(total_core) + ")<"), std::string::npos);
     // The cell table holds both pieces' cells (their ids are offset).
     EXPECT_NE(html.find("Cell statistics</td><td>"), std::string::npos);
-    // The gene manifold of the first piece is drawn (the report has one).
+    // The gene manifold of one piece is drawn (the report has one).
     EXPECT_FALSE(manifold_payload(html).is_null());
+    // E-27 (CHUNKOUT-OD-4): the noise model, the convergence and the manifold
+    // are the fits of the piece with the most molecules, and the split section
+    // names it.
+    std::int64_t per_piece[3] = {0, 0, 0};
+    for (const auto& c : list) {
+        const int component = c.at("component").get<int>();
+        if (component >= 1 && component <= 2) {
+            per_piece[component] += c.at("core_rows").get<std::int64_t>();
+        }
+    }
+    const int largest = per_piece[2] > per_piece[1] ? 2 : 1;
+    const std::string charts = "Charts from</td><td>piece " + std::to_string(largest);
+    EXPECT_NE(html.find(charts, split), std::string::npos) << html.substr(split, 4000);
 }
 
 TEST(ChunkReportCli, ResumeKeepsTheChunksOfTheFinishedPieces) {

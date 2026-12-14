@@ -178,6 +178,19 @@ All notable changes to the C++ line of Baysor are documented here.
   with `--atera` and is otherwise refused with a hint.
 - Source builds need c-blosc2 for Atera input and OpenJPEG for JPEG 2000
   stains; conda, vcpkg/release and Docker dependencies include them.
+- `molecules.parquet` and `cells.parquet` are written in row groups of
+  1,048,576 rows (65,536 before); the content is unchanged.
+- The molecule table has the same columns in every run: `molecules.parquet`
+  keeps the input's `transcript_id` (uint64, first column) like
+  `segmentation.csv`, and `is_noise` in `segmentation.csv` is always `true` /
+  `false` (it was `1` / `0` without transcript IDs).
+- **The chunked report's cell-level charts use the exact cell values** (the
+  finalisation's fragments) instead of the 6-significant-digit cell table;
+  `report.html` of a multi-chunk Legacy-style run changes in the last digits of
+  those charts only.
+- **A split run's noise model, clustering convergence and gene manifold** are
+  the fits of the piece with the most molecules (they were the first piece's);
+  the *Split run* section names that piece.
 
 ### Fixed
 

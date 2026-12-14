@@ -754,7 +754,7 @@ struct RunArgs {
     OutputStyle output_style = OutputStyle::Legacy;
     bool plot = false;
     bool skip_ncv_color = false;
-    std::string polygon_format;
+    PolygonFormat polygon_format = PolygonFormat::FeatureCollection;
     std::string count_matrix_format;
     std::string crop;   ///< --crop auto[:N]; empty = none
     /// Messages for the log file (logged once it is open), e.g. what a
@@ -795,7 +795,7 @@ static int segment_dataset(
     using run_control::set_stage;
     const OutputStyle output_style = args.output_style;
     const bool plot = args.plot;
-    const std::string& polygon_format = args.polygon_format;
+    const PolygonFormat polygon_format = args.polygon_format;
     const std::string& count_matrix_format = args.count_matrix_format;
     const std::string& output = args.output;
 
@@ -1793,7 +1793,7 @@ static int merge_split_runs(
             merge_component_files(runs, &OutputPaths::polygons_3d, out_paths.polygons_3d, "3D polygons", false,
                                   table_merge);
         });
-    } else if (args.polygon_format != "none") {
+    } else if (args.polygon_format != PolygonFormat::None) {
         optional_merge("polygons", [&]() {
             merge_component_files(runs, &OutputPaths::polygons_2d, out_paths.polygons_2d, "polygons", true,
                 [&](const auto& files, const auto& out) {
@@ -1921,8 +1921,9 @@ static int run_split(
     // the dump or not) it is segmented again.
     const std::string params_text = params_toml_string(opts, "");
     const std::string outputs_text = fmt::format(
-        "style={} plot={} skip_ncv_color={} polygon_format={} count_matrix_format={}", to_string(args.output_style),
-        args.plot, args.skip_ncv_color, args.polygon_format, args.count_matrix_format);
+        "style={} plot={} skip_ncv_color={} polygon_format={} count_matrix_format={}",
+        to_string(args.output_style), args.plot, args.skip_ncv_color,
+        to_string(args.polygon_format), args.count_matrix_format);
     Hasher64 map_hasher;
     map_hasher.update_string(det.map.to_json());
     char map_hash[17];
@@ -2444,7 +2445,6 @@ static int run_chunked_run(
             ri.min_molecules_per_cell = opts.molecules.min_molecules_per_cell;
             ri.confidence_nn_id = opts.molecules.confidence_nn_id;
             ri.memory_limit = opts.chunks.memory_limit;
-            ri.sample_stride = report_sample_stride;
             ri.peak_rss_bytes = run_peak_rss_bytes();
             ri.notes = chunk_work.plan.notes;
             std::int64_t offset = 0;
@@ -2452,8 +2452,6 @@ static int run_chunked_run(
                 ChunkReportComponentOutputs c;
                 c.component = run.id;
                 c.cell_offset = offset;
-                c.cell_stats = run.paths.cell_stats;
-                c.polygons_2d = run.paths.polygons_2d;
                 c.molecules = run.paths.segmented_df;
                 c.qc = run.qc;
                 ri.components.push_back(std::move(c));
@@ -3795,7 +3793,7 @@ int main(int argc, char* argv[]) {
             run_args.output_style = output_style;
             run_args.plot = run_plot;
             run_args.skip_ncv_color = opts.plotting.ncv_method == "no";
-            run_args.polygon_format = run_polygon_format;
+            run_args.polygon_format = parse_polygon_format(run_polygon_format);
             run_args.count_matrix_format = run_count_format;
             run_args.crop = run_crop;
             run_args.notes = platform_notes;

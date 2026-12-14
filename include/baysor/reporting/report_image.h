@@ -5,6 +5,7 @@
 
 #include <cstdint>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace baysor {
@@ -76,6 +77,10 @@ std::vector<std::string> jpeg_data_uris(const std::vector<const Image8*>& images
 /// Parse "#RRGGBB" (case-insensitive). Returns false and leaves `out`
 /// unchanged for anything else.
 bool parse_hex_color(const std::string& hex, Rgb& out);
+
+/// "#RRGGBB" as the packed 0xRRGGBB of `pack_rgb`; `fallback` when the string
+/// is not a colour.
+std::uint32_t packed_hex_color(std::string_view hex, std::uint32_t fallback = 0);
 
 std::string to_hex(Rgb c);
 

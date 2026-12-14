@@ -147,8 +147,9 @@ TEST(ComponentMerge, ParquetTables) {
     d.gene_names = {"A", "B"};
     d.confidence = {0.5, 0.6, 0.7};
     const std::vector<double> ac = {0.9, 0.8, 0.7};
-    save_segmented_df_parquet(d, {1, 0, 2}, d.gene_names, tmp.file("a.parquet"), nullptr, &ac);
-    save_segmented_df_parquet(d, {2, 2, 0}, d.gene_names, tmp.file("b.parquet"));
+    save_molecule_table(d, {1, 0, 2}, d.gene_names, OutputStyle::Parquet, tmp.file("a.parquet"), nullptr,
+                        &ac);
+    save_molecule_table(d, {2, 2, 0}, d.gene_names, OutputStyle::Parquet, tmp.file("b.parquet"));
     const auto out = tmp.file("m.parquet");
     EXPECT_EQ(merge_parquet_tables({{tmp.file("a.parquet"), 1, 0}, {tmp.file("b.parquet"), 2, 5}}, out), 6);
     // Read back through the CSV-free path: the loader of the run reads Parquet.
@@ -199,10 +200,11 @@ TEST(ComponentMerge, GeoJsonPolygons) {
     TempDir tmp("merge_geojson");
     using Cells = std::vector<std::pair<std::string, double>>;
     for (const std::string format : {"FeatureCollection", "GeometryCollection", "GeometryCollectionLegacy"}) {
-        save_polygons_geojson(square("cell_1", 0), tmp.file("a.json"), format);
-        save_polygons_geojson(square("cell_2", 10), tmp.file("b.json"), format);
+        const baysor::PolygonFormat fmt = baysor::parse_polygon_format(format);
+        save_polygons_geojson(square("cell_1", 0), tmp.file("a.json"), fmt);
+        save_polygons_geojson(square("cell_2", 10), tmp.file("b.json"), fmt);
         const auto out = tmp.file("m.json");
-        merge_geojson_polygons({{tmp.file("a.json"), 1, 0}, {tmp.file("b.json"), 2, 3}}, out, format, false);
+        merge_geojson_polygons({{tmp.file("a.json"), 1, 0}, {tmp.file("b.json"), 2, 3}}, out, fmt, false);
         const auto merged = nlohmann::json::parse(read_text_file(out));
         EXPECT_EQ(polygon_cells(merged), (Cells{{"cell_1", 0.0}, {"cell_5", 10.0}})) << format;
         // The layout of the writer: the one-polygon files differ only in the
@@ -221,10 +223,10 @@ TEST(ComponentMerge, GeoJsonPolygons) {
     pb.polygons_3d = tmp.file("b3.json");
     PolygonStack a = {{"2d", square("cell_1", 0)}, {"1.5", square("cell_1", 0)}, {"2.5", square("cell_1", 0)}};
     PolygonStack b = {{"2d", square("cell_1", 5)}, {"2.5", square("cell_1", 5)}, {"3.5", square("cell_1", 5)}};
-    save_polygon_stack_geojson(a, pa);
-    save_polygon_stack_geojson(b, pb);
+    save_polygon_stack_geojson(a, pa, baysor::PolygonFormat::FeatureCollection);
+    save_polygon_stack_geojson(b, pb, baysor::PolygonFormat::FeatureCollection);
     merge_geojson_polygons({{pa.polygons_3d, 1, 0}, {pb.polygons_3d, 2, 2}}, tmp.file("m3.json"),
-                           "FeatureCollection", true);
+                           baysor::PolygonFormat::FeatureCollection, true);
     const auto merged = nlohmann::json::parse(read_text_file(tmp.file("m3.json")));
     ASSERT_EQ(merged.size(), 3u);
     EXPECT_EQ(polygon_cells(merged["1.5"]), (Cells{{"cell_1", 0.0}}));
@@ -307,11 +309,9 @@ TEST(ComponentMerge, TenxH5AndTsv) {
     H5Fclose(b);
 
     // TSV: the same writer on the merged matrix.
-    Eigen::SparseMatrix<double, Eigen::RowMajor, int> d1 = m1.cast<double>(), d2 = m2.cast<double>(),
-                                                      d = m.cast<double>();
-    save_matrix_to_tsv(d1, {"A", "C"}, {"cell_1", "cell_2"}, tmp.file("a.tsv"));
-    save_matrix_to_tsv(d2, {"B", "C", "D"}, {"cell_1", "cell_2", "cell_3"}, tmp.file("b.tsv"));
-    save_matrix_to_tsv(d, {"A", "B", "C", "D"}, {"cell_1", "cell_2", "cell_3", "cell_4", "cell_5"},
+    save_matrix_to_tsv(m1, {"A", "C"}, {"cell_1", "cell_2"}, tmp.file("a.tsv"));
+    save_matrix_to_tsv(m2, {"B", "C", "D"}, {"cell_1", "cell_2", "cell_3"}, tmp.file("b.tsv"));
+    save_matrix_to_tsv(m, {"A", "B", "C", "D"}, {"cell_1", "cell_2", "cell_3", "cell_4", "cell_5"},
                        tmp.file("e.tsv"));
     merge_tsv_count_matrices({{tmp.file("a.tsv"), 1, 0}, {tmp.file("b.tsv"), 2, 2}}, tmp.file("m.tsv"));
     EXPECT_EQ(read_text_file(tmp.file("m.tsv")), read_text_file(tmp.file("e.tsv")));

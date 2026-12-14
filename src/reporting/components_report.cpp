@@ -5,6 +5,8 @@
 
 #include "report_internal.h"
 
+#include "baysor/reporting/output.h"
+
 #include <cstdio>
 
 namespace baysor {
@@ -77,7 +79,7 @@ std::string components_report_html(const ComponentsReportInputs& in) {
     for (const auto& r : in.rows) {
         const std::string reports = link(r.report, "report");
         const std::string names = r.n_cells > 0
-            ? "cell_" + std::to_string(r.first_cell) + " &ndash; cell_" + std::to_string(r.last_cell)
+            ? cell_name(r.first_cell) + " &ndash; " + cell_name(r.last_cell)
             : "&ndash;";
         h += "<tr><td><b>" + std::to_string(r.id) + "</b></td><td>" + thousands(r.n_molecules) +
              "</td><td>" + std::to_string(r.n_genes) + "</td><td>" + thousands(r.n_cells) + "</td><td>" +
