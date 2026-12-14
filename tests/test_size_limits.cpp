@@ -5,17 +5,17 @@
 
 #include <gtest/gtest.h>
 
-#include "baysor/data_loading/data.h"
 #include "baysor/processing/models/adj_list.h"
 #include "baysor/utils/general.h"
 #include "baysor/processing/data_processing/noise_estimation.h"
 #include "baysor/processing/models/expected_counts.h"
-#include "baysor/processing/models/bmm_workspace.h"
 
+#include <cmath>
 #include <cstdint>
 #include <limits>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 namespace {
 

@@ -5,9 +5,6 @@
 
 #include <gtest/gtest.h>
 
-#include <arrow/api.h>
-#include <arrow/io/api.h>
-#include <parquet/arrow/writer.h>
 
 #include <algorithm>
 #include <cmath>

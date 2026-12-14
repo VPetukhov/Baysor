@@ -94,7 +94,6 @@ std::string write_tiff_mask(const TempDir& dir, const std::string& name,
                       8 * sizeof(T));
 }
 
-} // namespace
 
 // ============================================================================
 // src/data_loading/data.cpp — column readers
@@ -601,7 +600,6 @@ TEST(Cov1Data_Prior, EstimateScaleFromImageAreas) {
 // prior_segmentation.cpp — boundary files
 // ============================================================================
 
-namespace {
 
 baysor::MoleculeData make_molecules(const std::vector<double>& x,
                                     const std::vector<double>& y) {
@@ -630,7 +628,6 @@ std::string write_boundary_csv(const TempDir& dir, const std::string& name,
     return dir.write(name, ss.str());
 }
 
-} // namespace
 
 TEST(Cov1Data_Prior, BoundaryWithLabelIdColumn) {
     TempDir dir("cov1_data");
@@ -937,7 +934,6 @@ TEST(Cov1Data_Prior, UnassignedSpellingsAreUnassigned) {
     EXPECT_GT(labels[11], 0);
 }
 
-namespace {
 
 using baysor_test::CapturingSink;
 using baysor_test::LoggerGuard;
@@ -1182,7 +1178,6 @@ TEST_F(Cov1Data_Validation, ParquetPriorColumnNullsKeptAsUnassigned) {
 // there.
 // ---------------------------------------------------------------------------
 
-namespace {
 
 const char* const kOptionalColumns[] = {"transcript_id", "cluster", "confidence"};
 
@@ -1200,7 +1195,6 @@ void expect_optional_columns_absent(const baysor::MoleculeData& data, const std:
     EXPECT_TRUE(data.confidence.empty()) << name;
 }
 
-}  // namespace
 
 TEST_F(Cov1Data_Validation, CsvTextOptionalColumnsAreIgnored) {
     TempDir dir("input_val");
