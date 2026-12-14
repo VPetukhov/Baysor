@@ -122,10 +122,10 @@ int cmd_preview(
     std::optional<NoiseFitResult> noise_result;
     GeneStructureEmbedding gene_structure;
     std::vector<std::string> gene_colors;
-    std::vector<double> edge_lengths_out;
+    std::vector<double> edge_lengths;
     auto preview_with_ids = [&](auto idx_tag) {
         using IdxT = typename decltype(idx_tag)::type;
-        std::vector<double> edge_lengths = knn_kth_distances<IdxT>(pos, nn_id + 1, nn_id);
+        edge_lengths = knn_kth_distances<IdxT>(pos, nn_id + 1, nn_id);
 
         auto adj_list    = build_molecule_graph_compact<IdxT>(data, false);
         noise_result = fit_noise_probabilities<IdxT>(edge_lengths, adj_list, nullptr, 100, 0.005, true);
@@ -160,16 +160,12 @@ int cmd_preview(
             spdlog::info("Skipping the gene-structure scatter: {} genes is above the {} genes "
                          "the scatter can label.", data.n_genes(), kGeneStructureScatterMaxGenes);
         }
-
-        edge_lengths_out = std::move(edge_lengths);
     };
     if (use_wide_molecule_ids(data.n_molecules())) {
         preview_with_ids(TypeTag<WideMoleculeIndex>{});
     } else {
         preview_with_ids(TypeTag<NarrowMoleculeIndex>{});
     }
-    const std::vector<double>& edge_lengths = edge_lengths_out;
-
     // Generate HTML report
     spdlog::info("Generating HTML report...");
     ReportInputs ri;
