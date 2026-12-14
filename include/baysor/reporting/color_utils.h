@@ -57,10 +57,6 @@ NcvColorModel finalize_ncv_color_model(
     Eigen::MatrixXd* anchor_lab = nullptr
 );
 
-/// The p-quantile of `values` with linear interpolation at p (n - 1). The
-/// vector is reordered (nth_element), not sorted; the values are the same.
-double quantile_inplace(std::vector<double>& values, double p);
-
 /// LAB (D65 reference white) to linear sRGB, without gamma and clamping.
 std::array<double, 3> lab_to_linear_rgb(double L, double a, double b);
 

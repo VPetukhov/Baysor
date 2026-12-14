@@ -21,22 +21,8 @@ namespace baysor {
 static constexpr const char* NCV_FALLBACK_COLOR = "#808080";
 
 // ============================================================================
-// Quantile helper (for internal use)
+// Ladder and sampling helpers
 // ============================================================================
-
-double quantile_inplace(std::vector<double>& values, double p) {
-    if (values.empty()) return 0.0;
-    const std::int64_t n = static_cast<std::int64_t>(values.size());
-    const double idx = p * static_cast<double>(n - 1);
-    const std::int64_t lo = std::clamp<std::int64_t>(
-        static_cast<std::int64_t>(std::floor(idx)), 0, n - 1);
-    const double frac = idx - static_cast<double>(lo);
-    const auto at_lo = values.begin() + lo;
-    std::nth_element(values.begin(), at_lo, values.end());
-    const double v_lo = *at_lo;
-    const double v_hi = lo + 1 < n ? *std::min_element(at_lo + 1, values.end()) : v_lo;
-    return v_lo * (1.0 - frac) + v_hi * frac;
-}
 
 int ncv_ladder_level(const std::array<std::int64_t, 8>& counts, std::int64_t target) {
     for (std::size_t t = 0; t < counts.size(); ++t) {

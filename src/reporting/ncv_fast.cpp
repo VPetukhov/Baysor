@@ -572,7 +572,8 @@ FastNcvColorMap fit_fast_ncv_color_map(
     std::vector<double> row(static_cast<std::size_t>(n));
     for (int r = 0; r < 3; ++r) {
         for (std::int64_t i = 0; i < n; ++i) row[static_cast<std::size_t>(i)] = u(r, i);
-        map.middle(r) = 0.5 * (quantile_inplace(row, 0.02) + quantile_inplace(row, 0.98));
+        const auto q = quantiles(row, 0.02, 0.98);
+        map.middle(r) = 0.5 * (q.first + q.second);
         u.row(r).array() -= map.middle(r);
     }
     row = std::vector<double>();
