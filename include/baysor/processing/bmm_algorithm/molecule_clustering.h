@@ -252,9 +252,11 @@ struct IcaWhitening {
     Eigen::MatrixXd eigenvectors;  // n_features × k
 };
 
-/// Dense covariance + full symmetric eigen-decomposition (Julia's whitening).
-/// Both whitenings throw std::invalid_argument if k > min(rows, cols).
-IcaWhitening ica_whitening_dense(const Eigen::MatrixXd& X, int k);
+/// Dense covariance + full symmetric eigen-decomposition (Julia's whitening);
+/// `centred`, when given, receives the centred matrix. Both whitenings throw
+/// std::invalid_argument if k > min(rows, cols).
+IcaWhitening dense_whitening_with_centred(const Eigen::MatrixXd& X, int k,
+                                          Eigen::MatrixXd* centred);
 
 /// Truncated SVD (irlba) of the implicitly centred X; each eigenvector's
 /// largest-magnitude entry is positive.
@@ -293,34 +295,6 @@ std::shared_ptr<NcvProjectedModel> fit_graph_clustering_ncv_model(
     int n_dims,
     int basis_sample_size,
     bool include_full_projection = true
-);
-
-ClusteringResult cluster_molecules_louvain(
-    const Eigen::MatrixXd& pos_data,
-    const std::vector<int>& genes,
-    const AdjList<NarrowMoleculeIndex>& adj_list,
-    const std::vector<double>& confidence,
-    double resolution = 1.0,
-    int graph_k = 15,
-    int spatial_k = 0,
-    int target_clusters = 4,
-    int n_dims = 20,
-    int basis_sample_size = 100000,
-    bool verbose = true
-);
-
-ClusteringResult cluster_molecules_leiden(
-    const Eigen::MatrixXd& pos_data,
-    const std::vector<int>& genes,
-    const AdjList<NarrowMoleculeIndex>& adj_list,
-    const std::vector<double>& confidence,
-    double resolution = 1.0,
-    int graph_k = 15,
-    int spatial_k = 0,
-    int target_clusters = 4,
-    int n_dims = 20,
-    int basis_sample_size = 100000,
-    bool verbose = true
 );
 
 extern template ClusteringResult cluster_molecules<NarrowMoleculeIndex>(

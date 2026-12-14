@@ -59,7 +59,7 @@ TEST(MoleculeOrder, CellSizeFollowsTheDensityNotTheUnit) {
             d.gene.push_back(1);
         }
     }
-    const double cell = baysor::molecule_order_cell_size(d);
+    const double cell = baysor::molecule_order_grid(d).cell;
     EXPECT_NEAR(cell, std::sqrt(90.0 * 90.0 * 64.0 / 100.0), 1e-9);
 
     // The same data in another unit gives the cell size in that unit, and the
@@ -67,7 +67,7 @@ TEST(MoleculeOrder, CellSizeFollowsTheDensityNotTheUnit) {
     auto scaled = d;
     for (double& v : scaled.x) v *= 1000.0;
     for (double& v : scaled.y) v *= 1000.0;
-    EXPECT_NEAR(baysor::molecule_order_cell_size(scaled), 1000.0 * cell, 1e-6);
+    EXPECT_NEAR(baysor::molecule_order_grid(scaled).cell, 1000.0 * cell, 1e-6);
     const auto order = baysor::spatial_molecule_order<std::int32_t>(d);
     const auto order_scaled = baysor::spatial_molecule_order<std::int32_t>(scaled);
     ASSERT_EQ(order.size(), order_scaled.size());
@@ -80,7 +80,7 @@ TEST(MoleculeOrder, CellSizeFollowsTheDensityNotTheUnit) {
         line.y.push_back(5.0);
         line.gene.push_back(1);
     }
-    EXPECT_NEAR(baysor::molecule_order_cell_size(line), 2.0 * 19.0 * 64.0 / 20.0, 1e-9);
+    EXPECT_NEAR(baysor::molecule_order_grid(line).cell, 2.0 * 19.0 * 64.0 / 20.0, 1e-9);
 
     // Degenerate data: the input order is the order.
     baysor::MoleculeData point;
@@ -89,7 +89,7 @@ TEST(MoleculeOrder, CellSizeFollowsTheDensityNotTheUnit) {
         point.y.push_back(2.5);
         point.gene.push_back(1);
     }
-    EXPECT_EQ(baysor::molecule_order_cell_size(point), 0.0);
+    EXPECT_EQ(baysor::molecule_order_grid(point).cell, 0.0);
     EXPECT_TRUE(baysor::spatial_molecule_order<std::int32_t>(point).empty());
     baysor::MoleculeData single;
     single.x.push_back(0.0);
@@ -165,7 +165,7 @@ TEST(MoleculeOrder, InputOrderWithinACell) {
         grid.y.push_back(0.5 * ((i * 7) % 20) + 0.1 * (i / 20));
         grid.gene.push_back(1 + i % 4);
     }
-    const double cell = baysor::molecule_order_cell_size(grid);
+    const double cell = baysor::molecule_order_grid(grid).cell;
     ASSERT_GT(cell, 0.0);
     double min_x = *std::min_element(grid.x.begin(), grid.x.end());
     double min_y = *std::min_element(grid.y.begin(), grid.y.end());

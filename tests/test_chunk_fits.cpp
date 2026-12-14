@@ -82,6 +82,11 @@ void expect_noise_bitwise(const NoiseParams& a, const NoiseParams& b, const char
     EXPECT_EQ(std::memcmp(&a.q90, &b.q90, sizeof(double)), 0) << what;
 }
 
+void expect_vector_bitwise(const std::vector<double>& a, const std::vector<double>& b) {
+    ASSERT_EQ(a.size(), b.size());
+    EXPECT_EQ(std::memcmp(a.data(), b.data(), a.size() * sizeof(double)), 0);
+}
+
 void expect_probs_bitwise(const Eigen::MatrixXd& a, const Eigen::MatrixXd& b) {
     ASSERT_EQ(a.rows(), b.rows());
     ASSERT_EQ(a.cols(), b.cols());
@@ -250,26 +255,19 @@ struct MonolithRun {
 MonolithRun run_monolith(MoleculeData data, int nn_id, double prior_confidence) {
     MonolithRun out;
     out.order = spatial_molecule_order<NarrowMoleculeIndex>(data);
-    if (!out.order.empty()) {
-        permute_molecules(data, out.order);
-        // Phase 1 moves the input row with the molecule; the monolith's data
-        // keeps it for the output table.
-        permute_to_order(data.input_row, out.order);
-    }
+    if (!out.order.empty()) permute_molecules(data, out.order);
     auto details = estimate_confidence_details<NarrowMoleculeIndex>(
         data, nn_id, prior_confidence);
     out.unfiltered_lengths = details.adjacency.edge_dists;
     out.fit = std::move(details.fit_result);
     GraphParams graph;
     MoleculeGraph<NarrowMoleculeIndex> adj = build_molecule_graph_compact<NarrowMoleculeIndex>(
-        data, /*filter=*/true, AdjacencyType::Auto, std::move(details.adjacency),
+        data, /*filter=*/true, std::move(details.adjacency),
         nullptr, &graph);
     out.graph = graph;
     out.molecule_graph = std::move(adj);
     // What cmd_run() hands to the clustering: the posterior of the fit.
-    data.confidence.resize(static_cast<std::size_t>(out.fit.molecule_count));
-    for (std::int64_t i = 0; i < out.fit.molecule_count; ++i)
-        data.confidence[static_cast<std::size_t>(i)] = out.fit.assignment_probs(i, 0);
+    data.confidence = out.fit.signal_probs;
     out.data = std::move(data);
     return out;
 }
@@ -421,18 +419,18 @@ TEST(NoiseBlocks, OneBlockEqualsTheHistoricalFitBitwise) {
                                                        &block.min_confidence);
         std::vector<NoiseFitBlock<NarrowMoleculeIndex>*> blocks{&source};
         BlockNoiseFitOptions options;
-        options.q10 = reference.q10;
-        options.q90 = reference.q90;
+        options.q10 = reference.params.q10;
+        options.q90 = reference.params.q90;
         const BlockNoiseFitResult hit =
             fit_noise_probabilities_blocks<NarrowMoleculeIndex>(blocks, options);
-        expect_noise_bitwise(hit.params, reference.noise_params(), "one block");
+        expect_noise_bitwise(hit.params, reference.params, "one block");
         EXPECT_EQ(hit.n_iters, static_cast<int>(reference.diffs.size()));
         ASSERT_EQ(hit.diffs.size(), reference.diffs.size());
         for (std::size_t i = 0; i < hit.diffs.size(); ++i) {
             EXPECT_EQ(std::memcmp(&hit.diffs[i], &reference.diffs[i], sizeof(double)), 0) << i;
         }
-        expect_probs_bitwise(noise_posterior(block.distances, hit.params, &block.min_confidence),
-                             reference.assignment_probs);
+        expect_vector_bitwise(noise_posterior(block.distances, hit.params, &block.min_confidence),
+                              reference.signal_probs);
     }
 }
 
@@ -514,8 +512,8 @@ TEST(ChunkFits, ExactQuantilesMatchTheMonolith) {
     const double piece_factor = piece_normalization_factor(phase1);
     EXPECT_EQ(std::memcmp(&piece_factor, &mono.graph.normalization_factor, sizeof(double)), 0);
     const ChunkQuantiles q = compute_chunk_quantiles(fixture.store, phase1, piece_factor);
-    EXPECT_EQ(std::memcmp(&q.q10, &mono.fit.q10, sizeof(double)), 0);
-    EXPECT_EQ(std::memcmp(&q.q90, &mono.fit.q90, sizeof(double)), 0);
+    EXPECT_EQ(std::memcmp(&q.q10, &mono.fit.params.q10, sizeof(double)), 0);
+    EXPECT_EQ(std::memcmp(&q.q90, &mono.fit.params.q90, sizeof(double)), 0);
     EXPECT_EQ(std::memcmp(&q.long_edge_threshold_log, &mono.graph.long_edge_threshold_log,
                           sizeof(double)), 0);
     EXPECT_EQ(std::memcmp(&q.min_edge_length, &mono.graph.min_edge_length, sizeof(double)), 0);
@@ -526,7 +524,7 @@ TEST(ChunkFits, ExactQuantilesMatchTheMonolith) {
     const double noise_scale = quantile_of(mono.unfiltered_lengths, 0.3);
     EXPECT_EQ(std::memcmp(&q.noise_min_edge_length, &noise_scale, sizeof(double)), 0);
     // Each molecule and each edge of the piece exactly once.
-    EXPECT_EQ(q.n_distances, static_cast<std::int64_t>(mono.fit.molecule_count));
+    EXPECT_EQ(q.n_distances, static_cast<std::int64_t>(mono.fit.params.molecule_count));
     EXPECT_EQ(q.n_edges, static_cast<std::int64_t>(mono.unfiltered_lengths.size()));
 }
 
@@ -552,7 +550,7 @@ TEST(ChunkFits, SingleChunkReproducesTheMonolithParamsAndConfidences) {
     const GlobalParams params = read_global_params(chunk_component_params_path(fixture.store, 1));
     ASSERT_TRUE(params.noise.has_value());
     ASSERT_TRUE(params.graph.has_value());
-    expect_noise_bitwise(*params.noise, mono.fit.noise_params(), "piece noise");
+    expect_noise_bitwise(*params.noise, mono.fit.params, "piece noise");
     EXPECT_EQ(std::memcmp(&params.graph->long_edge_threshold_log,
                           &mono.graph.long_edge_threshold_log, sizeof(double)), 0);
     EXPECT_EQ(std::memcmp(&params.graph->min_edge_length, &mono.graph.min_edge_length,
@@ -576,7 +574,7 @@ TEST(ChunkFits, SingleChunkReproducesTheMonolithParamsAndConfidences) {
     // chunk's stored confidence.
     std::vector<double> expected(static_cast<std::size_t>(n));
     for (std::int64_t i = 0; i < n; ++i) {
-        expected[static_cast<std::size_t>(i)] = mono.fit.assignment_probs(i, 0);
+        expected[static_cast<std::size_t>(i)] = mono.fit.signal_probs[static_cast<std::size_t>(i)];
     }
     if (!mono.order.empty()) {
         permute_to_input_order(expected, mono.order);
@@ -771,10 +769,7 @@ void expect_monolith_initial_cells(double quantum) {
     }
     ASSERT_EQ(mono.n_molecules(), fit.n_molecules);
     const std::vector<NarrowMoleculeIndex> order = spatial_molecule_order<NarrowMoleculeIndex>(mono);
-    if (!order.empty()) {
-        permute_molecules(mono, order);
-        permute_to_order(mono.input_row, order);
-    }
+    if (!order.empty()) permute_molecules(mono, order);
     const InitialParams<2> init = cell_centers_uniformly<2, NarrowMoleculeIndex>(
         mono.position_matrix(), fit.n_cells_init, &mono.confidence, opts.scale);
     ASSERT_EQ(static_cast<std::int64_t>(init.centers.rows()), fit.centres);
@@ -1832,16 +1827,14 @@ TEST(ChunkFits, PreparedAdjacencyMatchesTheFullBuild) {
             Eigen::MatrixXd first_points = normalized;
             AdjacencyResult<baysor::NarrowMoleculeIndex> prepared_first =
                 adjacency_list_normalized<baysor::NarrowMoleculeIndex>(
-                    std::move(first_points), preparation, /*filter=*/false,
-                    /*n_mads=*/2.0, /*k_adj=*/5, AdjacencyType::Auto, normalization_factor);
+                    std::move(first_points), preparation, /*filter=*/false, normalization_factor);
             const std::array<std::uint64_t, 4> after_prepared_first =
                 global_xoshiro_rng().state();
             Eigen::MatrixXd second_points = points;
             normalize_points_only(second_points);
             AdjacencyResult<baysor::NarrowMoleculeIndex> prepared_second =
                 adjacency_list_normalized<baysor::NarrowMoleculeIndex>(
-                    std::move(second_points), preparation, /*filter=*/false,
-                    /*n_mads=*/2.0, /*k_adj=*/5, AdjacencyType::Auto, normalization_factor);
+                    std::move(second_points), preparation, /*filter=*/false, normalization_factor);
             global_xoshiro_rng().set_state(saved);
 
             EXPECT_EQ(after_prepared_first, after_first);
@@ -1850,8 +1843,8 @@ TEST(ChunkFits, PreparedAdjacencyMatchesTheFullBuild) {
             // header and the segmentation's thresholds read it).
             EXPECT_DOUBLE_EQ(prepared_first.normalization_factor, first.normalization_factor);
             EXPECT_DOUBLE_EQ(prepared_second.normalization_factor, second.normalization_factor);
-            EXPECT_EQ(prepared_first.normalize_rng_draws, first.normalize_rng_draws);
-            EXPECT_EQ(preparation.rng_draws, first.normalize_rng_draws);
+            EXPECT_EQ(prepared_first.duplicates, first.duplicates);
+            EXPECT_EQ(preparation.duplicates, first.duplicates);
             EXPECT_EQ(prepared_first.edge_src, first.edge_src);
             EXPECT_EQ(prepared_first.edge_dst, first.edge_dst);
             EXPECT_EQ(std::memcmp(prepared_first.edge_dists.data(), first.edge_dists.data(),
@@ -1861,13 +1854,13 @@ TEST(ChunkFits, PreparedAdjacencyMatchesTheFullBuild) {
             EXPECT_EQ(std::memcmp(prepared_second.edge_dists.data(), second.edge_dists.data(),
                                   second.edge_dists.size() * sizeof(double)), 0);
             if (duplicates) {
-                EXPECT_GT(first.normalize_rng_draws, 0);
+                EXPECT_FALSE(first.duplicates.empty());
                 // The second build is a different graph (fresh draws).
                 EXPECT_GT(second.edge_src.size(), 0u);
                 EXPECT_FALSE(second.edge_src == first.edge_src &&
                              second.edge_dists == first.edge_dists);
             } else {
-                EXPECT_EQ(first.normalize_rng_draws, 0);
+                EXPECT_TRUE(first.duplicates.empty());
             }
         }
     }

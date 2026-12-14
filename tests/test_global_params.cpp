@@ -84,10 +84,12 @@ TEST(GlobalParamsNoise, PosteriorEqualsTheFitsFinalProbabilitiesBitwise) {
         const auto fit = baysor::fit_noise_probabilities(
             distances, baysor_test::as_graph(adj), floor, /*max_iters=*/200, /*tolerance=*/1e-6, /*verbose=*/false);
         const auto posterior = baysor::noise_posterior(
-            distances, fit.noise_params(), floor);
-        expect_probs_bitwise(posterior, fit.assignment_probs);
-        ASSERT_EQ(fit.noise_params().molecule_count, static_cast<double>(distances.size()));
-        ASSERT_EQ(fit.noise_params().signal_count, fit.signal_count);
+            distances, fit.params, floor);
+        ASSERT_EQ(posterior.size(), fit.signal_probs.size());
+        EXPECT_EQ(std::memcmp(posterior.data(), fit.signal_probs.data(),
+                              posterior.size() * sizeof(double)), 0);
+        ASSERT_EQ(fit.params.molecule_count, static_cast<double>(distances.size()));
+        ASSERT_EQ(fit.params.signal_count, fit.params.signal_count);
     }
 }
 

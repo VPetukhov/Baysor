@@ -22,14 +22,15 @@ struct InitialParams {
     std::vector<int> assignment;          // per-molecule initial cell ID
 };
 
-/// Place initial cell centers uniformly in space. IdxT is the molecule-ID type
-/// of the run (the candidate list holds one ID per molecule).
+/// Place initial cell centers uniformly in space; `scale` (the cell radius)
+/// must be positive. IdxT is the molecule-ID type of the run (the candidate
+/// list holds one ID per molecule).
 template<int N, class IdxT = NarrowMoleculeIndex>
 InitialParams<N> cell_centers_uniformly(
     const Eigen::MatrixXd& pos_data,
     int n_clusters,
-    const std::vector<double>* confidences = nullptr,
-    double scale = -1.0,
+    const std::vector<double>* confidences,
+    double scale,
     const std::vector<IdxT>* fixed_center_ids = nullptr
 );
 
@@ -47,9 +48,8 @@ template<class IdxT = NarrowMoleculeIndex>
 MoleculeGraph<IdxT> build_molecule_graph_compact(
     const MoleculeData& data,
     bool filter = true,
-    AdjacencyType type = AdjacencyType::Auto,
     /// Unfiltered edges from a previous build to reuse (then filtered here);
-    /// ignored when the data has duplicate coordinates.
+    /// rebuilt with fresh jitter draws only when it moved duplicate points.
     std::optional<AdjacencyResult<IdxT>> precomputed_edges = std::nullopt,
     const GraphParams* fixed_graph = nullptr,
     GraphParams* recorded_graph = nullptr
@@ -76,11 +76,11 @@ extern template MoleculeGraph<WideMoleculeIndex>
 build_molecule_graph_compact_from_edges<WideMoleculeIndex>(
     const AdjacencyResult<WideMoleculeIndex>&, std::int64_t, const GraphParams*, GraphParams*);
 extern template MoleculeGraph<NarrowMoleculeIndex> build_molecule_graph_compact<NarrowMoleculeIndex>(
-    const MoleculeData&, bool, AdjacencyType,
-    std::optional<AdjacencyResult<NarrowMoleculeIndex>>, const GraphParams*, GraphParams*);
+    const MoleculeData&, bool, std::optional<AdjacencyResult<NarrowMoleculeIndex>>,
+    const GraphParams*, GraphParams*);
 extern template MoleculeGraph<WideMoleculeIndex> build_molecule_graph_compact<WideMoleculeIndex>(
-    const MoleculeData&, bool, AdjacencyType,
-    std::optional<AdjacencyResult<WideMoleculeIndex>>, const GraphParams*, GraphParams*);
+    const MoleculeData&, bool, std::optional<AdjacencyResult<WideMoleculeIndex>>,
+    const GraphParams*, GraphParams*);
 extern template BmmData<2, NarrowMoleculeIndex> initialize_bmm_data<2, NarrowMoleculeIndex>(
     const MoleculeData&, MoleculeGraph<NarrowMoleculeIndex>, int, double,
     const std::string&, double, int, bool, const std::vector<NarrowMoleculeIndex>*);

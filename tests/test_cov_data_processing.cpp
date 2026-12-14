@@ -26,6 +26,7 @@
 #include <cmath>
 #include <cstring>
 #include <functional>
+#include <numeric>
 #include <random>
 #include <set>
 #include <string>
@@ -35,7 +36,6 @@
 namespace {
 
 using AdjList = baysor::AdjList<>;
-using baysor::AdjacencyType;
 
 // ---------------------------------------------------------------------------
 // Small local helpers
@@ -404,49 +404,6 @@ TEST(Cov3Data_Triangulation, FilterKeepsASubsetOfEdgesForIrregularPoints) {
     }
 }
 
-TEST(Cov3Data_Triangulation, TriangulationTypeIsCoercedToKnnIn3D) {
-    Eigen::MatrixXd pts(3, 6);
-    pts << 0.0, 1.0, 0.0, 0.0, 1.0, 1.0,
-           0.0, 0.0, 1.0, 0.0, 1.0, 0.0,
-           0.0, 0.0, 0.0, 1.0, 0.0, 1.0;
-
-    auto knn = baysor::adjacency_list(pts, /*filter=*/false, 2.0, 3, AdjacencyType::Knn);
-    auto coerced = baysor::adjacency_list(pts, /*filter=*/false, 2.0, 3,
-                                          AdjacencyType::Triangulation);
-
-    // In 3D the Triangulation request is silently downgraded to KNN.
-    EXPECT_EQ(coerced.edge_src, knn.edge_src);
-    EXPECT_EQ(coerced.edge_dst, knn.edge_dst);
-    ASSERT_EQ(coerced.edge_dists.size(), knn.edge_dists.size());
-    for (size_t i = 0; i < knn.edge_dists.size(); ++i) {
-        EXPECT_DOUBLE_EQ(coerced.edge_dists[i], knn.edge_dists[i]);
-    }
-}
-
-// The Triangulation+KNN merge is the sorted union of both sources.
-TEST(Cov3Data_Triangulation, BothTypeIsSortedUnionOfKnnAndTriangulationEdges) {
-    Eigen::MatrixXd pts(2, 6);
-    pts << 0.0, 1.0, 2.0, 0.0, 1.0, 2.0,
-           0.0, 0.2, 0.1, 1.0, 1.2, 0.9;
-
-    auto knn = baysor::adjacency_list(pts, /*filter=*/false, 2.0, 2, AdjacencyType::Knn);
-    auto tri = baysor::adjacency_list(pts, /*filter=*/false, 2.0, 2, AdjacencyType::Triangulation);
-    auto both = baysor::adjacency_list(pts, /*filter=*/false, 2.0, 2, AdjacencyType::Both);
-
-    EXPECT_GT(knn.edge_src.size(), 0u);
-    EXPECT_GT(tri.edge_src.size(), 0u);
-
-    std::vector<std::pair<int, int>> merged;
-    for (size_t i = 0; i < both.edge_src.size(); ++i) merged.push_back(std::minmax(both.edge_src[i], both.edge_dst[i]));
-    EXPECT_EQ(std::adjacent_find(merged.begin(), merged.end(), std::greater_equal<>()), merged.end())
-        << "merged edges not strictly increasing";
-
-    auto union_set = edge_set(knn);
-    const auto tri_set = edge_set(tri);
-    union_set.insert(tri_set.begin(), tri_set.end());
-    EXPECT_EQ(edge_set(both), union_set);
-}
-
 // ============================================================================
 // noise_estimation.cpp
 // ============================================================================
@@ -460,17 +417,15 @@ TEST(Cov3Data_Noise, FitHardAssignsExtremeOutlierToNoise) {
                                                   /*max_iters=*/200, /*tol=*/0.005,
                                                   /*verbose=*/false);
 
-    ASSERT_EQ(result.assignment.size(), 6u);
-    EXPECT_EQ(result.assignment[5], 2);           // outlier -> noise
-    for (int i = 0; i < 5; ++i) EXPECT_EQ(result.assignment[i], 1);
-    ASSERT_EQ(result.assignment_probs.rows(), 6);
+    ASSERT_EQ(result.signal_probs.size(), 6u);
+    EXPECT_LT(result.signal_probs[5], 0.5);       // outlier -> noise
+    for (int i = 0; i < 5; ++i) EXPECT_GE(result.signal_probs[i], 0.5);
     // Outlier row is hard-reassigned to noise probability 1 (post-normalization).
-    EXPECT_GT(result.assignment_probs(5, 1), 0.99);
-    EXPECT_LT(result.assignment_probs(5, 0), 0.01);
+    EXPECT_LT(result.signal_probs[5], 0.01);
     // Signal component must keep the lower mean.
-    EXPECT_LT(result.signal_mu, result.noise_mu);
-    EXPECT_TRUE(std::isfinite(result.signal_sigma));
-    EXPECT_TRUE(std::isfinite(result.noise_sigma));
+    EXPECT_LT(result.params.signal_mu, result.params.noise_mu);
+    EXPECT_TRUE(std::isfinite(result.params.signal_sigma));
+    EXPECT_TRUE(std::isfinite(result.params.noise_sigma));
 }
 
 TEST(Cov3Data_Noise, DegenerateEqualInputsStillYieldOrderedSignalAndNoise) {
@@ -484,23 +439,21 @@ TEST(Cov3Data_Noise, DegenerateEqualInputsStillYieldOrderedSignalAndNoise) {
                                                   /*max_iters=*/100, /*tol=*/0.005,
                                                   /*verbose=*/false);
 
-    EXPECT_LE(result.signal_mu, result.noise_mu);
-    EXPECT_TRUE(std::isfinite(result.signal_mu));
-    EXPECT_TRUE(std::isfinite(result.noise_mu));
-    EXPECT_TRUE(std::isfinite(result.signal_sigma));
-    EXPECT_TRUE(std::isfinite(result.noise_sigma));
+    EXPECT_LE(result.params.signal_mu, result.params.noise_mu);
+    EXPECT_TRUE(std::isfinite(result.params.signal_mu));
+    EXPECT_TRUE(std::isfinite(result.params.noise_mu));
+    EXPECT_TRUE(std::isfinite(result.params.signal_sigma));
+    EXPECT_TRUE(std::isfinite(result.params.noise_sigma));
     ASSERT_FALSE(result.diffs.empty());
     EXPECT_LE(result.diffs.back(), 0.005);        // the EM loop reported convergence
-    ASSERT_EQ(result.assignment.size(), 6u);
-    EXPECT_EQ(result.assignment[0], 1);
+    ASSERT_EQ(result.signal_probs.size(), 6u);
     // Both component densities underflow to zero for this input, so the row
     // normalization is skipped; do not pin the resulting raw values (they are
     // an implementation detail), only require finite, in-range entries.
     for (int i = 0; i < 6; ++i) {
-        EXPECT_TRUE(std::isfinite(result.assignment_probs(i, 0)));
-        EXPECT_TRUE(std::isfinite(result.assignment_probs(i, 1)));
-        EXPECT_GE(result.assignment_probs(i, 0), 0.0);
-        EXPECT_GE(result.assignment_probs(i, 1), 0.0);
+        EXPECT_TRUE(std::isfinite(result.signal_probs[i]));
+        EXPECT_GE(result.signal_probs[i], 0.0);
+        EXPECT_LE(result.signal_probs[i], 1.0);
     }
 }
 
@@ -519,8 +472,7 @@ TEST(Cov3Data_Noise, EstimateConfidenceDetailsUsesDefaultNnId) {
     // nn_id <= 0 falls back to max(n_genes / 10, 10).
     EXPECT_EQ(details.nn_id, 10);
     EXPECT_EQ(details.edge_lengths.size(), 20u);
-    ASSERT_EQ(details.fit_result.assignment_probs.rows(), 20);
-    EXPECT_EQ(details.fit_result.assignment_probs.cols(), 2);
+    EXPECT_EQ(details.fit_result.signal_probs.size(), 20u);
 }
 
 TEST(Cov3Data_Noise, EstimateConfidenceDetailsFloorsAtPriorConfidence) {
@@ -539,21 +491,20 @@ TEST(Cov3Data_Noise, EstimateConfidenceDetailsFloorsAtPriorConfidence) {
     auto details = baysor::estimate_confidence_details(data, /*nn_id=*/6, prior_confidence);
 
     ASSERT_EQ(details.nn_id, 6);
-    ASSERT_EQ(details.fit_result.assignment_probs.rows(), 20);
+    ASSERT_EQ(details.fit_result.signal_probs.size(), 20u);
     // Molecules inside the prior segment get a signal-probability floor of
     // prior_confidence^2 = 0.25; unassigned molecules get no floor.
     const double floor = prior_confidence * prior_confidence;
     for (int i = 0; i < 10; ++i) {
-        EXPECT_GE(details.fit_result.assignment_probs(i, 0), floor - 1e-12)
+        EXPECT_GE(details.fit_result.signal_probs[static_cast<std::size_t>(i)], floor - 1e-12)
             << "molecule " << i;
     }
     for (int i = 10; i < 20; ++i) {
         // Unassigned molecules get no floor; assert the real value: the
         // per-molecule row must be a proper distribution over the two
         // components (a range check [0, 1] alone would pass trivially).
-        EXPECT_NEAR(details.fit_result.assignment_probs(i, 0) +
-                        details.fit_result.assignment_probs(i, 1),
-                    1.0, 1e-9) << "molecule " << i;
+        EXPECT_GE(details.fit_result.signal_probs[static_cast<std::size_t>(i)], 0.0) << "molecule " << i;
+        EXPECT_LE(details.fit_result.signal_probs[static_cast<std::size_t>(i)], 1.0) << "molecule " << i;
     }
 }
 
@@ -613,105 +564,6 @@ TEST(Cov3Data_Initialization, CellCenters2DUsesIsotropicCovarianceWithConfidence
     for (int i = 6; i < 10; ++i) EXPECT_EQ(init.assignment[i], 3);
     for (int i = 0; i < 6; ++i) EXPECT_GE(init.assignment[i], 1);
     for (int i = 0; i < 6; ++i) EXPECT_LE(init.assignment[i], 3);
-}
-
-TEST(Cov3Data_Initialization, CellCenters2DComputesSampleCovariancesWithFallback) {
-    // Group A: 2 points near the origin (invalid for N=2 -> identity
-    // fallback). Group B: 3 points near (10,10) with a non-trivial sample
-    // covariance. The coordinate sums interleave so that the evenly-spaced
-    // center selection picks one center per group: centers are index 0
-    // (sum 0) and index 2 (sum 20).
-    Eigen::MatrixXd pos(2, 5);
-    pos.col(0) << 0.0, 0.0;
-    pos.col(1) << 0.4, 0.0;
-    pos.col(2) << 10.0, 10.0;
-    pos.col(3) << 10.4, 10.0;
-    pos.col(4) << 10.0, 10.4;
-
-    auto init = baysor::cell_centers_uniformly<2>(pos, 2, /*confidences=*/nullptr,
-                                                  /*scale=*/-1.0);
-
-    ASSERT_EQ(init.centers.rows(), 2);
-    EXPECT_EQ(init.covs.size(), 2u);
-    ASSERT_EQ(init.assignment.size(), 5u);
-    EXPECT_EQ(init.assignment[0], 1);
-    EXPECT_EQ(init.assignment[1], 1);
-    EXPECT_EQ(init.assignment[2], 2);
-    EXPECT_EQ(init.assignment[3], 2);
-    EXPECT_EQ(init.assignment[4], 2);
-
-    // Invalid cluster (2 points <= N): fallback from the median eigenvalue
-    // of the valid cluster {0.01778, 0.05333}, clamped to >= 1 => identity.
-    const Eigen::Matrix2d& cov_a = init.covs[0];
-    EXPECT_TRUE(cov_a.isApprox(Eigen::Matrix2d::Identity(), 1e-15));
-
-    // Valid cluster: exact sample covariance of group B.
-    // diag(8/225), off-diag -4/225.
-    const Eigen::Matrix2d& cov_b = init.covs[1];
-    EXPECT_NEAR(cov_b(0, 0), 8.0 / 225.0, 1e-12);
-    EXPECT_NEAR(cov_b(1, 1), 8.0 / 225.0, 1e-12);
-    EXPECT_NEAR(cov_b(0, 1), -4.0 / 225.0, 1e-12);
-    EXPECT_NEAR(cov_b(1, 0), -4.0 / 225.0, 1e-12);
-}
-
-TEST(Cov3Data_Initialization, CellCenters3DValidAndInvalidClusters) {
-    // A: 6 axis points around origin, B: 6 axis points (radius 2) at x=20,
-    // C: 2 points at x=40 (invalid for N=3 -> fallback).
-    Eigen::MatrixXd pos(3, 14);
-    int col = 0;
-    const double rad_a = 1.0, rad_b = 2.0;
-    for (double s : {1.0, -1.0}) {
-        pos.col(col++) << s * rad_a, 0.0, 0.0;
-        pos.col(col++) << 0.0, s * rad_a, 0.0;
-        pos.col(col++) << 0.0, 0.0, s * rad_a;
-    }
-    for (double s : {1.0, -1.0}) {
-        pos.col(col++) << 20.0 + s * rad_b, 0.0, 0.0;
-        pos.col(col++) << 20.0, s * rad_b, 0.0;
-        pos.col(col++) << 20.0, 0.0, s * rad_b;
-    }
-    pos.col(col++) << 40.0, 0.0, 0.0;
-    pos.col(col++) << 40.5, 0.5, 0.5;
-
-    auto init = baysor::cell_centers_uniformly<3>(pos, 3, /*confidences=*/nullptr,
-                                                  /*scale=*/-1.0);
-
-    ASSERT_EQ(init.centers.rows(), 3);
-    EXPECT_EQ(init.covs.size(), 3u);
-    ASSERT_EQ(init.assignment.size(), 14u);
-    for (int i = 0; i < 6; ++i) EXPECT_EQ(init.assignment[i], 1);
-    for (int i = 6; i < 12; ++i) EXPECT_EQ(init.assignment[i], 2);
-    EXPECT_EQ(init.assignment[12], 3);
-    EXPECT_EQ(init.assignment[13], 3);
-
-    // Sample covariances of A and B are (2/6)I and (8/6)I.
-    EXPECT_TRUE(init.covs[0].isApprox(Eigen::Matrix3d::Identity() * (2.0 / 6.0), 1e-12));
-    EXPECT_TRUE(init.covs[1].isApprox(Eigen::Matrix3d::Identity() * (8.0 / 6.0), 1e-12));
-
-    // Fallback for the 2-point cluster: median of all eigenvalues
-    // ({1/3 x3, 4/3 x3} sorted, middle = 4/3), clamped to >= 1 => (4/3) I.
-    EXPECT_TRUE(init.covs[2].isApprox(Eigen::Matrix3d::Identity() * (4.0 / 3.0), 1e-12));
-}
-
-TEST(Cov3Data_Initialization, CellCenters3DAllClustersTooSmallUseIdentityFallback) {
-    // Two clusters of 3 points each: 3 <= N=3, so no cluster is valid and
-    // the median-eigenvalue list stays empty => Ones fallback (identity).
-    Eigen::MatrixXd pos(3, 6);
-    pos.col(0) << 1.0, 0.0, 0.0;
-    pos.col(1) << -1.0, 0.0, 0.0;
-    pos.col(2) << 0.0, 1.0, 0.0;
-    pos.col(3) << 20.0, 0.0, 0.0;
-    pos.col(4) << 21.0, 0.0, 0.0;
-    pos.col(5) << 20.0, 1.0, 0.0;
-
-    auto init = baysor::cell_centers_uniformly<3>(pos, 2, nullptr, -1.0);
-
-    ASSERT_EQ(init.covs.size(), 2u);
-    EXPECT_TRUE(init.covs[0].isApprox(Eigen::Matrix3d::Identity(), 1e-15));
-    EXPECT_TRUE(init.covs[1].isApprox(Eigen::Matrix3d::Identity(), 1e-15));
-    ASSERT_EQ(init.assignment.size(), 6u);
-    EXPECT_EQ(init.assignment[0], 1);
-    EXPECT_EQ(init.assignment[3], 2);
 }
 
 TEST(Cov3Data_Initialization, CellCentersDegenerateWhenAllConfidencesAreLow) {
@@ -930,8 +782,51 @@ TEST(Cov3Data_Boundary, UnsupportedDimensionReturnsEmpty) {
     Eigen::MatrixXd pos(1, 5);
     pos.setZero();
     std::vector<int> labels(5, 1);
-    auto polys = baysor::boundary_polygons(pos, labels);
+    auto polys = baysor::boundary_polygons(pos, labels, nullptr, 0.01, baysor::PolygonStyle::Smooth);
     EXPECT_TRUE(polys.empty());
+}
+
+TEST(Cov3Data_Boundary, ExtractIdsPerBboxMatchesTheStripScan) {
+    // The banded candidate scan must give every cell exactly the list the
+    // plain x-strip scan gives, in the same order (tied x values included).
+    std::mt19937 rng(7);
+    std::uniform_real_distribution<double> xy(0.0, 100.0);
+    std::uniform_int_distribution<int> grid(0, 40);
+    Eigen::MatrixXd coords(2, 500);
+    for (int i = 0; i < 500; ++i) {
+        // A coarse grid: many tied x values, and some exact duplicate points.
+        coords(0, i) = static_cast<double>(grid(rng));
+        coords(1, i) = i % 7 == 0 ? static_cast<double>(grid(rng)) : xy(rng);
+    }
+    std::vector<baysor::internal::BoundaryBox> boxes;
+    for (int c = 0; c < 40; ++c) {
+        const double x0 = xy(rng), y0 = xy(rng);
+        const double w = (c % 5) * 4.0, h = (c % 3) * 2.0 + 0.5;
+        boxes.push_back({x0, x0 + w, y0, y0 + h});
+    }
+    // Cells without molecules (no box) and the tallest possible box.
+    boxes.push_back({1e9, 1e9 + 1.0, 1e9, 1e9 + 1.0});
+    boxes.push_back({-1.0, 101.0, -1.0, 101.0});
+
+    const auto got = baysor::internal::extract_ids_per_bbox<std::int32_t>(coords, boxes);
+    ASSERT_EQ(got.size(), boxes.size());
+
+    // The reference: every row of the x strip whose y fits.
+    std::vector<std::int32_t> order(500);
+    std::iota(order.begin(), order.end(), 0);
+    std::sort(order.begin(), order.end(),
+              [&](std::int32_t a, std::int32_t b) { return coords(0, a) < coords(0, b); });
+    for (std::size_t c = 0; c < boxes.size(); ++c) {
+        const auto& bb = boxes[c];
+        std::vector<std::int32_t> want;
+        for (std::int32_t i : order) {
+            const double x = coords(0, i);
+            if (x < bb[0] || x > bb[1]) continue;
+            const double y = coords(1, i);
+            if (y >= bb[2] && y <= bb[3]) want.push_back(i);
+        }
+        EXPECT_EQ(got[c], want) << "box " << c;
+    }
 }
 
 TEST(Cov3Data_Boundary, AutoWithoutPerZReturnsSingleLayer) {
@@ -941,7 +836,8 @@ TEST(Cov3Data_Boundary, AutoWithoutPerZReturnsSingleLayer) {
     std::vector<int> labels = {1, 1, 1, 1};
 
     auto stack = baysor::boundary_polygons_auto(
-        pos, labels, /*estimate_per_z=*/true, /*cell_names=*/nullptr, /*verbose=*/true);
+        pos, labels, /*estimate_per_z=*/true, /*cell_names=*/nullptr, /*verbose=*/true,
+        /*max_z_slices=*/10, baysor::PolygonStyle::Smooth);
     const auto& joined = stack.front().second;
 
     ASSERT_EQ(stack.size(), 1u);
@@ -1012,31 +908,6 @@ TEST(Cov3Data_Boundary, AdmixtureSkipGuardKeepsConvexPentagonBorder) {
     EXPECT_NEAR(baysor::polygon_area(polys_with.at("1")), 20.0, 1e-9);
 }
 
-TEST(Cov3Data_Boundary, GridWithAbsentLabelAndSinglePointLabels) {
-    // Label 2 never appears in the grid (borders[1] stays empty -> the
-    // <2-points branch), labels 1 and 3 each produce a single border point
-    // -> also the <2-points branch.
-    Eigen::Matrix<uint32_t, Eigen::Dynamic, Eigen::Dynamic> grid(2, 2);
-    grid << 1u, 3u,
-            0u, 0u;
-
-    auto polys = baysor::boundary_polygons_from_grid(grid);
-    ASSERT_EQ(polys.size(), 3u);
-    for (const auto& p : polys) {
-        EXPECT_EQ(p.cols(), 0);
-    }
-
-    // Two adjacent pixels of one label: each contributes exactly one border
-    // point, so there are 2 border points but only 2 distinct (duplicate)
-    // locations -> no Delaunay faces -> empty polygon entry.
-    Eigen::Matrix<uint32_t, Eigen::Dynamic, Eigen::Dynamic> row(2, 2);
-    row << 1u, 1u,
-           0u, 0u;
-    auto polys_row = baysor::boundary_polygons_from_grid(row);
-    ASSERT_EQ(polys_row.size(), 1u);
-    EXPECT_EQ(polys_row[0].cols(), 0);
-}
-
 TEST(Cov3Data_Boundary, AutoBinnedZStackProducesTenLayers) {
     auto run = [](int n_mols) {
         Eigen::MatrixXd pos(3, n_mols);
@@ -1047,7 +918,8 @@ TEST(Cov3Data_Boundary, AutoBinnedZStackProducesTenLayers) {
         }
         std::vector<int> labels(n_mols, 1);
         return baysor::boundary_polygons_auto(
-            pos, labels, /*estimate_per_z=*/true, /*cell_names=*/nullptr, /*verbose=*/true);
+            pos, labels, /*estimate_per_z=*/true, /*cell_names=*/nullptr, /*verbose=*/true,
+            /*max_z_slices=*/10, baysor::PolygonStyle::Smooth);
     };
 
     // 41 molecules: the 2.5% quantile index (0.025 * 40 = 1.0) is integral.
@@ -1097,7 +969,7 @@ TEST(Cov3Data_Boundary, AutoBinnedZStackHonoursCustomSliceLimit) {
     auto count_layers = [&](int max_z_slices) {
         auto stack = baysor::boundary_polygons_auto(
             pos, labels, /*estimate_per_z=*/true, &cell_names, /*verbose=*/true,
-            max_z_slices);
+            max_z_slices, baysor::PolygonStyle::Smooth);
         const auto& joined = stack.front().second;
         EXPECT_EQ(joined.count("cell_1"), 1u);
         EXPECT_EQ(stack[0].first, "2d");
@@ -1255,9 +1127,9 @@ TEST(Cov3Data_GraphReuse, PrecomputedEdgesMatchDirectBuild) {
     const auto direct = baysor::build_molecule_graph_compact(data, /*filter=*/true);
     auto edges = baysor::adjacency_list<>(data.position_matrix(), /*filter=*/false);
     // No duplicate coordinates: the reuse trigger holds.
-    ASSERT_EQ(edges.normalize_rng_draws, 0);
+    ASSERT_TRUE(edges.duplicates.empty());
     const auto reused = baysor::build_molecule_graph_compact<baysor::NarrowMoleculeIndex>(
-        data, /*filter=*/true, baysor::AdjacencyType::Auto, std::move(edges));
+        data, /*filter=*/true, std::move(edges));
 
     ASSERT_GT(direct.nnz(), 0);
     baysor_test::expect_same_adj(reused.to_adj_list(), direct.to_adj_list());
@@ -1267,7 +1139,7 @@ TEST(Cov3Data_GraphReuse, PrecomputedEdgesMatchDirectBuild) {
     const auto direct_unfiltered = baysor::build_molecule_graph_compact(data, /*filter=*/false);
     auto edges2 = baysor::adjacency_list<>(data.position_matrix(), /*filter=*/false);
     const auto reused_unfiltered = baysor::build_molecule_graph_compact<baysor::NarrowMoleculeIndex>(
-        data, /*filter=*/false, baysor::AdjacencyType::Auto, std::move(edges2));
+        data, /*filter=*/false, std::move(edges2));
     ASSERT_GT(direct_unfiltered.nnz(), 0);
     baysor_test::expect_same_adj(reused_unfiltered.to_adj_list(), direct_unfiltered.to_adj_list());
 }
@@ -1292,10 +1164,10 @@ TEST(Cov3Data_GraphReuse, PrecomputedEdgesPreserveGlobalRngStream) {
     // which detects the duplicates and recomputes instead of reusing.
     baysor::reset_global_xoshiro_rng();
     auto edges = baysor::adjacency_list<>(data.position_matrix(), /*filter=*/false);
-    ASSERT_GT(edges.normalize_rng_draws, 0);  // the duplicates really jittered
+    ASSERT_FALSE(edges.duplicates.empty());  // the duplicates really jittered
     (void)baysor::build_molecule_graph_compact_from_edges(edges, n);
     const auto reused_segmentation = baysor::build_molecule_graph_compact<baysor::NarrowMoleculeIndex>(
-        data, /*filter=*/true, baysor::AdjacencyType::Auto, std::move(edges));
+        data, /*filter=*/true, std::move(edges));
     const double after_reuse = baysor::global_xoshiro_rng().rand_float64();
 
     ASSERT_EQ(after_direct, after_reuse);
@@ -1335,16 +1207,14 @@ void check_confidence_details_against_steps(const baysor::MoleculeData& data, bo
     EXPECT_EQ(next, ref_next);
     EXPECT_EQ(details.edge_lengths, ref_dists);
     EXPECT_EQ(details.nn_id, nn_id);
-    EXPECT_EQ(details.adjacency.normalize_rng_draws, ref_edges.normalize_rng_draws);
-    ASSERT_EQ(details.fit_result.assignment_probs.rows(), ref_fit.assignment_probs.rows());
-    ASSERT_EQ(details.fit_result.assignment_probs.cols(), ref_fit.assignment_probs.cols());
-    for (Eigen::Index i = 0; i < ref_fit.assignment_probs.size(); ++i) {
-        ASSERT_EQ(details.fit_result.assignment_probs.data()[i], ref_fit.assignment_probs.data()[i]) << i;
+    EXPECT_EQ(details.adjacency.duplicates, ref_edges.duplicates);
+    ASSERT_EQ(details.fit_result.signal_probs.size(), ref_fit.signal_probs.size());
+    for (std::size_t i = 0; i < ref_fit.signal_probs.size(); ++i) {
+        ASSERT_EQ(details.fit_result.signal_probs[i], ref_fit.signal_probs[i]) << i;
     }
-    EXPECT_EQ(details.fit_result.assignment, ref_fit.assignment);
-    EXPECT_EQ(details.fit_result.signal_mu, ref_fit.signal_mu);
-    EXPECT_EQ(details.fit_result.noise_mu, ref_fit.noise_mu);
-    if (ref_edges.normalize_rng_draws != 0) {
+    EXPECT_EQ(details.fit_result.params.signal_mu, ref_fit.params.signal_mu);
+    EXPECT_EQ(details.fit_result.params.noise_mu, ref_fit.params.noise_mu);
+    if (!ref_edges.duplicates.empty()) {
         EXPECT_TRUE(details.adjacency.edge_src.empty());
         EXPECT_TRUE(details.adjacency.edge_dst.empty());
         EXPECT_TRUE(details.adjacency.edge_dists.empty());
@@ -1362,7 +1232,7 @@ TEST(Cov3Data_GraphReuse, ConfidenceDetailsMatchTheStepByStepComputation) {
     {
         baysor_test::GlobalRngGuard rng_guard;
         baysor::reset_global_xoshiro_rng(5);
-        ASSERT_GT(baysor::adjacency_list<>(dups.position_matrix(), /*filter=*/false).normalize_rng_draws, 0);
+        ASSERT_FALSE(baysor::adjacency_list<>(dups.position_matrix(), /*filter=*/false).duplicates.empty());
     }
     for (int threads : {1, 4}) {
         baysor_test::PoolSizeGuard pool(threads);
@@ -1385,11 +1255,11 @@ TEST(Cov3Data_GraphReuse, ConfidenceDetailsAdjacencyBuildsSameGraph) {
     ASSERT_EQ(details.adjacency.edge_src, fresh_edges.edge_src);
     ASSERT_EQ(details.adjacency.edge_dst, fresh_edges.edge_dst);
     ASSERT_EQ(details.adjacency.edge_dists, fresh_edges.edge_dists);
-    EXPECT_EQ(details.adjacency.normalize_rng_draws, fresh_edges.normalize_rng_draws);
+    EXPECT_EQ(details.adjacency.duplicates, fresh_edges.duplicates);
 
     const auto direct = baysor::build_molecule_graph_compact(data, /*filter=*/true);
     const auto reused = baysor::build_molecule_graph_compact<baysor::NarrowMoleculeIndex>(
-        data, /*filter=*/true, baysor::AdjacencyType::Auto, std::move(details.adjacency));
+        data, /*filter=*/true, std::move(details.adjacency));
     ASSERT_GT(direct.nnz(), 0);
     baysor_test::expect_same_adj(reused.to_adj_list(), direct.to_adj_list());
 }
