@@ -276,7 +276,6 @@ add_library(baysor_lib
     src/processing/bmm_algorithm/molecule_clustering_ica.cpp
     src/processing/bmm_algorithm/molecule_clustering_louvain.cpp
     src/processing/bmm_algorithm/tracing.cpp
-    src/processing/bmm_algorithm/history_analysis.cpp
 
     # Processing - utils
     src/processing/utils/utils.cpp
