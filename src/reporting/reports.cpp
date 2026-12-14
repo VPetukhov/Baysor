@@ -834,9 +834,7 @@ std::string generate_report(const ReportInputs& inputs) {
     if (!seg.maps.empty()) tabs.push_back({"tab-qc", "QC maps", seg.maps, {{"qc-maps", "QC maps"}}});
 
     std::string h = report::page_head(c.has_assignment ? "Baysor run report" : "Baysor preview");
-    // Both old summary anchors still resolve to the one merged Summary, which sits
-    // under the title and the tabs and above the tab content.
-    const std::string summary = "<div class=\"summary-wrap\"><span id=\"qc-summary\"></span>" +
+    const std::string summary = "<div class=\"summary-wrap\">" +
         report::folded_summary("ds-summary", report::kv_table(ds.rows), ds.warnings) + "</div>";
     h += "<header class=\"top\"><b>Baysor " + std::string(c.has_assignment ? "run report" : "preview") +
          "</b> &middot; <a href=\"#ds-summary\">Summary</a><nav class=\"tabs\" role=\"tablist\" aria-label=\"Report tabs\">";

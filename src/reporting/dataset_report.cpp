@@ -848,8 +848,7 @@ std::string genes_section(const Context& c, const std::string& gene_maps) {
     const double weight = c.molecule_weight > 0 ? c.molecule_weight : 1.0;
     const int G = d.n_genes();
     const std::vector<double>& gene_cnt = c.gene_total;
-    // Keep the old Genes anchor inside the combined section.
-    std::string h = section_start("ds-genes", "Genes and Gene maps") + "<div id=\"ds-structure\">";
+    std::string h = section_start("ds-genes", "Genes and Gene maps");
     // Gene structure: each card answers its own question and gets its own block.
     {
         std::vector<std::string> cats;
@@ -897,7 +896,7 @@ std::string genes_section(const Context& c, const std::string& gene_maps) {
             "carries a spatial signal of its own.",
             "<div class=\"card\">" + svg_labeled_scatter(gs.x, gs.y, gs.marker_sizes, gs.gene_names, o) + "</div>");
     }
-    h += "</div></details>";
+    h += "</details>";
     return h;
 }
 

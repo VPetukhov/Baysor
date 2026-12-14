@@ -367,7 +367,7 @@ TEST(ChunkReportCli, SeveralChunksWriteOneReportWithTheSchematic) {
         EXPECT_NE(html.find(std::string("id=\"") + tab + "\""), std::string::npos) << tab;
     }
     for (const char* section : {"ds-summary", "ds-overview", "ds-insets", "ds-artifacts",
-                                "ds-genes", "ds-structure", "qc-maps", "qc-dist", "qc-conv",
+                                "ds-genes", "qc-maps", "qc-dist", "qc-conv",
                                 "qc-manifold"}) {
         EXPECT_NE(html.find(std::string("id=\"") + section + "\""), std::string::npos) << section;
     }

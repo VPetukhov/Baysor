@@ -174,7 +174,6 @@ var deepLink=window.__baysorDeepLink||'';
 var userMoved=false;
 function openFolds(el){ for(var d=el.closest&&el.closest('details');d;d=d.parentElement&&d.parentElement.closest('details')) d.open=true; }
 function goTo(id,updateUrl){ if(!id) return; var el=document.getElementById(id); if(!el) return;
-  if(id==='qc-summary') el=document.getElementById('ds-summary');
   var panel=el.closest('.tabpanel'); if(panel) selectTab(panel.id,false);
   openFolds(el); relayout(); el.scrollIntoView({block:'start'});
   if(updateUrl) history.replaceState(null,'',location.pathname+location.search+'#'+encodeURIComponent(id)); }
@@ -343,7 +342,6 @@ function stickies(){
   });
 }
 function openFold(){ var id=decodeURIComponent(location.hash.slice(1));
-  if(id==='qc-summary'){ var d=document.getElementById('ds-summary'); if(d) d.open=true; }
   var el=id&&document.getElementById(id); if(el) openFolds(el); }
 addEventListener('hashchange',function(){ openFold(); goTo(decodeURIComponent(location.hash.slice(1)),false); });
 document.addEventListener('DOMContentLoaded',function(){

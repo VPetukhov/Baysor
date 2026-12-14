@@ -40,8 +40,7 @@ A link such as `report.html#qc-conf`, `#ds-insets`, `#ds-artifacts` or
 `#qc-manifold` selects the containing tab, opens the section and its parents,
 and scrolls below the header. The page paints before scrolling, avoiding a
 blank first paint while large images decode. The tab anchors are `#tab-stats`,
-`#tab-dataset` and `#tab-qc`. The Summary anchors `#ds-summary` and
-`#qc-summary` both open the merged Summary.
+`#tab-dataset` and `#tab-qc`.
 
 Every figure or figure set has, in this order:
 

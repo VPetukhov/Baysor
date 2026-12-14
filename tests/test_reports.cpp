@@ -1305,10 +1305,7 @@ TEST(Reports, TabInventoryFoldsAndMergedSummary) {
         }
     };
     ordered(stats, {"qc-dist", "qc-cells", "qc-conf", "qc-conv", "ds-artifacts"});
-    ordered(ds, {"ds-overview", "ds-insets", "ds-clusters", "ds-genes", "ds-structure", "qc-manifold"});
-    // The legacy Genes anchor has a real content box: zero-width inline
-    // aliases can scroll to the wrong line on narrow screens.
-    EXPECT_NE(ds.find("<div id=\"ds-structure\">"), std::string::npos);
+    ordered(ds, {"ds-overview", "ds-insets", "ds-clusters", "ds-genes", "qc-manifold"});
     ordered(qc, {"qc-maps"});
     EXPECT_EQ(occurrences(stats, "<details "), 5u);
     EXPECT_EQ(occurrences(ds, "<details "), 5u);
