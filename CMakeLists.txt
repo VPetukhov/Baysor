@@ -228,6 +228,7 @@ add_library(baysor_lib
     src/utils/options.cpp
     src/utils/resource_estimate.cpp
     src/utils/run_control.cpp
+    src/utils/scratch_file.cpp
     src/utils/thread_pool.cpp
     src/utils/progress.cpp
 
