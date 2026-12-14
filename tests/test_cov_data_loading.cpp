@@ -29,6 +29,7 @@
 #include <vector>
 
 #include "test_arrow_helpers.h"
+#include "test_image_helpers.h"
 #include "test_cov_helpers.h"
 
 namespace {
@@ -41,31 +42,6 @@ using namespace baysor_test::arrow_test;
 // ---------------------------------------------------------------------------
 // TIFF writers
 // ---------------------------------------------------------------------------
-
-std::string write_tiff(const TempDir& dir, const std::string& name,
-                       const uint8_t* row_bytes, size_t bytes_per_row,
-                       uint32_t w, uint32_t h, uint16_t bps, uint16_t spp = 1,
-                       bool deflate = false) {
-    const std::string path = dir.file(name);
-    TIFF* tif = TIFFOpen(path.c_str(), "w");
-    EXPECT_NE(tif, nullptr);
-    if (!tif) return path;
-    TIFFSetField(tif, TIFFTAG_IMAGEWIDTH, w);
-    TIFFSetField(tif, TIFFTAG_IMAGELENGTH, h);
-    TIFFSetField(tif, TIFFTAG_SAMPLESPERPIXEL, spp);
-    TIFFSetField(tif, TIFFTAG_BITSPERSAMPLE, bps);
-    TIFFSetField(tif, TIFFTAG_ORIENTATION, ORIENTATION_TOPLEFT);
-    TIFFSetField(tif, TIFFTAG_PLANARCONFIG, PLANARCONFIG_CONTIG);
-    TIFFSetField(tif, TIFFTAG_PHOTOMETRIC, spp == 3 ? PHOTOMETRIC_RGB : PHOTOMETRIC_MINISBLACK);
-    TIFFSetField(tif, TIFFTAG_ROWSPERSTRIP, h);
-    if (deflate) TIFFSetField(tif, TIFFTAG_COMPRESSION, COMPRESSION_DEFLATE);
-    for (uint32_t row = 0; row < h; ++row) {
-        auto* row_ptr = const_cast<uint8_t*>(row_bytes + static_cast<size_t>(row) * bytes_per_row);
-        EXPECT_EQ(TIFFWriteScanline(tif, row_ptr, row, 0), 1);
-    }
-    TIFFClose(tif);
-    return path;
-}
 
 // Overwrite the compressed image data (everything between the 8-byte header
 // and the IFD, which libtiff appends after the data) with 0xFF so that the
@@ -90,8 +66,7 @@ void corrupt_tiff_pixel_data(const std::string& path) {
 template <class T>
 std::string write_tiff_mask(const TempDir& dir, const std::string& name,
                             const std::vector<T>& pixels, uint32_t w, uint32_t h) {
-    return write_tiff(dir, name, reinterpret_cast<const uint8_t*>(pixels.data()), w * sizeof(T), w, h,
-                      8 * sizeof(T));
+    return baysor_test::write_tiff_mask(dir.path / name, pixels, w, h);
 }
 
 
@@ -691,7 +666,7 @@ TEST(Cov1Data_Prior, NoneReturnsSentinel) {
 TEST(Cov1Data_Prior, TiffMultiChannelRejected) {
     TempDir dir("cov1_data");
     std::vector<uint8_t> rgb(8 * 8 * 3, 255);
-    const auto path = write_tiff(dir, "rgb.tif", rgb.data(), 8 * 3, 8, 8, 8, /*spp=*/3);
+    const auto path = baysor_test::write_tiff(dir.path / "rgb.tif", rgb.data(), 8 * 3, 8, 8, 8, /*spp=*/3);
     EXPECT_THROW_MSG(baysor::load_prior_from_image(path, {2}, {2}, 1),
                      std::runtime_error, "Only single-channel TIFF masks");
 }
@@ -700,7 +675,7 @@ TEST(Cov1Data_Prior, TiffUnsupportedBitsPerSample) {
     TempDir dir("cov1_data");
     // 8 pixels wide at 4 bits/sample = 4 bytes per row.
     std::vector<uint8_t> rows(4 * 8, 0xF0);
-    const auto path = write_tiff(dir, "bps4.tif", rows.data(), 4, 8, 8, /*bps=*/4);
+    const auto path = baysor_test::write_tiff(dir.path / "bps4.tif", rows.data(), 4, 8, 8, /*bps=*/4);
     EXPECT_THROW_MSG(baysor::load_prior_from_image(path, {2, 3}, {2, 3}, 1),
                      std::runtime_error, "Unsupported TIFF bits/sample: 4");
 }
@@ -710,7 +685,7 @@ TEST(Cov1Data_Prior, TiffCorruptScanlineThrows) {
     // Deflate-compressed mask whose pixel data is corrupted after writing:
     // the directory still parses, but decoding a scanline fails.
     std::vector<uint8_t> px(8 * 8, 255);
-    const auto path = write_tiff(dir, "corrupt.tif", px.data(), 8, 8, 8,
+    const auto path = baysor_test::write_tiff(dir.path / "corrupt.tif", px.data(), 8, 8, 8,
                                  /*bps=*/8, /*spp=*/1, /*deflate=*/true);
     corrupt_tiff_pixel_data(path);
 

@@ -370,6 +370,21 @@ TEST(Cov3Data_Triangulation, FilterLongEdgesDropsEverythingWhenMadIsZero) {
     EXPECT_TRUE(filtered.edge_dists.empty());
 }
 
+// 3D uses the KNN triangulation (moved from the retired Triangulation suite
+// of test_main.cpp with its cube of five points and its one assertion).
+TEST(Cov3Data_Triangulation, AdjacencyListIn3DUsesKnn) {
+    Eigen::MatrixXd pts(3, 5);
+    pts.col(0) << 0.0, 0.0, 0.0;
+    pts.col(1) << 1.0, 0.0, 0.0;
+    pts.col(2) << 0.0, 1.0, 0.0;
+    pts.col(3) << 0.0, 0.0, 1.0;
+    pts.col(4) << 1.0, 1.0, 1.0;
+
+    auto result = baysor::adjacency_list(pts, /*filter=*/false);
+
+    EXPECT_GT(static_cast<int>(result.edge_src.size()), 0);
+}
+
 TEST(Cov3Data_Triangulation, FilterKeepsASubsetOfEdgesForIrregularPoints) {
     // 5 irregular points: an odd number of Delaunay edges (7), non-zero MAD.
     Eigen::MatrixXd pts(2, 5);

@@ -25,6 +25,7 @@
 #include <vector>
 
 #include "test_cov_helpers.h"
+#include "test_h5_helpers.h"
 
 using baysor::ExpectedCountsAccumulator;
 using baysor::ExpectedCountsParams;
@@ -269,20 +270,9 @@ TEST(ExpectedCounts, LoomLayerAndFloat10xH5) {
     baysor::save_matrix_to_loom(hard, genes, cells, without);
 
     auto read_2d = [](const std::string& path, const char* ds_name) {
-        std::vector<float> v;
-        hid_t f = H5Fopen(path.c_str(), H5F_ACC_RDONLY, H5P_DEFAULT);
-        EXPECT_GE(f, 0);
-        if (H5Lexists(f, "layers", H5P_DEFAULT) <= 0 && std::string(ds_name).rfind("/layers", 0) == 0) {
-            H5Fclose(f);
-            return v;
-        }
-        hid_t ds = H5Dopen2(f, ds_name, H5P_DEFAULT);
-        EXPECT_GE(ds, 0) << ds_name;
-        v.assign(6, -1.0f);
-        H5Dread(ds, H5T_NATIVE_FLOAT, H5S_ALL, H5S_ALL, H5P_DEFAULT, v.data());
-        H5Dclose(ds);
-        H5Fclose(f);
-        return v;
+        const auto f = baysor_test::h5_open(path);
+        EXPECT_GE(f.id, 0);
+        return baysor_test::h5_numbers<float>(f, ds_name);
     };
     // genes x cells on disk
     EXPECT_EQ(read_2d(with_layer, "/matrix"), (std::vector<float>{2, 0, 0, 0, 0, 1}));

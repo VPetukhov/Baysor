@@ -33,12 +33,16 @@
 #include "baysor/reporting/output.h"
 #include "test_components_helpers.h"
 #include "test_cov_helpers.h"
+#include "test_h5_helpers.h"
+#include "test_image_helpers.h"
 
 namespace {
 
 using namespace baysor;
 using baysor_test::TempDir;
 using baysor_test::read_text_file;
+using baysor_test::h5_numbers;
+using baysor_test::h5_strings;
 namespace fs = std::filesystem;
 
 std::vector<std::string> lines_of(const std::string& text) {
@@ -57,34 +61,6 @@ CountMatrix counts(int n_cells, int n_genes, const std::vector<std::tuple<int, i
     CountMatrix m(n_cells, n_genes);
     m.setFromTriplets(t.begin(), t.end());
     return m;
-}
-
-std::vector<std::string> h5_strings(hid_t f, const char* name) {
-    hid_t ds = H5Dopen2(f, name, H5P_DEFAULT);
-    hid_t space = H5Dget_space(ds);
-    const auto n = static_cast<std::size_t>(H5Sget_simple_extent_npoints(space));
-    hid_t type = H5Tcopy(H5T_C_S1);
-    H5Tset_size(type, H5T_VARIABLE);
-    H5Tset_cset(type, H5T_CSET_UTF8);
-    std::vector<char*> buf(n);
-    H5Dread(ds, type, H5S_ALL, H5S_ALL, H5P_DEFAULT, buf.data());
-    std::vector<std::string> out(buf.begin(), buf.end());
-    H5Treclaim(type, space, H5P_DEFAULT, buf.data());
-    H5Tclose(type);
-    H5Sclose(space);
-    H5Dclose(ds);
-    return out;
-}
-
-template<class T>
-std::vector<T> h5_numbers(hid_t f, const char* name, hid_t type) {
-    hid_t ds = H5Dopen2(f, name, H5P_DEFAULT);
-    hid_t space = H5Dget_space(ds);
-    std::vector<T> out(static_cast<std::size_t>(H5Sget_simple_extent_npoints(space)));
-    H5Dread(ds, type, H5S_ALL, H5S_ALL, H5P_DEFAULT, out.data());
-    H5Sclose(space);
-    H5Dclose(ds);
-    return out;
 }
 
 // ---------------------------------------------------------------------------
@@ -716,18 +692,7 @@ void write_label_tiff(const std::string& path, std::uint32_t width, std::uint32_
             if (dx * dx + dy * dy <= 16) px[r * width + c] = static_cast<std::uint16_t>(j * nx + i + 1);
         }
     }
-    TIFF* tif = TIFFOpen(path.c_str(), "w");
-    ASSERT_NE(tif, nullptr);
-    TIFFSetField(tif, TIFFTAG_IMAGEWIDTH, width);
-    TIFFSetField(tif, TIFFTAG_IMAGELENGTH, height);
-    TIFFSetField(tif, TIFFTAG_SAMPLESPERPIXEL, 1);
-    TIFFSetField(tif, TIFFTAG_BITSPERSAMPLE, 16);
-    TIFFSetField(tif, TIFFTAG_ORIENTATION, ORIENTATION_TOPLEFT);
-    TIFFSetField(tif, TIFFTAG_PLANARCONFIG, PLANARCONFIG_CONTIG);
-    TIFFSetField(tif, TIFFTAG_PHOTOMETRIC, PHOTOMETRIC_MINISBLACK);
-    TIFFSetField(tif, TIFFTAG_ROWSPERSTRIP, height);
-    for (std::uint32_t r = 0; r < height; ++r) TIFFWriteScanline(tif, px.data() + r * width, r, 0);
-    TIFFClose(tif);
+    baysor_test::write_tiff_mask(path, px, width, height);
 }
 
 TEST(ComponentSplitCli, ImagePriorWithEstimatedScale) {

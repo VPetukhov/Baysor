@@ -25,6 +25,7 @@
 #include "baysor/utils/thread_pool.h"
 #include "test_arrow_helpers.h"
 #include "test_cov_helpers.h"
+#include "test_image_helpers.h"
 
 namespace {
 
@@ -120,20 +121,7 @@ fs::path write_mask_tiff(const fs::path& path, const MoleculeTable& t, uint32_t 
                 px[static_cast<size_t>(rr) * size + cc] = 1;
     }
 
-    TIFF* tif = TIFFOpen(path.string().c_str(), "w");
-    if (!tif) return path;
-    TIFFSetField(tif, TIFFTAG_IMAGEWIDTH, size);
-    TIFFSetField(tif, TIFFTAG_IMAGELENGTH, size);
-    TIFFSetField(tif, TIFFTAG_SAMPLESPERPIXEL, 1);
-    TIFFSetField(tif, TIFFTAG_BITSPERSAMPLE, 8);
-    TIFFSetField(tif, TIFFTAG_ORIENTATION, ORIENTATION_TOPLEFT);
-    TIFFSetField(tif, TIFFTAG_PLANARCONFIG, PLANARCONFIG_CONTIG);
-    TIFFSetField(tif, TIFFTAG_PHOTOMETRIC, PHOTOMETRIC_MINISBLACK);
-    TIFFSetField(tif, TIFFTAG_ROWSPERSTRIP, size);
-    for (uint32_t row = 0; row < size; ++row) {
-        TIFFWriteScanline(tif, px.data() + static_cast<size_t>(row) * size, row, 0);
-    }
-    TIFFClose(tif);
+    baysor_test::write_tiff_mask(path, px, size, size);
     return path;
 }
 

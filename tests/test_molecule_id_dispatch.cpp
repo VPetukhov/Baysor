@@ -19,6 +19,7 @@
 #include "baysor/processing/data_processing/neighborhood_composition.h"
 #include "baysor/reporting/color_utils.h"
 #include "test_cov_helpers.h"
+#include "test_h5_helpers.h"
 #include "baysor/processing/models/expected_counts.h"
 #include "baysor/processing/models/molecule_index.h"
 #include "baysor/processing/utils/utils.h"
@@ -319,30 +320,6 @@ TEST(MoleculeIdDispatch, RelativeCountingSortFitsNarrowHistogram) {
 // Count-matrix writers and the NCV path: both index widths agree
 // ============================================================================
 
-namespace {
-
-/// Reads a float dataset from an HDF5 file, or {} when it does not exist.
-std::vector<float> read_h5_floats(const std::string& path, const char* name) {
-    hid_t f = H5Fopen(path.c_str(), H5F_ACC_RDONLY, H5P_DEFAULT);
-    if (f < 0) return {};
-    std::vector<float> out;
-    if (H5Lexists(f, name, H5P_DEFAULT) > 0) {
-        hid_t ds = H5Dopen2(f, name, H5P_DEFAULT);
-        if (ds >= 0) {
-            hid_t space = H5Dget_space(ds);
-            const hsize_t n = static_cast<hsize_t>(H5Sget_simple_extent_npoints(space));
-            out.assign(static_cast<std::size_t>(n), 0.0f);
-            H5Dread(ds, H5T_NATIVE_FLOAT, H5S_ALL, H5S_ALL, H5P_DEFAULT, out.data());
-            H5Sclose(space);
-            H5Dclose(ds);
-        }
-    }
-    H5Fclose(f);
-    return out;
-}
-
-} // namespace
-
 TEST(MoleculeIdDispatch, Int64CountMatrixWritersMatchInt32) {
     baysor_test::TempDir dir("count_matrix_widths");
     const std::vector<std::string> genes = {"G1", "G2", "G3"};
@@ -368,15 +345,19 @@ TEST(MoleculeIdDispatch, Int64CountMatrixWritersMatchInt32) {
     const std::string loom32 = dir.file("a.loom"), loom64 = dir.file("b.loom");
     baysor::save_matrix_to_loom(m32, genes, cells, loom32, {}, layers32);
     baysor::save_matrix_to_loom(m64, genes, cells, loom64, {}, layers64);
-    EXPECT_EQ(read_h5_floats(loom32, "/matrix"), read_h5_floats(loom64, "/matrix"));
-    EXPECT_EQ(read_h5_floats(loom32, "/layers/expected"),
-              read_h5_floats(loom64, "/layers/expected"));
-    EXPECT_FALSE(read_h5_floats(loom64, "/matrix").empty());
+    auto read_floats = [](const std::string& p, const char* name) {
+        const auto f = baysor_test::h5_open(p);
+        EXPECT_GE(f.id, 0) << p;
+        return baysor_test::h5_numbers<float>(f, name);
+    };
+    EXPECT_EQ(read_floats(loom32, "/matrix"), read_floats(loom64, "/matrix"));
+    EXPECT_EQ(read_floats(loom32, "/layers/expected"), read_floats(loom64, "/layers/expected"));
+    EXPECT_FALSE(read_floats(loom64, "/matrix").empty());
 
     const std::string h5_32 = dir.file("a.h5"), h5_64 = dir.file("b.h5");
     baysor::save_matrix_to_10x_h5(m32, genes, cells, h5_32, /*integer_values=*/false);
     baysor::save_matrix_to_10x_h5(m64, genes, cells, h5_64, /*integer_values=*/false);
-    EXPECT_EQ(read_h5_floats(h5_32, "/matrix/data"), read_h5_floats(h5_64, "/matrix/data"));
+    EXPECT_EQ(read_floats(h5_32, "/matrix/data"), read_floats(h5_64, "/matrix/data"));
 
     const std::string tsv32 = dir.file("a.tsv"), tsv64 = dir.file("b.tsv");
     baysor::save_matrix_to_tsv(m32, genes, cells, tsv32);

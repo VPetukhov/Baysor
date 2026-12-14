@@ -26,6 +26,7 @@
 
 #include "baysor/data_loading/chunks.h"
 #include "test_cov_helpers.h"
+#include "test_h5_helpers.h"
 
 namespace {
 
@@ -33,6 +34,7 @@ using namespace baysor;
 using baysor_test::TempDir;
 using baysor_test::read_text_file;
 using baysor_test::cli::run_cli;
+using baysor_test::h5_strings;
 namespace fs = std::filesystem;
 
 std::vector<std::string> lines_of(const std::string& text) {
@@ -73,23 +75,6 @@ std::string write_field(const TempDir& tmp, const std::string& name, unsigned se
         }
     }
     return tmp.file(name);
-}
-
-std::vector<std::string> h5_strings(hid_t f, const char* name) {
-    hid_t ds = H5Dopen2(f, name, H5P_DEFAULT);
-    hid_t space = H5Dget_space(ds);
-    const auto n = static_cast<std::size_t>(H5Sget_simple_extent_npoints(space));
-    hid_t type = H5Tcopy(H5T_C_S1);
-    H5Tset_size(type, H5T_VARIABLE);
-    H5Tset_cset(type, H5T_CSET_UTF8);
-    std::vector<char*> buf(n);
-    H5Dread(ds, type, H5S_ALL, H5S_ALL, H5P_DEFAULT, buf.data());
-    std::vector<std::string> out(buf.begin(), buf.end());
-    H5Treclaim(type, space, H5P_DEFAULT, buf.data());
-    H5Tclose(type);
-    H5Sclose(space);
-    H5Dclose(ds);
-    return out;
 }
 
 /// Two tissue blobs far enough apart for two pieces (`--component-gap 50`), 4,000

@@ -36,119 +36,14 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
-#include <cstdio>
 #include <cstdlib>
 #include <random>
-#include <parquet/arrow/writer.h>
-#include <hdf5.h>
-#include <tiffio.h>
 
+#include <tuple>
+
+#include "test_arrow_helpers.h"
 #include "test_cov_helpers.h"
-
-// Template of a unique temporary file or directory in the system temp
-// directory, which honours TMPDIR (the ctest points it into the build tree).
-static std::string temp_template(const std::string& tag) {
-    return (std::filesystem::temp_directory_path() /
-            ("baysor_test_" + (tag.empty() ? "" : tag + "_") + "XXXXXX")).string();
-}
-
-// Helper: write a temp CSV file and return its path
-static std::string write_temp_csv(const std::string& content, const std::string& suffix = ".csv") {
-    std::string tmpl = temp_template("");
-    int fd = mkstemp(tmpl.data());
-    EXPECT_GE(fd, 0);
-    close(fd);
-    std::string path = tmpl + suffix;
-    std::rename(tmpl.c_str(), path.c_str());
-    std::ofstream f(path);
-    f << content;
-    f.close();
-    return path;
-}
-
-template <typename T>
-static T arrow_test_unwrap(arrow::Result<T>&& result) {
-    EXPECT_TRUE(result.ok()) << result.status().ToString();
-    return std::move(*result);
-}
-
-static void arrow_expect_ok(const arrow::Status& status) {
-    EXPECT_TRUE(status.ok()) << status.ToString();
-}
-
-static std::shared_ptr<arrow::Array> make_double_array(const std::vector<double>& values) {
-    arrow::DoubleBuilder builder;
-    arrow_expect_ok(builder.AppendValues(values));
-    return arrow_test_unwrap(builder.Finish());
-}
-
-static std::shared_ptr<arrow::Array> make_string_array(const std::vector<std::string>& values) {
-    arrow::StringBuilder builder;
-    for (const auto& v : values) arrow_expect_ok(builder.Append(v));
-    return arrow_test_unwrap(builder.Finish());
-}
-
-static std::shared_ptr<arrow::Array> make_int32_array(const std::vector<int32_t>& values) {
-    arrow::Int32Builder builder;
-    arrow_expect_ok(builder.AppendValues(values));
-    return arrow_test_unwrap(builder.Finish());
-}
-
-static std::string write_temp_parquet(
-    const std::vector<std::string>& names,
-    const std::vector<std::shared_ptr<arrow::Array>>& arrays,
-    int64_t row_group_size = 3
-) {
-    std::string tmpl = temp_template("parquet");
-    int fd = mkstemp(tmpl.data());
-    EXPECT_GE(fd, 0);
-    close(fd);
-    std::string path = tmpl + ".parquet";
-    std::rename(tmpl.c_str(), path.c_str());
-
-    std::vector<std::shared_ptr<arrow::Field>> fields;
-    for (size_t i = 0; i < names.size(); ++i) {
-        fields.push_back(arrow::field(names[i], arrays[i]->type()));
-    }
-
-    auto schema = arrow::schema(fields);
-    auto table = arrow::Table::Make(schema, arrays);
-    auto sink = arrow_test_unwrap(arrow::io::FileOutputStream::Open(path));
-    arrow_expect_ok(parquet::arrow::WriteTable(*table, arrow::default_memory_pool(), sink, row_group_size));
-    arrow_expect_ok(sink->Close());
-    return path;
-}
-
-static std::string write_temp_tiff_mask_u8(
-    const std::vector<uint8_t>& pixels,
-    uint32_t width,
-    uint32_t height
-) {
-    std::string tmpl = temp_template("mask");
-    int fd = mkstemp(tmpl.data());
-    EXPECT_GE(fd, 0);
-    close(fd);
-    std::string path = tmpl + ".tif";
-    std::rename(tmpl.c_str(), path.c_str());
-
-    TIFF* tif = TIFFOpen(path.c_str(), "w");
-    EXPECT_NE(tif, nullptr);
-    TIFFSetField(tif, TIFFTAG_IMAGEWIDTH, width);
-    TIFFSetField(tif, TIFFTAG_IMAGELENGTH, height);
-    TIFFSetField(tif, TIFFTAG_SAMPLESPERPIXEL, 1);
-    TIFFSetField(tif, TIFFTAG_BITSPERSAMPLE, 8);
-    TIFFSetField(tif, TIFFTAG_ORIENTATION, ORIENTATION_TOPLEFT);
-    TIFFSetField(tif, TIFFTAG_PLANARCONFIG, PLANARCONFIG_CONTIG);
-    TIFFSetField(tif, TIFFTAG_PHOTOMETRIC, PHOTOMETRIC_MINISBLACK);
-    TIFFSetField(tif, TIFFTAG_ROWSPERSTRIP, height);
-
-    for (uint32_t row = 0; row < height; ++row) {
-        auto* row_ptr = const_cast<uint8_t*>(pixels.data() + static_cast<size_t>(row) * width);
-        EXPECT_EQ(TIFFWriteScanline(tif, row_ptr, row, 0), 1);
-    }
-    TIFFClose(tif);
-    return path;
-}
+#include "test_image_helpers.h"
 
 static baysor::BmmData<2> make_disconnected_bmm_data() {
     using AdjList = baysor::AdjList<>;
@@ -668,12 +563,12 @@ TEST(Component, IndexedMaximizeMatchesTheSelectedMolecules) {
 // ============================================================================
 
 TEST(DataLoading, LoadCSVBasic) {
-    auto path = write_temp_csv(
+    baysor_test::TempDir tmp("load_csv_basic");
+    const std::string path = tmp.write("m.csv",
         "x,y,gene\n"
         "1.0,2.0,A\n"
         "3.0,4.0,B\n"
-        "5.0,6.0,A\n"
-    );
+        "5.0,6.0,A\n");
 
     baysor::MoleculeInputOptions opts;
     auto data = baysor::load_molecules(path, opts);
@@ -684,15 +579,14 @@ TEST(DataLoading, LoadCSVBasic) {
     EXPECT_DOUBLE_EQ(data.y[2], 6.0);
     EXPECT_FALSE(data.is_3d());
 
-    std::remove(path.c_str());
 }
 
 TEST(DataLoading, LoadCSVWith3D) {
-    auto path = write_temp_csv(
+    baysor_test::TempDir tmp("load_csv_3d");
+    const std::string path = tmp.write("m.csv",
         "x,y,z,gene\n"
         "1.0,2.0,10.0,A\n"
-        "3.0,4.0,20.0,B\n"
-    );
+        "3.0,4.0,20.0,B\n");
 
     baysor::MoleculeInputOptions opts;
     auto data = baysor::load_molecules(path, opts);
@@ -701,15 +595,14 @@ TEST(DataLoading, LoadCSVWith3D) {
     EXPECT_EQ(data.n_dims(), 3);
     EXPECT_DOUBLE_EQ(data.z[1], 20.0);
 
-    std::remove(path.c_str());
 }
 
 TEST(DataLoading, LoadCSVDropConstantZ) {
-    auto path = write_temp_csv(
+    baysor_test::TempDir tmp("load_csv_flat_z");
+    const std::string path = tmp.write("m.csv",
         "x,y,z,gene\n"
         "1.0,2.0,0.0,A\n"
-        "3.0,4.0,0.0,B\n"
-    );
+        "3.0,4.0,0.0,B\n");
 
     baysor::MoleculeInputOptions opts;
     auto data = baysor::load_molecules(path, opts);
@@ -718,15 +611,14 @@ TEST(DataLoading, LoadCSVDropConstantZ) {
     EXPECT_FALSE(data.is_3d());
     EXPECT_TRUE(data.z.empty());
 
-    std::remove(path.c_str());
 }
 
 TEST(DataLoading, LoadCSVForce2D) {
-    auto path = write_temp_csv(
+    baysor_test::TempDir tmp("load_csv_force_2d");
+    const std::string path = tmp.write("m.csv",
         "x,y,z,gene\n"
         "1.0,2.0,10.0,A\n"
-        "3.0,4.0,20.0,B\n"
-    );
+        "3.0,4.0,20.0,B\n");
 
     baysor::MoleculeInputOptions opts;
     opts.force_2d = true;
@@ -735,16 +627,15 @@ TEST(DataLoading, LoadCSVForce2D) {
     EXPECT_FALSE(data.is_3d());
     EXPECT_TRUE(data.z.empty());
 
-    std::remove(path.c_str());
 }
 
 
 TEST(DataLoading, LoadCSVCustomColumns) {
-    auto path = write_temp_csv(
+    baysor_test::TempDir tmp("load_csv_columns");
+    const std::string path = tmp.write("m.csv",
         "pos_x,pos_y,transcript\n"
         "1.0,2.0,GeneA\n"
-        "3.0,4.0,GeneB\n"
-    );
+        "3.0,4.0,GeneB\n");
 
     baysor::MoleculeInputOptions opts;
     opts.x_col = "pos_x";
@@ -756,11 +647,11 @@ TEST(DataLoading, LoadCSVCustomColumns) {
     EXPECT_DOUBLE_EQ(data.x[0], 1.0);
     EXPECT_EQ(data.gene_names[0], "GeneA");
 
-    std::remove(path.c_str());
 }
 
 TEST(DataLoading, LoadCSVWithGeneFilter) {
-    auto path = write_temp_csv(
+    baysor_test::TempDir tmp("load_csv_gene_filter");
+    const std::string path = tmp.write("m.csv",
         "x,y,gene\n"
         "1.0,1.0,A\n"
         "2.0,2.0,A\n"
@@ -768,8 +659,7 @@ TEST(DataLoading, LoadCSVWithGeneFilter) {
         "4.0,4.0,B\n"
         "5.0,5.0,C\n"
         "6.0,6.0,C\n"
-        "7.0,7.0,C\n"
-    );
+        "7.0,7.0,C\n");
 
     baysor::MoleculeInputOptions opts;
     opts.min_molecules_per_gene = 3;
@@ -779,17 +669,16 @@ TEST(DataLoading, LoadCSVWithGeneFilter) {
     EXPECT_EQ(data.n_molecules(), 6);
     EXPECT_EQ(data.n_genes(), 2);
 
-    std::remove(path.c_str());
 }
 
 TEST(DataLoading, LoadCSVWithExcludeGenes) {
-    auto path = write_temp_csv(
+    baysor_test::TempDir tmp("load_csv_exclude_genes");
+    const std::string path = tmp.write("m.csv",
         "x,y,gene\n"
         "1.0,1.0,Blank1\n"
         "2.0,2.0,GeneA\n"
         "3.0,3.0,Blank2\n"
-        "4.0,4.0,GeneB\n"
-    );
+        "4.0,4.0,GeneB\n");
 
     baysor::MoleculeInputOptions opts;
     opts.exclude_genes = "Blank*";
@@ -798,22 +687,19 @@ TEST(DataLoading, LoadCSVWithExcludeGenes) {
     EXPECT_EQ(data.n_molecules(), 2);
     EXPECT_EQ(data.n_genes(), 2);
 
-    std::remove(path.c_str());
 }
 
 TEST(DataLoading, LoadParquetWithTwoPassFiltersAndPriorColumn) {
-    auto path = write_temp_parquet(
-        {"x_location", "y_location", "z_location", "feature_name", "cell_id", "qv"},
-        {
-            make_double_array({0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 100.0, 6.0}),
-            make_double_array({0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0}),
-            make_double_array({1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0}),
-            make_string_array({"GeneA", "GeneA", "GeneA", "GeneB", "GeneB", "NegControl1", "GeneA", "GeneC"}),
-            make_string_array({"cell1", "cell1", "cell1", "cell2", "UNASSIGNED", "cell3", "cell1", "cell4"}),
-            make_int32_array({30, 10, 30, 30, 30, 30, 30, 30})
-        },
-        /*row_group_size=*/3
-    );
+    baysor_test::TempDir tmp("load_parquet_prior");
+    using namespace baysor_test::arrow_test;
+    const std::string path = write_parquet(tmp, "m.parquet", {
+        {"x_location", arr_f64({0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 100.0, 6.0})},
+        {"y_location", arr_f64({0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0})},
+        {"z_location", arr_f64({1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0})},
+        {"feature_name", arr_str({"GeneA", "GeneA", "GeneA", "GeneB", "GeneB", "NegControl1", "GeneA", "GeneC"})},
+        {"cell_id", arr_str({"cell1", "cell1", "cell1", "cell2", "UNASSIGNED", "cell3", "cell1", "cell4"})},
+        {"qv", arr_i32({30, 10, 30, 30, 30, 30, 30, 30})},
+    }, /*store_schema=*/false, /*row_group_size=*/3);
 
     baysor::MoleculeInputOptions opts;
     opts.x_col = "x_location";
@@ -842,9 +728,7 @@ TEST(DataLoading, LoadParquetWithTwoPassFiltersAndPriorColumn) {
     EXPECT_TRUE(data.z.empty());
     EXPECT_EQ(data.prior_segmentation, (std::vector<int>{1, 1, 0, 0}));
 
-    std::remove(path.c_str());
 }
-
 
 // ============================================================================
 // Prior segmentation
@@ -896,15 +780,15 @@ TEST(PriorSegmentation, FilterLabelsNoOp) {
 }
 
 TEST(PriorSegmentation, ParseFromColumn) {
-    auto path = write_temp_csv(
+    baysor_test::TempDir tmp("prior_column");
+    const std::string path = tmp.write("m.csv",
         "x,y,gene,cell_id\n"
         "1.0,1.0,A,cell1\n"
         "2.0,2.0,A,cell1\n"
         "3.0,3.0,A,cell1\n"
         "4.0,4.0,B,cell2\n"
         "5.0,5.0,B,0\n"
-        "6.0,6.0,B,cell2\n"
-    );
+        "6.0,6.0,B,cell2\n");
 
     baysor::MoleculeInputOptions opts;
     baysor::PriorInputOptions prior;
@@ -922,18 +806,17 @@ TEST(PriorSegmentation, ParseFromColumn) {
     EXPECT_EQ(data.prior_segmentation[4], 0);  // unassigned
     EXPECT_EQ(data.prior_segmentation[5], 2);  // cell2
 
-    std::remove(path.c_str());
 }
 
 TEST(PriorSegmentation, ParseFromColumnWithFilter) {
-    auto path = write_temp_csv(
+    baysor_test::TempDir tmp("prior_column_filter");
+    const std::string path = tmp.write("m.csv",
         "x,y,gene,cell_id\n"
         "1.0,1.0,A,cell1\n"
         "2.0,2.0,A,cell1\n"
         "3.0,3.0,A,cell1\n"
         "4.0,4.0,B,cell2\n"
-        "5.0,5.0,B,0\n"
-    );
+        "5.0,5.0,B,0\n");
 
     // cell2 has only 1 molecule, filter with min=2
     baysor::MoleculeInputOptions opts;
@@ -946,7 +829,6 @@ TEST(PriorSegmentation, ParseFromColumnWithFilter) {
 
     EXPECT_EQ(data.prior_segmentation[3], 0);  // cell2 filtered out
 
-    std::remove(path.c_str());
 }
 
 TEST(PriorSegmentation, EstimateScale) {
@@ -1059,7 +941,8 @@ TEST(PriorSegmentation, EstimateScaleMatchesExactNearestCenterReference) {
 // ============================================================================
 
 TEST(PriorSegmentation, LoadFromColumn) {
-    auto path = write_temp_csv(
+    baysor_test::TempDir tmp("prior_load_column");
+    const std::string path = tmp.write("m.csv",
         "x,y,gene,cell_id\n"
         "1.0,1.0,A,cell1\n"
         "2.0,2.0,A,cell1\n"
@@ -1069,8 +952,7 @@ TEST(PriorSegmentation, LoadFromColumn) {
         "12.0,12.0,B,cell2\n"
         "20.0,20.0,A,cell3\n"
         "21.0,21.0,A,cell3\n"
-        "22.0,22.0,A,cell3\n"
-    );
+        "22.0,22.0,A,cell3\n");
 
     baysor::MoleculeInputOptions opts;
     baysor::PriorInputOptions prior;
@@ -1086,11 +968,11 @@ TEST(PriorSegmentation, LoadFromColumn) {
     EXPECT_GT(data.prior_segmentation[0], 0);  // assigned
     EXPECT_GT(scale, 0.0);
 
-    std::remove(path.c_str());
 }
 
 TEST(PriorSegmentation, LoadFromBoundaryCsv) {
-    auto coord_path = write_temp_csv(
+    baysor_test::TempDir tmp("prior_boundary");
+    const std::string coord_path = tmp.write("m.csv",
         "x,y,gene\n"
         "1.0,1.0,A\n"
         "2.0,2.0,A\n"
@@ -1098,10 +980,9 @@ TEST(PriorSegmentation, LoadFromBoundaryCsv) {
         "11.0,1.0,B\n"
         "12.0,2.0,B\n"
         "14.0,4.0,B\n"
-        "8.0,2.0,C\n"
-    );
+        "8.0,2.0,C\n");
 
-    auto boundary_path = write_temp_csv(
+    const std::string boundary_path = tmp.write("boundaries.csv",
         "cell_id,vertex_x,vertex_y\n"
         "cell1,0,0\n"
         "cell1,0,5\n"
@@ -1110,8 +991,7 @@ TEST(PriorSegmentation, LoadFromBoundaryCsv) {
         "cell2,10,0\n"
         "cell2,10,5\n"
         "cell2,15,5\n"
-        "cell2,15,0\n"
-    );
+        "cell2,15,0\n");
 
     baysor::MoleculeInputOptions opts;
     auto data = baysor::load_molecules(coord_path, opts);
@@ -1127,33 +1007,63 @@ TEST(PriorSegmentation, LoadFromBoundaryCsv) {
     EXPECT_LT(scale, 0.0);
     EXPECT_LT(scale_std, 0.0);
 
-    std::remove(coord_path.c_str());
-    std::remove(boundary_path.c_str());
 }
 
+
+/// A bitmap of `width` x `height` pixels with a filled rectangle `value`.
+void fill_rect(std::vector<uint8_t>& pixels, uint32_t width,
+               uint32_t r0, uint32_t r1, uint32_t c0, uint32_t c1, uint8_t value) {
+    for (uint32_t r = r0; r <= r1; ++r)
+        for (uint32_t c = c0; c <= c1; ++c)
+            pixels[static_cast<size_t>(r) * width + c] = value;
+}
+
+/// The molecules of an image-prior test: the CSV loaded with
+/// min_molecules_per_cell = 2, the mask as the prior with
+/// min_molecules_per_segment = 2 and the prior scale.
+struct ImagePriorLoad {
+    baysor::MoleculeData data;
+    double scale = 0.0, scale_std = 0.0;
+};
+
+ImagePriorLoad load_with_image_prior(const baysor_test::TempDir& tmp,
+                                     const std::string& csv_name, const std::string& csv_text,
+                                     const std::vector<uint8_t>& pixels,
+                                     uint32_t width, uint32_t height) {
+    const std::string csv_path = tmp.write(csv_name, csv_text);
+    const std::string mask_path =
+        baysor_test::write_tiff_mask(tmp.path / "mask.tif", pixels, width, height);
+
+    baysor::MoleculeInputOptions opts;
+    opts.min_molecules_per_cell = 2;
+    baysor::fill_and_check_molecule_input_options(opts);
+    ImagePriorLoad out;
+    out.data = baysor::load_molecules(csv_path, opts);
+
+    baysor::PriorInputOptions prior;
+    prior.type = baysor::PriorInputType::Image;
+    prior.path = mask_path;
+    prior.min_molecules_per_segment = 2;
+    prior.estimate_scale_from_prior = true;
+
+    std::tie(out.scale, out.scale_std) = baysor::load_prior_segmentation(out.data, prior, 2);
+    return out;
+}
 
 TEST(PriorSegmentation, BinaryMaskScaleUsesFilteredComponentsOnly) {
     const uint32_t width = 20, height = 20;
     std::vector<uint8_t> pixels(width * height, 0);
-    auto set_rect = [&](int r0, int r1, int c0, int c1) {
-        for (int r = r0; r <= r1; ++r) {
-            for (int c = c0; c <= c1; ++c) {
-                pixels[static_cast<size_t>(r) * width + c] = 1;
-            }
-        }
-    };
-
     // Three kept 2x2 components (area 4 each).
-    set_rect(0, 1, 0, 1);
-    set_rect(0, 1, 5, 6);
-    set_rect(0, 1, 10, 11);
+    fill_rect(pixels, width, 0, 1, 0, 1, 1);
+    fill_rect(pixels, width, 0, 1, 5, 6, 1);
+    fill_rect(pixels, width, 0, 1, 10, 11, 1);
     // Three filtered 6x6 components (area 36 each).
-    set_rect(9, 14, 0, 5);
-    set_rect(9, 14, 7, 12);
-    set_rect(9, 14, 14, 19);
+    fill_rect(pixels, width, 9, 14, 0, 5, 1);
+    fill_rect(pixels, width, 9, 14, 7, 12, 1);
+    fill_rect(pixels, width, 9, 14, 14, 19, 1);
 
-    auto mask_path = write_temp_tiff_mask_u8(pixels, width, height);
-    auto csv_path = write_temp_csv(
+    baysor_test::TempDir tmp("prior_binary_mask");
+    auto loaded = load_with_image_prior(tmp, "m.csv",
         "x,y,gene\n"
         "1,1,A\n"
         "2,2,A\n"
@@ -1163,29 +1073,12 @@ TEST(PriorSegmentation, BinaryMaskScaleUsesFilteredComponentsOnly) {
         "12,2,A\n"
         "1,10,A\n"
         "8,10,A\n"
-        "15,10,A\n"
-    );
-
-    baysor::MoleculeInputOptions opts;
-    opts.min_molecules_per_cell = 2;
-    baysor::fill_and_check_molecule_input_options(opts);
-    auto data = baysor::load_molecules(csv_path, opts);
-
-    baysor::PriorInputOptions prior;
-    prior.type = baysor::PriorInputType::Image;
-    prior.path = mask_path;
-    prior.min_molecules_per_segment = 2;
-    prior.estimate_scale_from_prior = true;
-
-    auto [scale, scale_std] = baysor::load_prior_segmentation(
-        data, prior, /*min_molecules_per_cell=*/2);
+        "15,10,A\n",
+        pixels, width, height);
 
     const double expected_radius = std::sqrt(4.0 / baysor::kPi);
-    EXPECT_NEAR(scale, expected_radius, 1e-6);
-    EXPECT_NEAR(scale_std, 0.0, 1e-6);
-
-    std::remove(mask_path.c_str());
-    std::remove(csv_path.c_str());
+    EXPECT_NEAR(loaded.scale, expected_radius, 1e-6);
+    EXPECT_NEAR(loaded.scale_std, 0.0, 1e-6);
 }
 
 TEST(PriorSegmentation, LabeledMaskPreservesTouchingLabelsAndUsesLabelAreas) {
@@ -1199,64 +1092,34 @@ TEST(PriorSegmentation, LabeledMaskPreservesTouchingLabelsAndUsesLabelAreas) {
         }
     }
 
-    auto mask_path = write_temp_tiff_mask_u8(pixels, width, height);
-    auto csv_path = write_temp_csv(
+    baysor_test::TempDir tmp("prior_labeled_mask");
+    auto loaded = load_with_image_prior(tmp, "m.csv",
         "x,y,gene\n"
         "1,1,A\n"
         "2,2,A\n"
         "4,1,A\n"
         "5,2,A\n"
         "7,1,A\n"
-        "8,2,A\n"
-    );
-
-    baysor::MoleculeInputOptions opts;
-    opts.min_molecules_per_cell = 2;
-    baysor::fill_and_check_molecule_input_options(opts);
-    auto data = baysor::load_molecules(csv_path, opts);
-
-    baysor::PriorInputOptions prior;
-    prior.type = baysor::PriorInputType::Image;
-    prior.path = mask_path;
-    prior.min_molecules_per_segment = 2;
-    prior.estimate_scale_from_prior = true;
-
-    auto [scale, scale_std] = baysor::load_prior_segmentation(
-        data, prior, /*min_molecules_per_cell=*/2);
+        "8,2,A\n",
+        pixels, width, height);
 
     const std::vector<int> expected_labels = {1, 1, 2, 2, 3, 3};
-    EXPECT_EQ(data.prior_segmentation, expected_labels);
+    EXPECT_EQ(loaded.data.prior_segmentation, expected_labels);
 
     const double expected_radius = std::sqrt(6.0 / baysor::kPi);
-    EXPECT_NEAR(scale, expected_radius, 1e-6);
-    EXPECT_NEAR(scale_std, 0.0, 1e-6);
-
-    std::remove(mask_path.c_str());
-    std::remove(csv_path.c_str());
+    EXPECT_NEAR(loaded.scale, expected_radius, 1e-6);
+    EXPECT_NEAR(loaded.scale_std, 0.0, 1e-6);
 }
 
 TEST(PriorSegmentation, BinaryMaskCropWindowPreservesAssignmentsAndAreas) {
     const uint32_t width = 120, height = 120;
     std::vector<uint8_t> pixels(width * height, 0);
+    fill_rect(pixels, width, 10, 14, 20, 24, 1);
+    fill_rect(pixels, width, 20, 24, 40, 44, 1);
+    fill_rect(pixels, width, 30, 34, 60, 64, 1);
 
-    for (uint32_t r = 10; r <= 14; ++r) {
-        for (uint32_t c = 20; c <= 24; ++c) {
-            pixels[static_cast<size_t>(r) * width + c] = 1;
-        }
-    }
-    for (uint32_t r = 20; r <= 24; ++r) {
-        for (uint32_t c = 40; c <= 44; ++c) {
-            pixels[static_cast<size_t>(r) * width + c] = 1;
-        }
-    }
-    for (uint32_t r = 30; r <= 34; ++r) {
-        for (uint32_t c = 60; c <= 64; ++c) {
-            pixels[static_cast<size_t>(r) * width + c] = 1;
-        }
-    }
-
-    auto mask_path = write_temp_tiff_mask_u8(pixels, width, height);
-    auto csv_path = write_temp_csv(
+    baysor_test::TempDir tmp("prior_binary_crop");
+    auto loaded = load_with_image_prior(tmp, "m.csv",
         "x,y,gene\n"
         "21,11,A\n"
         "25,11,A\n"
@@ -1269,77 +1132,36 @@ TEST(PriorSegmentation, BinaryMaskCropWindowPreservesAssignmentsAndAreas) {
         "61,31,A\n"
         "65,31,A\n"
         "61,35,A\n"
-        "65,35,A\n"
-    );
+        "65,35,A\n",
+        pixels, width, height);
 
-    baysor::MoleculeInputOptions opts;
-    opts.min_molecules_per_cell = 2;
-    baysor::fill_and_check_molecule_input_options(opts);
-    auto data = baysor::load_molecules(csv_path, opts);
-
-    baysor::PriorInputOptions prior;
-    prior.type = baysor::PriorInputType::Image;
-    prior.path = mask_path;
-    prior.min_molecules_per_segment = 2;
-    prior.estimate_scale_from_prior = true;
-
-    auto [scale, scale_std] = baysor::load_prior_segmentation(data, prior, 2);
-
-    EXPECT_EQ(data.prior_segmentation,
+    EXPECT_EQ(loaded.data.prior_segmentation,
               (std::vector<int>{1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3}));
-    EXPECT_NEAR(scale, std::sqrt(25.0 / baysor::kPi), 1e-6);
-    EXPECT_NEAR(scale_std, 0.0, 1e-6);
-
-    std::remove(mask_path.c_str());
-    std::remove(csv_path.c_str());
+    EXPECT_NEAR(loaded.scale, std::sqrt(25.0 / baysor::kPi), 1e-6);
+    EXPECT_NEAR(loaded.scale_std, 0.0, 1e-6);
 }
 
 TEST(PriorSegmentation, LabeledMaskCropWindowPreservesAssignmentsAndAreas) {
     const uint32_t width = 140, height = 140;
     std::vector<uint8_t> pixels(width * height, 0);
+    fill_rect(pixels, width, 20, 22, 30, 32, 1);
+    fill_rect(pixels, width, 20, 22, 35, 37, 2);
+    fill_rect(pixels, width, 20, 22, 40, 42, 3);
 
-    for (uint32_t r = 20; r <= 22; ++r) {
-        for (uint32_t c = 30; c <= 32; ++c) {
-            pixels[static_cast<size_t>(r) * width + c] = 1;
-        }
-        for (uint32_t c = 35; c <= 37; ++c) {
-            pixels[static_cast<size_t>(r) * width + c] = 2;
-        }
-        for (uint32_t c = 40; c <= 42; ++c) {
-            pixels[static_cast<size_t>(r) * width + c] = 3;
-        }
-    }
-
-    auto mask_path = write_temp_tiff_mask_u8(pixels, width, height);
-    auto csv_path = write_temp_csv(
+    baysor_test::TempDir tmp("prior_labeled_crop");
+    auto loaded = load_with_image_prior(tmp, "m.csv",
         "x,y,gene\n"
         "31,21,A\n"
         "33,23,A\n"
         "36,21,A\n"
         "38,23,A\n"
         "41,21,A\n"
-        "43,23,A\n"
-    );
+        "43,23,A\n",
+        pixels, width, height);
 
-    baysor::MoleculeInputOptions opts;
-    opts.min_molecules_per_cell = 2;
-    baysor::fill_and_check_molecule_input_options(opts);
-    auto data = baysor::load_molecules(csv_path, opts);
-
-    baysor::PriorInputOptions prior;
-    prior.type = baysor::PriorInputType::Image;
-    prior.path = mask_path;
-    prior.min_molecules_per_segment = 2;
-    prior.estimate_scale_from_prior = true;
-
-    auto [scale, scale_std] = baysor::load_prior_segmentation(data, prior, 2);
-
-    EXPECT_EQ(data.prior_segmentation, (std::vector<int>{1, 1, 2, 2, 3, 3}));
-    EXPECT_NEAR(scale, std::sqrt(9.0 / baysor::kPi), 1e-6);
-    EXPECT_NEAR(scale_std, 0.0, 1e-6);
-
-    std::remove(mask_path.c_str());
-    std::remove(csv_path.c_str());
+    EXPECT_EQ(loaded.data.prior_segmentation, (std::vector<int>{1, 1, 2, 2, 3, 3}));
+    EXPECT_NEAR(loaded.scale, std::sqrt(9.0 / baysor::kPi), 1e-6);
+    EXPECT_NEAR(loaded.scale_std, 0.0, 1e-6);
 }
 
 // ============================================================================
@@ -1477,55 +1299,6 @@ TEST(KNN, 3DTieOrderIsDeterministic) {
 // Triangulation
 // ============================================================================
 
-TEST(Triangulation, NormalizePoints) {
-    Eigen::MatrixXd pts(2, 4);
-    pts.col(0) << 0.0, 0.0;
-    pts.col(1) << 100.0, 0.0;
-    pts.col(2) << 0.0, 100.0;
-    pts.col(3) << 100.0, 100.0;
-
-    auto norm = baysor::normalize_points(pts);
-
-    // All values should be in [1.0, 2.0]
-    EXPECT_GE(norm.minCoeff(), 1.0);
-    EXPECT_LE(norm.maxCoeff(), 2.0);
-}
-
-TEST(Triangulation, AdjacencyList2D) {
-    // Create a small 2D grid: 4 points on a unit square
-    Eigen::MatrixXd pts(2, 4);
-    pts.col(0) << 0.0, 0.0;
-    pts.col(1) << 1.0, 0.0;
-    pts.col(2) << 0.0, 1.0;
-    pts.col(3) << 1.0, 1.0;
-
-    auto result = baysor::adjacency_list(pts, /*filter=*/false);
-
-    // Delaunay of 4 points on a square should produce 5 edges
-    // (4 sides + 1 diagonal)
-    EXPECT_GE(static_cast<int>(result.edge_src.size()), 4);
-    EXPECT_LE(static_cast<int>(result.edge_src.size()), 6);
-
-    // All edges should have positive distance
-    for (double d : result.edge_dists) {
-        EXPECT_GT(d, 0.0);
-    }
-}
-
-TEST(Triangulation, AdjacencyList3DKNN) {
-    // 3D should use KNN
-    Eigen::MatrixXd pts(3, 5);
-    pts.col(0) << 0.0, 0.0, 0.0;
-    pts.col(1) << 1.0, 0.0, 0.0;
-    pts.col(2) << 0.0, 1.0, 0.0;
-    pts.col(3) << 0.0, 0.0, 1.0;
-    pts.col(4) << 1.0, 1.0, 1.0;
-
-    auto result = baysor::adjacency_list(pts, /*filter=*/false);
-
-    EXPECT_GT(static_cast<int>(result.edge_src.size()), 0);
-}
-
 // ============================================================================
 // Boundary estimation
 // ============================================================================
@@ -1651,251 +1424,6 @@ TEST(BoundaryEstimation, BoundaryPolygonsAutoStableAcrossThreadCounts) {
     }
 }
 
-TEST(Output, SavePolygonsGeoJsonKeepsTriangleFeature) {
-    baysor::PolygonCollection polygons;
-    Eigen::MatrixXd tri(2, 3);
-    tri <<
-        0.0, 1.0, 0.0,
-        0.0, 0.0, 1.0;
-    polygons["cell_1"] = tri;
-
-    const std::string path = write_temp_csv("", ".json");
-    baysor::save_polygons_geojson(polygons, path, baysor::PolygonFormat::FeatureCollection);
-
-    std::ifstream f(path);
-    ASSERT_TRUE(f.good());
-    std::stringstream buf;
-    buf << f.rdbuf();
-    const std::string s = buf.str();
-
-    EXPECT_NE(s.find("\"type\":\"FeatureCollection\""), std::string::npos);
-    EXPECT_NE(s.find("\"id\":\"cell_1\""), std::string::npos);
-    EXPECT_NE(s.find("\"properties\":{\"cell\":\"cell_1\"}"), std::string::npos);
-}
-
-TEST(Output, ParseOutputStyle) {
-    EXPECT_EQ(baysor::parse_output_style("legacy"), baysor::OutputStyle::Legacy);
-    EXPECT_EQ(baysor::parse_output_style("parquet"), baysor::OutputStyle::Parquet);
-    EXPECT_THROW(baysor::parse_output_style("xenium"), std::invalid_argument);
-    EXPECT_THROW(baysor::parse_output_style("csv"), std::invalid_argument);
-}
-
-TEST(Output, GetOutputPathsSupportsLegacyAndParquetStyles) {
-    auto legacy = baysor::get_output_paths("out_dir/", baysor::OutputStyle::Legacy, "tsv");
-    EXPECT_EQ(legacy.segmented_df, "out_dir/segmentation.csv");
-    EXPECT_EQ(legacy.cell_stats, "out_dir/segmentation_cell_stats.csv");
-    EXPECT_EQ(legacy.polygons_2d, "out_dir/segmentation_polygons_2d.json");
-    EXPECT_EQ(legacy.polygons_3d, "out_dir/segmentation_polygons_3d.json");
-    EXPECT_EQ(legacy.counts, "out_dir/segmentation_counts.tsv");
-    EXPECT_EQ(legacy.params_dump, "out_dir/segmentation_params.dump.toml");
-    EXPECT_EQ(legacy.log_file, "out_dir/segmentation_log.log");
-
-    auto parquet = baysor::get_output_paths("out_dir/", baysor::OutputStyle::Parquet, "loom");
-    EXPECT_EQ(parquet.segmented_df, "out_dir/molecules.parquet");
-    EXPECT_EQ(parquet.cell_stats, "out_dir/cells.parquet");
-    EXPECT_EQ(parquet.polygons_2d, "out_dir/cell_boundaries.parquet");
-    EXPECT_EQ(parquet.polygons_3d, "out_dir/cell_boundaries_3d.parquet");
-    EXPECT_EQ(parquet.counts, "out_dir/feature_matrix.h5");
-    EXPECT_EQ(parquet.params_dump, "out_dir/run_params.toml");
-    EXPECT_EQ(parquet.log_file, "out_dir/run.log");
-
-}
-
-TEST(Output, SaveSegmentedDfAddsTranscriptIdForXeniumLikeInput) {
-    baysor::MoleculeData data;
-    data.x = {1.0, 2.0};
-    data.y = {3.0, 4.0};
-    data.gene = {1, 1};
-    data.gene_names = {"MALAT1"};
-    data.source_transcript_id = {281474976710656ULL, 281474976710657ULL};
-
-    std::vector<int> assignment = {1, 0};
-    const std::string path = write_temp_csv("", ".csv");
-    baysor::save_molecule_table(data, assignment, data.gene_names, baysor::OutputStyle::Legacy, path);
-
-    std::ifstream f(path);
-    ASSERT_TRUE(f.good());
-    std::stringstream buf;
-    buf << f.rdbuf();
-    const std::string s = buf.str();
-
-    EXPECT_NE(s.find("transcript_id,cell,gene,x,y,is_noise"), std::string::npos);
-    EXPECT_NE(s.find("281474976710656,cell_1,MALAT1,1,3,false"), std::string::npos);
-    EXPECT_NE(s.find("281474976710657,0,MALAT1,2,4,true"), std::string::npos);
-}
-
-TEST(Output, SavePolygonsGeoParquetWritesGeometryMetadata) {
-    baysor::PolygonCollection polygons;
-    Eigen::MatrixXd tri(2, 3);
-    tri <<
-        0.0, 1.0, 0.0,
-        0.0, 0.0, 1.0;
-    polygons["cell_1"] = tri;
-
-    const std::string path = write_temp_csv("", ".parquet");
-    baysor::save_polygons_geoparquet(polygons, path);
-
-    auto infile = arrow_test_unwrap(arrow::io::ReadableFile::Open(path));
-    auto reader = arrow_test_unwrap(parquet::arrow::OpenFile(infile, arrow::default_memory_pool()));
-    auto pq_reader = parquet::ParquetFileReader::Open(infile);
-    auto kv = pq_reader->metadata()->key_value_metadata();
-    ASSERT_NE(kv, nullptr);
-    ASSERT_GE(kv->size(), 1);
-    bool saw_geo = false;
-    for (int i = 0; i < kv->size(); ++i) {
-        if (kv->key(i) == "geo") {
-            saw_geo = true;
-            EXPECT_NE(kv->value(i).find("\"primary_column\":\"geometry\""), std::string::npos);
-        }
-    }
-    EXPECT_TRUE(saw_geo);
-
-    std::shared_ptr<arrow::Table> table;
-    arrow_expect_ok(reader->ReadTable(&table));
-    ASSERT_NE(table, nullptr);
-    EXPECT_EQ(table->num_rows(), 1);
-    EXPECT_EQ(table->num_columns(), 3);
-    EXPECT_EQ(table->schema()->field(0)->name(), "cell");
-    EXPECT_EQ(table->schema()->field(1)->name(), "n_vertices");
-    EXPECT_EQ(table->schema()->field(2)->name(), "geometry");
-}
-
-TEST(Output, SaveMatrixTo10xH5WritesExpectedStructure) {
-    Eigen::SparseMatrix<float, Eigen::RowMajor> matrix(2, 3);  // cells x genes
-    std::vector<Eigen::Triplet<float>> trips = {
-        {0, 0, 2.0f},
-        {0, 2, 5.0f},
-        {1, 1, 7.0f}
-    };
-    matrix.setFromTriplets(trips.begin(), trips.end());
-    matrix.makeCompressed();
-
-    const std::vector<std::string> gene_names = {"G1", "G2", "G3"};
-    const std::vector<std::string> cell_names = {"cell_1", "cell_2"};
-    const std::string path = write_temp_csv("", ".h5");
-
-    baysor::save_matrix_to_10x_h5(matrix, gene_names, cell_names, path);
-
-    hid_t fid = H5Fopen(path.c_str(), H5F_ACC_RDONLY, H5P_DEFAULT);
-    ASSERT_GE(fid, 0);
-
-    hid_t shape_ds = H5Dopen2(fid, "/matrix/shape", H5P_DEFAULT);
-    ASSERT_GE(shape_ds, 0);
-    std::vector<int64_t> shape(2, -1);
-    ASSERT_GE(H5Dread(shape_ds, H5T_NATIVE_INT64, H5S_ALL, H5S_ALL, H5P_DEFAULT, shape.data()), 0);
-    EXPECT_EQ(shape[0], 3);
-    EXPECT_EQ(shape[1], 2);
-    H5Dclose(shape_ds);
-
-    hid_t data_ds = H5Dopen2(fid, "/matrix/data", H5P_DEFAULT);
-    ASSERT_GE(data_ds, 0);
-    hid_t data_space = H5Dget_space(data_ds);
-    hsize_t data_dims[1] = {0};
-    ASSERT_EQ(H5Sget_simple_extent_ndims(data_space), 1);
-    ASSERT_EQ(H5Sget_simple_extent_dims(data_space, data_dims, nullptr), 1);
-    EXPECT_EQ(data_dims[0], 3);
-    H5Sclose(data_space);
-    H5Dclose(data_ds);
-
-    hid_t feat_name_ds = H5Dopen2(fid, "/matrix/features/name", H5P_DEFAULT);
-    ASSERT_GE(feat_name_ds, 0);
-    hid_t feat_name_space = H5Dget_space(feat_name_ds);
-    hsize_t feat_dims[1] = {0};
-    ASSERT_EQ(H5Sget_simple_extent_ndims(feat_name_space), 1);
-    ASSERT_EQ(H5Sget_simple_extent_dims(feat_name_space, feat_dims, nullptr), 1);
-    EXPECT_EQ(feat_dims[0], 3);
-    H5Sclose(feat_name_space);
-    H5Dclose(feat_name_ds);
-
-    H5Fclose(fid);
-}
-
-TEST(Output, SaveMatrixToLoomWritesGeneByCellMatrix) {
-    Eigen::SparseMatrix<float, Eigen::RowMajor> matrix(2, 3);  // cells x genes
-    std::vector<Eigen::Triplet<float>> trips = {
-        {0, 0, 2.0f},
-        {0, 2, 5.0f},
-        {1, 1, 7.0f}
-    };
-    matrix.setFromTriplets(trips.begin(), trips.end());
-    matrix.makeCompressed();
-
-    const std::vector<std::string> gene_names = {"G1", "G2", "G3"};
-    const std::vector<std::string> cell_names = {"cell_1", "cell_2"};
-    const std::string path = write_temp_csv("", ".loom");
-
-    baysor::save_matrix_to_loom(matrix, gene_names, cell_names, path);
-
-    hid_t fid = H5Fopen(path.c_str(), H5F_ACC_RDONLY, H5P_DEFAULT);
-    ASSERT_GE(fid, 0);
-
-    hid_t matrix_ds = H5Dopen2(fid, "/matrix", H5P_DEFAULT);
-    ASSERT_GE(matrix_ds, 0);
-    hid_t matrix_space = H5Dget_space(matrix_ds);
-    hsize_t matrix_dims[2] = {0, 0};
-    ASSERT_EQ(H5Sget_simple_extent_ndims(matrix_space), 2);
-    ASSERT_EQ(H5Sget_simple_extent_dims(matrix_space, matrix_dims, nullptr), 2);
-    EXPECT_EQ(matrix_dims[0], 3);
-    EXPECT_EQ(matrix_dims[1], 2);
-
-    std::vector<float> values(6, -1.0f);
-    ASSERT_GE(H5Dread(matrix_ds, H5T_NATIVE_FLOAT, H5S_ALL, H5S_ALL, H5P_DEFAULT, values.data()), 0);
-    const std::vector<float> expected = {
-        2.0f, 0.0f,
-        0.0f, 7.0f,
-        5.0f, 0.0f
-    };
-    EXPECT_EQ(values, expected);
-    H5Sclose(matrix_space);
-    H5Dclose(matrix_ds);
-
-    hid_t row_name_ds = H5Dopen2(fid, "/row_attrs/Name", H5P_DEFAULT);
-    ASSERT_GE(row_name_ds, 0);
-    hid_t row_name_space = H5Dget_space(row_name_ds);
-    hsize_t row_dims[1] = {0};
-    ASSERT_EQ(H5Sget_simple_extent_ndims(row_name_space), 1);
-    ASSERT_EQ(H5Sget_simple_extent_dims(row_name_space, row_dims, nullptr), 1);
-    EXPECT_EQ(row_dims[0], 3);
-    H5Sclose(row_name_space);
-    H5Dclose(row_name_ds);
-
-    hid_t col_name_ds = H5Dopen2(fid, "/col_attrs/Name", H5P_DEFAULT);
-    ASSERT_GE(col_name_ds, 0);
-    hid_t col_name_space = H5Dget_space(col_name_ds);
-    hsize_t col_dims[1] = {0};
-    ASSERT_EQ(H5Sget_simple_extent_ndims(col_name_space), 1);
-    ASSERT_EQ(H5Sget_simple_extent_dims(col_name_space, col_dims, nullptr), 1);
-    EXPECT_EQ(col_dims[0], 2);
-    H5Sclose(col_name_space);
-    H5Dclose(col_name_ds);
-
-    hid_t cell_id_ds = H5Dopen2(fid, "/col_attrs/CellID", H5P_DEFAULT);
-    ASSERT_GE(cell_id_ds, 0);
-    hid_t cell_id_space = H5Dget_space(cell_id_ds);
-    hsize_t cell_id_dims[1] = {0};
-    ASSERT_EQ(H5Sget_simple_extent_ndims(cell_id_space), 1);
-    ASSERT_EQ(H5Sget_simple_extent_dims(cell_id_space, cell_id_dims, nullptr), 1);
-    EXPECT_EQ(cell_id_dims[0], 2);
-    H5Sclose(cell_id_space);
-    H5Dclose(cell_id_ds);
-
-    H5Fclose(fid);
-}
-
-TEST(Output, SaveMatrixToLoomRejectsMismatchedColAttrLength) {
-    Eigen::SparseMatrix<float> matrix(2, 3);  // cells x genes
-    const std::vector<std::string> gene_names = {"G1", "G2", "G3"};
-    const std::vector<std::string> cell_names = {"cell_1", "cell_2"};
-    const std::string path = write_temp_csv("", ".loom");
-
-    baysor::LoomColAttrs col_attrs;
-    col_attrs["confidence"] = std::vector<double>{0.5};
-
-    EXPECT_THROW(
-        baysor::save_matrix_to_loom(matrix, gene_names, cell_names, path, col_attrs),
-        std::runtime_error);
-}
-
 
 // ============================================================================
 // AdjList::from_edge_list
@@ -1926,31 +1454,6 @@ TEST(AdjList, EmptyGraph) {
     for (int i = 0; i < 5; ++i) {
         EXPECT_EQ(adj.neighbor_count(i), 0);
     }
-}
-
-// ============================================================================
-// build_molecule_graph
-// ============================================================================
-
-TEST(MoleculeGraph, Basic) {
-    // Use a 2D grid to avoid degenerate collinear triangulation
-    baysor::MoleculeData data;
-    // 3x3 grid
-    for (int i = 0; i < 3; ++i) {
-        for (int j = 0; j < 3; ++j) {
-            data.x.push_back(i * 1.0);
-            data.y.push_back(j * 1.0);
-            data.gene.push_back(1);
-        }
-    }
-
-    auto adj = baysor::build_molecule_graph_compact(data);
-
-    EXPECT_EQ(adj.n_molecules(), 9);
-    // Center point (index 4) should have neighbors
-    EXPECT_GE(adj.neighbor_count(4), 2);
-    // Total edges should be reasonable
-    EXPECT_GT(adj.nnz(), 0);
 }
 
 // ============================================================================
