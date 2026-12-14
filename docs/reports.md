@@ -402,11 +402,17 @@ without repeating the segmentation; the images may be changed for it.
 
 TIFF reading supports 8/16/32-bit integer and 32/64-bit float samples,
 libtiff-supported compression, strips, tiles and BigTIFF. Multi-page stacks
-are max-projected (different-size pages are skipped); RGB samples are averaged.
-Images are streamed once into overview/inset windows: output pixels average
-the covered source pixels (nearest when finer), then pages combine by maximum.
-Memory is two float buffers per window plus one image row or tile row, not a
-whole stack. Contrast is the 0.5th–99.8th percentile of the overview. Extract
+are max-projected; RGB samples are averaged. A window at least 2× coarser than
+the image (an overview, or an inset that coarse) reads the coarsest reduced
+level of the TIFF's pyramid that is no larger than its output pixels — the
+SubIFD levels of an OME-TIFF or the reduced pages of the top-level chain —
+instead of decoding the full-resolution image; the overview pixels are then
+the vendor's downsample and can differ slightly from the block mean. Finer
+windows and images without a pyramid read the full resolution. Images are
+streamed once into overview/inset windows: output pixels average the covered
+source pixels (nearest when finer), then pages combine by maximum. Memory is
+two float buffers per window plus one image row or tile row, not a whole
+stack. Contrast is the 0.5th–99.8th percentile of the overview. Extract
 channels of multi-channel files first.
 
 ## Maps

@@ -280,7 +280,7 @@ TEST_F(Cov4OutputFiles, SaveSegmentedDf3DWithAllOptionalColumns) {
     data.source_transcript_id = {101ULL, 102ULL};
 
     std::vector<int> assignment = {1, 0};
-    std::vector<std::string> ncv_color = {"#ff0000", "#00ff00"};
+    std::vector<std::uint32_t> ncv_color = {0xff0000u, 0x00ff00u};
     std::vector<double> assign_conf = {0.9, 0.75};
     std::vector<int> cluster = {3, 0};
 
@@ -292,8 +292,8 @@ TEST_F(Cov4OutputFiles, SaveSegmentedDf3DWithAllOptionalColumns) {
     EXPECT_EQ(content,
               "transcript_id,cell,gene,x,y,z,confidence,cluster,ncv_color,"
               "assignment_confidence,is_noise\n"
-              "101,cell_1,A,1,2,10,0.95,3,#ff0000,0.9,false\n"
-              "102,0,A,2,3,20,0.4,0,#00ff00,0.75,true\n");
+              "101,cell_1,A,1,2,10,0.95,3,#FF0000,0.9,false\n"
+              "102,0,A,2,3,20,0.4,0,#00FF00,0.75,true\n");
 }
 
 // The prior label each molecule was loaded with: written next to the other
@@ -307,7 +307,7 @@ TEST_F(Cov4OutputFiles, SaveSegmentedDfWritesPriorSegmentation) {
     data.prior_segmentation = {2, 0, 1};
 
     std::vector<int> assignment = {1, 0, 2};
-    std::vector<std::string> ncv_color = {"#ff0000", "#00ff00", "#0000ff"};
+    std::vector<std::uint32_t> ncv_color = {0xff0000u, 0x00ff00u, 0x0000ffu};
     std::vector<double> assign_conf = {0.9, 0.75, 0.8};
     std::vector<int> cluster = {3, 0, 3};
 
@@ -318,9 +318,9 @@ TEST_F(Cov4OutputFiles, SaveSegmentedDfWritesPriorSegmentation) {
     EXPECT_EQ(read_text_file(out),
               "cell,gene,x,y,cluster,ncv_color,assignment_confidence,"
               "prior_segmentation,is_noise\n"
-              "cell_1,A,1,4,3,#ff0000,0.9,2,false\n"
-              "0,A,2,5,0,#00ff00,0.75,0,true\n"
-              "cell_2,B,3,6,3,#0000ff,0.8,1,false\n");
+              "cell_1,A,1,4,3,#FF0000,0.9,2,false\n"
+              "0,A,2,5,0,#00FF00,0.75,0,true\n"
+              "cell_2,B,3,6,3,#0000FF,0.8,1,false\n");
 }
 
 // ============================================================================
@@ -338,7 +338,7 @@ TEST_F(Cov4OutputFiles, SaveSegmentedDfParquetWritesAllColumnsIn3D) {
     data.source_transcript_id = {101ULL, 102ULL};
 
     std::vector<int> assignment = {1, 0};
-    std::vector<std::string> ncv_color = {"#ff0000", "#00ff00"};
+    std::vector<std::uint32_t> ncv_color = {0xff0000u, 0x00ff00u};
     std::vector<double> assign_conf = {0.9, 0.75};
     std::vector<int> cluster = {3, 0};
 
@@ -362,7 +362,7 @@ TEST_F(Cov4OutputFiles, SaveSegmentedDfParquetWritesAllColumnsIn3D) {
     EXPECT_EQ(string_column(*table, "cell"), (std::vector<std::string>{"cell_1", "0"}));
     EXPECT_EQ(string_column(*table, "gene"), (std::vector<std::string>{"A", "B"}));
     EXPECT_EQ(string_column(*table, "ncv_color"),
-              (std::vector<std::string>{"#ff0000", "#00ff00"}));
+              (std::vector<std::string>{"#FF0000", "#00FF00"}));
     EXPECT_EQ(double_column(*table, "x"), (std::vector<double>{1.0, 2.0}));
     EXPECT_EQ(double_column(*table, "z"), (std::vector<double>{10.0, 20.0}));
     EXPECT_EQ(double_column(*table, "confidence"), (std::vector<double>{0.95, 0.4}));
@@ -405,7 +405,7 @@ TEST_F(Cov4OutputFiles, SaveSegmentedDfParquetWritesPriorSegmentation) {
     data.prior_segmentation = {2, 0, 1};
 
     std::vector<int> assignment = {1, 0, 2};
-    std::vector<std::string> ncv_color = {"#ff0000", "#00ff00", "#0000ff"};
+    std::vector<std::uint32_t> ncv_color = {0xff0000u, 0x00ff00u, 0x0000ffu};
     std::vector<double> assign_conf = {0.9, 0.75, 0.8};
     std::vector<int> cluster = {3, 0, 3};
 

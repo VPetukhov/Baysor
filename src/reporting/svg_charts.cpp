@@ -131,28 +131,6 @@ std::string jnum(double v) {
     return buf;
 }
 
-std::string jstr(const std::string& s) {
-    std::string o = "\"";
-    for (unsigned char c : s) {
-        switch (c) {
-            case '"': o += "\\\""; break;
-            case '\\': o += "\\\\"; break;
-            case '\n': o += "\\n"; break;
-            case '\r': o += "\\r"; break;
-            case '\t': o += "\\t"; break;
-            default:
-                if (c < 0x20) {
-                    char b[8];
-                    std::snprintf(b, sizeof b, "\\u%04x", c);
-                    o += b;
-                } else {
-                    o += static_cast<char>(c);
-                }
-        }
-    }
-    return o + "\"";
-}
-
 /// One series of a line chart, reduced to its finite points. The static SVG
 /// and the interactive payload are both built from this, so they cannot
 /// disagree.
@@ -176,15 +154,15 @@ std::string chart_payload(const std::vector<ChartSeries>& ser, const Frame& f, c
       << ",\"y1\":" << jnum(y1);
     if (o.log_y) j << ",\"lg\":1";
     if (o.log10_y) j << ",\"lg10\":1,\"fl\":" << jnum(log_floor);
-    if (!o.x_label.empty()) j << ",\"xl\":" << jstr(o.x_label);
-    if (!o.y_label.empty()) j << ",\"yl\":" << jstr(o.y_label);
+    if (!o.x_label.empty()) j << ",\"xl\":" << json_string(o.x_label);
+    if (!o.y_label.empty()) j << ",\"yl\":" << json_string(o.y_label);
     if (shared) {
         j << ",\"x\":[";
         for (size_t i = 0; i < ser.front().x.size(); ++i) j << (i ? "," : "") << jnum(ser.front().x[i]);
         j << ']';
     }
     if (std::isfinite(o.x_band0) && std::isfinite(o.x_band1) && o.x_band1 > o.x_band0) {
-        j << ",\"b\":[" << jnum(o.x_band0) << ',' << jnum(o.x_band1) << ',' << jstr(o.x_band_label) << ']';
+        j << ",\"b\":[" << jnum(o.x_band0) << ',' << jnum(o.x_band1) << ',' << json_string(o.x_band_label) << ']';
     }
     j << ",\"s\":[";
     for (size_t k = 0; k < ser.size(); ++k) {
@@ -197,8 +175,8 @@ std::string chart_payload(const std::vector<ChartSeries>& ser, const Frame& f, c
         }
         j << "\"y\":[";
         for (size_t i = 0; i < ser[k].y.size(); ++i) j << (i ? "," : "") << jnum(ser[k].y[i]);
-        j << "],\"c\":" << jstr(ser[k].line->color);
-        if (!ser[k].line->name.empty()) j << ",\"n\":" << jstr(ser[k].line->name);
+        j << "],\"c\":" << json_string(ser[k].line->color);
+        if (!ser[k].line->name.empty()) j << ",\"n\":" << json_string(ser[k].line->name);
         j << '}';
     }
     j << "]}";
@@ -219,6 +197,31 @@ std::string chart_box(const std::string& svg, const std::string& payload) {
 }
 
 } // namespace
+
+std::string json_string(const std::string& s) {
+    std::string o = "\"";
+    for (unsigned char c : s) {
+        switch (c) {
+            case '"': o += "\\\""; break;
+            case '\\': o += "\\\\"; break;
+            case '\n': o += "\\n"; break;
+            case '\r': o += "\\r"; break;
+            case '\t': o += "\\t"; break;
+            case '<': o += "\\u003c"; break;
+            case '>': o += "\\u003e"; break;
+            case '&': o += "\\u0026"; break;
+            default:
+                if (c < 0x20) {
+                    char b[8];
+                    std::snprintf(b, sizeof b, "\\u%04x", c);
+                    o += b;
+                } else {
+                    o += static_cast<char>(c);
+                }
+        }
+    }
+    return o + "\"";
+}
 
 HistogramBins histogram_bins(const std::vector<double>& values, int n_bins, double lo, double hi, double clip_q) {
     HistogramBins b;

@@ -249,16 +249,17 @@ struct TiffSpec {
     int spp = 1;
     bool tiled = false;
     uint16_t compression = COMPRESSION_NONE;
-    bool reduced_last_page = false;  // append a half-size reduced-resolution page
+    std::vector<int> pyramid;  // append one reduced page per downsampling factor
 };
 
 void write_tiff(const std::string& path, const TiffSpec& s, const std::function<double(int, int, int, int)>& value) {
     TIFF* t = TIFFOpen(path.c_str(), "w");
     ASSERT_NE(t, nullptr);
-    const int total = s.pages + (s.reduced_last_page ? 1 : 0);
+    const int total = s.pages + static_cast<int>(s.pyramid.size());
     for (int pg = 0; pg < total; ++pg) {
-        const bool reduced = pg == s.pages;
-        const uint32_t w = reduced ? s.width / 2 : s.width, h = reduced ? s.height / 2 : s.height;
+        const bool reduced = pg >= s.pages;
+        const uint32_t w = reduced ? s.width / s.pyramid[pg - s.pages] : s.width;
+        const uint32_t h = reduced ? s.height / s.pyramid[pg - s.pages] : s.height;
         TIFFSetField(t, TIFFTAG_IMAGEWIDTH, w);
         TIFFSetField(t, TIFFTAG_IMAGELENGTH, h);
         TIFFSetField(t, TIFFTAG_SAMPLESPERPIXEL, s.spp);
@@ -271,7 +272,7 @@ void write_tiff(const std::string& path, const TiffSpec& s, const std::function<
         const int bytes = s.bits / 8;
         auto put = [&](uint8_t* dst, int x, int y) {
             for (int k = 0; k < s.spp; ++k) {
-                const double v = reduced ? 255.0 : value(pg, x, y, k);
+                const double v = value(pg, x, y, k);
                 if (bytes == 1) dst[k] = static_cast<uint8_t>(v);
                 else if (bytes == 2) { const uint16_t u = static_cast<uint16_t>(v); std::memcpy(dst + 2 * k, &u, 2); }
                 else if (bytes == 4 && s.format == SAMPLEFORMAT_IEEEFP) {
@@ -282,7 +283,7 @@ void write_tiff(const std::string& path, const TiffSpec& s, const std::function<
             }
         };
         const size_t px_bytes = static_cast<size_t>(bytes) * s.spp;
-        if (s.tiled && !reduced) {
+        if (s.tiled) {
             const uint32_t tw = 16, th = 16;
             TIFFSetField(t, TIFFTAG_TILEWIDTH, tw);
             TIFFSetField(t, TIFFTAG_TILELENGTH, th);
@@ -316,7 +317,7 @@ void write_tiff(const std::string& path, const TiffSpec& s, const std::function<
 
 struct Synthetic {
     baysor::MoleculeData data;
-    std::vector<std::string> ncv;
+    std::vector<std::uint32_t> ncv;
     std::vector<double> edges;
     baysor::NoiseFitResult noise;
     std::vector<int> assignment, clusters;
@@ -368,7 +369,7 @@ Synthetic make_synthetic(bool with_z = true, unsigned seed = 7, double W = 200, 
     for (int i = 0; i < n; ++i) {
         s.data.confidence.push_back(s.assignment[i] > 0 ? 0.97 : 0.2);
         s.assign_conf.push_back(s.assignment[i] > 0 ? 0.9 : 0.4);
-        s.ncv.push_back(s.data.x[i] < W / 2 ? "#d04030" : "#3060d0");
+        s.ncv.push_back(s.data.x[i] < W / 2 ? 0xd04030u : 0x3060d0u);
         s.edges.push_back(s.assignment[i] > 0 ? 1.5 + 0.1 * (i % 7) : 6.0 + (i % 5));
     }
     s.noise.params.signal_mu = 1.8; s.noise.params.signal_sigma = 0.3;
@@ -867,9 +868,8 @@ TEST(StainImage, ParseImageArguments) {
 TEST(StainImage, AreaMeanWithinPagesAndMaxOverPages) {
     TempDir tmp("stain_basic");
     TiffSpec ts;
-    ts.width = 40; ts.height = 30; ts.pages = 3; ts.reduced_last_page = true;
-    // Page p is bright (200) in column band [10p, 10p + 10), 10 elsewhere;
-    // the reduced-resolution page (255) must be ignored.
+    ts.width = 40; ts.height = 30; ts.pages = 3;
+    // Page p is bright (200) in column band [10p, 10p + 10), 10 elsewhere.
     write_tiff(tmp.file("s.tif"), ts, [](int p, int x, int, int) { return (x >= 10 * p && x < 10 * p + 10) ? 200 : 10; });
     baysor::StainImageSpec spec{"dapi", tmp.file("s.tif"), 0.5, 100.0, 50.0};
 
@@ -896,6 +896,54 @@ TEST(StainImage, AreaMeanWithinPagesAndMaxOverPages) {
         const int col = 36 + i / 2;
         const float expected = col < 40 ? 10.0f : 0.0f;
         EXPECT_FLOAT_EQ(out[1][i], expected) << i;
+    }
+}
+
+TEST(StainImage, CoarseWindowsReadTheReducedPage) {
+    TempDir tmp("stain_pyramid");
+    // Page 0 is full resolution, page 1 is reduced 2x, page 2 is reduced 4x.
+    auto value = [](int page, int x, int y, int) {
+        if (page == 0) return 1000.0 + x + 400.0 * y;
+        if (page == 1) return 5000.0 + x + 10.0 * y;
+        return 9000.0 + x + 20.0 * y;
+    };
+    for (bool tiled : {false, true}) {
+        for (uint16_t comp : {static_cast<uint16_t>(COMPRESSION_NONE),
+                              static_cast<uint16_t>(COMPRESSION_ADOBE_DEFLATE)}) {
+            TiffSpec ts;
+            ts.width = 80; ts.height = 40; ts.bits = 16; ts.tiled = tiled; ts.compression = comp;
+            ts.pyramid = {2, 4};  // 40 x 20 and 20 x 10
+            const std::string path = tmp.file("pyr" + std::to_string(tiled) + std::to_string(comp) + ".tif");
+            write_tiff(path, ts, value);
+            const baysor::StainImageSpec spec{"dapi", path, 1.0, 0.0, 0.0};
+            auto run = [&](const baysor::RasterWindow& w) {
+                baysor::StainImageInfo info;
+                auto out = baysor::read_stain_windows(spec, {w}, &info);
+                EXPECT_EQ(info.n_pages, 1);
+                return out[0];
+            };
+            // One image pixel per output pixel: the full-resolution page.
+            const auto one = run({0.0, 0.0, 1.0, 8, 4});
+            for (int j = 0; j < 4; ++j)
+                for (int i = 0; i < 8; ++i) EXPECT_FLOAT_EQ(one[j * 8 + i], 1000.0f + i + 400.0f * j) << i << "," << j;
+            // Just below the 2x threshold: still the full-resolution page (mean of 2 x 2 pixels).
+            const auto below = run({0.0, 0.0, 1.99, 4, 2});
+            for (int j = 0; j < 2; ++j)
+                for (int i = 0; i < 4; ++i)
+                    EXPECT_NEAR(below[j * 4 + i], 1000.0 + (2 * i + 0.5) + 400.0 * (2 * j + 0.5), 1e-3) << i << "," << j;
+            // At the threshold: the 2x reduced page, one level pixel per output pixel.
+            const auto two = run({0.0, 0.0, 2.0, 6, 4});
+            for (int j = 0; j < 4; ++j)
+                for (int i = 0; i < 6; ++i) EXPECT_FLOAT_EQ(two[j * 6 + i], 5000.0f + i + 10.0f * j) << i << "," << j;
+            // 4x and 8x: the coarsest reduced page that is no larger than the output pixels.
+            const auto four = run({0.0, 0.0, 4.0, 4, 3});
+            for (int j = 0; j < 3; ++j)
+                for (int i = 0; i < 4; ++i) EXPECT_FLOAT_EQ(four[j * 4 + i], 9000.0f + i + 20.0f * j) << i << "," << j;
+            const auto eight = run({0.0, 0.0, 8.0, 2, 2});
+            for (int j = 0; j < 2; ++j)
+                for (int i = 0; i < 2; ++i)
+                    EXPECT_NEAR(eight[j * 2 + i], 9000.0 + (2 * i + 0.5) + 20.0 * (2 * j + 0.5), 1e-3) << i << "," << j;
+        }
     }
 }
 
@@ -1098,8 +1146,9 @@ TEST(SvgCharts, InteractiveLineChart) {
     EXPECT_NE(on.find("&quot;y1&quot;:94.5"), std::string::npos);
     EXPECT_NE(on.find("&quot;px&quot;:[58.0,26.0,"), std::string::npos);
     EXPECT_NE(on.find("&quot;xl&quot;:&quot;iteration&quot;"), std::string::npos);
-    // Series names are JSON-escaped and then HTML-escaped in the attribute.
-    EXPECT_NE(on.find("one \\&quot;x\\&quot; &amp; y"), std::string::npos);
+    // Series names are JSON-escaped (&, <, > as \uXXXX) and then HTML-escaped
+    // in the attribute.
+    EXPECT_NE(on.find("one \\&quot;x\\&quot; \\u0026 y"), std::string::npos);
 
     // Series with different x vectors carry their own x.
     const auto diff = baysor::svg_line_chart({{"a", "#1", {1, 2}, {1, 2}}, {"b", "#2", {1, 3}, {1, 2}}}, o);
@@ -1188,10 +1237,10 @@ TEST(Reports, TabInventoryFoldsAndMergedSummary) {
     nr.gene_molecules = {10, 20, 30};
     nr.gene_umap_x = {0.0, 1.0, 2.0};
     nr.gene_umap_y = {1.0, 0.0, 1.0};
-    nr.gene_colors = {"#ff0000", "#00ff00", "#0000ff"};
+    nr.gene_colors = {0xff0000u, 0x00ff00u, 0x0000ffu};
     in.ncv_report = &nr;
-    const auto out = baysor::generate_reports(in, true);
-    const std::string& h = out.html;
+    const auto out = baysor::generate_report(in);
+    const std::string& h = out;
     EXPECT_LT(h.find(">Segmentation Statistics</a>"), h.find(">Dataset Report</a>"));
     EXPECT_LT(h.find(">Dataset Report</a>"), h.find(">QC maps</a>"));
     EXPECT_NE(h.find("aria-controls=\"tab-stats\" aria-selected=\"true\""), std::string::npos);
@@ -1241,7 +1290,7 @@ TEST(Reports, GeneManifoldHasOnePointPerGeneAndBothViews) {
     nr.gene_molecules = {10, 20, 30};
     nr.gene_umap_x = {0.5, 1.5, 2.5};
     nr.gene_umap_y = {1.5, 0.5, 1.5};
-    nr.gene_colors = {"#ff0000", "#00ff00", "#0000ff"};
+    nr.gene_colors = {0xff0000u, 0x00ff00u, 0x0000ffu};
     in.ncv_report = &nr;
 
     baysor::ClusteringResult clustering;
@@ -1251,8 +1300,8 @@ TEST(Reports, GeneManifoldHasOnePointPerGeneAndBothViews) {
     clustering.exprs(0, 2) = 0.7; clustering.exprs(1, 2) = 0.3;
     in.clustering = &clustering;
 
-    const auto out = baysor::generate_reports(in, true);
-    const std::string ds = report_tab(out.html, "tab-dataset");
+    const auto out = baysor::generate_report(in);
+    const std::string ds = report_tab(out, "tab-dataset");
     EXPECT_NE(ds.find("data-fig=\"qc-manifold\""), std::string::npos);
     EXPECT_NE(ds.find("class=\"gene-manifold\""), std::string::npos);
     EXPECT_NE(ds.find("class=\"mf-canvas\""), std::string::npos);
@@ -1268,7 +1317,7 @@ TEST(Reports, GeneManifoldHasOnePointPerGeneAndBothViews) {
     EXPECT_NE(ds.find("var hit=Math.max(2,dotRadius()+1)"), std::string::npos);
     EXPECT_NE(ds.find("hover or tap a dot"), std::string::npos);
     EXPECT_NE(ds.find("ResizeObserver"), std::string::npos);
-    EXPECT_FALSE(loads_from_network(out.html));
+    EXPECT_FALSE(loads_from_network(out));
 }
 
 TEST(Reports, GeneManifoldFallbackUsesClusterShareNotRawCounts) {
@@ -1281,11 +1330,11 @@ TEST(Reports, GeneManifoldFallbackUsesClusterShareNotRawCounts) {
     nr.gene_molecules = {10, 20, 30};
     nr.gene_umap_x = {0.0, 1.0, 2.0};
     nr.gene_umap_y = {0.0, 1.0, 2.0};
-    nr.gene_colors = {"#ff0000", "#00ff00", "#0000ff"};
+    nr.gene_colors = {0xff0000u, 0x00ff00u, 0x0000ffu};
     in.ncv_report = &nr;
 
-    const auto out = baysor::generate_reports(in, true);
-    const std::string ds = report_tab(out.html, "tab-dataset");
+    const auto out = baysor::generate_report(in);
+    const std::string ds = report_tab(out, "tab-dataset");
     EXPECT_NE(ds.find("\"k\":[1,2,1]"), std::string::npos);
     EXPECT_NE(ds.find("\"kn\":2"), std::string::npos);
 }
@@ -1296,17 +1345,17 @@ TEST(Reports, IterationsRowAndConvergenceChartsCountIterations) {
     Synthetic s = make_synthetic();
     s.trace.counts.clear();
     for (int it = 0; it <= 30; ++it) s.trace.counts.insert(s.trace.counts.end(), {300 - it, 50 + it / 3});
-    const auto out = baysor::generate_reports(run_inputs(s), true);
-    const std::string stats = report_tab(out.html, "tab-stats");
+    const auto out = baysor::generate_report(run_inputs(s));
+    const std::string stats = report_tab(out, "tab-stats");
     // The merged Summary sits above the tabs.
-    EXPECT_NE(out.html.find("<td>Iterations</td><td>30</td>"), std::string::npos);
-    EXPECT_EQ(out.html.find("<td>Iterations</td><td>31"), std::string::npos);
+    EXPECT_NE(out.find("<td>Iterations</td><td>30</td>"), std::string::npos);
+    EXPECT_EQ(out.find("<td>Iterations</td><td>31"), std::string::npos);
     // Both thresholds have a point in every entry, so the chart payload shares
     // one x list, which starts at the initial state (0) and ends at iteration 30.
     EXPECT_NE(stats.find("&quot;x&quot;:[0,1,2,3,"), std::string::npos);
     EXPECT_NE(stats.find("&quot;x1&quot;:30"), std::string::npos);
     // Without the run's stability statistics the report shows no drift.
-    EXPECT_EQ(out.html.find("cell count change over the last"), std::string::npos);
+    EXPECT_EQ(out.find("cell count change over the last"), std::string::npos);
 }
 
 TEST(Reports, ConvergenceChartUsesTheQuantileShareAndStopWindow) {
@@ -1320,8 +1369,8 @@ TEST(Reports, ConvergenceChartUsesTheQuantileShareAndStopWindow) {
     clustering.converged = true;
     in.clustering = &clustering;
 
-    const auto out = baysor::generate_reports(in, true);
-    const std::string stats = report_tab(out.html, "tab-stats");
+    const auto out = baysor::generate_report(in);
+    const std::string stats = report_tab(out, "tab-stats");
     EXPECT_NE(stats.find("Molecule clustering convergence"), std::string::npos);
     EXPECT_NE(stats.find("changed by ≥ tolerance"), std::string::npos);
     EXPECT_NE(stats.find("0.1 % threshold"), std::string::npos);
@@ -1349,9 +1398,9 @@ TEST(Reports, PreviewReportIsOfflineAndHasTheViews) {
     in.gene_structure = &gs;
     in.settings.inset_px = 128;
     in.settings.n_dataset_insets = 4;
-    const auto out = baysor::generate_reports(in, /*with_segmentation_report=*/true);
-    EXPECT_EQ(out.html.find("id=\"tab-qc\""), std::string::npos); // no assignment: no QC tab
-    const std::string& h = out.html;
+    const auto out = baysor::generate_report(in);
+    EXPECT_EQ(out.find("id=\"tab-qc\""), std::string::npos); // no assignment: no QC tab
+    const std::string& h = out;
     EXPECT_FALSE(loads_from_network(h));
     for (const char* text : {"id=\"ds-overview\"", "class=\"viewer\"", "data-k=\"ncv\"", "data-k=\"density\"",
                              "data-k=\"confidence\"", "data-k=\"z\"", "figure class=\"inset\"", "Gene structure",
@@ -1367,13 +1416,13 @@ TEST(Reports, RunReportHasQcMapsAndMergedWarnings) {
     // A larger tissue field exercises the map raster and dataset insets.
     const Synthetic s = make_synthetic(true, 7, 400, 300);
     const auto in = run_inputs(s);
-    const auto out = baysor::generate_reports(in, true);
-    ASSERT_FALSE(out.html.empty());
-    EXPECT_FALSE(loads_from_network(out.html));
-    EXPECT_NE(out.html.find("svg class=\"poly\""), std::string::npos);
-    EXPECT_NE(out.html.find("data-k=\"cluster\""), std::string::npos);
-    EXPECT_NE(out.html.find("Molecule clusters"), std::string::npos);
-    const std::string& q = out.html;
+    const auto out = baysor::generate_report(in);
+    ASSERT_FALSE(out.empty());
+    EXPECT_FALSE(loads_from_network(out));
+    EXPECT_NE(out.find("svg class=\"poly\""), std::string::npos);
+    EXPECT_NE(out.find("data-k=\"cluster\""), std::string::npos);
+    EXPECT_NE(out.find("Molecule clusters"), std::string::npos);
+    const std::string& q = out;
     for (const char* text : {"mapmeta\" hidden data-k=\"noise\"", "data-k=\"assign_conf\"", "data-k=\"purity\"",
                              "data-k=\"n_mols\"", "data-k=\"cell_density\"", "data-k=\"area\"", "data-k=\"prior\"",
                              "data-k=\"dominant\"", "Dominant cluster", "class=\"supmeta\" hidden data-sup=\"cell\"",
@@ -1391,9 +1440,9 @@ TEST(Reports, RunReportHasQcMapsAndMergedWarnings) {
     // A wrong scale and a short run raise warnings.
     auto in2 = in;
     in2.scale = 1.0;
-    const auto out2 = baysor::generate_reports(in2, true);
-    EXPECT_NE(out2.html.find("scale may be off"), std::string::npos);
-    EXPECT_NE(out2.html.find("larger than 4× the expected area"), std::string::npos);
+    const auto out2 = baysor::generate_report(in2);
+    EXPECT_NE(out2.find("scale may be off"), std::string::npos);
+    EXPECT_NE(out2.find("larger than 4× the expected area"), std::string::npos);
 }
 
 // Every in-page link must resolve to an id of the page, also in a run without
@@ -1423,22 +1472,22 @@ TEST(Reports, LocalLinksResolveWithoutNcvColoursAndClusters) {
         auto in_run = in;
         in_run.ncv_color = nullptr;
         in_run.molecule_clusters = nullptr;
-        const auto out = baysor::generate_reports(in_run, true);
-        ASSERT_FALSE(out.html.empty());
-        EXPECT_FALSE(loads_from_network(out.html));
-        EXPECT_EQ(out.html.find("data-k=\"ncv\""), std::string::npos);
-        EXPECT_EQ(out.html.find("data-k=\"cluster\""), std::string::npos);
-        EXPECT_NE(out.html.find("data-k=\"plain\""), std::string::npos);  // grey molecules
-        check_links(out.html);
+        const auto out = baysor::generate_report(in_run);
+        ASSERT_FALSE(out.empty());
+        EXPECT_FALSE(loads_from_network(out));
+        EXPECT_EQ(out.find("data-k=\"ncv\""), std::string::npos);
+        EXPECT_EQ(out.find("data-k=\"cluster\""), std::string::npos);
+        EXPECT_NE(out.find("data-k=\"plain\""), std::string::npos);  // grey molecules
+        check_links(out);
     }
     {
         auto in_preview = in;
         in_preview.ncv_color = nullptr;
         in_preview.assignment = nullptr;
         in_preview.molecule_clusters = nullptr;
-        const auto out = baysor::generate_reports(in_preview, true);
-        ASSERT_FALSE(out.html.empty());
-        check_links(out.html);
+        const auto out = baysor::generate_report(in_preview);
+        ASSERT_FALSE(out.empty());
+        check_links(out);
     }
 }
 
@@ -1447,17 +1496,17 @@ TEST(Reports, LocalLinksResolveWithoutNcvColoursAndClusters) {
 TEST(Reports, OverviewAndMapViewsDrawCellOutlines) {
     const Synthetic s = make_synthetic(true, 7, 400, 300);
     const auto in = run_inputs(s);
-    const auto out = baysor::generate_reports(in, true);
+    const auto out = baysor::generate_report(in);
     auto count = [](const std::string& h, const std::string& needle) {
         size_t n = 0;
         for (size_t pos = h.find(needle); pos != std::string::npos; pos = h.find(needle, pos + 1)) ++n;
         return n;
     };
     // Whole overview, gene maps, cluster maps and the QC map viewer.
-    EXPECT_EQ(count(out.html, "<img class=\"poly big\""), 4u);
-    EXPECT_EQ(count(out.html, "data-g=\"poly\" data-k=\"on\""), 4u);
-    EXPECT_EQ(out.html.find("qc-loc"), std::string::npos);
-    for (const std::string* h : {&out.html}) {
+    EXPECT_EQ(count(out, "<img class=\"poly big\""), 4u);
+    EXPECT_EQ(count(out, "data-g=\"poly\" data-k=\"on\""), 4u);
+    EXPECT_EQ(out.find("qc-loc"), std::string::npos);
+    for (const std::string* h : {&out}) {
         EXPECT_NE(h->find("<label><input type=\"checkbox\" data-g=\"poly\"> cell outlines</label>"),
                   std::string::npos);
         // The layer is one PNG data URI, not an SVG path per cell.
@@ -1475,9 +1524,9 @@ TEST(Reports, OverviewAndMapViewsDrawCellOutlines) {
     baysor::ReportInputs prev;
     prev.data = &p.data;
     prev.ncv_color = &p.ncv;
-    const auto out3 = baysor::generate_reports(prev, false);
-    EXPECT_EQ(out3.html.find("<img class=\"poly big\""), std::string::npos);
-    EXPECT_EQ(out3.html.find("data-g=\"poly\""), std::string::npos);
+    const auto out3 = baysor::generate_report(prev);
+    EXPECT_EQ(out3.find("<img class=\"poly big\""), std::string::npos);
+    EXPECT_EQ(out3.find("data-g=\"poly\""), std::string::npos);
 }
 
 // The Summary states the two cell counts and what each counts: the cells with
@@ -1491,18 +1540,18 @@ TEST(Reports, PriorRowCountsTheMergedPriorFlag) {
     baysor::QcFlagSummary qc;
     qc.n_cells = 40;
     qc.n_flagged_cells = 3;
-    qc.per_flag[baysor::QC_FLAG_MERGED_PRIOR] = 3;
-    qc.per_flag[baysor::QC_FLAG_ADMIXED] = 7;
+    qc.per_flag[baysor::kQcFlagMergedPrior] = 3;
+    qc.per_flag[baysor::kQcFlagAdmixed] = 7;
     auto in = run_inputs(s);
     in.qc_flags = &qc;
-    const auto out = baysor::generate_reports(in, true);
-    EXPECT_NE(out.html.find("3 Baysor cells flagged <code>merged_prior</code>"), std::string::npos);
-    EXPECT_EQ(out.html.find("Baysor cells merge ≥ 2 prior cells"), std::string::npos);
+    const auto out = baysor::generate_report(in);
+    EXPECT_NE(out.find("3 Baysor cells flagged <code>merged_prior</code>"), std::string::npos);
+    EXPECT_EQ(out.find("Baysor cells merge ≥ 2 prior cells"), std::string::npos);
     // The row equals the flag count: another count changes the row.
-    qc.per_flag[baysor::QC_FLAG_MERGED_PRIOR] = 11;
-    const auto out2 = baysor::generate_reports(in, true);
-    EXPECT_NE(out2.html.find("11 Baysor cells flagged <code>merged_prior</code>"), std::string::npos);
-    EXPECT_NE(out2.html.find("<td>QC flags</td><td>3 of 40 cells"), std::string::npos);
+    qc.per_flag[baysor::kQcFlagMergedPrior] = 11;
+    const auto out2 = baysor::generate_report(in);
+    EXPECT_NE(out2.find("11 Baysor cells flagged <code>merged_prior</code>"), std::string::npos);
+    EXPECT_NE(out2.find("<td>QC flags</td><td>3 of 40 cells"), std::string::npos);
 }
 
 TEST(Reports, SummaryStatesBothCellCounts) {
@@ -1517,24 +1566,24 @@ TEST(Reports, SummaryStatesBothCellCounts) {
     ASSERT_GT(n_all, 1000);
     const int min_n = 30;
     const auto in = run_inputs(s);
-    const auto out = baysor::generate_reports(in, true);
+    const auto out = baysor::generate_report(in);
     const std::string all = "1,050", ge = "1,047", frag = "3";
     ASSERT_EQ(std::to_string(n_all), "1050");
-    EXPECT_NE(out.html.find(ge + " cells with ≥ " + std::to_string(min_n) + " molecules"),
+    EXPECT_NE(out.find(ge + " cells with ≥ " + std::to_string(min_n) + " molecules"),
               std::string::npos);
-    EXPECT_NE(out.html.find(all + " rows in <code>segmentation_cell_stats.csv</code>"),
+    EXPECT_NE(out.find(all + " rows in <code>segmentation_cell_stats.csv</code>"),
               std::string::npos);
-    EXPECT_NE(out.html.find(frag + " smaller fragments with fewer than " + std::to_string(min_n) +
+    EXPECT_NE(out.find(frag + " smaller fragments with fewer than " + std::to_string(min_n) +
                                     " molecules"),
               std::string::npos);
-    EXPECT_NE(out.html.find("The count matrix and the loom hold the same " + all + " cells"),
+    EXPECT_NE(out.find("The count matrix and the loom hold the same " + all + " cells"),
               std::string::npos);
     // One merged Summary: no repeated cell counts or global rows.
-    EXPECT_EQ(occurrences(out.html, all + " rows in <code>segmentation_cell_stats.csv</code>"), 1u);
+    EXPECT_EQ(occurrences(out, all + " rows in <code>segmentation_cell_stats.csv</code>"), 1u);
     for (const char* key : {"Cells", "Molecules", "Genes", "Input", "Command", "Maps"})
-        EXPECT_EQ(occurrences(out.html, "<td>" + std::string(key) + "</td>"), 1u);
-    EXPECT_NE(out.html.find("Noise (not assigned to cells)"), std::string::npos);
-    EXPECT_NE(out.html.find("Noise (molecule confidence model)"), std::string::npos);
+        EXPECT_EQ(occurrences(out, "<td>" + std::string(key) + "</td>"), 1u);
+    EXPECT_NE(out.find("Noise (not assigned to cells)"), std::string::npos);
+    EXPECT_NE(out.find("Noise (molecule confidence model)"), std::string::npos);
 }
 
 // Every figure, or set of figures drawn together, is a <div class="fig">
@@ -1545,7 +1594,7 @@ TEST(Reports, SummaryStatesBothCellCounts) {
 // of the reports lives outside such a block.
 TEST(Reports, EveryFigureHasHowToReadText) {
     const Synthetic s = make_synthetic(true, 7, 400, 300);
-    const auto run = baysor::generate_reports(run_inputs(s), true);
+    const auto run = baysor::generate_report(run_inputs(s));
     const Synthetic p = make_synthetic();
     baysor::ReportInputs prev;
     prev.data = &p.data;
@@ -1553,10 +1602,10 @@ TEST(Reports, EveryFigureHasHowToReadText) {
     prev.edge_lengths = &p.edges;
     prev.noise = &p.noise;
     prev.confidence_nn_id = 5;
-    const auto preview = baysor::generate_reports(prev, false);
-    EXPECT_EQ(preview.html.find("id=\"tab-qc\""), std::string::npos);
+    const auto preview = baysor::generate_report(prev);
+    EXPECT_EQ(preview.find("id=\"tab-qc\""), std::string::npos);
 
-    for (const std::string* h : {&run.html, &preview.html}) {
+    for (const std::string* h : {&run, &preview}) {
         std::string body = report_main(*h);
         ASSERT_FALSE(body.empty());
         const auto figs = take_fig_blocks(body);
@@ -1606,18 +1655,18 @@ TEST(Reports, EveryFigureHasHowToReadText) {
 // Each figure has exactly one home in the tabbed page.
 TEST(Reports, FiguresAreNotDuplicatedBetweenTabs) {
     const Synthetic s = make_synthetic(true, 7, 400, 300);
-    const auto out = baysor::generate_reports(run_inputs(s), true);
-    const std::string stats = report_tab(out.html, "tab-stats");
-    const std::string ds = report_tab(out.html, "tab-dataset"), qc = report_tab(out.html, "tab-qc");
-    EXPECT_EQ(occurrences(out.html, "data-fig=\"ds-noise-model\""), 0u);
-    EXPECT_EQ(occurrences(out.html, "data-fig=\"ds-mol-conf-hist\""), 0u);
-    EXPECT_EQ(occurrences(out.html, "data-fig=\"qc-conf\""), 1u);
-    EXPECT_EQ(occurrences(out.html, "Noise model"), 1u);
+    const auto out = baysor::generate_report(run_inputs(s));
+    const std::string stats = report_tab(out, "tab-stats");
+    const std::string ds = report_tab(out, "tab-dataset"), qc = report_tab(out, "tab-qc");
+    EXPECT_EQ(occurrences(out, "data-fig=\"ds-noise-model\""), 0u);
+    EXPECT_EQ(occurrences(out, "data-fig=\"ds-mol-conf-hist\""), 0u);
+    EXPECT_EQ(occurrences(out, "data-fig=\"qc-conf\""), 1u);
+    EXPECT_EQ(occurrences(out, "Noise model"), 1u);
     EXPECT_LT(stats.find("id=\"qc-conf\""), stats.find("data-fig=\"qc-conf\""));
     EXPECT_EQ(occurrences(qc, "class=\"viewer"), 1u);
     EXPECT_EQ(occurrences(ds, "class=\"viewer"), 3u);
     EXPECT_EQ(occurrences(stats, "class=\"viewer"), 0u);
-    std::string body = report_main(out.html);
+    std::string body = report_main(out);
     const auto figs = take_fig_blocks(body);
     std::set<std::string> ids;
     for (const auto& f : figs) {
@@ -1626,8 +1675,8 @@ TEST(Reports, FiguresAreNotDuplicatedBetweenTabs) {
     }
     // Every PNG payload is embedded once; repeated layers reference it.
     std::set<std::string> images;
-    for (const auto& uri : data_uris(out.html)) EXPECT_TRUE(images.insert(uri).second);
-    EXPECT_NE(out.html.find("data-image-ref=\""), std::string::npos);
+    for (const auto& uri : data_uris(out)) EXPECT_TRUE(images.insert(uri).second);
+    EXPECT_NE(out.find("data-image-ref=\""), std::string::npos);
 
     // Preview keeps its noise-model charts in Statistics too.
     const Synthetic p = make_synthetic();
@@ -1637,18 +1686,18 @@ TEST(Reports, FiguresAreNotDuplicatedBetweenTabs) {
     prev.edge_lengths = &p.edges;
     prev.noise = &p.noise;
     prev.confidence_nn_id = 5;
-    const auto preview = baysor::generate_reports(prev, false);
-    EXPECT_EQ(occurrences(preview.html, "data-fig=\"ds-noise-model\""), 1u);
-    EXPECT_EQ(occurrences(preview.html, "data-fig=\"ds-mol-conf-hist\""), 1u);
-    EXPECT_EQ(preview.html.find("segmentation_report.html"), std::string::npos);
+    const auto preview = baysor::generate_report(prev);
+    EXPECT_EQ(occurrences(preview, "data-fig=\"ds-noise-model\""), 1u);
+    EXPECT_EQ(occurrences(preview, "data-fig=\"ds-mol-conf-hist\""), 1u);
+    EXPECT_EQ(preview.find("segmentation_report.html"), std::string::npos);
 }
 
 TEST(Reports, QcHasNoInsetsButDatasetOverviewKeepsLinkedInsets) {
     const Synthetic s = make_synthetic(true, 7, 400, 300);
-    const auto out = baysor::generate_reports(run_inputs(s), true);
-    const std::string qc = report_tab(out.html, "tab-qc"), ds = report_tab(out.html, "tab-dataset");
+    const auto out = baysor::generate_report(run_inputs(s));
+    const std::string qc = report_tab(out, "tab-qc"), ds = report_tab(out, "tab-dataset");
     for (const char* removed : {"qc-gallery", "qc-inset-", "gallery boxes", "Random tissue spot"})
-        EXPECT_EQ(out.html.find(removed), std::string::npos) << removed;
+        EXPECT_EQ(out.find(removed), std::string::npos) << removed;
     EXPECT_EQ(qc.find("class=\"boxes\""), std::string::npos);
     EXPECT_EQ(qc.find("figure class=\"inset\""), std::string::npos);
     const size_t spots = occurrences(ds, "<a class=\"spot\" href=\"#ds-inset-");
@@ -1693,10 +1742,10 @@ TEST(Reports, MonolithInsetCaptionCountsTheWindow) {
     recorder.inset_molecule_loader = [&](const std::vector<baysor::BBox>& w,
                                          const std::vector<baysor::BBox>&,
                                          baysor::InsetMolecules&) { windows = w; };
-    (void)baysor::generate_reports(recorder, true);
+    (void)baysor::generate_report(recorder);
     ASSERT_FALSE(windows.empty());
-    const auto out = baysor::generate_reports(run_inputs(s), true);
-    const auto [label, detail] = first_inset_caption(report_tab(out.html, "tab-dataset"));
+    const auto out = baysor::generate_report(run_inputs(s));
+    const auto [label, detail] = first_inset_caption(report_tab(out, "tab-dataset"));
     ASSERT_FALSE(label.empty());
     const baysor::BBox& w = windows.front();
     std::int64_t inside = 0;
@@ -1753,7 +1802,7 @@ TEST(Reports, SampledInsetsUseTheCompleteWindowRows) {
         }
         rows_returned = out.x.size();
     };
-    const auto out = baysor::generate_reports(in, true);
+    const auto out = baysor::generate_report(in);
     ASSERT_EQ(calls, 1);
     ASSERT_FALSE(exact.empty());
     ASSERT_EQ(exact.size(), padded.size());
@@ -1765,7 +1814,7 @@ TEST(Reports, SampledInsetsUseTheCompleteWindowRows) {
         EXPECT_LE(padded[i].ymin, exact[i].ymin);
         EXPECT_GE(padded[i].ymax, exact[i].ymax);
     }
-    const std::string ds = report_tab(out.html, "tab-dataset");
+    const std::string ds = report_tab(out, "tab-dataset");
     for (const auto& w : exact) {
         std::int64_t inside = 0;
         for (int i = 0; i < s.data.n_molecules(); ++i) {
@@ -1805,8 +1854,8 @@ TEST(Reports, CappedInsetCaptionSaysHowManyAreDrawn) {
             out.cluster_rgb.push_back(0x808080);
         }
     };
-    const auto out = baysor::generate_reports(in, true);
-    const std::string ds = report_tab(out.html, "tab-dataset");
+    const auto out = baysor::generate_report(in);
+    const std::string ds = report_tab(out, "tab-dataset");
     EXPECT_NE(ds.find("300 of " + thousands(4321) + " molecules drawn"), std::string::npos) << ds.substr(0, 200);
     EXPECT_NE(ds.find(thousands(4321) + " molecules"), std::string::npos);
 }
@@ -1823,13 +1872,13 @@ TEST(Reports, DocumentationLinksAreHyperlinksNotRawUrls) {
     stab.n_cells_end = 250;
     stab.cell_drift = 0.084;
     in.stability = &stab;
-    const auto out = baysor::generate_reports(in, true);
-    const std::string qc = out.html;
+    const auto out = baysor::generate_report(in);
+    const std::string qc = out;
     EXPECT_NE(qc.find("<a href=\"https://kharchenkolab.github.io/Baysor/latest/run/#choosing-iters\" "
                       "target=\"_blank\" rel=\"noopener\">choosing the number of iterations</a>"),
               std::string::npos);
     EXPECT_EQ(qc.find("(see https://"), std::string::npos);
-    for (const std::string* h : {&out.html}) {
+    for (const std::string* h : {&out}) {
         EXPECT_EQ(bare_urls(*h).size(), 0u) << bare_urls(*h).front();
     }
 }
@@ -1839,8 +1888,8 @@ TEST(Reports, DocumentationLinksAreHyperlinksNotRawUrls) {
 // URL before any section id exists and the target is scrolled in afterwards.
 TEST(Reports, DeepLinksScrollAfterTheFirstPaint) {
     const Synthetic s = make_synthetic();
-    const auto out = baysor::generate_reports(run_inputs(s), true);
-    for (const std::string* h : {&out.html}) {
+    const auto out = baysor::generate_report(run_inputs(s));
+    for (const std::string* h : {&out}) {
         const size_t boot = h->find("window.__baysorDeepLink");
         ASSERT_NE(boot, std::string::npos);
         // Before the first section id: the parser has not seen the target yet.
@@ -1866,13 +1915,13 @@ TEST(Reports, IdenticalForAnyThreadCount) {
     std::string one, four;
     {
         baysor_test::PoolSizeGuard g(1);
-        const auto o = baysor::generate_reports(in, true);
-        one = o.html;
+        const auto o = baysor::generate_report(in);
+        one = o;
     }
     {
         baysor_test::PoolSizeGuard g(4);
-        const auto o = baysor::generate_reports(in, true);
-        four = o.html;
+        const auto o = baysor::generate_report(in);
+        four = o;
     }
     EXPECT_EQ(one, four);
 }
@@ -1888,8 +1937,8 @@ TEST(Reports, StainLayersAndCoverageWarning) {
     // "dapi membrane" exercises a name with a space: the name is only the label,
     // the layer key is the stain's position (data-all marks a composite member).
     in.stains = {{"dapi membrane", tmp.file("dapi.tif"), 2.0, 0.0, 0.0}, {"half", tmp.file("dapi.tif"), 1.0, 0.0, 0.0}};
-    const auto out = baysor::generate_reports(in, true);
-    for (const std::string* h : {&out.html}) {
+    const auto out = baysor::generate_report(in);
+    for (const std::string* h : {&out}) {
         EXPECT_NE(h->find("img class=\"stain s0\" data-g=\"bg\" data-k=\"s0\" data-all=\"1\""), std::string::npos);
         EXPECT_NE(h->find("img class=\"stain s1\" data-g=\"bg\" data-k=\"s1\" data-all=\"1\""), std::string::npos);
         EXPECT_NE(h->find("data-g=\"bg\" value=\"s0\""), std::string::npos);
@@ -1899,14 +1948,13 @@ TEST(Reports, StainLayersAndCoverageWarning) {
         EXPECT_FALSE(loads_from_network(*h));
     }
     // The second registration covers only a quarter of the data.
-    EXPECT_NE(out.html.find("Stain <b>half</b> covers only"), std::string::npos);
-    EXPECT_EQ(out.html.find("Stain <b>dapi membrane</b> covers only"), std::string::npos);
-    EXPECT_GE(out.stain_seconds, 0.0);
+    EXPECT_NE(out.find("Stain <b>half</b> covers only"), std::string::npos);
+    EXPECT_EQ(out.find("Stain <b>dapi membrane</b> covers only"), std::string::npos);
 
     in.stains = {{"bad", tmp.file("missing.tif"), 1.0, 0.0, 0.0}};
-    EXPECT_THROW(baysor::generate_reports(in, true), std::runtime_error);
+    EXPECT_THROW(baysor::generate_report(in), std::runtime_error);
     baysor::ReportInputs none;
-    EXPECT_THROW(baysor::generate_reports(none, false), std::invalid_argument);
+    EXPECT_THROW(baysor::generate_report(none), std::invalid_argument);
 }
 
 TEST(Reports, TextsFollowTheFiguresTheyDescribe) {
@@ -1915,34 +1963,34 @@ TEST(Reports, TextsFollowTheFiguresTheyDescribe) {
     // clause only for 3D, and "1 cell" in the singular.
     const Synthetic s = make_synthetic(false);
     {
-        const auto run = baysor::generate_reports(run_inputs(s), true);
+        const auto run = baysor::generate_report(run_inputs(s));
         // A 2D run has outlines, no 3D clause and no double period.
-        EXPECT_NE(run.html.find("Lines are the Baysor cell outlines"), std::string::npos);
-        EXPECT_EQ(run.html.find("as in a 2D run"), std::string::npos);
-        EXPECT_EQ(run.html.find("a 2D run.."), std::string::npos);
-        EXPECT_EQ(run.html.find("..</p>"), std::string::npos);
+        EXPECT_NE(run.find("Lines are the Baysor cell outlines"), std::string::npos);
+        EXPECT_EQ(run.find("as in a 2D run"), std::string::npos);
+        EXPECT_EQ(run.find("a 2D run.."), std::string::npos);
+        EXPECT_EQ(run.find("..</p>"), std::string::npos);
         // NCV colours are the first layer here, so the overview describes them.
-        EXPECT_NE(run.html.find("coloured by the gene composition"), std::string::npos);
-        EXPECT_NE(run.html.find("NCV colour = the gene composition"), std::string::npos);
+        EXPECT_NE(run.find("coloured by the gene composition"), std::string::npos);
+        EXPECT_NE(run.find("NCV colour = the gene composition"), std::string::npos);
     }
     {
         // One cell above min_molecules_per_cell: the row is singular.
         Synthetic one = make_synthetic();
         for (int i = 0; i < one.cell_stats.rows(); ++i) one.cell_stats(i, 3) = i == 0 ? 40 : 5;
-        const auto out = baysor::generate_reports(run_inputs(one), true);
-        EXPECT_NE(out.html.find("1 cell with ≥ 30 molecules"), std::string::npos);
-        EXPECT_EQ(out.html.find("1 cells"), std::string::npos);
+        const auto out = baysor::generate_report(run_inputs(one));
+        EXPECT_NE(out.find("1 cell with ≥ 30 molecules"), std::string::npos);
+        EXPECT_EQ(out.find("1 cells"), std::string::npos);
     }
     {
         // Without NCV colours the first layer is the clusters: no NCV sentence.
         const Synthetic c = make_synthetic();
         auto in = run_inputs(c);
         in.ncv_color = nullptr;
-        const auto out = baysor::generate_reports(in, true);
-        EXPECT_EQ(out.html.find("coloured by the gene composition"), std::string::npos);
-        EXPECT_EQ(out.html.find("NCV colour = "), std::string::npos);
-        EXPECT_NE(out.html.find("coloured by its molecule cluster"), std::string::npos);
-        EXPECT_NE(out.html.find("Cluster colour = the molecule cluster"), std::string::npos);
+        const auto out = baysor::generate_report(in);
+        EXPECT_EQ(out.find("coloured by the gene composition"), std::string::npos);
+        EXPECT_EQ(out.find("NCV colour = "), std::string::npos);
+        EXPECT_NE(out.find("coloured by its molecule cluster"), std::string::npos);
+        EXPECT_NE(out.find("Cluster colour = the molecule cluster"), std::string::npos);
     }
     {
         // No colours and no clusters at all: the density layer is the first.
@@ -1950,10 +1998,10 @@ TEST(Reports, TextsFollowTheFiguresTheyDescribe) {
         auto in = run_inputs(c);
         in.ncv_color = nullptr;
         in.molecule_clusters = nullptr;
-        const auto out = baysor::generate_reports(in, true);
-        EXPECT_EQ(out.html.find("NCV colour = "), std::string::npos);
-        EXPECT_NE(out.html.find("the first layer is the smoothed molecule density"), std::string::npos);
-        EXPECT_NE(out.html.find("The density layer is a Gaussian-kernel estimate"), std::string::npos);
+        const auto out = baysor::generate_report(in);
+        EXPECT_EQ(out.find("NCV colour = "), std::string::npos);
+        EXPECT_NE(out.find("the first layer is the smoothed molecule density"), std::string::npos);
+        EXPECT_NE(out.find("The density layer is a Gaussian-kernel estimate"), std::string::npos);
     }
     {
         // A preview has no cell outlines, so it must not promise them.
@@ -1964,17 +2012,17 @@ TEST(Reports, TextsFollowTheFiguresTheyDescribe) {
         in.edge_lengths = &p.edges;
         in.noise = &p.noise;
         in.confidence_nn_id = 5;
-        const auto out = baysor::generate_reports(in, false);
-        EXPECT_EQ(out.html.find("Lines are the Baysor cell outlines"), std::string::npos);
-        EXPECT_EQ(out.html.find("as in a 2D run"), std::string::npos);
-        EXPECT_EQ(out.html.find("..</p>"), std::string::npos);
+        const auto out = baysor::generate_report(in);
+        EXPECT_EQ(out.find("Lines are the Baysor cell outlines"), std::string::npos);
+        EXPECT_EQ(out.find("as in a 2D run"), std::string::npos);
+        EXPECT_EQ(out.find("..</p>"), std::string::npos);
     }
     {
         // 3D: the outline sentence says how they are computed.
         const Synthetic c = make_synthetic(true, 7, 400, 300);
-        const auto out = baysor::generate_reports(run_inputs(c), true);
-        EXPECT_NE(out.html.find("as in a 2D run"), std::string::npos);
-        EXPECT_EQ(out.html.find("a 2D run.."), std::string::npos);
+        const auto out = baysor::generate_report(run_inputs(c));
+        EXPECT_NE(out.find("as in a 2D run"), std::string::npos);
+        EXPECT_EQ(out.find("a 2D run.."), std::string::npos);
     }
     {
         // The sampled-report note uses <i>, not Markdown, and ends once.
@@ -1990,11 +2038,11 @@ TEST(Reports, TextsFollowTheFiguresTheyDescribe) {
                 st.cluster_counts.assign(16, 0);
             }
         };
-        const auto out = baysor::generate_reports(in, true);
-        EXPECT_NE(out.html.find("<i>Split run</i>"), std::string::npos);
-        EXPECT_EQ(out.html.find("*Split"), std::string::npos);
-        EXPECT_EQ(out.html.find("how many it shows..</p>"), std::string::npos);
-        EXPECT_NE(out.html.find("how many it shows.</p>"), std::string::npos);
+        const auto out = baysor::generate_report(in);
+        EXPECT_NE(out.find("<i>Split run</i>"), std::string::npos);
+        EXPECT_EQ(out.find("*Split"), std::string::npos);
+        EXPECT_EQ(out.find("how many it shows..</p>"), std::string::npos);
+        EXPECT_NE(out.find("how many it shows.</p>"), std::string::npos);
     }
 }
 
@@ -2005,10 +2053,10 @@ TEST(Reports, EmptyMoleculeDataThrows) {
     empty.gene_names = {"G1"};
     baysor::ReportInputs in;
     in.data = &empty;
-    EXPECT_THROW(baysor::generate_reports(in, false), std::invalid_argument);
-    EXPECT_THROW(baysor::generate_reports(in, true), std::invalid_argument);
+    EXPECT_THROW(baysor::generate_report(in), std::invalid_argument);
+    EXPECT_THROW(baysor::generate_report(in), std::invalid_argument);
     baysor::ReportInputs none;
-    EXPECT_THROW(baysor::generate_reports(none, false), std::invalid_argument);
+    EXPECT_THROW(baysor::generate_report(none), std::invalid_argument);
 }
 
 // A run whose every cell is below min_molecules_per_cell: no cell statistics
@@ -2016,14 +2064,14 @@ TEST(Reports, EmptyMoleculeDataThrows) {
 TEST(Reports, RunWithoutCellsAboveTheMinimum) {
     Synthetic s = make_synthetic();
     for (int i = 0; i < s.cell_stats.rows(); ++i) s.cell_stats(i, 3) = 5;  // below min_molecules_per_cell
-    const auto out = baysor::generate_reports(run_inputs(s), true);
-    ASSERT_FALSE(out.html.empty());
-    EXPECT_NE(out.html.find("0 cells with ≥ 30 molecules"), std::string::npos);
+    const auto out = baysor::generate_report(run_inputs(s));
+    ASSERT_FALSE(out.empty());
+    EXPECT_NE(out.find("0 cells with ≥ 30 molecules"), std::string::npos);
     const std::string all = std::to_string(s.cell_stats.rows());
-    EXPECT_NE(out.html.find(all + " rows in <code>segmentation_cell_stats.csv</code>"), std::string::npos);
-    EXPECT_NE(out.html.find("id=\"tab-stats\""), std::string::npos);
-    EXPECT_NE(out.html.find("Molecules per cell"), std::string::npos);  // the chart card, though empty of cells
-    EXPECT_FALSE(loads_from_network(out.html));
+    EXPECT_NE(out.find(all + " rows in <code>segmentation_cell_stats.csv</code>"), std::string::npos);
+    EXPECT_NE(out.find("id=\"tab-stats\""), std::string::npos);
+    EXPECT_NE(out.find("Molecules per cell"), std::string::npos);  // the chart card, though empty of cells
+    EXPECT_FALSE(loads_from_network(out));
 }
 
 TEST(Reports, StainKeysIgnoreReservedAndDuplicateNames) {
@@ -2039,8 +2087,8 @@ TEST(Reports, StainKeysIgnoreReservedAndDuplicateNames) {
     in.stains = {{"all", tmp.file("dapi.tif"), 2.0, 0.0, 0.0},
                  {"none", tmp.file("dapi.tif"), 2.0, 0.0, 0.0},
                  {"none", tmp.file("dapi.tif"), 2.0, 0.0, 0.0}};
-    const auto out = baysor::generate_reports(in, true);
-    const std::string& h = out.html;
+    const auto out = baysor::generate_report(in);
+    const std::string& h = out;
     for (const char* key : {"s0", "s1", "s2"}) {
         EXPECT_NE(h.find(std::string("data-g=\"bg\" data-k=\"") + key + "\" data-all=\"1\""), std::string::npos) << key;
         // One radio button per stain in each of the two control bars.
@@ -2072,18 +2120,18 @@ TEST(Reports, SizeIsBoundedByPixelBudgets) {
     in.data = &d;
     in.settings.inset_px = 96;
     in.settings.overview_max_mpx = 1.0;
-    const auto out = baysor::generate_reports(in, false);
-    EXPECT_FALSE(loads_from_network(out.html));
+    const auto out = baysor::generate_report(in);
+    EXPECT_FALSE(loads_from_network(out));
     // Without NCV colours the overview still has density and confidence layers.
-    EXPECT_NE(out.html.find("data-k=\"density\""), std::string::npos);
+    EXPECT_NE(out.find("data-k=\"density\""), std::string::npos);
     size_t px = 0;
-    for (const auto& uri : data_uris(out.html)) {
+    for (const auto& uri : data_uris(out)) {
         const Png p = decode_uri(uri);
         px += static_cast<size_t>(p.width) * p.height;
     }
     // Overview layers (<= 1 Mpx each) + insets + small maps.
     EXPECT_LT(px, 6'000'000u);
-    EXPECT_LT(out.html.size(), 8'000'000u);
+    EXPECT_LT(out.size(), 8'000'000u);
 }
 
 // ===========================================================================
@@ -2214,8 +2262,8 @@ TEST(KernelMaps, IndexedPngRoundTrip) {
 
 TEST(Reports, MobileFriendlyAndLazyMarkup) {
     const Synthetic s = make_synthetic(true, 7, 400, 300);
-    const auto out = baysor::generate_reports(run_inputs(s), true);
-    for (const std::string* h : {&out.html}) {
+    const auto out = baysor::generate_report(run_inputs(s));
+    for (const std::string* h : {&out}) {
         EXPECT_NE(h->find("name=\"viewport\" content=\"width=device-width"), std::string::npos);
         EXPECT_NE(h->find("@media (max-width:700px)"), std::string::npos);
         EXPECT_NE(h->find("@media (pointer:coarse)"), std::string::npos);
@@ -2232,7 +2280,7 @@ TEST(Reports, MobileFriendlyAndLazyMarkup) {
         EXPECT_EQ(eager, 0u);
     }
     // The QC raster resolves h/2: pixel = 2 um for scale 4.
-    EXPECT_NE(out.html.find("2.00 µm/px"), std::string::npos);
+    EXPECT_NE(out.find("2.00 µm/px"), std::string::npos);
 }
 
 // ===========================================================================
@@ -2299,19 +2347,19 @@ baysor::PolygonCollection cell_polygons() {
 TEST(ReportOutlines3d, ReportDrawsTheStoredPolygonsFor3dData) {
     Data3d d = make_data(/*with_z=*/true);
     const auto stored = cell_polygons();
-    const auto out = baysor::generate_reports(report_inputs(d, &stored), /*with_segmentation_report=*/false);
-    EXPECT_NE(out.html.find("svg class=\"poly\""), std::string::npos);
+    const auto out = baysor::generate_report(report_inputs(d, &stored));
+    EXPECT_NE(out.find("svg class=\"poly\""), std::string::npos);
 }
 
 TEST(ReportOutlines3d, ReportDrawsNoOutlinesWithoutStoredPolygons) {
     Data3d d = make_data(/*with_z=*/true);
-    const auto out = baysor::generate_reports(report_inputs(d), /*with_segmentation_report=*/false);
-    EXPECT_EQ(out.html.find("svg class=\"poly\""), std::string::npos);
+    const auto out = baysor::generate_report(report_inputs(d));
+    EXPECT_EQ(out.find("svg class=\"poly\""), std::string::npos);
 }
 
 TEST(ReportOutlines3d, ReportDrawsTheStoredPolygonsFor2dData) {
     Data3d d = make_data(/*with_z=*/false);
     const auto stored = cell_polygons();
-    const auto out = baysor::generate_reports(report_inputs(d, &stored), /*with_segmentation_report=*/false);
-    EXPECT_NE(out.html.find("svg class=\"poly\""), std::string::npos);
+    const auto out = baysor::generate_report(report_inputs(d, &stored));
+    EXPECT_NE(out.find("svg class=\"poly\""), std::string::npos);
 }

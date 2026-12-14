@@ -53,9 +53,11 @@ Dockerfile installs OpenJPEG in both build and runtime stages.
 The stain reader uses libtiff for directories/registration and raw tile
 access, OpenJPEG for JPEG 2000 (schemes 34712, 33003, 33005), and libtiff's
 normal decoder otherwise. It checks component layout against TIFF tags,
-decodes only intersecting tiles, and max-projects full-resolution pages.
+decodes only intersecting tiles, reads a reduced pyramid level for windows at
+least 2x coarser than the image, and max-projects full-resolution pages.
 The tiny lossless test fixtures in `tests/data/jpeg2000/` are generated
-independently with tifffile/imagecodecs; Python is not needed to run them.
+independently with tifffile/imagecodecs, including a two-level SubIFD pyramid;
+Python is not needed to run them.
 
 ## Tests
 

@@ -94,4 +94,8 @@ std::string format_number(double v);
 /// Escape &, <, >, " and ' for HTML / SVG text.
 std::string esc(const std::string& s);
 
+/// A JSON string literal: quotes and control characters escaped, and &, <, >
+/// as \uXXXX, so a payload can be inlined in an HTML page.
+std::string json_string(const std::string& s);
+
 } // namespace baysor

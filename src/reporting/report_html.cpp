@@ -4,6 +4,7 @@
 #include "baysor/utils/thread_pool.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <string_view>
@@ -776,6 +777,24 @@ std::string outline_uri(const Image8& img) {
     return png_indexed_data_uri(index, {{0, 0, 0}, {0, 0, 0}}, {0, 255}, /*level=*/3);
 }
 
+/// The viewer div and its stage div: the window as the stage's pixel size and
+/// data attributes (the script pans and zooms it).
+std::string stage_open(const std::string& id, const std::string& css_class,
+                       const RasterWindow& win, const char* vh, int height_px) {
+    return "<div class=\"" + css_class + "\" id=\"" + id + "\" style=\"height:min(" + vh + "," +
+           std::to_string(height_px) + "px)\"><div class=\"stage\" data-w=\"" + std::to_string(win.width) +
+           "\" data-h=\"" + std::to_string(win.height) + "\" data-x0=\"" + px(win.x0) + "\" data-y0=\"" +
+           px(win.y0) + "\" data-p=\"" + px(win.um_per_px) + "\" style=\"width:" + std::to_string(win.width) +
+           "px;height:" + std::to_string(win.height) + "px\">";
+}
+
+/// The zoom and fit buttons of a viewer (the lightbox of page_tail has its
+/// own, without titles).
+std::string zoom_buttons() {
+    return "<div class=\"vctl\"><button data-zoom=\"1.5\" title=\"zoom in\">+</button><button data-zoom=\"0.667\" "
+           "title=\"zoom out\">&minus;</button><button data-zoom=\"fit\" title=\"fit\">fit</button></div>";
+}
+
 } // namespace
 
 std::string outline_toggle(bool on) {
@@ -784,9 +803,11 @@ std::string outline_toggle(bool on) {
 }
 
 std::string layer_controls(const Context& c, const std::string& scope, const std::string& prefix,
-                           const std::vector<std::pair<std::string, std::string>>& mol_modes, bool polygons) {
+                           const std::string& caption,
+                           const std::vector<std::pair<std::string, std::string>>& mol_modes,
+                           bool composite_swatches, const std::string& extra) {
     std::string s = "<div class=\"ctl\" data-scope=\"" + esc(scope) + "\">";
-    s += "<div class=\"grp\"><span>Molecules:</span>";
+    s += "<div class=\"grp\"><span>" + caption + "</span>";
     for (size_t i = 0; i < mol_modes.size(); ++i) {
         s += "<label><input type=\"radio\" name=\"" + prefix + "-mol\" data-g=\"mol\" value=\"" + mol_modes[i].first +
              "\"" + (i == 0 ? " checked" : "") + "> " + esc(mol_modes[i].second) + "</label>";
@@ -800,9 +821,9 @@ std::string layer_controls(const Context& c, const std::string& scope, const std
                  "\"> " + esc(c.stains[i].spec.name) + "</label>";
         }
         if (c.stains.size() > 1) {
-            s += "<label title=\"additive colour composite\"><input type=\"radio\" name=\"" + prefix +
-                 "-bg\" data-g=\"bg\" value=\"all\"> all";
-            for (size_t i = 0; i < c.stains.size() && i < 4; ++i) {
+            s += composite_swatches ? "<label title=\"additive colour composite\">" : "<label>";
+            s += "<input type=\"radio\" name=\"" + prefix + "-bg\" data-g=\"bg\" value=\"all\"> all";
+            for (size_t i = 0; composite_swatches && i < c.stains.size() && i < 4; ++i) {
                 static const char* tint[4] = {"#2673ff", "#59ff40", "#ff33d9", "#ffcc33"};
                 s += std::string(" <span class=\"sw\" style=\"background:") + tint[i] + "\"></span>" + esc(c.stains[i].spec.name);
             }
@@ -810,10 +831,7 @@ std::string layer_controls(const Context& c, const std::string& scope, const std
         }
         s += "</div>";
     }
-    if (polygons) {
-        s += "<div class=\"grp\"><label><input type=\"checkbox\" data-g=\"poly\" checked> cell outlines</label></div>";
-    }
-    return s + "</div>";
+    return s + extra + "</div>";
 }
 
 std::string inset_layers(const Context& c, const Inset& inset, const std::vector<std::string>& mol_uris,
@@ -905,22 +923,23 @@ std::string inset_gallery(const Context& c, const std::vector<Inset>& insets, co
     return h + "</div>";
 }
 
+std::vector<TileRect> tile_rects(int width, int height, int T) {
+    std::vector<TileRect> tiles;
+    for (int y = 0; y < height; y += T)
+        for (int x = 0; x < width; x += T)
+            tiles.push_back({x, y, std::min(T, width - x), std::min(T, height - y)});
+    return tiles;
+}
+
 std::vector<std::pair<RasterWindow, std::string>> render_overview_tiles(const Context& c,
                                                                          const std::vector<uint32_t>& rgb,
                                                                          const std::vector<uint8_t>* include,
                                                                          const RasterWindow& win, int radius) {
     const int T = std::max(64, c.st.overview_tile);
     std::vector<RasterWindow> tiles;
-    for (int ty = 0; ty < win.height; ty += T) {
-        for (int tx = 0; tx < win.width; tx += T) {
-            RasterWindow t;
-            t.um_per_px = win.um_per_px;
-            t.x0 = win.x0 + tx * win.um_per_px;
-            t.y0 = win.y0 + ty * win.um_per_px;
-            t.width = std::min(T, win.width - tx);
-            t.height = std::min(T, win.height - ty);
-            tiles.push_back(t);
-        }
+    for (const TileRect& r : tile_rects(win.width, win.height, T)) {
+        tiles.push_back({win.x0 + r.x * win.um_per_px, win.y0 + r.y * win.um_per_px,
+                         win.um_per_px, r.w, r.h});
     }
     std::vector<Image8> imgs(tiles.size());
     parallel_for(0, static_cast<std::int64_t>(tiles.size()), 1, [&](std::int64_t k) {
@@ -945,20 +964,20 @@ std::vector<std::pair<RasterWindow, std::string>> render_overview_tiles(const Co
 std::string overview_viewer(const Context& c, const std::string& id, const RasterWindow& stage,
                             const std::vector<OverviewLayer>& layers, const std::vector<Inset>& insets,
                             const std::string& inset_id_prefix, int height_px) {
-    std::string s = "<div class=\"viewer\" id=\"" + id + "\" style=\"height:min(85vh," + std::to_string(height_px) +
-                    "px)\"><div class=\"stage\" data-w=\"" + std::to_string(stage.width) + "\" data-h=\"" +
-                    std::to_string(stage.height) + "\" data-x0=\"" + px(stage.x0) + "\" data-y0=\"" + px(stage.y0) +
-                    "\" data-p=\"" + px(stage.um_per_px) + "\" style=\"width:" + std::to_string(stage.width) +
-                    "px;height:" + std::to_string(stage.height) + "px\">";
+    std::string s = stage_open(id, "viewer", stage, "85vh", height_px);
+    auto geom = [&](const RasterWindow& w) {
+        return std::array<double, 4>{(w.x0 - stage.x0) / stage.um_per_px, (w.y0 - stage.y0) / stage.um_per_px,
+                                     w.width * w.um_per_px / stage.um_per_px,
+                                     w.height * w.um_per_px / stage.um_per_px};
+    };
     auto place = [&](const RasterWindow& w) {
-        const double l = (w.x0 - stage.x0) / stage.um_per_px, t = (w.y0 - stage.y0) / stage.um_per_px;
-        const double ww = w.width * w.um_per_px / stage.um_per_px, hh = w.height * w.um_per_px / stage.um_per_px;
-        return "left:" + px(l) + "px;top:" + px(t) + "px;width:" + px(ww) + "px;height:" + px(hh) + "px";
+        const auto g = geom(w);
+        return "left:" + px(g[0]) + "px;top:" + px(g[1]) + "px;width:" + px(g[2]) + "px;height:" + px(g[3]) + "px";
     };
     auto boxattrs = [&](const RasterWindow& w) {
-        const double l = (w.x0 - stage.x0) / stage.um_per_px, t = (w.y0 - stage.y0) / stage.um_per_px;
-        const double ww = w.width * w.um_per_px / stage.um_per_px, hh = w.height * w.um_per_px / stage.um_per_px;
-        return " data-x=\"" + px(l) + "\" data-y=\"" + px(t) + "\" data-w=\"" + px(ww) + "\" data-h=\"" + px(hh) + "\"";
+        const auto g = geom(w);
+        return " data-x=\"" + px(g[0]) + "\" data-y=\"" + px(g[1]) + "\" data-w=\"" + px(g[2]) +
+               "\" data-h=\"" + px(g[3]) + "\"";
     };
     std::string metas;
     for (const auto& L : layers) {
@@ -996,18 +1015,16 @@ std::string overview_viewer(const Context& c, const std::string& id, const Raste
              std::to_string(stage.height) + "\"/></clipPath></defs><g clip-path=\"url(#" + clip + ")\">";
         for (size_t q = 0; q < insets.size(); ++q) {
             const RasterWindow& w = insets[q].win;
-            const double l = (w.x0 - stage.x0) / stage.um_per_px, t = (w.y0 - stage.y0) / stage.um_per_px;
-            const double ww = w.width * w.um_per_px / stage.um_per_px;
+            const auto g = geom(w);
             s += "<a class=\"spot\" href=\"#" + inset_id_prefix + std::to_string(q + 1) +
                  "\" pointer-events=\"all\"><title>#" + std::to_string(q + 1) + " " +
-                 esc(insets[q].title) + "</title><rect x=\"" + px(l) + "\" y=\"" + px(t) + "\" width=\"" + px(ww) +
-                 "\" height=\"" + px(ww) + "\"/><text x=\"" + px(l) + "\" y=\"" + px(t) + "\" dx=\"0.25em\" dy=\"1em\" font-size=\"" +
+                 esc(insets[q].title) + "</title><rect x=\"" + px(g[0]) + "\" y=\"" + px(g[1]) + "\" width=\"" + px(g[2]) +
+                 "\" height=\"" + px(g[2]) + "\"/><text x=\"" + px(g[0]) + "\" y=\"" + px(g[1]) + "\" dx=\"0.25em\" dy=\"1em\" font-size=\"" +
                  px(fs) + "\">" + std::to_string(q + 1) + "</text></a>";
         }
         s += "</g></svg>";
     }
-    s += "</div><div class=\"vctl\"><button data-zoom=\"1.5\" title=\"zoom in\">+</button><button data-zoom=\"0.667\" "
-         "title=\"zoom out\">&minus;</button><button data-zoom=\"fit\" title=\"fit\">fit</button></div>"
+    s += "</div>" + zoom_buttons() +
          "<div class=\"coord\">drag to pan, pinch or scroll to zoom, double-tap to reset</div>" + metas + "</div>";
     return s;
 }
@@ -1055,10 +1072,7 @@ std::string map_viewer(const std::string& id, const RasterWindow& win, const std
                        const std::vector<SupportLayer>& supports, int tile_px, const PolygonSet* polys) {
     if (layers.empty()) return "";
     const int T = std::max(64, tile_px);
-    struct Tile { int x, y, w, h; };
-    std::vector<Tile> tiles;
-    for (int y = 0; y < win.height; y += T)
-        for (int x = 0; x < win.width; x += T) tiles.push_back({x, y, std::min(T, win.width - x), std::min(T, win.height - y)});
+    const std::vector<TileRect> tiles = tile_rects(win.width, win.height, T);
     const size_t nt = tiles.size(), nl = layers.size(), ns = supports.size();
     // Tiles of every layer and support image, plus one thumbnail per layer, encoded in parallel.
     const int thumb_factor = std::max(1, static_cast<int>(std::ceil(std::max(win.width, win.height) / 360.0)));
@@ -1067,11 +1081,11 @@ std::string map_viewer(const std::string& id, const RasterWindow& win, const std
         const size_t j = static_cast<size_t>(job);
         if (j < nt * nl) {
             const MapLayer& L = layers[j / nt];
-            const Tile& t = tiles[j % nt];
+            const TileRect& t = tiles[j % nt];
             uris[j] = map_uri(L, nt == 1 ? L.index : crop_image(L.index, t.x, t.y, t.w, t.h));
         } else if (j < nt * (nl + ns)) {
             const SupportLayer& S = supports[(j - nt * nl) / nt];
-            const Tile& t = tiles[(j - nt * nl) % nt];
+            const TileRect& t = tiles[(j - nt * nl) % nt];
             uris[j] = png_data_uri(nt == 1 ? S.index : crop_image(S.index, t.x, t.y, t.w, t.h), 9);
         } else {
             const MapLayer& L = layers[j - nt * (nl + ns)];
@@ -1079,7 +1093,7 @@ std::string map_viewer(const std::string& id, const RasterWindow& win, const std
         }
     });
 
-    auto tile_attrs = [&](const Tile& t) {
+    auto tile_attrs = [&](const TileRect& t) {
         return " data-x=\"" + std::to_string(t.x) + "\" data-y=\"" + std::to_string(t.y) + "\" data-w=\"" +
                std::to_string(t.w) + "\" data-h=\"" + std::to_string(t.h) + "\" style=\"left:" + std::to_string(t.x) +
                "px;top:" + std::to_string(t.y) + "px;width:" + std::to_string(t.w) + "px;height:" + std::to_string(t.h) + "px";
@@ -1096,10 +1110,7 @@ std::string map_viewer(const std::string& id, const RasterWindow& win, const std
     if (show_outlines) s += outline_toggle(outlines_on);
     s += "</div>";
     const int vh = std::clamp(static_cast<int>(1000.0 * win.height / std::max(1, win.width)), 360, 760);
-    s += "<div class=\"viewer mapview\" id=\"" + id + "\" style=\"height:min(80vh," + std::to_string(vh) +
-         "px)\"><div class=\"stage\" data-w=\"" + std::to_string(win.width) + "\" data-h=\"" + std::to_string(win.height) +
-         "\" data-x0=\"" + px(win.x0) + "\" data-y0=\"" + px(win.y0) + "\" data-p=\"" + px(win.um_per_px) +
-         "\" style=\"width:" + std::to_string(win.width) + "px;height:" + std::to_string(win.height) + "px\">";
+    s += stage_open(id, "viewer mapview", win, "80vh", vh);
     for (size_t i = 0; i < nl; ++i) {
         for (size_t k = 0; k < nt; ++k) {
             s += "<img class=\"map big\" alt=\"\" decoding=\"async\" data-g=\"map\" data-k=\"" + esc(layers[i].key) + "\"" +
@@ -1119,8 +1130,7 @@ std::string map_viewer(const std::string& id, const RasterWindow& win, const std
              std::to_string(win.width) + "px;height:" + std::to_string(win.height) + "px" +
              (outlines_on ? "" : ";display:none") + "\" data-src=\"" + outline_uri(ol) + "\">";
     }
-    s += "</div><div class=\"vctl\"><button data-zoom=\"1.5\" title=\"zoom in\">+</button><button data-zoom=\"0.667\" "
-         "title=\"zoom out\">&minus;</button><button data-zoom=\"fit\" title=\"fit\">fit</button></div>";
+    s += "</div>" + zoom_buttons();
     for (const auto& L : layers) s += map_meta_html(L);
     for (const auto& S : supports) s += support_meta_html(S);
     s += "</div><div class=\"readout\" id=\"" + id + "-ro\">Tap or hover the map for the value and its support.</div>";

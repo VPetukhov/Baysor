@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "baysor/reporting/color_utils.h"
+#include "baysor/reporting/report_image.h"
 
 #include "test_cov_helpers.h"
 
@@ -40,6 +41,16 @@ void expect_valid_hex_colors(const std::vector<std::string>& colors, size_t expe
     for (const auto& c : colors) {
         ASSERT_EQ(c.size(), 7u) << "bad colour: " << c;
         EXPECT_EQ(c[0], '#') << "bad colour: " << c;
+    }
+}
+
+// The packed colours the producers return: hex_color() is their #RRGGBB text.
+void expect_valid_hex_colors(const std::vector<std::uint32_t>& colors, size_t expected_n) {
+    ASSERT_EQ(colors.size(), expected_n);
+    for (const std::uint32_t c : colors) {
+        const std::string hex = baysor::hex_color(c);
+        ASSERT_EQ(hex.size(), 7u) << "bad colour: " << hex;
+        EXPECT_EQ(hex[0], '#') << "bad colour: " << hex;
     }
 }
 

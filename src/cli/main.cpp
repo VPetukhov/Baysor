@@ -1309,7 +1309,7 @@ static int segment_dataset(
                 "outputs.");
         }
 
-        std::vector<std::string> ncv_color;
+        std::vector<std::uint32_t> ncv_color;
         std::optional<NcvReportEmbedding> ncv_report;
         const bool fast_ncv = opts.plotting.ncv_method == "fast";
         if (!args.skip_ncv_color) {
@@ -1374,7 +1374,6 @@ static int segment_dataset(
         std::vector<std::string> cell_stat_col_names;
         std::vector<std::string> qc_flags;
         QcFlagSummary qc_summary;
-        PolygonCollection poly_joined;
         PolygonStack poly_stack;
         bool have_polygons = false;
         int n_cell_names = n_cells_final;
@@ -1403,7 +1402,6 @@ static int segment_dataset(
             cell_stat_col_names = std::move(stage.cell_stat_col_names);
             qc_flags = std::move(stage.qc_flags);
             qc_summary = stage.qc_summary;
-            poly_joined = std::move(stage.polygons);
             poly_stack = std::move(stage.polygon_stack);
             have_polygons = stage.have_polygons;
             n_optional_failures += stage.n_optional_failures;
@@ -1423,7 +1421,8 @@ static int segment_dataset(
             ri.assignment = &seg.assignment;
             ri.molecule_clusters = mol_clusters.empty() ? nullptr : &mol_clusters;
             ri.assignment_confidence = &seg.assignment_confidence;
-            ri.polygons = have_polygons ? &poly_joined : nullptr;
+            ri.polygons = have_polygons && !poly_stack.empty()
+                              ? &poly_stack.front().second : nullptr;
             ri.cell_stats = &cell_stats_mat;
             ri.cell_stat_names = &cell_stat_col_names;
             ri.n_components_trace = &seg.n_components_trace;
@@ -1438,15 +1437,13 @@ static int segment_dataset(
             ri.stains = stain_specs;
             // The report is optional: keep the segmentation and checkpoint on
             // an unreadable image or a failed write, and exit with code 3.
-            std::optional<ReportOutputs> reports;
+            std::optional<std::string> report_html;
             optional_stage("report", "the HTML report", "report.html is not written.", [&]() {
-                reports = generate_reports(ri, /*with_segmentation_report=*/true);
-                spdlog::info("HTML report generated in {:.1f} s (stain images {:.1f} s)",
-                             reports->total_seconds, reports->stain_seconds);
+                report_html = generate_report(ri);
             });
-            if (reports) {
+            if (report_html) {
                 optional_stage("report:write", "the HTML report", "report.html is not written.", [&]() {
-                    write_report_file(out_paths.report, reports->html, "HTML report");
+                    write_report_file(out_paths.report, *report_html, "HTML report");
                 });
             }
         }
@@ -2885,7 +2882,7 @@ int cmd_preview(
     // structure embedding store molecule IDs.
     std::optional<NoiseFitResult> noise_result;
     GeneStructureEmbedding gene_structure;
-    std::vector<std::string> gene_colors;
+    std::vector<std::uint32_t> gene_colors;
     std::vector<double> edge_lengths_out;
     auto preview_with_ids = [&](auto idx_tag) {
         using IdxT = typename decltype(idx_tag)::type;
@@ -2947,11 +2944,9 @@ int cmd_preview(
     ri.command = cli_cmd;
     ri.min_molecules_per_cell = opts.molecules.min_molecules_per_cell;
     ri.stains = stain_specs;
-    const auto reports = generate_reports(ri, /*with_segmentation_report=*/false);
-    spdlog::info("HTML report generated in {:.1f} s (stain images {:.1f} s)",
-                 reports.total_seconds, reports.stain_seconds);
+    const std::string html = generate_report(ri);
 
-    write_text_file_atomically(output, reports.html);
+    write_text_file_atomically(output, html);
     spdlog::info("Preview saved to '{}'", output);
     return 0;
 }
@@ -3030,7 +3025,10 @@ int cmd_segfree(
     Eigen::SparseMatrix<float> ncv_mat = neighb_cm.transpose();
 
     LoomColAttrs col_attrs;
-    col_attrs["ncv_color"]  = gene_colors;  // vector<string>
+    std::vector<std::string> ncv_hex;
+    ncv_hex.reserve(gene_colors.size());
+    for (std::uint32_t rgb : gene_colors) ncv_hex.push_back(hex_color(rgb));
+    col_attrs["ncv_color"]  = std::move(ncv_hex);
     col_attrs["confidence"] = std::vector<double>(data.confidence.begin(),
                                                    data.confidence.end());
 
