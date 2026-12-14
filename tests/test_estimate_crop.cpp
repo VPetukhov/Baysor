@@ -504,20 +504,6 @@ TEST(EstimateModel, CountsTheExpectedCountAccumulator) {
 
 using baysor_test::cli::run_cli;
 
-TEST(CliDryRun, PrintsTheEstimateAndDoesNotWriteOutput) {
-    TempDir tmp("cli_dry_run");
-    Table t = make_two_region_table(2000, 2000, 20.0, 200.0, 4);
-    const std::string path = write_table_csv(tmp, "molecules.csv", t);
-    const std::string out_dir = tmp.file("out");
-    const auto r = run_cli(tmp, "run '" + path + "' -m 5 -s 5 -o '" + out_dir + "' --dry-run");
-    ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
-    EXPECT_NE(r.out.find("Dry run"), std::string::npos);
-    EXPECT_NE(r.out.find("Predicted peak RSS"), std::string::npos);
-    EXPECT_NE(r.out.find("NCV colours      fast"), std::string::npos);
-    EXPECT_NE(r.out.find("4,000"), std::string::npos);
-    EXPECT_FALSE(std::filesystem::exists(out_dir)) << "a dry run must not create the output directory";
-}
-
 TEST(CliDryRun, RejectsInvalidCropSpec) {
     TempDir tmp("cli_bad_crop");
     Table t = make_two_region_table(100, 100, 10.0, 50.0, 4);
@@ -616,47 +602,51 @@ TEST(CliCrop, PreviewAcceptsCrop) {
     EXPECT_TRUE(std::filesystem::exists(out_html));
 }
 
-TEST(CliDryRun, DryRunWritesNothing) {
-    TempDir tmp("wave2_dry_run");
-    const auto csv = write_cells_csv(tmp, "mols.csv", 3, 3);
+// Every dry-run shape: the estimate is printed, the flags are reported and no
+// output directory (or checkpoint directory) is created.
+TEST(CliDryRun, PrintsTheEstimateAndWritesNothing) {
+    TempDir tmp("cli_dry_run");
+    Table t = make_two_region_table(2000, 2000, 20.0, 200.0, 4);
+    const std::string path = write_table_csv(tmp, "molecules.csv", t);
+    const std::string cells = write_cells_csv(tmp, "mols.csv", 3, 3);
     const fs::path out = tmp.path / "out";
     const fs::path ckpt = tmp.path / "ckpt";
-    const auto r = run_cli(tmp, resume_run_args(csv, out, " --dry-run --resume -p --crop auto:200"
-                                                      " --checkpoint-dir '" + ckpt.string() + "'"));
+    const struct {
+        std::string extra;
+        const char* line;
+    } cases[] = {
+        {" --dry-run", "Predicted peak RSS"},
+        {" --dry-run", "NCV colours      fast"},
+        {" --dry-run", "expected counts  on (36 B per molecule)"},
+        {" --dry-run --no-expected-counts", "expected counts  off (--no-expected-counts)"},
+        {" --dry-run --resume -p --crop auto:200 --checkpoint-dir '" + ckpt.string() + "'",
+         "plot report      on (-p)"},
+        {" --dry-run --resume -p --crop auto:200 --checkpoint-dir '" + ckpt.string() + "'",
+         "auto crop:"},
+    };
+    for (const auto& c : cases) {
+        const auto r = run_cli(tmp, resume_run_args(cells, out, c.extra));
+        ASSERT_EQ(r.exit_code, 0) << c.extra << "\n" << r.all();
+        EXPECT_NE(r.all().find(c.line), std::string::npos) << c.extra << "\n" << r.all();
+        EXPECT_FALSE(fs::exists(out)) << "a dry run must not create the output directory";
+        EXPECT_FALSE(fs::exists(ckpt));
+    }
+    // The bigger table reports its molecule count and the fast NCV colours.
+    const auto r = run_cli(tmp, "run '" + path + "' -m 5 -s 5 -o '" + out.string() + "' --dry-run");
     ASSERT_EQ(r.exit_code, 0) << r.all();
-    EXPECT_NE(r.all().find("Predicted peak RSS"), std::string::npos) << r.all();
-    EXPECT_NE(r.all().find("plot report      on (-p)"), std::string::npos) << r.all();
-    EXPECT_NE(r.all().find("auto crop:"), std::string::npos) << r.all();
-    EXPECT_FALSE(fs::exists(out));
-    EXPECT_FALSE(fs::exists(ckpt));
+    EXPECT_NE(r.out.find("Dry run"), std::string::npos);
+    EXPECT_NE(r.out.find("Predicted peak RSS"), std::string::npos);
+    EXPECT_NE(r.out.find("NCV colours      fast"), std::string::npos);
+    EXPECT_NE(r.out.find("4,000"), std::string::npos);
+    EXPECT_FALSE(std::filesystem::exists(out)) << "a dry run must not create the output directory";
 
     // Option errors are reported before the estimate, also writing nothing.
-    const auto bad = run_cli(tmp, "run '" + csv + "' -m 0 -s 3 --dry-run -o '" + out.string() + "'");
+    const auto bad = run_cli(tmp, "run '" + cells + "' -m 0 -s 3 --dry-run -o '" + out.string() + "'");
     EXPECT_EQ(bad.exit_code, 1) << bad.all();
     EXPECT_NE(bad.all().find("'min_molecules_per_cell' must be positive"), std::string::npos) << bad.all();
     EXPECT_EQ(bad.all().find("Dry run"), std::string::npos) << bad.all();
     EXPECT_FALSE(fs::exists(out));
 }
-
-TEST(CliDryRun, DryRunCountsTheExpectedCountAccumulator) {
-    TempDir tmp("wave3_dry_run");
-    const auto csv = write_cells_csv(tmp, "mols.csv", 3, 3);
-    const fs::path out = tmp.path / "out";
-    const struct {
-        const char* extra;
-        const char* line;
-    } cases[] = {
-        {"", "expected counts  on (36 B per molecule)"},
-        {" --no-expected-counts", "expected counts  off (--no-expected-counts)"},
-    };
-    for (const auto& c : cases) {
-        const auto r = run_cli(tmp, resume_run_args(csv, out, std::string(" --dry-run") + c.extra));
-        ASSERT_EQ(r.exit_code, 0) << r.all();
-        EXPECT_NE(r.all().find(c.line), std::string::npos) << c.extra << "\n" << r.all();
-        EXPECT_FALSE(fs::exists(out));
-    }
-}
-
 
 }  // namespace
 
