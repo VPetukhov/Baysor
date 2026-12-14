@@ -59,6 +59,11 @@ bool is_dir(const fs::path& p) {
     return fs::is_directory(p, ec);
 }
 
+/// A path's directory ("." when it has none).
+fs::path dir_of(const fs::path& path) {
+    return path.parent_path().empty() ? fs::path(".") : path.parent_path();
+}
+
 /// Bundle paths resolved from the user argument.
 struct BundlePaths {
     fs::path dir;
@@ -71,10 +76,7 @@ struct BundlePaths {
 template <class Finder>
 BundlePaths resolve_bundle(Platform platform, const fs::path& path, Finder&& find_in_dir) {
     if (is_dir(path)) return find_in_dir(path);
-    if (is_file(path)) {
-        const fs::path dir = path.parent_path().empty() ? fs::path(".") : path.parent_path();
-        return {dir, path};
-    }
+    if (is_file(path)) return {dir_of(path), path};
     fail(platform, "'" + path.string() + "' does not exist.");
 }
 
@@ -225,8 +227,7 @@ PlatformPreset detect_xenium(const fs::path& path) {
     BundlePaths bundle;
     if (is_file(path) && is_xenium_manifest(path.string())) {
         // A manifest passed directly locates the transcript table beside it.
-        const fs::path dir = path.parent_path().empty() ? fs::path(".") : path.parent_path();
-        bundle = {dir, xenium_transcripts_beside(path.string())};
+        bundle = {dir_of(path), xenium_transcripts_beside(path.string())};
     } else {
         bundle = resolve_bundle(platform, path, [&](const fs::path& root) {
             fs::path dir = root;
@@ -333,8 +334,7 @@ PlatformPreset detect_atera(const fs::path& path) {
     PlatformPreset p;
     p.platform = Platform::Atera;
     if (!is_dir(path) && !is_file(path)) fail(p.platform, "'" + path.string() + "' does not exist.");
-    fs::path dir = is_dir(path) ? path : path.parent_path();
-    if (dir.empty()) dir = ".";
+    fs::path dir = is_dir(path) ? path : dir_of(path);
     if (is_dir(path) && !is_file(dir / "experiment.spatial") && is_dir(dir / "outs")) dir /= "outs";
     const auto manifest = !is_dir(path) && path.extension() == ".spatial" ? path : dir / "experiment.spatial";
     fs::path transcripts = dir / "transcripts.zarr.zip";
@@ -343,9 +343,9 @@ PlatformPreset detect_atera(const fs::path& path) {
         try {
             std::ifstream in(manifest);
             const auto j = nlohmann::json::parse(in);
-            version = j.value("analysis_sw_version", "");
-            if (j.contains("explorer_files") && j["explorer_files"].contains("transcripts_zarr_filepath"))
-                transcripts = dir / j["explorer_files"]["transcripts_zarr_filepath"].get<std::string>();
+            version = string_field(j, {"analysis_sw_version"});
+            const std::string zarr = string_field(j, {"explorer_files", "transcripts_zarr_filepath"});
+            if (!zarr.empty()) transcripts = dir / zarr;
         } catch (const std::exception& e) {
             fail(p.platform, "cannot parse '" + manifest.string() + "': " + e.what());
         }
@@ -606,8 +606,7 @@ bool is_xenium_manifest(const std::string& path) {
 }
 
 std::string xenium_transcripts_beside(const std::string& manifest) {
-    const fs::path parent = fs::path(manifest).parent_path();
-    const fs::path table = xenium_transcripts_in(parent.empty() ? fs::path(".") : parent);
+    const fs::path table = xenium_transcripts_in(dir_of(manifest));
     if (table.empty()) {
         throw std::runtime_error("Could not locate transcripts.parquet, transcripts.csv.gz or "
                                  "transcripts.csv next to Xenium manifest '" + manifest + "'");
@@ -615,24 +614,29 @@ std::string xenium_transcripts_beside(const std::string& manifest) {
     return table.string();
 }
 
+namespace {
+
+/// The CLI flag and the display name of every platform, by `Platform`.
+struct PlatformText { const char* flag; const char* name; };
+constexpr PlatformText kPlatformText[] = {
+    {"--xenium", "Xenium"},
+    {"--merscope", "MERSCOPE"},
+    {"--cosmx", "CosMx"},
+    {"--atera", "Atera"},
+};
+
+const PlatformText& platform_text(Platform platform) {
+    return kPlatformText[static_cast<std::size_t>(platform)];
+}
+
+}  // namespace
+
 std::string platform_flag(Platform platform) {
-    switch (platform) {
-        case Platform::Xenium: return "--xenium";
-        case Platform::Merscope: return "--merscope";
-        case Platform::Cosmx: return "--cosmx";
-        case Platform::Atera: return "--atera";
-    }
-    return "";  // GCOVR_EXCL_LINE: unreachable
+    return platform_text(platform).flag;
 }
 
 std::string platform_name(Platform platform) {
-    switch (platform) {
-        case Platform::Xenium: return "Xenium";
-        case Platform::Merscope: return "MERSCOPE";
-        case Platform::Cosmx: return "CosMx";
-        case Platform::Atera: return "Atera";
-    }
-    return "";  // GCOVR_EXCL_LINE: unreachable
+    return platform_text(platform).name;
 }
 
 PlatformPreset detect_platform_bundle(Platform platform, const std::string& path) {
