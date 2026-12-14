@@ -6,11 +6,8 @@
 
 #include <algorithm>
 #include <array>
-#include <chrono>
 #include <cmath>
 #include <cstdint>
-#include <cstdlib>
-#include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -21,11 +18,8 @@
 #include <string>
 #include <vector>
 
-#include <nlohmann/json.hpp>
-
 #include "baysor/data_loading/chunks.h"
 
-#include <algorithm>
 #include "baysor/data_loading/components.h"
 #include "baysor/data_loading/data.h"
 #include "baysor/data_loading/prior_segmentation.h"
@@ -55,14 +49,20 @@ struct S2Fixture {
 };
 
 S2Fixture read_fixture(const std::string& name) {
+    // A missing or broken fixture fails this one test: the reader throws
+    // instead of continuing with empty vectors (TCHUNK-12).
+    auto fail = [&](const std::string& what) -> std::runtime_error {
+        return std::runtime_error("fixture " + name + ": " + what);
+    };
     std::ifstream in(data_path(name), std::ios::binary);
-    EXPECT_TRUE(in.good()) << name;
+    if (!in.good()) throw fail("cannot open");
     char magic[8] = {};
     in.read(magic, 8);
-    EXPECT_EQ(std::memcmp(magic, "CHUNKFIX", 8), 0);
+    if (!in.good() || std::memcmp(magic, "CHUNKFIX", 8) != 0) throw fail("wrong magic");
     std::uint32_t version = 0;
     in.read(reinterpret_cast<char*>(&version), sizeof(version));
-    EXPECT_EQ(version, 1u);
+    if (!in.good()) throw fail("short header");
+    if (version != 1u) throw fail("wrong version " + std::to_string(version));
     S2Fixture f;
     in.read(reinterpret_cast<char*>(&f.bin_um), sizeof(f.bin_um));
     in.read(reinterpret_cast<char*>(&f.origin_x), sizeof(f.origin_x));
@@ -70,6 +70,9 @@ S2Fixture read_fixture(const std::string& name) {
     in.read(reinterpret_cast<char*>(&f.nx), sizeof(f.nx));
     in.read(reinterpret_cast<char*>(&f.ny), sizeof(f.ny));
     in.read(reinterpret_cast<char*>(&f.budget), sizeof(f.budget));
+    if (!in.good() || f.nx <= 0 || f.ny <= 0 || f.nx > 1'000'000 || f.ny > 1'000'000) {
+        throw fail("bad header");
+    }
     const std::size_t n = static_cast<std::size_t>(f.nx * f.ny);
     f.mass.resize(n);
     f.signal.resize(n);
@@ -77,7 +80,7 @@ S2Fixture read_fixture(const std::string& name) {
     in.read(reinterpret_cast<char*>(f.mass.data()), static_cast<std::streamsize>(n * 4));
     in.read(reinterpret_cast<char*>(f.signal.data()), static_cast<std::streamsize>(n * 4));
     in.read(reinterpret_cast<char*>(f.labels.data()), static_cast<std::streamsize>(n * 2));
-    EXPECT_TRUE(in.good()) << name;
+    if (!in.good()) throw fail("short data");
     return f;
 }
 
@@ -382,21 +385,15 @@ TEST(ChunksPlanner, TargetAtTheCapOnTheStudySlides) {
         std::int64_t mass = 0;
         for (std::int32_t m : f.mass) mass += m;
         const std::int64_t wanted = (mass + cell.budget - 1) / cell.budget;
-        std::int64_t sum = 0, largest = 0, smallest = mass;
+        std::int64_t sum = 0;
         for (const auto& c : plan.chunks) {
             sum += c.core_molecules;
-            largest = std::max(largest, c.core_molecules);
-            smallest = std::min(smallest, c.core_molecules);
             EXPECT_LE(c.core_molecules, cell.budget)
                 << cell.slide << " T=" << cell.budget << " chunk " << c.id;
         }
         EXPECT_EQ(sum, mass) << cell.slide << " T=" << cell.budget;
         EXPECT_GE(static_cast<std::int64_t>(plan.chunks.size()), wanted)
             << cell.slide << " T=" << cell.budget;
-        std::fprintf(stderr, "STUDY %-22s T=%2lldM  %3zu chunks  mass %.2f-%.2fM  sum %lld\n",
-                     cell.slide, static_cast<long long>(cell.budget / 1'000'000),
-                     plan.chunks.size(), static_cast<double>(smallest) / 1e6,
-                     static_cast<double>(largest) / 1e6, static_cast<long long>(sum));
     }
 }
 
@@ -1204,11 +1201,6 @@ TEST(ChunksPlanner, DefaultMemoryLimitOnTheStudySlides) {
                       static_cast<std::int64_t>(std::llround(limit))) << name;
         }
         EXPECT_EQ(sum, mass) << name;
-        std::fprintf(stderr,
-                     "LIMIT %-34s %4zu chunks (%d split in %d round(s)), largest %lld rows, %.2f GiB\n",
-                     name, plan.chunks.size(), plan.split_chunks, plan.split_rounds,
-                     static_cast<long long>(plan.largest_chunk_molecules()),
-                     static_cast<double>(chunk_peak_bytes(plan.largest_chunk_molecules())) / kGiB);
     }
 }
 
