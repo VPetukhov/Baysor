@@ -305,6 +305,13 @@ std::string map_meta_html(const MapLayer& L);
 std::string support_meta_html(const SupportLayer& S);
 std::string map_uri(const MapLayer& L, const Image8& img);
 
+/// The T x T pixel tiles of a width x height image, row-major (the tile grid
+/// of the viewers and of the encoded image tiles).
+struct TileRect {
+    int x, y, w, h;
+};
+std::vector<TileRect> tile_rects(int width, int height, int T);
+
 /// Render tiles of an overview layer.
 std::vector<std::pair<RasterWindow, std::string>> render_overview_tiles(const Context& c,
                                                                          const std::vector<uint32_t>& rgb,

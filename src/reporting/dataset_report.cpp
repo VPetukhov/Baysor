@@ -127,20 +127,17 @@ std::vector<double> box_blur(const std::vector<double>& v, int nx, int ny) {
 // Encode an image in tiles of at most T pixels (the window of each tile in um).
 std::vector<std::pair<RasterWindow, std::string>> image_tiles(const Image8& img, const RasterWindow& win, int T,
                                                               const std::function<std::string(const Image8&)>& enc) {
+    const std::vector<TileRect> rects = tile_rects(img.width, img.height, T);
     std::vector<RasterWindow> wins;
-    std::vector<std::array<int, 4>> rects;
-    for (int y = 0; y < img.height; y += T) {
-        for (int x = 0; x < img.width; x += T) {
-            const int w = std::min(T, img.width - x), h = std::min(T, img.height - y);
-            wins.push_back(RasterWindow{win.x0 + x * win.um_per_px, win.y0 + y * win.um_per_px, win.um_per_px, w, h});
-            rects.push_back({x, y, w, h});
-        }
+    wins.reserve(rects.size());
+    for (const TileRect& r : rects) {
+        wins.push_back({win.x0 + r.x * win.um_per_px, win.y0 + r.y * win.um_per_px, win.um_per_px, r.w, r.h});
     }
     std::vector<std::pair<RasterWindow, std::string>> out(wins.size());
     parallel_for(0, static_cast<std::int64_t>(wins.size()), 1, [&](std::int64_t k) {
-        const auto& r = rects[static_cast<size_t>(k)];
-        const bool whole = r[2] == img.width && r[3] == img.height;
-        out[static_cast<size_t>(k)] = {wins[static_cast<size_t>(k)], enc(whole ? img : crop_image(img, r[0], r[1], r[2], r[3]))};
+        const TileRect& r = rects[static_cast<size_t>(k)];
+        const bool whole = r.w == img.width && r.h == img.height;
+        out[static_cast<size_t>(k)] = {wins[static_cast<size_t>(k)], enc(whole ? img : crop_image(img, r.x, r.y, r.w, r.h))};
     });
     return out;
 }
