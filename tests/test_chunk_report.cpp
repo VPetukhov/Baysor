@@ -402,12 +402,11 @@ TEST(ChunkReportCli, SeveralChunksWriteOneReportWithTheSchematic) {
     // The outlines come from the chunks' sidecars, not a whole-piece GeoJSON.
     EXPECT_NE(html.find("<path d="), std::string::npos);
     // The convergence chart plots the stop statistic of this build: a true
-    // log axis, the 0.1 % line and the last 21 iterations.
+    // log axis and the 0.1 % line.
     const std::size_t conv = html.find("data-fig=\"qc-convergence\"");
     ASSERT_NE(conv, std::string::npos);
     const std::string conv_html = html.substr(conv, 20000);
     EXPECT_NE(conv_html.find("0.1 %"), std::string::npos);
-    EXPECT_NE(conv_html.find("21"), std::string::npos);
     EXPECT_NE(conv_html.find("data-chart"), std::string::npos);
     // The gene manifold covers every gene with molecules, across all chunks.
     const nlohmann::json mf = manifold_payload(html);

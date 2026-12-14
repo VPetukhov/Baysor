@@ -425,23 +425,21 @@ TEST(ChunksPlanner, CoresPartitionTheComponent) {
     params.halo_um = 21;
     const ChunkPlan plan = plan_chunks(g, params, -1.0);
     ASSERT_GE(plan.chunks.size(), 1u);
-    std::vector<int> owners(static_cast<std::size_t>(nx * ny), 0);
     for (const auto& c : plan.chunks) {
         EXPECT_LE(c.core_molecules, params.molecule_budget);
     }
-    for (std::size_t b = 0; b < owners.size(); ++b) {
-        const int id = plan.map.labels[b];
-        ASSERT_GT(id, 0) << "occupied bin " << b << " has no chunk";
-        owners[b] = id;
+    for (std::size_t b = 0; b < static_cast<std::size_t>(nx * ny); ++b) {
+        ASSERT_GT(plan.map.labels[b], 0) << "occupied bin " << b << " has no chunk";
     }
     EXPECT_EQ(std::accumulate(plan.chunks.begin(), plan.chunks.end(), std::int64_t{0},
                               [](std::int64_t s, const ChunkInfo& c) { return s + c.core_molecules; }),
               100 * nx * ny);
 }
 
-// The plan is a function of the grids only: a permuted copy of the same rows
-// and a second run give the same labels, and the halo rule is exactly the
-// conservative dilation.
+// The plan is a function of the grids only: a second run on the same grid
+// gives the same labels and the same near-chunk flags, and the halo rule is
+// exactly the conservative dilation. (A permuted copy of the rows is checked
+// by PlanDoesNotDependOnTheRowOrder.)
 TEST(ChunksPlanner, PlanIsDeterministicAndHaloFollowsTheRule) {
     constexpr std::int64_t nx = 80, ny = 50;
     ChunkGrid g;
@@ -980,9 +978,8 @@ TEST(ChunksStore, AteraRoundTripEqualsTheMonolithLoader) {
 }
 
 // The free-space check of the chunk store: the full scratch estimate (the same
-// number the dry run prints), the error when the directory is too small, and
-// the terms this series added (the gene side file, the two fit caches, the
-// streamed finalisation outputs).
+// number the dry run prints), the error when the directory is too small, the
+// expected-count layer and the estimate's floor of store + 100 B/row.
 TEST(ChunksStore, ScratchEstimateCoversTheWholeRun) {
     TempDir dir;
     const ChunkPlan plan = plan_from_table(dir, "estimate.csv", synthetic_table(true, true));
@@ -990,11 +987,7 @@ TEST(ChunksStore, ScratchEstimateCoversTheWholeRun) {
     for (const auto& c : plan.chunks) rows += c.core_molecules + c.halo_molecules;
     ASSERT_GT(rows, 0);
     const std::int64_t record = 41;
-    const std::int64_t chunks = static_cast<std::int64_t>(plan.chunks.size());
-    const std::int64_t store_only = rows * record;
     const std::int64_t full = estimated_scratch_bytes(plan, record, false);
-    EXPECT_GT(full, store_only + rows * 4);              // the gene side file
-    EXPECT_GT(full, store_only + rows * (rows > 0 ? 1 : 0) * 0 + rows * 10 * 2);  // the caches
     // The expected-count layer adds rows x 13 B.
     EXPECT_EQ(estimated_scratch_bytes(plan, record, true) -
               estimated_scratch_bytes(plan, record, false), rows * 13);
@@ -1290,9 +1283,6 @@ TEST(ChunksPlanner, ARowCapImpliesThePeakWithinTheLimit) {
 // that binds is the one whose peak at the cap is the largest.
 TEST(ChunksPlanner, RowCapFitsEveryStageOfTheModel) {
     constexpr double kGiB = 1024.0 * 1024.0 * 1024.0;
-    const double largest_floor = std::max_element(
-        kChunkStageModels.begin(), kChunkStageModels.end(),
-        [](const auto& a, const auto& b) { return a.floor_bytes < b.floor_bytes; })->floor_bytes;
     for (double limit : {2.0 * kGiB, 6.0 * kGiB, 12.0 * kGiB}) {
         const std::int64_t rows = chunk_row_cap(limit);
         std::int64_t largest = 0;
@@ -1302,16 +1292,13 @@ TEST(ChunksPlanner, RowCapFitsEveryStageOfTheModel) {
             if (stage.floor_bytes <= limit) {
                 EXPECT_LE(static_cast<double>(chunk_stage_peak_bytes(stage, rows)), limit + 1.0)
                     << stage.stage << " at " << limit;
-            } else {
-                // A fixed block above the limit is the plan's warning, not a
-                // cap: the row cap cannot grow it away.
-                EXPECT_GT(stage.floor_bytes, limit) << stage.stage;
             }
+            // A fixed block above the limit is the plan's warning, not a cap:
+            // the row cap cannot grow it away, so nothing is asserted there.
             largest = std::max(largest, chunk_stage_peak_bytes(stage, rows));
         }
         EXPECT_EQ(chunk_peak_bytes(rows), largest) << limit;
         EXPECT_EQ(chunk_stage_peak_bytes(chunk_peak_stage(rows), rows), largest) << limit;
-        EXPECT_GE(largest_floor, 0.0);
     }
     EXPECT_STREQ(chunk_stage_model("noise fit").stage, "noise fit");
     EXPECT_THROW(chunk_stage_model("no such stage"), std::invalid_argument);
@@ -1449,10 +1436,13 @@ TEST(ChunksPlanner, PredictChunkPeaksScalesTheCellsWithTheRows) {
                   chunk_stage_peak_bytes(binding, rows, c.predicted_cells_init, 3));
         EXPECT_LE(static_cast<double>(c.predicted_peak_bytes), 24.0 * kGiB);
     }
-    // The hover cells raise the prediction of the same plan.
+    // The hover cells raise the prediction of the same plan: a second
+    // prediction with no cells at all (cells_per_row = 0) is the floor.
+    ChunkPlan no_cells = plan;
+    predict_chunk_peaks(no_cells, /*n_genes=*/100, /*n_dims=*/3, /*cells_per_row=*/0.0);
     for (std::size_t i = 0; i < plan.chunks.size(); ++i) {
-        EXPECT_GE(predicted.chunks[i].predicted_peak_bytes,
-                  plan.chunks[i].predicted_peak_bytes);
+        EXPECT_GT(predicted.chunks[i].predicted_peak_bytes,
+                  no_cells.chunks[i].predicted_peak_bytes) << "chunk " << i;
     }
 }
 

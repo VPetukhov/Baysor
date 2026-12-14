@@ -358,7 +358,6 @@ TEST(ChunkStitch, EveryMoleculeOneLabelAndEveryCellOnce) {
     }
     std::mt19937 rng(7);
     std::uniform_real_distribution<double> unif(0.0, 1.0);
-    std::vector<int> truth;
     for (int cell = 0; cell < kCells; ++cell) {
         for (int m = 0; m < kPerCell; ++m) {
             std::vector<std::pair<int, int>> members;
@@ -374,7 +373,6 @@ TEST(ChunkStitch, EveryMoleculeOneLabelAndEveryCellOnce) {
                 for (auto& member : members) member.second = 0;
             }
             add_molecule(p, owner, members);
-            truth.push_back(cell);
         }
     }
     const auto chunk_of = [](double x, double) {
@@ -404,14 +402,6 @@ TEST(ChunkStitch, EveryMoleculeOneLabelAndEveryCellOnce) {
         if (best_count > kPerCell / 2) ++cells_found_once;
     }
     EXPECT_EQ(cells_found_once, kCells);
-    // A cell owns a set of molecules, not several: no two kept cells share a
-    // molecule (the labels are a function of the molecule).
-    std::map<std::int32_t, int> sizes;
-    for (std::int32_t label : labels) if (label > 0) ++sizes[label];
-    std::int64_t total = 0;
-    for (const auto& [label, n] : sizes) total += n;
-    EXPECT_EQ(total, std::count_if(labels.begin(), labels.end(),
-                                   [](std::int32_t x) { return x > 0; }));
 }
 
 TEST(ChunkStitch, TheFallbackTakesAnotherRunsKeptCell) {
@@ -751,6 +741,16 @@ TEST(ChunkStitch, FinStreamReadsLabelsRowByRow) {
     EXPECT_THROW(fin.next(), std::runtime_error);  // no label past the last row
     // A file of another stitch is refused when a fingerprint is given.
     EXPECT_THROW(ChunkFinStream(path, 7), std::runtime_error);
+    // A truncated file is refused: 30 bytes do not hold the 32-byte header.
+    const std::string cut = tmp.file("chunk-cut.fin");
+    {
+        std::ifstream in(path, std::ios::binary);
+        std::string head(30, '\0');
+        in.read(head.data(), 30);
+        ASSERT_EQ(in.gcount(), 30);
+        std::ofstream(cut, std::ios::binary).write(head.data(), 30);
+    }
+    EXPECT_THROW(ChunkFinStream(cut, 42), std::runtime_error);
 }
 
 }  // namespace

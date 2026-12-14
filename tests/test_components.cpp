@@ -639,9 +639,27 @@ TEST(Components, ScanMatchesSummaryAndIsIndependentOf2D3DAndOrder) {
     EXPECT_EQ(d3.map, d3p.map);
     EXPECT_EQ(d3.map.n_components, 4);
 
-    // Loaded molecules all map to the component of their piece.
+    // Loaded molecules all map to the component of their piece: every
+    // molecule inside one of the four rectangles gets its piece's component,
+    // and one piece never maps to two components.
     MoleculeData data = load_molecules(f3, opts);
     ASSERT_EQ(data.n_molecules(), ref.n_molecules);
+    std::map<int, int> comp_of_piece;
+    for (std::int64_t i = 0; i < data.n_molecules(); ++i) {
+        const double x = data.x[i], y = data.y[i];
+        int piece = 0;
+        if (x >= 0 && x <= 300 && y >= 0 && y <= 300) piece = 1;
+        else if (x >= 500 && x <= 800 && y >= 0 && y <= 200) piece = 2;
+        else if (x >= 0 && x <= 200 && y >= 500 && y <= 700) piece = 3;
+        else if (x >= 530 && x <= 700 && y >= 400 && y <= 700) piece = 4;
+        if (piece == 0) continue;  // background
+        const int comp = d3.map.component_of(x, y);
+        ASSERT_GT(comp, 0) << "molecule at " << x << ", " << y << " is in no component";
+        auto [it, inserted] = comp_of_piece.emplace(piece, comp);
+        EXPECT_TRUE(inserted || it->second == comp)
+            << "piece " << piece << " maps to components " << it->second << " and " << comp;
+    }
+    EXPECT_EQ(comp_of_piece.size(), 4u);
 }
 
 TEST(Components, OptionsConfigAndDump) {
