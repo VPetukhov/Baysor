@@ -358,23 +358,12 @@ nlohmann::json read_stitch_json(const std::string& dir) {
 }
 
 nlohmann::json stitch_record_json(const ChunkStitchResult& r) {
-    nlohmann::json chunks = nlohmann::json::array();
-    for (const auto& c : r.chunks) {
-        chunks.push_back({{"id", c.chunk_id}, {"local_id", c.local_id}, {"rows", c.rows},
-                          {"core_rows", c.core_rows}, {"cells", c.n_cells},
-                          {"seg_fingerprint", c.seg_fingerprint}, {"seconds", c.seconds}});
-    }
     const StitchDiagnostics& d = r.diag;
     return nlohmann::json{
         {"fingerprint", r.fingerprint},
         {"n_chunks", r.n_chunks},
         {"n_cells", r.n_cells},
         {"molecules", r.molecules},
-        {"seconds", r.seconds},
-        {"read_seconds", r.read_seconds},
-        {"match_seconds", r.match_seconds},
-        {"write_seconds", r.write_seconds},
-        {"chunks", chunks},
         {"diagnostics", {{"versions", d.versions}, {"groups", d.groups},
                          {"matched_versions", d.matched_versions},
                          {"matched_pairs", d.matched_pairs},
@@ -396,21 +385,6 @@ ChunkStitchResult result_from_json(int component, const nlohmann::json& j) {
     r.n_chunks = j.value("n_chunks", 0);
     r.n_cells = j.value("n_cells", 0);
     r.molecules = j.value("molecules", std::int64_t{0});
-    r.seconds = j.value("seconds", 0.0);
-    r.read_seconds = j.value("read_seconds", 0.0);
-    r.match_seconds = j.value("match_seconds", 0.0);
-    r.write_seconds = j.value("write_seconds", 0.0);
-    for (const auto& c : j.value("chunks", nlohmann::json::array())) {
-        ChunkStitchChunk chunk;
-        chunk.chunk_id = c.value("id", 0);
-        chunk.local_id = c.value("local_id", 0);
-        chunk.rows = c.value("rows", std::int64_t{0});
-        chunk.core_rows = c.value("core_rows", std::int64_t{0});
-        chunk.n_cells = c.value("cells", 0);
-        chunk.seg_fingerprint = c.value("seg_fingerprint", std::uint64_t{0});
-        chunk.seconds = c.value("seconds", 0.0);
-        r.chunks.push_back(chunk);
-    }
     if (j.contains("diagnostics")) {
         const auto& d = j["diagnostics"];
         r.diag.versions = d.value("versions", std::int64_t{0});
@@ -1096,25 +1070,26 @@ ChunkStitchResult stitch_chunks(const std::string& dir, int component,
     return result;
 }
 
-int stitched_cell_count(const std::string& dir, int component) {
+std::optional<ChunkStitchResult> read_stitch_record(const std::string& dir, int component) {
     const nlohmann::json j = read_stitch_json(dir);
     const std::string key = std::to_string(component);
-    if (!j["pieces"].contains(key)) return 0;
-    return j["pieces"][key].value("n_cells", 0);
+    if (!j["pieces"].contains(key)) return std::nullopt;
+    return result_from_json(component, j["pieces"][key]);
+}
+
+int stitched_cell_count(const std::string& dir, int component) {
+    const auto record = read_stitch_record(dir, component);
+    return record ? record->n_cells : 0;
 }
 
 std::uint64_t stitched_fingerprint(const std::string& dir, int component) {
-    const nlohmann::json j = read_stitch_json(dir);
-    const std::string key = std::to_string(component);
-    if (!j["pieces"].contains(key)) return 0;
-    return j["pieces"][key].value("fingerprint", std::uint64_t{0});
+    const auto record = read_stitch_record(dir, component);
+    return record ? record->fingerprint : 0;
 }
 
 StitchDiagnostics stitched_diagnostics(const std::string& dir, int component) {
-    const nlohmann::json j = read_stitch_json(dir);
-    const std::string key = std::to_string(component);
-    if (!j["pieces"].contains(key)) return {};
-    return result_from_json(component, j["pieces"][key]).diag;
+    const auto record = read_stitch_record(dir, component);
+    return record ? record->diag : StitchDiagnostics{};
 }
 
 void remove_chunk_stitch(const std::string& dir) {

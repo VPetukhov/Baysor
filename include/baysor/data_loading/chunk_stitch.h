@@ -35,6 +35,7 @@
 #include <array>
 #include <cstdint>
 #include <fstream>
+#include <optional>
 #include <functional>
 #include <string>
 #include <utility>
@@ -164,7 +165,6 @@ struct ChunkStitchChunk {
     std::int64_t core_rows = 0;
     int n_cells = 0;
     std::uint64_t seg_fingerprint = 0;
-    double seconds = 0.0;
 };
 
 struct ChunkStitchResult {
@@ -232,6 +232,10 @@ std::vector<std::int32_t> read_chunk_map(const std::string& dir, int chunk_id, i
 /// `resume` is set.
 ChunkStitchResult stitch_chunks(const std::string& dir, int component,
                                 const ChunkStitchOptions& options = {});
+
+/// The stitch record of a piece from `stitch.json` (nullopt when the piece has
+/// not been stitched).
+std::optional<ChunkStitchResult> read_stitch_record(const std::string& dir, int component);
 
 /// The global cell count of a stitched piece from `stitch.json` (0 when the
 /// piece has not been stitched).
