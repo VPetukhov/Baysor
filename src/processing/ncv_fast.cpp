@@ -1,4 +1,4 @@
-#include "baysor/reporting/ncv_fast.h"
+#include "baysor/processing/ncv_fast.h"
 #include "baysor/data_loading/data.h"
 #include "baysor/processing/data_processing/initialization.h"
 #include "baysor/processing/data_processing/triangulation.h"
@@ -267,8 +267,10 @@ double fast_ncv_target_spread_sum(
     }
     const int k = static_cast<int>(std::min<std::int64_t>(std::max(k_neighbors, 1), n));
     // The query sample is small; the tree's own index type only has to hold n.
-    const auto knn = use_wide_molecule_ids(n) ? knn_parallel<WideMoleculeIndex>(pos, sample_pos, k).distances
-                                              : knn_parallel<NarrowMoleculeIndex>(pos, sample_pos, k).distances;
+    const auto knn = with_molecule_index(n, [&](auto tag) {
+        using IdxT = typename decltype(tag)::type;
+        return knn_parallel<IdxT>(pos, sample_pos, k).distances;
+    });
     const double floor = dist_floor > 0 ? dist_floor : 1e-15;
     double target = 0.0;
     for (std::int64_t s = 0; s < n_sample; ++s) {

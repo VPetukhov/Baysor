@@ -62,9 +62,10 @@ AdjacencyPreparation prepare_adjacency(const Eigen::MatrixXd& normalized_points)
     const std::int64_t n = static_cast<std::int64_t>(normalized_points.cols());
     if (n <= 1) return out;
     // The index type only sizes the KD-tree's own index array.
-    out.duplicates = use_wide_molecule_ids(n)
-        ? duplicate_points<WideMoleculeIndex>(normalized_points)
-        : duplicate_points<NarrowMoleculeIndex>(normalized_points);
+    out.duplicates = with_molecule_index(n, [&](auto tag) {
+        using IdxT = typename decltype(tag)::type;
+        return duplicate_points<IdxT>(normalized_points);
+    });
     return out;
 }
 

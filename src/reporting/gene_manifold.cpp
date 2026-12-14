@@ -20,17 +20,6 @@
 
 namespace baysor::report {
 
-namespace {
-
-std::string json_number(double v) {
-    if (!std::isfinite(v)) return "0";
-    char b[40];
-    std::snprintf(b, sizeof b, "%.6g", v);
-    return b;
-}
-
-} // namespace
-
 std::string gene_manifold_figure(const Context& c) {
     const NcvReportEmbedding* nr = c.in.ncv_report;
     if (!nr || nr->gene_ids.empty() || nr->gene_ids.size() != nr->gene_molecules.size() ||
@@ -126,8 +115,8 @@ std::string gene_manifold_figure(const Context& c) {
                              ? c.d.gene_names[static_cast<size_t>(g)]
                              : ("gene " + std::to_string(g + 1)));
     });
-    array("x", [&](int i) { j << json_number(nr->gene_umap_x[static_cast<size_t>(i)]); });
-    array("y", [&](int i) { j << json_number(nr->gene_umap_y[static_cast<size_t>(i)]); });
+    array("x", [&](int i) { j << jnum(nr->gene_umap_x[static_cast<size_t>(i)]); });
+    array("y", [&](int i) { j << jnum(nr->gene_umap_y[static_cast<size_t>(i)]); });
     array("c", [&](int i) {
         j << nr->gene_colors[static_cast<size_t>(i)];
     });

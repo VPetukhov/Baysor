@@ -1,9 +1,9 @@
-#include "baysor/data_loading/chunk_fits.h"
+#include "baysor/chunked/chunk_fits.h"
 
-#include "baysor/data_loading/chunk_graph_cache.h"
-#include "baysor/data_loading/chunk_io.h"
-#include "baysor/data_loading/chunk_ncv.h"
-#include "baysor/data_loading/chunks.h"
+#include "baysor/chunked/chunk_graph_cache.h"
+#include "baysor/utils/page_cache.h"
+#include "baysor/chunked/chunk_ncv.h"
+#include "baysor/chunked/chunks.h"
 #include "baysor/data_loading/data.h"
 #include "baysor/processing/data_processing/initialization.h"
 #include "baysor/processing/data_processing/molecule_order.h"
@@ -65,27 +65,18 @@ double seconds_since(const clock_type::time_point& t0) {
 // The phase-1 neighbour file (`chunk-<id>.nbr`)
 // ============================================================================
 
-constexpr char kNbrMagic[12] = {'B', 'A', 'Y', 'S', 'O', 'R', 'N', 'B', 'R', '\0', '\0', '\0'};
-constexpr std::int64_t kNbrHeaderBytes = 256;
-constexpr std::int32_t kNbrVersion = 1;
-constexpr std::int32_t kNbrFlagHasZ = 1 << 0;
-
 /// Sections, in file order: distances (double), core flags (byte), prior
 /// labels (int32), edge sources (int32), edge targets (int32), edge lengths
 /// (double), counted flags (byte), store rows (int32). All of them are in the
 /// chunk's processing (spatial) order; `store_row` maps back to the store
-/// file's row order.
+/// file's row order. The header is one POD block after the 16-byte scratch
+/// prefix; its offsets follow from the counts.
 struct NbrHeader {
-    std::int32_t version = kNbrVersion;
-    std::int32_t chunk_id = 0;
-    std::int32_t component = 0;
-    std::int32_t local_id = 0;
-    std::int32_t flags = 0;
-    std::int32_t nn_id = 0;
+    std::int64_t chunk_id = 0;
     std::int64_t n_rows = 0;
     std::int64_t n_core = 0;
     std::int64_t n_edges = 0;
-    std::int64_t n_counted = 0;
+    double normalization_factor = 1.0;
     std::int64_t distance_offset = 0;
     std::int64_t core_offset = 0;
     std::int64_t prior_offset = 0;
@@ -94,75 +85,32 @@ struct NbrHeader {
     std::int64_t length_offset = 0;
     std::int64_t counted_offset = 0;
     std::int64_t row_offset = 0;
-    double normalization_factor = 1.0;
-    double bbox[6] = {0, 0, 0, 0, 0, 0};
 };
-
-void write_nbr_header(std::ofstream& out, const NbrHeader& h) {
-    std::array<char, kNbrHeaderBytes> bytes{};
-    std::memcpy(bytes.data(), kNbrMagic, sizeof(kNbrMagic));
-    std::size_t off = sizeof(kNbrMagic);
-    auto put = [&](const void* p, std::size_t n) {
-        std::memcpy(bytes.data() + off, p, n);
-        off += n;
-    };
-    put(&h.version, sizeof(h.version));
-    put(&h.chunk_id, sizeof(h.chunk_id));
-    put(&h.component, sizeof(h.component));
-    put(&h.local_id, sizeof(h.local_id));
-    put(&h.flags, sizeof(h.flags));
-    put(&h.nn_id, sizeof(h.nn_id));
-    put(&h.n_rows, sizeof(h.n_rows));
-    put(&h.n_core, sizeof(h.n_core));
-    put(&h.n_edges, sizeof(h.n_edges));
-    put(&h.n_counted, sizeof(h.n_counted));
-    put(&h.distance_offset, sizeof(h.distance_offset));
-    put(&h.core_offset, sizeof(h.core_offset));
-    put(&h.prior_offset, sizeof(h.prior_offset));
-    put(&h.src_offset, sizeof(h.src_offset));
-    put(&h.dst_offset, sizeof(h.dst_offset));
-    put(&h.length_offset, sizeof(h.length_offset));
-    put(&h.counted_offset, sizeof(h.counted_offset));
-    put(&h.row_offset, sizeof(h.row_offset));
-    put(&h.normalization_factor, sizeof(h.normalization_factor));
-    put(h.bbox, sizeof(h.bbox));
-    out.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
-}
+static_assert(std::is_trivially_copyable_v<NbrHeader>, "the .nbr header is a POD block");
+static_assert(sizeof(NbrHeader) == 13 * 8, "the .nbr header has no padding");
+constexpr std::int64_t kNbrHeaderBytes = sizeof(ScratchPrefix) + sizeof(NbrHeader);
 
 NbrHeader read_nbr_header(std::ifstream& in, const std::string& path) {
-    std::array<char, kNbrHeaderBytes> bytes{};
-    in.read(bytes.data(), static_cast<std::streamsize>(bytes.size()));
-    if (!in || std::memcmp(bytes.data(), kNbrMagic, sizeof(kNbrMagic)) != 0) {
-        throw std::runtime_error("chunk fits: '" + path + "' is not a phase-1 neighbour file");
+    read_scratch_prefix(in, ScratchKind::ChunkNbr, path);
+    NbrHeader h{};
+    in.read(reinterpret_cast<char*>(&h), static_cast<std::streamsize>(sizeof(h)));
+    if (!in) throw std::runtime_error("chunk fits: '" + path + "' is truncated");
+    if (h.chunk_id <= 0 || h.n_rows < 0 || h.n_rows > std::numeric_limits<std::int32_t>::max() ||
+        h.n_edges < 0 || h.n_core < 0 || h.n_core > h.n_rows ||
+        !(h.normalization_factor > 0.0)) {
+        throw std::runtime_error("chunk fits: '" + path + "' has an invalid header");
     }
-    NbrHeader h;
-    std::size_t off = sizeof(kNbrMagic);
-    auto get = [&](void* p, std::size_t n) {
-        std::memcpy(p, bytes.data() + off, n);
-        off += n;
-    };
-    get(&h.version, sizeof(h.version));
-    get(&h.chunk_id, sizeof(h.chunk_id));
-    get(&h.component, sizeof(h.component));
-    get(&h.local_id, sizeof(h.local_id));
-    get(&h.flags, sizeof(h.flags));
-    get(&h.nn_id, sizeof(h.nn_id));
-    get(&h.n_rows, sizeof(h.n_rows));
-    get(&h.n_core, sizeof(h.n_core));
-    get(&h.n_edges, sizeof(h.n_edges));
-    get(&h.n_counted, sizeof(h.n_counted));
-    get(&h.distance_offset, sizeof(h.distance_offset));
-    get(&h.core_offset, sizeof(h.core_offset));
-    get(&h.prior_offset, sizeof(h.prior_offset));
-    get(&h.src_offset, sizeof(h.src_offset));
-    get(&h.dst_offset, sizeof(h.dst_offset));
-    get(&h.length_offset, sizeof(h.length_offset));
-    get(&h.counted_offset, sizeof(h.counted_offset));
-    get(&h.row_offset, sizeof(h.row_offset));
-    get(&h.normalization_factor, sizeof(h.normalization_factor));
-    get(h.bbox, sizeof(h.bbox));
-    if (h.version != kNbrVersion || h.n_rows < 0 || h.n_edges < 0 || h.n_core < 0 ||
-        h.n_core > h.n_rows || !(h.normalization_factor > 0.0)) {
+    const std::int64_t base = kNbrHeaderBytes;
+    const std::int64_t core = base + h.n_rows * static_cast<std::int64_t>(sizeof(double));
+    const std::int64_t prior = core + h.n_rows;
+    const std::int64_t src = prior + h.n_rows * static_cast<std::int64_t>(sizeof(std::int32_t));
+    const std::int64_t dst = src + h.n_edges * static_cast<std::int64_t>(sizeof(std::int32_t));
+    const std::int64_t length = dst + h.n_edges * static_cast<std::int64_t>(sizeof(std::int32_t));
+    const std::int64_t counted = length + h.n_edges * static_cast<std::int64_t>(sizeof(double));
+    const std::int64_t row = counted + h.n_edges;
+    if (h.distance_offset != base || h.core_offset != core || h.prior_offset != prior ||
+        h.src_offset != src || h.dst_offset != dst || h.length_offset != length ||
+        h.counted_offset != counted || h.row_offset != row) {
         throw std::runtime_error("chunk fits: '" + path + "' has an invalid header");
     }
     return h;
@@ -183,13 +131,18 @@ public:
     template <class T>
     void read(std::int64_t offset, std::int64_t begin, std::int64_t count,
               std::vector<T>* out) {
+        if (offset < 0 || begin < 0 || count < 0) {
+            throw std::runtime_error("chunk fits: bad section range of '" + path_ + "'");
+        }
         out->resize(static_cast<std::size_t>(count));
         if (count == 0) return;
         in_.clear();
         in_.seekg(offset + begin * static_cast<std::int64_t>(sizeof(T)));
         in_.read(reinterpret_cast<char*>(out->data()),
                  static_cast<std::streamsize>(count * static_cast<std::int64_t>(sizeof(T))));
-        if (!in_) throw std::runtime_error("chunk fits: truncated phase-1 file '" + path_ + "'");
+        if (!in_ || in_.gcount() != count * static_cast<std::streamsize>(sizeof(T))) {
+            throw std::runtime_error("chunk fits: truncated phase-1 file '" + path_ + "'");
+        }
     }
 
 private:
@@ -198,9 +151,17 @@ private:
     NbrHeader header_;
 };
 
-constexpr char kMrfGraphMagic[12] = {'B', 'A', 'Y', 'S', 'O', 'R', 'M', 'G', 'R', 'A', 'P', 'H'};
-constexpr std::int64_t kMrfGraphHeaderBytes = 64;
-constexpr std::int32_t kMrfGraphVersion = 1;
+/// The header of `chunk-<id>.mgraph` (the second adjacency): one POD block
+/// after the scratch prefix; the edge sections follow.
+struct MrfGraphHeader {
+    std::int64_t chunk_id = 0;
+    std::int64_t n_rows = 0;
+    std::int64_t n_edges = 0;
+    double normalization_factor = 1.0;
+};
+static_assert(std::is_trivially_copyable_v<MrfGraphHeader>, "the .mgraph header is a POD block");
+static_assert(sizeof(MrfGraphHeader) == 4 * 8, "the .mgraph header has no padding");
+constexpr std::int64_t kMrfGraphHeaderBytes = sizeof(ScratchPrefix) + sizeof(MrfGraphHeader);
 
 /// The edge sections of one chunk's `.mgraph` (the second adjacency), read in
 /// blocks: `src`, `dst` (int32) and the lengths (double) follow the header.
@@ -209,24 +170,13 @@ public:
     MrfGraphFile(const std::string& path, std::int64_t n_rows)
         : path_(path), in_(path, std::ios::binary) {
         if (!in_) throw std::runtime_error("chunk fits: cannot open '" + path + "'");
-        std::array<char, kMrfGraphHeaderBytes> bytes{};
-        in_.read(bytes.data(), static_cast<std::streamsize>(bytes.size()));
-        if (!in_ || std::memcmp(bytes.data(), kMrfGraphMagic, sizeof(kMrfGraphMagic)) != 0)
-            throw std::runtime_error("chunk fits: '" + path + "' is not an MRF graph file");
-        std::int32_t version = 0, chunk_id = 0;
-        std::int64_t rows = 0;
-        std::size_t off = sizeof(kMrfGraphMagic);
-        auto get = [&](void* p, std::size_t n) {
-            std::memcpy(p, bytes.data() + off, n);
-            off += n;
-        };
-        get(&version, sizeof(version));
-        get(&chunk_id, sizeof(chunk_id));
-        get(&rows, sizeof(rows));
-        get(&n_edges_, sizeof(n_edges_));
-        get(&normalization_factor_, sizeof(normalization_factor_));
-        if (version != kMrfGraphVersion || rows != n_rows || n_edges_ < 0)
+        read_scratch_prefix(in_, ScratchKind::ChunkMrfGraph, path);
+        MrfGraphHeader h{};
+        in_.read(reinterpret_cast<char*>(&h), static_cast<std::streamsize>(sizeof(h)));
+        if (!in_ || h.n_rows != n_rows || h.n_edges < 0)
             throw std::runtime_error("chunk fits: '" + path + "' does not match the chunk");
+        n_edges_ = h.n_edges;
+        normalization_factor_ = h.normalization_factor;
     }
 
     std::int64_t n_edges() const { return n_edges_; }
@@ -251,7 +201,8 @@ private:
         in_.seekg(offset + begin * static_cast<std::int64_t>(sizeof(T)));
         in_.read(reinterpret_cast<char*>(out->data()),
                  static_cast<std::streamsize>(count * static_cast<std::int64_t>(sizeof(T))));
-        if (!in_) throw std::runtime_error("chunk fits: truncated MRF graph '" + path_ + "'");
+        if (!in_ || in_.gcount() != count * static_cast<std::streamsize>(sizeof(T)))
+            throw std::runtime_error("chunk fits: truncated MRF graph '" + path_ + "'");
     }
 
     std::string path_;
@@ -453,13 +404,12 @@ std::int64_t graph_image_bytes(const EncodedGraphHeader& h) {
            (h.slots_bytes / h.weight_index_bytes + 1) * static_cast<std::int64_t>(sizeof(double));
 }
 
-/// Writes a chunk's compact image at `base` and returns its layout: the core
-/// bitmap, the record blocks, the image's words, one weight index per slot and
-/// the weight table. The caller writes its own header before the sections and
-/// rewrites it with the returned offsets afterwards.
-void write_graph_image(std::ofstream& out, std::int64_t base, std::int64_t rows,
-                       const std::vector<std::uint8_t>& core, const GraphImage& image,
-                       EncodedGraphHeader* h) {
+/// Fills `h` with the layout of a chunk's compact image written at `base`:
+/// the core bitmap, the record blocks, the image's words, one weight index per
+/// slot and the weight table.
+void layout_graph_image(std::int64_t base, std::int64_t rows,
+                        const std::vector<std::uint8_t>& core, const GraphImage& image,
+                        EncodedGraphHeader* h) {
     if (image.arrays.records.empty() != (rows <= 0))
         throw std::logic_error("chunk fits: the image's records do not cover its rows");
     h->n_rows = rows;
@@ -467,35 +417,37 @@ void write_graph_image(std::ofstream& out, std::int64_t base, std::int64_t rows,
     h->n_weights = image.table.size();
     h->weight_index_bytes = image.table.index_bytes();
     h->max_degree = image.arrays.max_degree;
-    out.seekp(base);
     h->core_offset = base;
     h->core_bytes = (rows + 7) / 8;
+    h->records_offset = h->core_offset + h->core_bytes;
+    h->records_bytes = static_cast<std::int64_t>(image.arrays.records.size());
+    const std::int64_t total_words = static_cast<std::int64_t>(
+        image.arrays.words.size() >= 8 ? image.arrays.words.size() - 8 : 0);
+    h->words_offset = h->records_offset + h->records_bytes;
+    h->words_bytes = total_words * static_cast<std::int64_t>(sizeof(std::uint16_t));
+    h->slots_offset = h->words_offset + h->words_bytes;
+    h->slots_bytes = image.n_slots * h->weight_index_bytes;
+    h->table_offset = h->slots_offset + h->slots_bytes;
+    h->table_bytes = static_cast<std::int64_t>(image.table.size()) *
+                     static_cast<std::int64_t>(sizeof(double));
+    h->end_offset = h->table_offset + h->table_bytes;
+}
+
+/// Writes the body of a chunk's compact image (the sections `h` describes).
+void write_graph_image_body(ScratchWriter& out, std::int64_t rows,
+                            const std::vector<std::uint8_t>& core, const GraphImage& image,
+                            const EncodedGraphHeader& h) {
     {
-        std::vector<std::uint8_t> bitmap(static_cast<std::size_t>(h->core_bytes), 0);
+        std::vector<std::uint8_t> bitmap(static_cast<std::size_t>(h.core_bytes), 0);
         for (std::int64_t i = 0; i < rows; ++i) {
             if (i < static_cast<std::int64_t>(core.size()) && core[static_cast<std::size_t>(i)])
                 bitmap[static_cast<std::size_t>(i >> 3)] |= static_cast<std::uint8_t>(1u << (i & 7));
         }
-        out.write(reinterpret_cast<const char*>(bitmap.data()),
-                  static_cast<std::streamsize>(bitmap.size()));
+        out.write(bitmap.data(), bitmap.size());
     }
-    h->records_offset = static_cast<std::int64_t>(out.tellp());
-    h->records_bytes = static_cast<std::int64_t>(image.arrays.records.size());
-    out.write(reinterpret_cast<const char*>(image.arrays.records.data()),
-              static_cast<std::streamsize>(h->records_bytes));
-    // The words beyond the counted ones (the builder's eight trailing words)
-    // are not part of the image's bytes.
-    const std::int64_t total_words = static_cast<std::int64_t>(
-        image.arrays.words.size() >= 8 ? image.arrays.words.size() - 8 : 0);
-    h->words_offset = static_cast<std::int64_t>(out.tellp());
-    h->words_bytes = total_words * static_cast<std::int64_t>(sizeof(std::uint16_t));
-    out.write(reinterpret_cast<const char*>(image.arrays.words.data()),
-              static_cast<std::streamsize>(h->words_bytes));
-    // The slots 1..n_slots of the builder's weights (slot 0 is 1.0 and the
-    // builder keeps one spare slot), as indices into the table.
-    h->slots_offset = static_cast<std::int64_t>(out.tellp());
-    const std::int32_t width = h->weight_index_bytes;
-    h->slots_bytes = image.n_slots * width;
+    out.write(image.arrays.records.data(), image.arrays.records.size());
+    out.write(image.arrays.words.data(), static_cast<std::size_t>(h.words_bytes));
+    const std::int32_t width = static_cast<std::int32_t>(h.weight_index_bytes);
     std::vector<std::uint8_t> block;
     constexpr std::int64_t kSlotBlock = 1 << 16;
     for (std::int64_t begin = 0; begin < image.n_slots; begin += kSlotBlock) {
@@ -506,16 +458,10 @@ void write_graph_image(std::ofstream& out, std::int64_t base, std::int64_t rows,
             put_le_bytes(block.data() + k * width, width,
                          static_cast<std::uint64_t>(image.table.index_of(w)));
         }
-        out.write(reinterpret_cast<const char*>(block.data()),
-                  static_cast<std::streamsize>(block.size()));
+        out.write(block.data(), block.size());
     }
     const std::vector<double> table = image.table.values();
-    h->table_offset = static_cast<std::int64_t>(out.tellp());
-    h->table_bytes = static_cast<std::int64_t>(table.size() * sizeof(double));
-    out.write(reinterpret_cast<const char*>(table.data()),
-              static_cast<std::streamsize>(h->table_bytes));
-    h->end_offset = static_cast<std::int64_t>(out.tellp());
-    if (!out) throw std::runtime_error("chunk fits: cannot write the graph image");
+    out.write(table.data(), table.size() * sizeof(double));
 }
 
 /// Read a cache's compact image into `arrays` (null: the core flags only),
@@ -731,9 +677,8 @@ ChunkPhase1Info phase1_one(const std::string& dir, const ChunkStore& store, int 
     info.chunk_id = chunk_id;
     info.nn_id = nn_id;
 
-    MoleculeData data = store.load_chunk(chunk_id);
     std::vector<std::uint8_t> core;
-    store.load_flags(chunk_id, &core);
+    MoleculeData data = store.load_chunk(chunk_id, &core);
     const std::int64_t n = data.n_molecules();
     if (n <= 0) {
         throw std::runtime_error("chunk fits: chunk " + std::to_string(chunk_id) + " has no rows");
@@ -803,10 +748,7 @@ ChunkPhase1Info phase1_one(const std::string& dir, const ChunkStore& store, int 
     {
         const auto [x0, x1] = std::minmax_element(data.x.begin(), data.x.end());
         const auto [y0, y1] = std::minmax_element(data.y.begin(), data.y.end());
-        info.x_min = *x0;
-        info.x_max = *x1;
-        info.y_min = *y0;
-        info.y_max = *y1;
+        info.box = BBox{*x0, *y0, *x1, *y1};
         if (info.has_z) {
             const auto [z0, z1] = std::minmax_element(data.z.begin(), data.z.end());
             info.z_min = *z0;
@@ -849,24 +791,13 @@ ChunkPhase1Info phase1_one(const std::string& dir, const ChunkStore& store, int 
         }
     }
 
-    // The file: header, then the sections.
+    // The file: prefix, POD header, then the sections.
     NbrHeader header;
     header.chunk_id = chunk_id;
-    header.component = info.component;
-    header.local_id = info.local_id;
-    header.flags = info.has_z ? kNbrFlagHasZ : 0;
-    header.nn_id = nn_id;
     header.n_rows = n;
     header.n_core = info.core_rows;
     header.n_edges = n_edges;
-    header.n_counted = n_counted;
     header.normalization_factor = info.normalization_factor;
-    header.bbox[0] = info.x_min;
-    header.bbox[1] = info.x_max;
-    header.bbox[2] = info.y_min;
-    header.bbox[3] = info.y_max;
-    header.bbox[4] = info.z_min;
-    header.bbox[5] = info.z_max;
     header.distance_offset = kNbrHeaderBytes;
     header.core_offset = header.distance_offset + n * static_cast<std::int64_t>(sizeof(double));
     header.prior_offset = header.core_offset + n * static_cast<std::int64_t>(sizeof(std::uint8_t));
@@ -877,23 +808,18 @@ ChunkPhase1Info phase1_one(const std::string& dir, const ChunkStore& store, int 
     header.row_offset = header.counted_offset + n_edges * static_cast<std::int64_t>(sizeof(std::uint8_t));
 
     const std::string path = chunk_nbr_path(dir, chunk_id);
-    std::ofstream out(path, std::ios::binary | std::ios::trunc);
-    if (!out) throw std::runtime_error("chunk fits: cannot write '" + path + "'");
-    write_nbr_header(out, header);
-    auto write_section = [&](const void* data, std::int64_t bytes) {
-        out.write(static_cast<const char*>(data), static_cast<std::streamsize>(bytes));
-        if (!out) throw std::runtime_error("chunk fits: cannot write '" + path + "'");
-    };
-    write_section(distances.data(), n * static_cast<std::int64_t>(sizeof(double)));
-    write_section(core.data(), n * static_cast<std::int64_t>(sizeof(std::uint8_t)));
-    write_section(prior.data(), n * static_cast<std::int64_t>(sizeof(std::int32_t)));
-    write_section(edges.edge_src.data(), n_edges * static_cast<std::int64_t>(sizeof(std::int32_t)));
-    write_section(edges.edge_dst.data(), n_edges * static_cast<std::int64_t>(sizeof(std::int32_t)));
-    write_section(edges.edge_dists.data(), n_edges * static_cast<std::int64_t>(sizeof(double)));
-    write_section(counted.data(), n_edges * static_cast<std::int64_t>(sizeof(std::uint8_t)));
-    write_section(store_row.data(), n * static_cast<std::int64_t>(sizeof(std::int32_t)));
-    out.flush();
-    if (!out) throw std::runtime_error("chunk fits: cannot write '" + path + "'");
+    ScratchWriter out(path, std::size_t{1} << 20);
+    out.header(ScratchKind::ChunkNbr, header);
+    out.write(distances.data(), static_cast<std::size_t>(n * sizeof(double)));
+    out.write(core.data(), static_cast<std::size_t>(n));
+    out.write(prior.data(), static_cast<std::size_t>(n * sizeof(std::int32_t)));
+    out.write(edges.edge_src.data(), static_cast<std::size_t>(n_edges * sizeof(std::int32_t)));
+    out.write(edges.edge_dst.data(), static_cast<std::size_t>(n_edges * sizeof(std::int32_t)));
+    out.write(edges.edge_dists.data(), static_cast<std::size_t>(n_edges * sizeof(double)));
+    out.write(counted.data(), static_cast<std::size_t>(n_edges));
+    out.write(store_row.data(), static_cast<std::size_t>(n * sizeof(std::int32_t)));
+    out.set_expected_bytes(header.row_offset + n * static_cast<std::int64_t>(sizeof(std::int32_t)));
+    out.commit();
 
     // The graph stage rebuilds the adjacency after the confidence stage when
     // duplicate points were jittered; that second draw is the graph the
@@ -958,108 +884,32 @@ ChunkPhase1Info phase1_one(const std::string& dir, const ChunkStore& store, int 
 // this file - or holds it resident, in which case the E-step's loop does no
 // I/O at all: ~28 B/row, read in one pass.
 
-constexpr char kNoiseFitCacheMagic[12] = {'B', 'A', 'Y', 'S', 'O', 'R', 'N',
-                                          'Z', 'G', 'R', 'F', '\0'};
-constexpr std::int64_t kNoiseFitCacheHeaderBytes = 320;
-constexpr std::int32_t kNoiseFitCacheVersion = 4;
-constexpr std::int32_t kNoiseFitCacheHasPrior = 1 << 0;
+constexpr std::int64_t kNoiseFitCacheHasPrior = 1;
 
-/// A cache header: a fixed block of fields, written and read field by field in
-/// one order (the `.mrfg` header uses the same helper).
-class CacheHeaderBytes {
-public:
-    explicit CacheHeaderBytes(std::int64_t size)
-        : bytes_(static_cast<std::size_t>(size), 0) {}
-    void magic(const char* magic, std::size_t size) {
-        std::memcpy(bytes_.data(), magic, size);
-        off_ = size;
-    }
-    bool has_magic(const char* magic, std::size_t size) const {
-        return std::memcmp(bytes_.data(), magic, size) == 0;
-    }
-    template <class T>
-    void put(const T& value) {
-        if (off_ + sizeof(T) > bytes_.size())
-            throw std::logic_error("chunk fits: a cache header overflows its block");
-        std::memcpy(bytes_.data() + off_, &value, sizeof(T));
-        off_ += sizeof(T);
-    }
-    template <class T>
-    void get(T* value) {
-        if (off_ + sizeof(T) > bytes_.size())
-            throw std::runtime_error("chunk fits: a cache header is truncated");
-        std::memcpy(value, bytes_.data() + off_, sizeof(T));
-        off_ += sizeof(T);
-    }
-    const char* data() const { return reinterpret_cast<const char*>(bytes_.data()); }
-    std::int64_t size() const { return static_cast<std::int64_t>(bytes_.size()); }
-
-private:
-    std::vector<std::uint8_t> bytes_;
-    std::size_t off_ = 0;
-};
-
+/// The `.nzg` header: one POD block after the scratch prefix. The distances
+/// are a dictionary plus per-row indices; the graph is the compact image.
 struct NoiseFitCacheHeader {
-    std::int32_t version = kNoiseFitCacheVersion;
-    std::int32_t chunk_id = 0;
-    std::int32_t id_bytes = 0;
-    std::int32_t flags = 0;
+    std::int64_t chunk_id = 0;
+    std::int64_t flags = 0;
     std::int64_t n_rows = 0;
     std::int64_t n_edges = 0;
     std::int64_t n_core = 0;
     double min_edge_length = 0.0;
     double prior_floor = 0.0;
-    /// The distance dictionary: the distinct values by bit pattern and a
-    /// per-row index into them.
     std::int64_t n_distances = 0;
-    std::int32_t distance_index_bytes = 2;
+    std::int64_t distance_index_bytes = 2;
     std::int64_t distance_table_offset = 0;
     std::int64_t distance_index_offset = 0;
     std::int64_t prior_offset = 0;
     std::int64_t file_bytes = 0;
-    /// The expanded graph image's bytes in memory (the residency budget uses
-    /// it; the file's own size is what one streamed read costs).
     std::int64_t image_bytes = 0;
     EncodedGraphHeader graph;
 };
-
-void write_noise_fit_cache_header(std::ofstream& out, const NoiseFitCacheHeader& h) {
-    CacheHeaderBytes bytes(kNoiseFitCacheHeaderBytes);
-    bytes.magic(kNoiseFitCacheMagic, sizeof(kNoiseFitCacheMagic));
-    bytes.put(h.version);
-    bytes.put(h.chunk_id);
-    bytes.put(h.id_bytes);
-    bytes.put(h.flags);
-    bytes.put(h.n_rows);
-    bytes.put(h.n_edges);
-    bytes.put(h.n_core);
-    bytes.put(h.min_edge_length);
-    bytes.put(h.prior_floor);
-    bytes.put(h.n_distances);
-    bytes.put(h.distance_index_bytes);
-    bytes.put(h.distance_table_offset);
-    bytes.put(h.distance_index_offset);
-    bytes.put(h.prior_offset);
-    bytes.put(h.file_bytes);
-    bytes.put(h.image_bytes);
-    bytes.put(h.graph.weight_index_bytes);
-    bytes.put(h.graph.n_rows);
-    bytes.put(h.graph.n_edges);
-    bytes.put(h.graph.n_weights);
-    bytes.put(h.graph.max_degree);
-    bytes.put(h.graph.core_offset);
-    bytes.put(h.graph.core_bytes);
-    bytes.put(h.graph.records_offset);
-    bytes.put(h.graph.records_bytes);
-    bytes.put(h.graph.words_offset);
-    bytes.put(h.graph.words_bytes);
-    bytes.put(h.graph.slots_offset);
-    bytes.put(h.graph.slots_bytes);
-    bytes.put(h.graph.table_offset);
-    bytes.put(h.graph.table_bytes);
-    bytes.put(h.graph.end_offset);
-    out.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
-}
+static_assert(std::is_trivially_copyable_v<NoiseFitCacheHeader>,
+              "the .nzg header is a POD block");
+static_assert(sizeof(NoiseFitCacheHeader) == 30 * 8, "the .nzg header has no padding");
+constexpr std::int64_t kNoiseFitCacheHeaderBytes =
+    sizeof(ScratchPrefix) + sizeof(NoiseFitCacheHeader);
 
 /// The bytes a chunk's `.nzg` cache takes in memory when the fit keeps it
 /// resident: the distances, the core flags, the prior floor and the graph
@@ -1072,55 +922,20 @@ std::int64_t noise_fit_cache_resident_bytes(const NoiseFitCacheHeader& h, bool h
 
 /// Read the header from an open stream (the reader opens the file once).
 bool read_noise_fit_cache_header(std::ifstream& in, NoiseFitCacheHeader* out) {
-    std::vector<char> raw(static_cast<std::size_t>(kNoiseFitCacheHeaderBytes));
-    in.read(raw.data(), static_cast<std::streamsize>(raw.size()));
-    if (!in) return false;
-    if (std::memcmp(raw.data(), kNoiseFitCacheMagic, sizeof(kNoiseFitCacheMagic)) != 0)
+    try {
+        read_scratch_prefix(in, ScratchKind::ChunkNoiseCache, "<noise cache>");
+    } catch (const std::exception&) {
         return false;
-    NoiseFitCacheHeader h;
-    std::size_t off = sizeof(kNoiseFitCacheMagic);
-    auto get = [&](void* p, std::size_t n) {
-        std::memcpy(p, raw.data() + off, n);
-        off += n;
-    };
-    get(&h.version, sizeof(h.version));
-    get(&h.chunk_id, sizeof(h.chunk_id));
-    get(&h.id_bytes, sizeof(h.id_bytes));
-    get(&h.flags, sizeof(h.flags));
-    get(&h.n_rows, sizeof(h.n_rows));
-    get(&h.n_edges, sizeof(h.n_edges));
-    get(&h.n_core, sizeof(h.n_core));
-    get(&h.min_edge_length, sizeof(h.min_edge_length));
-    get(&h.prior_floor, sizeof(h.prior_floor));
-    get(&h.n_distances, sizeof(h.n_distances));
-    get(&h.distance_index_bytes, sizeof(h.distance_index_bytes));
-    get(&h.distance_table_offset, sizeof(h.distance_table_offset));
-    get(&h.distance_index_offset, sizeof(h.distance_index_offset));
-    get(&h.prior_offset, sizeof(h.prior_offset));
-    get(&h.file_bytes, sizeof(h.file_bytes));
-    get(&h.image_bytes, sizeof(h.image_bytes));
-    get(&h.graph.weight_index_bytes, sizeof(h.graph.weight_index_bytes));
-    get(&h.graph.n_rows, sizeof(h.graph.n_rows));
-    get(&h.graph.n_edges, sizeof(h.graph.n_edges));
-    get(&h.graph.n_weights, sizeof(h.graph.n_weights));
-    get(&h.graph.max_degree, sizeof(h.graph.max_degree));
-    get(&h.graph.core_offset, sizeof(h.graph.core_offset));
-    get(&h.graph.core_bytes, sizeof(h.graph.core_bytes));
-    get(&h.graph.records_offset, sizeof(h.graph.records_offset));
-    get(&h.graph.records_bytes, sizeof(h.graph.records_bytes));
-    get(&h.graph.words_offset, sizeof(h.graph.words_offset));
-    get(&h.graph.words_bytes, sizeof(h.graph.words_bytes));
-    get(&h.graph.slots_offset, sizeof(h.graph.slots_offset));
-    get(&h.graph.slots_bytes, sizeof(h.graph.slots_bytes));
-    get(&h.graph.table_offset, sizeof(h.graph.table_offset));
-    get(&h.graph.table_bytes, sizeof(h.graph.table_bytes));
-    get(&h.graph.end_offset, sizeof(h.graph.end_offset));
+    }
+    NoiseFitCacheHeader h{};
+    in.read(reinterpret_cast<char*>(&h), static_cast<std::streamsize>(sizeof(h)));
+    if (!in) return false;
     const bool prior_flag = (h.flags & kNoiseFitCacheHasPrior) != 0;
-    if (h.version != kNoiseFitCacheVersion || h.n_rows < 0 || h.n_edges < 0 ||
-        h.n_core < 0 || h.n_core > h.n_rows || h.n_distances < 0 ||
+    if (h.n_rows < 0 || h.n_rows > std::numeric_limits<std::int32_t>::max() ||
+        h.n_edges < 0 || h.n_core < 0 || h.n_core > h.n_rows || h.n_distances < 0 ||
         h.distance_index_bytes < 2 || h.distance_index_bytes > 4 ||
         h.graph.weight_index_bytes < 2 || h.graph.weight_index_bytes > 4 ||
-        h.id_bytes != 4 ||
+        (h.flags & ~static_cast<std::int64_t>(kNoiseFitCacheHasPrior)) != 0 ||
         h.distance_table_offset != kNoiseFitCacheHeaderBytes ||
         h.distance_index_offset !=
             h.distance_table_offset + h.n_distances * static_cast<std::int64_t>(sizeof(double)) ||
@@ -1161,7 +976,6 @@ void write_noise_fit_cache(const std::string& dir, const ChunkPhase1Info& info,
 
     NoiseFitCacheHeader header;
     header.chunk_id = info.chunk_id;
-    header.id_bytes = 4;
     header.flags = has_prior ? kNoiseFitCacheHasPrior : 0;
     header.n_rows = n_rows;
     header.n_edges = h.n_edges;
@@ -1189,11 +1003,6 @@ void write_noise_fit_cache(const std::string& dir, const ChunkPhase1Info& info,
     std::vector<double> lengths;
     file.read(h.length_offset, 0, h.n_edges, &lengths);
 
-    // The graph weights are in this chunk's normalised units, the same
-    // conversion the fit applied: the piece's quantile times the ratio. The
-    // phase-1 edges are sorted by (src, dst) with src < dst, so the list is
-    // the graph builder's input as it is; the loop checks the order and turns
-    // the lengths into the weights.
     for (std::int64_t e = 0; e < h.n_edges; ++e) {
         const std::int32_t lo = src[static_cast<std::size_t>(e)];
         const std::int32_t hi = dst[static_cast<std::size_t>(e)];
@@ -1210,7 +1019,6 @@ void write_noise_fit_cache(const std::string& dir, const ChunkPhase1Info& info,
         weight = edge_weight_from_length(weight, min_edge_length);
     }
 
-    // The distance dictionary: the distinct values by bit pattern.
     DoubleDictionary dist_dictionary{false};
     for (std::int64_t i = 0; i < n_rows; ++i)
         dist_dictionary.collect(distances[static_cast<std::size_t>(i)]);
@@ -1222,7 +1030,7 @@ void write_noise_fit_cache(const std::string& dir, const ChunkPhase1Info& info,
     for (std::int64_t i = 0; i < n_rows; ++i) {
         std::uint8_t* at = dist_indices.data() + static_cast<std::size_t>(i) *
             static_cast<std::size_t>(header.distance_index_bytes);
-        put_le_bytes(at, header.distance_index_bytes,
+        put_le_bytes(at, static_cast<std::int32_t>(header.distance_index_bytes),
                      static_cast<std::uint64_t>(
                          dist_dictionary.index_of(distances[static_cast<std::size_t>(i)])));
     }
@@ -1237,37 +1045,26 @@ void write_noise_fit_cache(const std::string& dir, const ChunkPhase1Info& info,
         header.distance_index_offset + n_rows * header.distance_index_bytes;
     const std::int64_t prior_bytes = has_prior ? (n_rows + 7) / 8 : 0;
     header.graph.core_offset = header.prior_offset + prior_bytes;
-    const std::string tmp = path + ".tmp";
-    std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
-    if (!out) throw std::runtime_error("chunk fits: cannot write '" + tmp + "'");
-    write_noise_fit_cache_header(out, header);
+    layout_graph_image(header.graph.core_offset, n_rows, core, image, &header.graph);
+    header.image_bytes = graph_image_bytes(header.graph);
+    header.file_bytes = header.graph.end_offset;
+
+    ScratchWriter out(path, std::size_t{1} << 20);
+    out.header(ScratchKind::ChunkNoiseCache, header);
+    out.set_expected_bytes(header.file_bytes);
     const std::vector<double> dist_table = dist_dictionary.values();
-    out.write(reinterpret_cast<const char*>(dist_table.data()),
-              static_cast<std::streamsize>(dist_table.size() * sizeof(double)));
-    out.write(reinterpret_cast<const char*>(dist_indices.data()),
-              static_cast<std::streamsize>(dist_indices.size()));
+    out.write(dist_table.data(), dist_table.size() * sizeof(double));
+    out.write(dist_indices.data(), dist_indices.size());
     if (has_prior) {
         std::vector<std::uint8_t> bitmap(static_cast<std::size_t>(prior_bytes), 0);
         for (std::int64_t i = 0; i < n_rows; ++i) {
             if (prior_mask[static_cast<std::size_t>(i)])
                 bitmap[static_cast<std::size_t>(i >> 3)] |= static_cast<std::uint8_t>(1u << (i & 7));
         }
-        out.write(reinterpret_cast<const char*>(bitmap.data()),
-                  static_cast<std::streamsize>(bitmap.size()));
+        out.write(bitmap.data(), bitmap.size());
     }
-    write_graph_image(out, header.graph.core_offset, n_rows, core, image, &header.graph);
-    header.image_bytes = graph_image_bytes(header.graph);
-    header.file_bytes = header.graph.end_offset;
-    out.flush();
-    if (!out) throw std::runtime_error("chunk fits: cannot write '" + tmp + "'");
-    out.seekp(0);
-    write_noise_fit_cache_header(out, header);
-    out.flush();
-    if (!out) throw std::runtime_error("chunk fits: cannot write '" + tmp + "'");
-    out.close();
-    std::error_code ec;
-    fs::rename(tmp, path, ec);
-    if (ec) throw std::runtime_error("chunk fits: cannot rename '" + tmp + "' to '" + path + "'");
+    write_graph_image_body(out, n_rows, core, image, header.graph);
+    out.commit();
 }
 
 /// Read `chunk-<id>.nzg` into reusable buffers: the distances (through their
@@ -1454,12 +1251,12 @@ void write_chunk_confidence(const std::string& dir, int chunk_id, const NoisePar
         confidence[static_cast<std::size_t>(row)] = probs[static_cast<std::size_t>(i)];
     }
     const std::string path = chunk_confidence_path(dir, chunk_id);
-    std::ofstream out(path, std::ios::binary | std::ios::trunc);
-    if (!out) throw std::runtime_error("chunk fits: cannot write '" + path + "'");
-    out.write(reinterpret_cast<const char*>(confidence.data()),
-              static_cast<std::streamsize>(sizeof(double) * confidence.size()));
-    out.flush();
-    if (!out) throw std::runtime_error("chunk fits: cannot write '" + path + "'");
+    ScratchWriter out(path, std::size_t{1} << 20);
+    out.prefix(ScratchKind::ChunkConfidence);
+    out.put_vector(confidence);
+    out.set_expected_bytes(static_cast<std::int64_t>(sizeof(ScratchPrefix)) +
+                           static_cast<std::int64_t>(confidence.size() * sizeof(double)));
+    out.commit();
 }
 
 // ============================================================================
@@ -1556,22 +1353,17 @@ std::vector<std::int64_t> sum_prior_counts(const std::vector<ChunkPhase1Info>& p
 // The columns are stored in their exact domain encodings (the encoding itself
 // is in the comment above):
 //
-//   header (96 B), the genes (2 B per row while the panel numbers them below
-//   65536, else 4 B), the confidence indices (2-4 B per row) and the chunk's
-//   confidence table (8 B per distinct confidence).
+//   scratch prefix and header (88 B), the genes (2 B per row while the panel
+//   numbers them below 65536, else 4 B), the confidence indices (2-4 B per
+//   row) and the chunk's confidence table (8 B per distinct confidence).
 //
 // The confidence takes 42-54 thousand distinct values on a 6.3 M-row chunk of
 // the 25.1 M crop (the coordinates are exact float32 values, so every derived
 // double takes few values), hence 2-byte indices while a chunk has at most
 // 65536 of them. The table is exact: it holds the value's bit pattern, so the
 // double the reader rebuilds is bit for bit the one the writer had. That is
-// 4.06 B/row instead of 12. A version-1 file fails the version check and is
-// rewritten, which is what `--resume` of a store written by an older binary
-// does.
+// 4.06 B/row instead of 12.
 
-constexpr char kMrfInputMagic[12] = {'B', 'A', 'Y', 'S', 'O', 'R', 'M', 'R', 'F', '\0', '\0', '\0'};
-constexpr std::int64_t kMrfInputHeaderBytes = 96;
-constexpr std::int32_t kMrfInputVersion = 2;
 /// The per-row inputs of the MRF fit, in the chunk's processing order: the
 /// gene id and the confidence phase 1/fit gave the molecule. The graph and the
 /// core flags come from `.mrfg`; the prior labels and the store-row map from
@@ -1586,67 +1378,32 @@ struct MrfInput {
     std::vector<std::uint8_t> read_block;
 };
 
+/// The `.mrf` header: one POD block after the scratch prefix; the encoded
+/// columns follow.
 struct MrfInputHeader {
-    std::int32_t version = kMrfInputVersion;
-    std::int32_t chunk_id = 0;
-    std::int32_t gene_bytes = 4;              ///< 2 while the panel fits, else 4
-    std::int32_t confidence_index_bytes = 0;  ///< 2, 3 or 4
+    std::int64_t chunk_id = 0;
+    std::int64_t gene_bytes = 4;              ///< 2 while the panel fits, else 4
+    std::int64_t confidence_index_bytes = 0;  ///< 2, 3 or 4
     std::int64_t n_rows = 0;
     std::int64_t n_confidence = 0;  ///< the distinct confidences in the table
-    std::int64_t gene_offset = kMrfInputHeaderBytes;
+    std::int64_t gene_offset = 0;
     std::int64_t confidence_offset = 0;
     std::int64_t confidence_table_offset = 0;
     std::int64_t file_bytes = 0;
 };
-
-void write_mrf_input_header(std::ofstream& out, const MrfInputHeader& h) {
-    std::array<char, kMrfInputHeaderBytes> bytes{};
-    std::memcpy(bytes.data(), kMrfInputMagic, sizeof(kMrfInputMagic));
-    std::size_t off = sizeof(kMrfInputMagic);
-    auto put = [&](const void* p, std::size_t n) {
-        std::memcpy(bytes.data() + off, p, n);
-        off += n;
-    };
-    put(&h.version, sizeof(h.version));
-    put(&h.chunk_id, sizeof(h.chunk_id));
-    put(&h.gene_bytes, sizeof(h.gene_bytes));
-    put(&h.confidence_index_bytes, sizeof(h.confidence_index_bytes));
-    put(&h.n_rows, sizeof(h.n_rows));
-    put(&h.n_confidence, sizeof(h.n_confidence));
-    put(&h.gene_offset, sizeof(h.gene_offset));
-    put(&h.confidence_offset, sizeof(h.confidence_offset));
-    put(&h.confidence_table_offset, sizeof(h.confidence_table_offset));
-    put(&h.file_bytes, sizeof(h.file_bytes));
-    out.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
-}
+static_assert(std::is_trivially_copyable_v<MrfInputHeader>, "the .mrf header is a POD block");
+static_assert(sizeof(MrfInputHeader) == 9 * 8, "the .mrf header has no padding");
+constexpr std::int64_t kMrfInputHeaderBytes = sizeof(ScratchPrefix) + sizeof(MrfInputHeader);
 
 MrfInputHeader read_mrf_input_header(std::ifstream& in, const std::string& path) {
-    std::array<char, kMrfInputHeaderBytes> bytes{};
-    in.read(bytes.data(), static_cast<std::streamsize>(bytes.size()));
-    if (!in || std::memcmp(bytes.data(), kMrfInputMagic, sizeof(kMrfInputMagic)) != 0) {
-        throw std::runtime_error("chunk fits: '" + path + "' is not an MRF input file");
-    }
-    MrfInputHeader h;
-    std::size_t off = sizeof(kMrfInputMagic);
-    auto get = [&](void* p, std::size_t n) {
-        std::memcpy(p, bytes.data() + off, n);
-        off += n;
-    };
-    get(&h.version, sizeof(h.version));
-    get(&h.chunk_id, sizeof(h.chunk_id));
-    get(&h.gene_bytes, sizeof(h.gene_bytes));
-    get(&h.confidence_index_bytes, sizeof(h.confidence_index_bytes));
-    get(&h.n_rows, sizeof(h.n_rows));
-    get(&h.n_confidence, sizeof(h.n_confidence));
-    get(&h.gene_offset, sizeof(h.gene_offset));
-    get(&h.confidence_offset, sizeof(h.confidence_offset));
-    get(&h.confidence_table_offset, sizeof(h.confidence_table_offset));
-    get(&h.file_bytes, sizeof(h.file_bytes));
+    read_scratch_prefix(in, ScratchKind::ChunkMrfInput, path);
+    MrfInputHeader h{};
+    in.read(reinterpret_cast<char*>(&h), static_cast<std::streamsize>(sizeof(h)));
+    if (!in) throw std::runtime_error("chunk fits: '" + path + "' is truncated");
     const bool gene_width_ok = h.gene_bytes == 2 || h.gene_bytes == 4;
-    // dictionary_index_bytes(): 2, 3 or 4 bytes; the writer never makes less.
     const bool index_width_ok = h.confidence_index_bytes >= 2 &&
         h.confidence_index_bytes <= 4;
-    if (h.version != kMrfInputVersion || h.n_rows < 0 || h.n_confidence < 0 ||
+    if (h.chunk_id <= 0 || h.n_rows < 0 || h.n_confidence < 0 ||
         !gene_width_ok || !index_width_ok ||
         h.gene_offset != kMrfInputHeaderBytes ||
         h.confidence_offset != h.gene_offset + h.n_rows * h.gene_bytes ||
@@ -1685,16 +1442,21 @@ void write_mrf_input(const std::string& dir, int chunk_id) {
     if (data.n_molecules() != h.n_rows)
         throw std::runtime_error("chunk fits: the store row count of chunk " +
                                  std::to_string(chunk_id) + " does not match its .nbr file");
-    std::ifstream conf_in(chunk_confidence_path(dir, chunk_id), std::ios::binary);
-    if (!conf_in)
-        throw std::runtime_error("chunk fits: the confidence of chunk " + std::to_string(chunk_id) +
-                                 " is not written yet");
-    std::vector<double> confidence(static_cast<std::size_t>(h.n_rows));
-    conf_in.read(reinterpret_cast<char*>(confidence.data()),
-                 static_cast<std::streamsize>(confidence.size() * sizeof(double)));
-    if (!conf_in)
-        throw std::runtime_error("chunk fits: truncated confidence of chunk " +
-                                 std::to_string(chunk_id));
+    std::vector<double> confidence;
+    {
+        const std::string conf_path = chunk_confidence_path(dir, chunk_id);
+        std::ifstream conf_in(conf_path, std::ios::binary);
+        if (!conf_in)
+            throw std::runtime_error("chunk fits: the confidence of chunk " +
+                                     std::to_string(chunk_id) + " is not written yet");
+        read_scratch_prefix(conf_in, ScratchKind::ChunkConfidence, conf_path);
+        confidence.resize(static_cast<std::size_t>(h.n_rows));
+        conf_in.read(reinterpret_cast<char*>(confidence.data()),
+                     static_cast<std::streamsize>(confidence.size() * sizeof(double)));
+        if (!conf_in)
+            throw std::runtime_error("chunk fits: truncated confidence of chunk " +
+                                     std::to_string(chunk_id));
+    }
 
     const std::size_t rows = static_cast<std::size_t>(h.n_rows);
     std::vector<std::int32_t> genes(rows);
@@ -1734,6 +1496,7 @@ void write_mrf_input(const std::string& dir, int chunk_id) {
     header.confidence_index_bytes = index_bytes;
     header.n_rows = h.n_rows;
     header.n_confidence = confidence_table.size();
+    header.gene_offset = kMrfInputHeaderBytes;
     header.confidence_offset =
         header.gene_offset + h.n_rows * static_cast<std::int64_t>(gene_bytes);
     header.confidence_table_offset =
@@ -1742,26 +1505,21 @@ void write_mrf_input(const std::string& dir, int chunk_id) {
                                              header.n_confidence);
 
     const std::string path = chunk_mrf_input_path(dir, chunk_id);
-    std::ofstream out(path, std::ios::binary | std::ios::trunc);
-    if (!out) throw std::runtime_error("chunk fits: cannot write '" + path + "'");
-    write_mrf_input_header(out, header);
+    ScratchWriter out(path, std::size_t{1} << 20);
+    out.header(ScratchKind::ChunkMrfInput, header);
+    out.set_expected_bytes(header.file_bytes);
     if (gene_bytes == 2) {
         std::vector<std::uint16_t> narrow(rows);
         for (std::size_t i = 0; i < rows; ++i)
             narrow[i] = static_cast<std::uint16_t>(genes[i]);
-        out.write(reinterpret_cast<const char*>(narrow.data()),
-                  static_cast<std::streamsize>(narrow.size() * sizeof(std::uint16_t)));
+        out.put_vector(narrow);
     } else {
-        out.write(reinterpret_cast<const char*>(genes.data()),
-                  static_cast<std::streamsize>(genes.size() * sizeof(std::int32_t)));
+        out.put_vector(genes);
     }
-    out.write(reinterpret_cast<const char*>(indices.data()),
-              static_cast<std::streamsize>(indices.size()));
+    out.put_vector(indices);
     const std::vector<double> table = confidence_table.values();
-    out.write(reinterpret_cast<const char*>(table.data()),
-              static_cast<std::streamsize>(table.size() * sizeof(double)));
-    out.flush();
-    if (!out) throw std::runtime_error("chunk fits: cannot write '" + path + "'");
+    out.put_vector(table);
+    out.commit();
 }
 
 /// Read one chunk's input into `input`, which a streamed fit keeps across the
@@ -1780,7 +1538,7 @@ void read_mrf_input_into(const std::string& dir, int chunk_id, std::int64_t n_ro
     if (input->genes.size() < rows) input->genes.resize(rows);
     if (input->confidence.size() < rows) input->confidence.resize(rows);
     const std::size_t block_bytes = std::size_t{1} << 20;
-    const std::size_t block = std::max<std::size_t>(1, block_bytes / std::max(1, h.gene_bytes));
+    const std::size_t block = std::max<std::size_t>(1, block_bytes / std::max<std::int64_t>(1, h.gene_bytes));
     if (input->read_block.size() < block_bytes) input->read_block.resize(block_bytes);
     // The genes.
     in.seekg(h.gene_offset);
@@ -1836,56 +1594,29 @@ MrfInput read_mrf_input(const std::string& dir, int chunk_id, std::int64_t n_row
     return input;
 }
 
-/// The second unfiltered adjacency of phase 1: the graph stage rebuilds the
-/// graph after the confidence stage's duplicate-point jitter when the input has
-/// duplicate coordinates, and that second draw is the graph the clustering
-/// actually sees. The file is written only then; without duplicate
-/// points the first adjacency is the second one and `.nbr` is used.
-struct MrfGraphHeader {
-    std::int32_t version = kMrfGraphVersion;
-    std::int32_t chunk_id = 0;
-    std::int64_t n_rows = 0;
-    std::int64_t n_edges = 0;
-    double normalization_factor = 1.0;
-};
-
+/// Write the second unfiltered adjacency of phase 1 (only when the input has
+/// duplicate coordinates): the header and the three edge sections.
 void write_mrf_graph(const std::string& dir, int chunk_id, std::int64_t n_rows,
                      double normalization_factor, const std::vector<std::int32_t>& src,
                      const std::vector<std::int32_t>& dst, const std::vector<double>& lengths) {
     if (src.size() != dst.size() || src.size() != lengths.size())
         throw std::runtime_error("chunk fits: the MRF graph edge arrays differ in size");
-    std::array<char, kMrfGraphHeaderBytes> bytes{};
-    std::memcpy(bytes.data(), kMrfGraphMagic, sizeof(kMrfGraphMagic));
     MrfGraphHeader header;
     header.chunk_id = chunk_id;
     header.n_rows = n_rows;
     header.n_edges = static_cast<std::int64_t>(src.size());
     header.normalization_factor = normalization_factor;
-    std::size_t off = sizeof(kMrfGraphMagic);
-    auto put = [&](const void* p, std::size_t n) {
-        std::memcpy(bytes.data() + off, p, n);
-        off += n;
-    };
-    put(&header.version, sizeof(header.version));
-    put(&header.chunk_id, sizeof(header.chunk_id));
-    put(&header.n_rows, sizeof(header.n_rows));
-    put(&header.n_edges, sizeof(header.n_edges));
-    put(&header.normalization_factor, sizeof(header.normalization_factor));
-
     const std::string path = chunk_mrf_graph_path(dir, chunk_id);
-    std::ofstream out(path, std::ios::binary | std::ios::trunc);
-    if (!out) throw std::runtime_error("chunk fits: cannot write '" + path + "'");
-    out.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
-    if (!src.empty()) {
-        out.write(reinterpret_cast<const char*>(src.data()),
-                  static_cast<std::streamsize>(src.size() * sizeof(std::int32_t)));
-        out.write(reinterpret_cast<const char*>(dst.data()),
-                  static_cast<std::streamsize>(dst.size() * sizeof(std::int32_t)));
-        out.write(reinterpret_cast<const char*>(lengths.data()),
-                  static_cast<std::streamsize>(lengths.size() * sizeof(double)));
-    }
-    out.flush();
-    if (!out) throw std::runtime_error("chunk fits: cannot write '" + path + "'");
+    ScratchWriter out(path, std::size_t{1} << 20);
+    out.header(ScratchKind::ChunkMrfGraph, header);
+    out.put_vector(src);
+    out.put_vector(dst);
+    out.put_vector(lengths);
+    out.set_expected_bytes(kMrfGraphHeaderBytes +
+                           static_cast<std::int64_t>(src.size()) *
+                               (2 * static_cast<std::int64_t>(sizeof(std::int32_t)) +
+                                static_cast<std::int64_t>(sizeof(double))));
+    out.commit();
 }
 
 /// True when the phase-1 second graph is present.
@@ -1921,39 +1652,17 @@ void read_unfiltered_edges(const std::string& dir, int chunk_id, ChunkEdgeFile* 
     out->normalization_factor = h.normalization_factor;
     if (prefer_second_graph && has_mrf_graph(dir, chunk_id)) {
         const std::string path = chunk_mrf_graph_path(dir, chunk_id);
-        std::ifstream in(path, std::ios::binary);
-        if (!in) throw std::runtime_error("chunk fits: cannot open '" + path + "'");
-        std::array<char, kMrfGraphHeaderBytes> bytes{};
-        in.read(bytes.data(), static_cast<std::streamsize>(bytes.size()));
-        if (!in || std::memcmp(bytes.data(), kMrfGraphMagic, sizeof(kMrfGraphMagic)) != 0)
-            throw std::runtime_error("chunk fits: '" + path + "' is not an MRF graph file");
-        MrfGraphHeader gh;
-        std::size_t off = sizeof(kMrfGraphMagic);
-        auto get = [&](void* p, std::size_t n) {
-            std::memcpy(p, bytes.data() + off, n);
-            off += n;
-        };
-        get(&gh.version, sizeof(gh.version));
-        get(&gh.chunk_id, sizeof(gh.chunk_id));
-        get(&gh.n_rows, sizeof(gh.n_rows));
-        get(&gh.n_edges, sizeof(gh.n_edges));
-        get(&gh.normalization_factor, sizeof(gh.normalization_factor));
-        if (gh.version != kMrfGraphVersion || gh.chunk_id != chunk_id ||
-            gh.n_rows != h.n_rows || gh.n_edges < 0)
+        ScratchReader in(path);
+        const MrfGraphHeader gh = in.header<MrfGraphHeader>(ScratchKind::ChunkMrfGraph);
+        if (gh.chunk_id != chunk_id || gh.n_rows != h.n_rows || gh.n_edges < 0)
             throw std::runtime_error("chunk fits: '" + path + "' does not match the chunk");
         out->n_edges = gh.n_edges;
         out->normalization_factor = gh.normalization_factor;
         out->second_graph = true;
-        out->src.resize(static_cast<std::size_t>(out->n_edges));
-        out->dst.resize(static_cast<std::size_t>(out->n_edges));
-        out->lengths.resize(static_cast<std::size_t>(out->n_edges));
-        in.read(reinterpret_cast<char*>(out->src.data()),
-                static_cast<std::streamsize>(out->src.size() * sizeof(std::int32_t)));
-        in.read(reinterpret_cast<char*>(out->dst.data()),
-                static_cast<std::streamsize>(out->dst.size() * sizeof(std::int32_t)));
-        in.read(reinterpret_cast<char*>(out->lengths.data()),
-                static_cast<std::streamsize>(out->lengths.size() * sizeof(double)));
-        if (!in) throw std::runtime_error("chunk fits: truncated MRF graph '" + path + "'");
+        out->src = in.get_vector<std::int32_t>(static_cast<std::size_t>(out->n_edges), "edge sources");
+        out->dst = in.get_vector<std::int32_t>(static_cast<std::size_t>(out->n_edges), "edge targets");
+        out->lengths = in.get_vector<double>(static_cast<std::size_t>(out->n_edges), "edge lengths");
+        in.expect_end("the edge sections");
     } else {
         // The confidence adjacency, read exactly once. A multi-chunk piece
         // must not read the unfiltered second graph first and throw it away.
@@ -1984,19 +1693,15 @@ void read_unfiltered_edges(const std::string& dir, int chunk_id, ChunkEdgeFile* 
 // The image is ~25 B/row and is read and rebuilt at a few ns/row; a file of
 // another layout fails the version check and is rebuilt.
 
-constexpr char kMrfFitGraphMagic[12] = {'B', 'A', 'Y', 'S', 'O', 'R',
-                                        'M', 'R', 'F', 'G', 'R', 'F'};
-constexpr std::int64_t kMrfFitGraphHeaderBytes = 256;
-constexpr std::int32_t kMrfFitGraphVersion = 5;
-constexpr std::int32_t kMrfFitGraphSecondGraph = 1 << 0;
+constexpr std::int64_t kMrfFitGraphSecondGraph = 1;
 
-/// The header of a `.mrfg` cache: the thresholds and counts that identify the
-/// graph, and the stored image's layout.
+/// The header of a `.mrfg` cache: one POD block after the scratch prefix,
+/// the thresholds and counts that identify the graph and the stored image's
+/// layout.
 struct MrfFitGraphHeader {
-    std::int32_t version = kMrfFitGraphVersion;
-    std::int32_t chunk_id = 0;
-    std::int32_t index_bytes = 0;  ///< sizeof(Idx) of the fit (in memory)
-    std::int32_t flags = 0;
+    std::int64_t chunk_id = 0;
+    std::int64_t index_bytes = 0;  ///< sizeof(Idx) of the fit (in memory)
+    std::int64_t flags = 0;
     std::int64_t n_rows = 0;
     std::int64_t n_edges = 0;           ///< kept undirected edges
     std::int64_t unfiltered_edges = 0;  ///< phase-1 edges before the filter
@@ -2004,90 +1709,28 @@ struct MrfFitGraphHeader {
     double min_edge_length = 0.0;
     double normalization_factor = 1.0;
     std::int64_t file_bytes = 0;
-    /// The expanded graph image's bytes in memory (the residency budget uses
-    /// it; the file's own size is what one streamed read costs).
     std::int64_t image_bytes = 0;
     EncodedGraphHeader graph;
 };
-
-void write_mrf_fit_graph_header(std::ofstream& out, const MrfFitGraphHeader& h) {
-    CacheHeaderBytes bytes(kMrfFitGraphHeaderBytes);
-    bytes.magic(kMrfFitGraphMagic, sizeof(kMrfFitGraphMagic));
-    bytes.put(h.version);
-    bytes.put(h.chunk_id);
-    bytes.put(h.index_bytes);
-    bytes.put(h.flags);
-    bytes.put(h.n_rows);
-    bytes.put(h.n_edges);
-    bytes.put(h.unfiltered_edges);
-    bytes.put(h.long_edge_threshold_log);
-    bytes.put(h.min_edge_length);
-    bytes.put(h.normalization_factor);
-    bytes.put(h.file_bytes);
-    bytes.put(h.image_bytes);
-    bytes.put(h.graph.weight_index_bytes);
-    bytes.put(h.graph.n_rows);
-    bytes.put(h.graph.n_edges);
-    bytes.put(h.graph.n_weights);
-    bytes.put(h.graph.max_degree);
-    bytes.put(h.graph.core_offset);
-    bytes.put(h.graph.core_bytes);
-    bytes.put(h.graph.records_offset);
-    bytes.put(h.graph.records_bytes);
-    bytes.put(h.graph.words_offset);
-    bytes.put(h.graph.words_bytes);
-    bytes.put(h.graph.slots_offset);
-    bytes.put(h.graph.slots_bytes);
-    bytes.put(h.graph.table_offset);
-    bytes.put(h.graph.table_bytes);
-    bytes.put(h.graph.end_offset);
-    out.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
-}
+static_assert(std::is_trivially_copyable_v<MrfFitGraphHeader>,
+              "the .mrfg header is a POD block");
+static_assert(sizeof(MrfFitGraphHeader) == 27 * 8, "the .mrfg header has no padding");
+constexpr std::int64_t kMrfFitGraphHeaderBytes =
+    sizeof(ScratchPrefix) + sizeof(MrfFitGraphHeader);
 
 /// Read a header from an open stream (the reader opens the file once), or
 /// return false when the bytes are not ours.
 bool read_mrf_fit_graph_header(std::ifstream& in, MrfFitGraphHeader* out) {
-    std::vector<char> raw(static_cast<std::size_t>(kMrfFitGraphHeaderBytes));
-    in.read(raw.data(), static_cast<std::streamsize>(raw.size()));
-    if (!in) return false;
-    if (std::memcmp(raw.data(), kMrfFitGraphMagic, sizeof(kMrfFitGraphMagic)) != 0)
+    try {
+        read_scratch_prefix(in, ScratchKind::ChunkMrfFitGraph, "<fit graph>");
+    } catch (const std::exception&) {
         return false;
-    MrfFitGraphHeader h;
-    std::size_t off = sizeof(kMrfFitGraphMagic);
-    auto get = [&](void* p, std::size_t n) {
-        std::memcpy(p, raw.data() + off, n);
-        off += n;
-    };
-    get(&h.version, sizeof(h.version));
-    get(&h.chunk_id, sizeof(h.chunk_id));
-    get(&h.index_bytes, sizeof(h.index_bytes));
-    get(&h.flags, sizeof(h.flags));
-    get(&h.n_rows, sizeof(h.n_rows));
-    get(&h.n_edges, sizeof(h.n_edges));
-    get(&h.unfiltered_edges, sizeof(h.unfiltered_edges));
-    get(&h.long_edge_threshold_log, sizeof(h.long_edge_threshold_log));
-    get(&h.min_edge_length, sizeof(h.min_edge_length));
-    get(&h.normalization_factor, sizeof(h.normalization_factor));
-    get(&h.file_bytes, sizeof(h.file_bytes));
-    get(&h.image_bytes, sizeof(h.image_bytes));
-    get(&h.graph.weight_index_bytes, sizeof(h.graph.weight_index_bytes));
-    get(&h.graph.n_rows, sizeof(h.graph.n_rows));
-    get(&h.graph.n_edges, sizeof(h.graph.n_edges));
-    get(&h.graph.n_weights, sizeof(h.graph.n_weights));
-    get(&h.graph.max_degree, sizeof(h.graph.max_degree));
-    get(&h.graph.core_offset, sizeof(h.graph.core_offset));
-    get(&h.graph.core_bytes, sizeof(h.graph.core_bytes));
-    get(&h.graph.records_offset, sizeof(h.graph.records_offset));
-    get(&h.graph.records_bytes, sizeof(h.graph.records_bytes));
-    get(&h.graph.words_offset, sizeof(h.graph.words_offset));
-    get(&h.graph.words_bytes, sizeof(h.graph.words_bytes));
-    get(&h.graph.slots_offset, sizeof(h.graph.slots_offset));
-    get(&h.graph.slots_bytes, sizeof(h.graph.slots_bytes));
-    get(&h.graph.table_offset, sizeof(h.graph.table_offset));
-    get(&h.graph.table_bytes, sizeof(h.graph.table_bytes));
-    get(&h.graph.end_offset, sizeof(h.graph.end_offset));
-    if (h.version != kMrfFitGraphVersion || h.n_rows < 0 || h.n_edges < 0 ||
-        h.unfiltered_edges < 0 || h.index_bytes <= 0 ||
+    }
+    MrfFitGraphHeader h{};
+    in.read(reinterpret_cast<char*>(&h), static_cast<std::streamsize>(sizeof(h)));
+    if (!in) return false;
+    if (h.n_rows < 0 || h.n_edges < 0 || h.unfiltered_edges < 0 || h.index_bytes <= 0 ||
+        (h.flags & ~static_cast<std::int64_t>(kMrfFitGraphSecondGraph)) != 0 ||
         h.graph.n_rows != h.n_rows || h.graph.n_edges != h.n_edges ||
         h.graph.core_offset != kMrfFitGraphHeaderBytes ||
         !graph_sections_are_consistent(h.graph) ||
@@ -2176,7 +1819,7 @@ void write_mrf_fit_graph(const std::string& dir, const ChunkPhase1Info& info,
 
     MrfFitGraphHeader header;
     header.chunk_id = info.chunk_id;
-    header.index_bytes = static_cast<std::int32_t>(sizeof(Idx));
+    header.index_bytes = static_cast<std::int64_t>(sizeof(Idx));
     header.flags = second_graph ? kMrfFitGraphSecondGraph : 0;
     header.n_rows = n_rows;
     header.n_edges = kept;
@@ -2184,21 +1827,14 @@ void write_mrf_fit_graph(const std::string& dir, const ChunkPhase1Info& info,
     header.long_edge_threshold_log = threshold;
     header.min_edge_length = min_edge_length;
     header.normalization_factor = info.normalization_factor;
-    const std::string tmp = path + ".tmp";
-    std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
-    if (!out) throw std::runtime_error("chunk fits: cannot write '" + tmp + "'");
-    write_mrf_fit_graph_header(out, header);
-    write_graph_image(out, kMrfFitGraphHeaderBytes, n_rows, core, image, &header.graph);
+    layout_graph_image(kMrfFitGraphHeaderBytes, n_rows, core, image, &header.graph);
     header.image_bytes = graph_image_bytes(header.graph);
     header.file_bytes = header.graph.end_offset;
-    out.seekp(0);
-    write_mrf_fit_graph_header(out, header);
-    out.flush();
-    if (!out) throw std::runtime_error("chunk fits: cannot write '" + tmp + "'");
-    out.close();
-    std::error_code ec;
-    fs::rename(tmp, path, ec);
-    if (ec) throw std::runtime_error("chunk fits: cannot rename '" + tmp + "' to '" + path + "'");
+    ScratchWriter out(path, std::size_t{1} << 20);
+    out.header(ScratchKind::ChunkMrfFitGraph, header);
+    out.set_expected_bytes(header.file_bytes);
+    write_graph_image_body(out, n_rows, core, image, header.graph);
+    out.commit();
 }
 
 /// Read the fit graph of one chunk into `out`: the stored image is rebuilt into
@@ -2269,22 +1905,24 @@ void accumulate_profile_sums(const MrfInput& input, const std::vector<std::uint8
 /// Read a probabilities file into `buffer`, which a streamed fit reuses.
 void read_probabilities(const std::string& path, std::size_t count,
                         std::vector<float>* buffer) {
+    ScratchReader in(path);
+    in.prefix(ScratchKind::ChunkMrfProbabilities);
+    if (in.bytes() != static_cast<std::int64_t>(sizeof(ScratchPrefix)) +
+                          static_cast<std::int64_t>(count * sizeof(float))) {
+        throw std::runtime_error("chunk fits: truncated '" + path + "'");
+    }
     if (buffer->size() < count) buffer->resize(count);
-    std::ifstream in(path, std::ios::binary);
-    if (!in) throw std::runtime_error("chunk fits: cannot open '" + path + "'");
-    in.read(reinterpret_cast<char*>(buffer->data()),
-            static_cast<std::streamsize>(count * sizeof(float)));
-    if (!in) throw std::runtime_error("chunk fits: truncated '" + path + "'");
+    in.read(buffer->data(), count * sizeof(float), "MRF probabilities");
 }
 
 /// Write a probabilities file (one float per row and cluster).
 void write_probabilities(const std::string& path, const float* data, std::size_t count) {
-    std::ofstream out(path, std::ios::binary | std::ios::trunc);
-    if (!out) throw std::runtime_error("chunk fits: cannot open '" + path + "'");
-    out.write(reinterpret_cast<const char*>(data),
-              static_cast<std::streamsize>(count * sizeof(float)));
-    out.flush();
-    if (!out) throw std::runtime_error("chunk fits: cannot write '" + path + "'");
+    ScratchWriter out(path, 0);
+    out.prefix(ScratchKind::ChunkMrfProbabilities);
+    out.write(data, count * sizeof(float));
+    out.set_expected_bytes(static_cast<std::int64_t>(sizeof(ScratchPrefix)) +
+                           static_cast<std::int64_t>(count * sizeof(float)));
+    out.commit();
 }
 
 /// The fill rule's per-loop line: what stayed in memory, what one iteration
@@ -2311,12 +1949,12 @@ void write_chunk_labels(const std::string& dir, int chunk_id, std::int64_t n_row
         labels[static_cast<std::size_t>(store_row[static_cast<std::size_t>(i)])] =
             detail::mrf_label(probs, n_clusters, i);
     const std::string path = chunk_labels_path(dir, chunk_id);
-    std::ofstream out(path, std::ios::binary | std::ios::trunc);
-    if (!out) throw std::runtime_error("chunk fits: cannot write '" + path + "'");
-    out.write(reinterpret_cast<const char*>(labels.data()),
-              static_cast<std::streamsize>(labels.size() * sizeof(std::int32_t)));
-    out.flush();
-    if (!out) throw std::runtime_error("chunk fits: cannot write '" + path + "'");
+    ScratchWriter out(path, std::size_t{1} << 20);
+    out.prefix(ScratchKind::ChunkLabels);
+    out.put_vector(labels);
+    out.set_expected_bytes(static_cast<std::int64_t>(sizeof(ScratchPrefix)) +
+                           static_cast<std::int64_t>(labels.size() * sizeof(std::int32_t)));
+    out.commit();
 }
 
 
@@ -2565,7 +2203,7 @@ ProfileFitResult fit_profile_chunks(const std::string& dir,
         probs_bytes - residency.resident_probability_bytes;
 
     // Warm the next streamed chunk's files on a helper thread while this one
-    // computes (see chunk_io.h). A fit with everything resident starts no
+    // computes (see utils/page_cache.h). A fit with everything resident starts no
     // request; the wait is logged per iteration.
     PageCachePrefetcher prefetcher;
     auto prefetch_next = [&](std::size_t c) {
@@ -2879,10 +2517,6 @@ void log_noise(const std::string& prefix, const NoiseParams& noise, int iteratio
                  iterations > 0 ? ", " + std::to_string(iterations) + " iteration(s)" : "");
 }
 
-std::string chunk_mol_path(const std::string& dir, int chunk_id) {
-    return (fs::path(dir) / ("chunk-" + std::to_string(chunk_id) + ".mol")).string();
-}
-
 // ============================================================================
 // Exact distances of the isolated core molecules (several chunks)
 // ============================================================================
@@ -2909,6 +2543,7 @@ std::int64_t exact_far_distances(const std::string& dir, const std::vector<Chunk
         double x, y, z;
     };
     std::vector<Far> far;
+    ChunkStore store(dir);
     for (const auto& info : phase1) {
         NbrFile file(chunk_nbr_path(dir, info.chunk_id));
         const NbrHeader& h = file.header();
@@ -2925,7 +2560,7 @@ std::int64_t exact_far_distances(const std::string& dir, const std::vector<Chunk
         }
         if (wanted.empty()) continue;
         std::sort(wanted.begin(), wanted.end());
-        ChunkRowStream rows(chunk_mol_path(dir, info.chunk_id));
+        ChunkRowStream rows(store, info.chunk_id);
         std::int32_t row = 0;
         std::size_t w = 0;
         while (w < wanted.size() && rows.next()) {
@@ -2955,12 +2590,10 @@ std::int64_t exact_far_distances(const std::string& dir, const std::vector<Chunk
     const int k = nn_id + 1;
     std::vector<std::vector<double>> best(far.size());
     std::vector<std::vector<std::pair<int, std::int32_t>>> copies(far.size());  // (chunk index, row)
-    ChunkStore store(dir);
     for (std::size_t c = 0; c < phase1.size(); ++c) {
         const ChunkPhase1Info& info = phase1[c];
-        MoleculeData data = store.load_chunk(info.chunk_id);
         std::vector<std::uint8_t> core;
-        store.load_flags(info.chunk_id, &core);
+        MoleculeData data = store.load_chunk(info.chunk_id, &core);
         // Where the far molecules sit in this chunk (core or halo), in its
         // processing order.
         {
@@ -3057,55 +2690,40 @@ struct CentreKey {
 /// The piece's processing-order grid: the monolith's spatial_molecule_order()
 /// on the piece (its bounding box is the union of the chunks' boxes, its
 /// molecules the chunks' core rows).
-struct PieceOrderGrid {
-    double x_min = 0.0;
-    double y_min = 0.0;
-    double cell = 0.0;  ///< 0: the input order (no Morton key)
-    bool has_z = false;
-};
-
-PieceOrderGrid piece_order_grid(const std::vector<ChunkPhase1Info>& phase1) {
-    PieceOrderGrid grid;
-    if (phase1.empty()) return grid;
-    double x_max = phase1[0].x_max, y_max = phase1[0].y_max;
-    grid.x_min = phase1[0].x_min;
-    grid.y_min = phase1[0].y_min;
+MoleculeOrderGrid piece_order_grid(const std::vector<ChunkPhase1Info>& phase1) {
+    if (phase1.empty()) return {};
+    BBox bounds = phase1.front().box;
     std::int64_t n = 0;
     for (const auto& c : phase1) {
-        grid.x_min = std::min(grid.x_min, c.x_min);
-        grid.y_min = std::min(grid.y_min, c.y_min);
-        x_max = std::max(x_max, c.x_max);
-        y_max = std::max(y_max, c.y_max);
-        grid.has_z = grid.has_z || c.has_z;
+        bounds.add(c.box);
         n += c.core_rows;
     }
-    grid.cell = molecule_order_cell_size(x_max - grid.x_min, y_max - grid.y_min, n);
-    return grid;
+    return molecule_order_grid(bounds, n);
 }
 
 std::string chunk_centre_keys_path(const std::string& dir, int chunk_id) {
-    return (fs::path(dir) / ("chunk-" + std::to_string(chunk_id) + ".centre-keys")).string();
+    return scratch_path(dir, ScratchKind::ChunkCentreKeys, chunk_id);
 }
 
 /// The candidate centres of one chunk (its core rows with a confidence of at
 /// least 0.25), sorted by their key, into `chunk-<id>.centre-keys`. Returns
 /// their number.
 std::int64_t write_chunk_centre_keys(const std::string& dir, const ChunkPhase1Info& info,
-                                     const PieceOrderGrid& grid) {
+                                     const MoleculeOrderGrid& grid) {
     const std::vector<double> confidence = [&] {
-        std::vector<double> out(static_cast<std::size_t>(info.rows));
-        std::ifstream in(chunk_confidence_path(dir, info.chunk_id), std::ios::binary);
-        in.read(reinterpret_cast<char*>(out.data()),
-                static_cast<std::streamsize>(sizeof(double) * out.size()));
-        if (!in) {
-            throw std::runtime_error("chunk fits: cannot read '" +
-                                     chunk_confidence_path(dir, info.chunk_id) + "'");
+        const std::string conf_path = chunk_confidence_path(dir, info.chunk_id);
+        ScratchReader in(conf_path);
+        in.prefix(ScratchKind::ChunkConfidence);
+        if (in.bytes() != static_cast<std::int64_t>(sizeof(ScratchPrefix)) +
+                              info.rows * static_cast<std::int64_t>(sizeof(double))) {
+            throw std::runtime_error("chunk fits: cannot read '" + conf_path + "'");
         }
-        return out;
+        return in.get_vector<double>(static_cast<std::size_t>(info.rows), "confidence");
     }();
     std::vector<CentreKey> keys;
     keys.reserve(static_cast<std::size_t>(info.core_rows));
-    ChunkRowStream rows(chunk_mol_path(dir, info.chunk_id));
+    const ChunkStore store(dir);
+    ChunkRowStream rows(store, info.chunk_id);
     std::size_t i = 0;
     while (rows.next()) {
         const ChunkStoreRow& r = rows.row();
@@ -3113,9 +2731,9 @@ std::int64_t write_chunk_centre_keys(const std::string& dir, const ChunkPhase1In
         if (!r.core || !(conf >= kCentreConfidence)) continue;
         CentreKey key;
         // The monolith sums the molecule's column of the position matrix.
-        key.sum = grid.has_z ? (r.x + r.y) + r.z : r.x + r.y;
+        key.sum = info.has_z ? (r.x + r.y) + r.z : r.x + r.y;
         key.morton = grid.cell > 0.0
-            ? molecule_order_key(r.x, r.y, grid.x_min, grid.y_min, grid.cell) : 0;
+            ? molecule_order_key(r.x, r.y, grid.min_x, grid.min_y, grid.cell) : 0;
         key.input_row = r.input_row;
         keys.push_back(key);
     }
@@ -3125,36 +2743,52 @@ std::int64_t write_chunk_centre_keys(const std::string& dir, const ChunkPhase1In
     }
     std::sort(keys.begin(), keys.end());
     const std::string path = chunk_centre_keys_path(dir, info.chunk_id);
-    std::ofstream out(path, std::ios::binary | std::ios::trunc);
-    if (!out) throw std::runtime_error("chunk fits: cannot write '" + path + "'");
+    ScratchWriter out(path, std::size_t{1} << 16);
+    out.prefix(ScratchKind::ChunkCentreKeys);
     for (const CentreKey& k : keys) {
-        out.write(reinterpret_cast<const char*>(&k.sum), sizeof(k.sum));
-        out.write(reinterpret_cast<const char*>(&k.morton), sizeof(k.morton));
-        out.write(reinterpret_cast<const char*>(&k.input_row), sizeof(k.input_row));
+        out.put(k.sum);
+        out.put(k.morton);
+        out.put(k.input_row);
     }
-    out.flush();
-    if (!out) throw std::runtime_error("chunk fits: cannot write '" + path + "'");
+    out.set_expected_bytes(static_cast<std::int64_t>(sizeof(ScratchPrefix)) +
+                           static_cast<std::int64_t>(keys.size()) * 24);
+    out.commit();
     return static_cast<std::int64_t>(keys.size());
 }
 
 /// A buffered reader of a `.centre-keys` file.
 class CentreKeyStream {
 public:
-    explicit CentreKeyStream(const std::string& path) : in_(path, std::ios::binary) {
+    explicit CentreKeyStream(const std::string& path)
+        : path_(path), in_(path, std::ios::binary) {
         if (!in_) throw std::runtime_error("chunk fits: cannot read '" + path + "'");
+        read_scratch_prefix(in_, ScratchKind::ChunkCentreKeys, path);
+        std::error_code ec;
+        const auto bytes = static_cast<std::int64_t>(fs::file_size(path, ec));
+        if (ec || bytes < static_cast<std::int64_t>(sizeof(ScratchPrefix)) ||
+            (bytes - static_cast<std::int64_t>(sizeof(ScratchPrefix))) % kRecord != 0) {
+            throw std::runtime_error("chunk fits: '" + path + "' is truncated");
+        }
+        remaining_ = bytes - static_cast<std::int64_t>(sizeof(ScratchPrefix));
     }
     bool next() {
-        if (pos_ == buffer_.size()) {
-            buffer_.resize(kBlock * kRecord);
-            in_.read(buffer_.data(), static_cast<std::streamsize>(buffer_.size()));
-            buffer_.resize(static_cast<std::size_t>(in_.gcount()));
+        if (pos_ == size_) {
+            if (remaining_ == 0) return false;
+            const std::size_t want = static_cast<std::size_t>(
+                std::min<std::int64_t>(static_cast<std::int64_t>(kBlock * kRecord), remaining_));
+            buffer_.resize(want);
+            in_.read(buffer_.data(), static_cast<std::streamsize>(want));
+            size_ = static_cast<std::size_t>(in_.gcount());
             pos_ = 0;
-            if (buffer_.empty()) return false;
+            if (size_ == 0 || size_ % kRecord != 0) {
+                throw std::runtime_error("chunk fits: '" + path_ + "' is truncated");
+            }
         }
         std::memcpy(&key_.sum, buffer_.data() + pos_, sizeof(key_.sum));
         std::memcpy(&key_.morton, buffer_.data() + pos_ + 8, sizeof(key_.morton));
         std::memcpy(&key_.input_row, buffer_.data() + pos_ + 16, sizeof(key_.input_row));
         pos_ += kRecord;
+        remaining_ -= kRecord;
         return true;
     }
     const CentreKey& key() const { return key_; }
@@ -3162,13 +2796,14 @@ public:
 private:
     static constexpr std::size_t kRecord = 24;
     static constexpr std::size_t kBlock = 1 << 15;
+    std::string path_;
     std::ifstream in_;
     std::vector<char> buffer_;
     std::size_t pos_ = 0;
+    std::size_t size_ = 0;
+    std::int64_t remaining_ = 0;
     CentreKey key_;
 };
-
-constexpr char kCentresMagic[8] = {'B', 'Y', 'C', 'E', 'N', 'T', 'R', '1'};
 
 /// The piece's initial cell centres, exactly the ones a monolith run of the
 /// piece places: cell_centers_uniformly() takes the molecules with a
@@ -3180,7 +2815,7 @@ constexpr char kCentresMagic[8] = {'B', 'Y', 'C', 'E', 'N', 'T', 'R', '1'};
 std::map<int, int> write_piece_centres(const std::string& dir, int component,
                                        const std::vector<ChunkPhase1Info>& phase1,
                                        int n_cells_init, std::int64_t* n_candidates) {
-    const PieceOrderGrid grid = piece_order_grid(phase1);
+    const MoleculeOrderGrid grid = piece_order_grid(phase1);
     std::int64_t hc = 0;
     for (const auto& info : phase1) hc += write_chunk_centre_keys(dir, info, grid);
     if (n_candidates) *n_candidates = hc;
@@ -3234,27 +2869,26 @@ std::map<int, int> write_piece_centres(const std::string& dir, int component,
     std::sort(centres.begin(), centres.end());
 
     const std::string path = chunk_component_centres_path(dir, component);
-    const std::string tmp = path + ".tmp";
     {
-        std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
-        if (!out) throw std::runtime_error("chunk fits: cannot write '" + tmp + "'");
         const std::int64_t count = static_cast<std::int64_t>(centres.size());
-        out.write(kCentresMagic, sizeof(kCentresMagic));
-        out.write(reinterpret_cast<const char*>(&count), sizeof(count));
+        ScratchWriter out(path, std::size_t{1} << 16);
+        out.prefix(ScratchKind::PieceCentres);
+        out.put(count);
         for (const auto& [row, rank] : centres) {
-            out.write(reinterpret_cast<const char*>(&row), sizeof(row));
-            out.write(reinterpret_cast<const char*>(&rank), sizeof(rank));
+            out.put(row);
+            out.put(rank);
         }
-        out.flush();
-        if (!out) throw std::runtime_error("chunk fits: cannot write '" + tmp + "'");
+        out.set_expected_bytes(static_cast<std::int64_t>(sizeof(ScratchPrefix)) + 8 +
+                               count * 16);
+        out.commit();
     }
-    fs::rename(tmp, path);
 
     // Each chunk's share: the centres among its core and halo rows, which is
     // the monolith's density of initial cells over everything the chunk runs.
     std::map<int, int> per_chunk;
+    const ChunkStore centre_store(dir);
     for (const auto& info : phase1) {
-        ChunkRowStream rows(chunk_mol_path(dir, info.chunk_id));
+        ChunkRowStream rows(centre_store, info.chunk_id);
         int count = 0;
         while (rows.next()) {
             const auto it = std::lower_bound(
@@ -3274,7 +2908,7 @@ std::map<int, int> write_piece_centres(const std::string& dir, int component,
 // ============================================================================
 
 std::string chunk_nbr_path(const std::string& dir, int chunk_id) {
-    return (fs::path(dir) / ("chunk-" + std::to_string(chunk_id) + ".nbr")).string();
+    return scratch_path(dir, ScratchKind::ChunkNbr, chunk_id);
 }
 
 /// Test-only: build one chunk's compact image from an edge list (src < dst,
@@ -3311,13 +2945,18 @@ bool graph_image_round_trip_for_tests(std::int64_t n_rows,
             .string();
     EncodedGraphHeader h;
     {
-        std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
-        if (!out) return fail("cannot create the scratch file");
         std::vector<std::uint8_t> core(static_cast<std::size_t>(n_rows), 1);
         for (std::int64_t i = 0; i < n_rows; i += 3) core[static_cast<std::size_t>(i)] = 0;
-        write_graph_image(out, 0, n_rows, core, image, &h);
-        out.close();
-        if (!out) return fail("cannot write the scratch file");
+        try {
+            ScratchWriter out(tmp, std::size_t{1} << 20);
+            layout_graph_image(0, n_rows, core, image, &h);
+            write_graph_image_body(out, n_rows, core, image, h);
+            out.commit();
+        } catch (const std::exception&) {
+            return fail("cannot write the scratch file");
+        }
+        std::error_code ec;
+        fs::remove(tmp + ".tmp", ec);
     }
     GraphArrays read;
     std::vector<std::uint8_t> core;
@@ -3378,35 +3017,35 @@ ChunkEmDataBytes noise_fit_data_bytes(const std::string& dir, int chunk_id) {
 }
 
 std::string chunk_confidence_path(const std::string& dir, int chunk_id) {
-    return (fs::path(dir) / ("chunk-" + std::to_string(chunk_id) + ".conf")).string();
+    return scratch_path(dir, ScratchKind::ChunkConfidence, chunk_id);
 }
 
 std::string chunk_noise_cache_path(const std::string& dir, int chunk_id) {
-    return (fs::path(dir) / ("chunk-" + std::to_string(chunk_id) + ".nzg")).string();
+    return scratch_path(dir, ScratchKind::ChunkNoiseCache, chunk_id);
 }
 
 std::string chunk_mrf_input_path(const std::string& dir, int chunk_id) {
-    return (fs::path(dir) / ("chunk-" + std::to_string(chunk_id) + ".mrf")).string();
+    return scratch_path(dir, ScratchKind::ChunkMrfInput, chunk_id);
 }
 
 std::string chunk_mrf_graph_path(const std::string& dir, int chunk_id) {
-    return (fs::path(dir) / ("chunk-" + std::to_string(chunk_id) + ".mgraph")).string();
+    return scratch_path(dir, ScratchKind::ChunkMrfGraph, chunk_id);
 }
 
 std::string chunk_mrf_fit_graph_path(const std::string& dir, int chunk_id) {
-    return (fs::path(dir) / ("chunk-" + std::to_string(chunk_id) + ".mrfg")).string();
+    return scratch_path(dir, ScratchKind::ChunkMrfFitGraph, chunk_id);
 }
 
 std::string chunk_mrf_probabilities_path(const std::string& dir, int chunk_id) {
-    return (fs::path(dir) / ("chunk-" + std::to_string(chunk_id) + ".mrfprobs")).string();
+    return scratch_path(dir, ScratchKind::ChunkMrfProbabilities, chunk_id);
 }
 
 std::string chunk_labels_path(const std::string& dir, int chunk_id) {
-    return (fs::path(dir) / ("chunk-" + std::to_string(chunk_id) + ".labels")).string();
+    return scratch_path(dir, ScratchKind::ChunkLabels, chunk_id);
 }
 
 std::string chunk_component_params_path(const std::string& dir, int component) {
-    return (fs::path(dir) / ("global-params-" + std::to_string(component) + ".json")).string();
+    return scratch_path(dir, ScratchKind::PieceParams, component);
 }
 
 std::vector<double> chunk_phase1_distances(const std::string& dir, int chunk_id) {
@@ -3417,25 +3056,22 @@ std::vector<double> chunk_phase1_distances(const std::string& dir, int chunk_id)
 }
 
 std::string chunk_component_centres_path(const std::string& dir, int component) {
-    return (fs::path(dir) / ("centres-" + std::to_string(component) + ".bin")).string();
+    return scratch_path(dir, ScratchKind::PieceCentres, component);
 }
 
 std::vector<PieceCentre> read_piece_centres(const std::string& path) {
-    std::ifstream in(path, std::ios::binary);
-    if (!in) throw std::runtime_error("chunk fits: cannot read '" + path + "'");
-    char magic[sizeof(kCentresMagic)] = {};
-    std::int64_t count = 0;
-    in.read(magic, sizeof(magic));
-    in.read(reinterpret_cast<char*>(&count), sizeof(count));
-    if (!in || std::memcmp(magic, kCentresMagic, sizeof(magic)) != 0 || count < 0) {
+    ScratchReader in(path);
+    in.prefix(ScratchKind::PieceCentres);
+    const std::int64_t count = in.get<std::int64_t>("the centre count");
+    if (count < 0 ||
+        in.bytes() != static_cast<std::int64_t>(sizeof(ScratchPrefix)) + 8 + count * 16) {
         throw std::runtime_error("chunk fits: '" + path + "' is not a centres file");
     }
     std::vector<PieceCentre> out(static_cast<std::size_t>(count));
     for (auto& c : out) {
-        in.read(reinterpret_cast<char*>(&c.input_row), sizeof(c.input_row));
-        in.read(reinterpret_cast<char*>(&c.rank), sizeof(c.rank));
+        c.input_row = in.get<std::int64_t>("a centre row");
+        c.rank = in.get<std::int64_t>("a centre rank");
     }
-    if (!in) throw std::runtime_error("chunk fits: '" + path + "' is truncated");
     return out;
 }
 
@@ -3513,18 +3149,16 @@ std::vector<ChunkPhase1Info> write_chunk_phase1(const std::string& dir,
 double piece_normalization_factor(const std::vector<ChunkPhase1Info>& chunks) {
     if (chunks.empty()) return 1.0;
     bool has_z = false;
-    double x_min = chunks[0].x_min, x_max = chunks[0].x_max;
-    double y_min = chunks[0].y_min, y_max = chunks[0].y_max;
+    BBox bounds = chunks[0].box;
     double z_min = chunks[0].z_min, z_max = chunks[0].z_max;
     for (const auto& c : chunks) {
         has_z = has_z || c.has_z;
-        x_min = std::min(x_min, c.x_min);
-        x_max = std::max(x_max, c.x_max);
-        y_min = std::min(y_min, c.y_min);
-        y_max = std::max(y_max, c.y_max);
+        bounds.add(c.box);
         z_min = std::min(z_min, c.z_min);
         z_max = std::max(z_max, c.z_max);
     }
+    const double x_min = bounds.x_min, x_max = bounds.x_max;
+    const double y_min = bounds.y_min, y_max = bounds.y_max;
     double mx = std::max(x_max - x_min, y_max - y_min);
     if (has_z) mx = std::max(mx, z_max - z_min);
     return mx > 0.0 ? mx * 1.1 : 1.0;
@@ -4454,26 +4088,7 @@ ChunkComponentFit fit_chunk_component(const std::string& dir, int component,
     return out;
 }
 
-void remove_chunk_fit_files(const std::string& dir) {
-    std::error_code ec;
-    if (!fs::is_directory(dir, ec)) return;
-    for (const auto& entry : fs::directory_iterator(dir, ec)) {
-        if (!entry.is_regular_file(ec)) continue;
-        const std::string name = entry.path().filename().string();
-        const std::string ext = entry.path().extension().string();
-        const bool chunk_file = name.rfind("chunk-", 0) == 0 &&
-            (ext == ".nbr" || ext == ".conf" || ext == ".mrf" || ext == ".mgraph" ||
-             ext == ".mrfg" || ext == ".nzg" || ext == ".mrfprobs" || ext == ".labels");
-        const bool chunk_params = name.rfind("chunk-", 0) == 0 &&
-            (name.find(".params.") != std::string::npos);
-        const bool piece_params = name.rfind("global-params-", 0) == 0;
-        const bool piece_centres = name.rfind("centres-", 0) == 0 && ext == ".bin";
-        const bool centre_keys = name.rfind("chunk-", 0) == 0 && ext == ".centre-keys";
-        if (chunk_file || chunk_params || piece_params || piece_centres || centre_keys)
-            fs::remove(entry.path(), ec);
-    }
-    remove_if_exists((fs::path(dir) / "fits.json").string());
-}
+
 
 void write_chunk_fits_json(const std::string& dir, const std::vector<ChunkComponentFit>& fits) {
     nlohmann::ordered_json pieces = nlohmann::ordered_json::array();

@@ -36,8 +36,8 @@ Context::Context(const ReportInputs& inputs) : in(inputs), d(*inputs.data), st(i
     gene_total.assign(d.n_genes(), 0.0);
     for (int gi : d.gene) if (gi >= 1 && gi <= d.n_genes()) gene_total[gi - 1] += 1;
     box = points_bbox(d.x, d.y);
-    if (box.width() <= 0) box.xmax = box.xmin + 1.0;
-    if (box.height() <= 0) box.ymax = box.ymin + 1.0;
+    if (box.width() <= 0) box.x_max = box.x_min + 1.0;
+    if (box.height() <= 0) box.y_max = box.y_min + 1.0;
     const double area = box.width() * box.height();
 
     index = SpatialIndex(d.x, d.y, std::max(5.0, std::sqrt(area / 40000.0)));
@@ -210,8 +210,8 @@ std::vector<Inset> plan_dataset_insets(const Context& c, int n_insets) {
     for (auto& cd : tissue) {
         cd.feat.resize(D, 0.0);
         for (int k = 0; k < K; ++k) cd.feat[k] = std::sqrt(cd.feat[k] / cd.count);
-        cd.feat[K] = w_pos * (cd.cx - c.box.xmin) / diag;
-        cd.feat[K + 1] = w_pos * (cd.cy - c.box.ymin) / diag;
+        cd.feat[K] = w_pos * (cd.cx - c.box.x_min) / diag;
+        cd.feat[K + 1] = w_pos * (cd.cy - c.box.y_min) / diag;
     }
     auto X = [&](size_t t) -> const std::vector<double>& { return tissue[t].feat; };
     auto dist2 = [&](const std::vector<double>& a, const std::vector<double>& b) {
@@ -445,8 +445,8 @@ void load_stains(Context& c) {
         }
         const double ix0 = s.spec.origin_x_um, iy0 = s.spec.origin_y_um;
         const double ix1 = ix0 + s.info.width * s.spec.pixel_size_um, iy1 = iy0 + s.info.height * s.spec.pixel_size_um;
-        const double ox = std::max(0.0, std::min(ix1, c.box.xmax) - std::max(ix0, c.box.xmin));
-        const double oy = std::max(0.0, std::min(iy1, c.box.ymax) - std::max(iy0, c.box.ymin));
+        const double ox = std::max(0.0, std::min(ix1, c.box.x_max) - std::max(ix0, c.box.x_min));
+        const double oy = std::max(0.0, std::min(iy1, c.box.y_max) - std::max(iy0, c.box.y_min));
         s.coverage = ox * oy / (c.box.width() * c.box.height());
     });
 }
@@ -492,7 +492,7 @@ MapRaster build_map_raster(Context& c) {
     // falls outside; pixel = h_mol / 2 (Nyquist for the Gaussian), coarser
     // only when the pixel budget requires it, and then h_mol = 2 px.
     const double margin = 3.0 * std::max(h, cell_h(c.tissue_area));
-    BBox b{c.box.xmin - margin, c.box.ymin - margin, c.box.xmax + margin, c.box.ymax + margin};
+    BBox b{c.box.x_min - margin, c.box.y_min - margin, c.box.x_max + margin, c.box.y_max + margin};
     double p = h / 2.0;
     const double p_cap = std::sqrt(b.width() * b.height() / (c.st.map_max_mpx * 1e6));
     if (p_cap > p) {
@@ -683,10 +683,10 @@ RasterWindow clamp_window(const RasterWindow& w, const BBox& b) {
     // A window larger than the data is centred on it; otherwise the window is
     // shifted inward just enough to stay inside, so the spot near the edge is
     // still in it.
-    o.x0 = b.width() <= side_x ? b.xmin + 0.5 * (b.width() - side_x)
-                               : std::clamp(w.x0, b.xmin, b.xmax - side_x);
-    o.y0 = b.height() <= side_y ? b.ymin + 0.5 * (b.height() - side_y)
-                                : std::clamp(w.y0, b.ymin, b.ymax - side_y);
+    o.x0 = b.width() <= side_x ? b.x_min + 0.5 * (b.width() - side_x)
+                               : std::clamp(w.x0, b.x_min, b.x_max - side_x);
+    o.y0 = b.height() <= side_y ? b.y_min + 0.5 * (b.height() - side_y)
+                                : std::clamp(w.y0, b.y_min, b.y_max - side_y);
     return o;
 }
 
@@ -774,8 +774,8 @@ std::string generate_report(const ReportInputs& inputs) {
         drawn.reserve(windows.size());
         for (std::size_t i = 0; i < windows.size(); ++i) {
             const double pad = (c.inset_radius + 1) * insets[i].win.um_per_px;
-            drawn.push_back(BBox{windows[i].xmin - pad, windows[i].ymin - pad,
-                                 windows[i].xmax + pad, windows[i].ymax + pad});
+            drawn.push_back(BBox{windows[i].x_min - pad, windows[i].y_min - pad,
+                                 windows[i].x_max + pad, windows[i].y_max + pad});
         }
         inputs.inset_molecule_loader(windows, drawn, inset_molecules);
         c.inset_molecules = &inset_molecules;

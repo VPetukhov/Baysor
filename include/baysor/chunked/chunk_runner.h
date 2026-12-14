@@ -22,17 +22,18 @@
 // monolith (initialize_bmm_data, bmm(), make_segmentation_result(),
 // expected_count_matrix()), and the result is written to `chunk-<id>.seg`.
 //
-// ## `chunk-<id>.seg`, format version 3
+// ## `chunk-<id>.seg`, format version 1
 //
-// The header (`ChunkSegMeta`, 72 bytes, written as one record), then the
-// molecule section, the cell section and the expected-count section. All values
-// are little-endian native (the store's convention for scratch). The molecule
-// section is in the store's row order, the same order as `chunk-<id>.mol`; the
-// cell section is in local cell order (1..n_cells).
+// The 16-byte scratch prefix and the header (`ChunkSegMeta`, 80 bytes, one
+// POD record), then the molecule section, the cell section and the
+// expected-count section. All values are little-endian native (the store's
+// convention for scratch). The molecule section is in the store's row order,
+// the same order as `chunk-<id>.mol`; the cell section is in local cell order
+// (1..n_cells).
 //
 // The sections' sizes follow from the header's counts, so the file carries no
 // offsets, record sizes or trailer: a file whose size differs from
-// `72 + 32 n_rows + 32 n_cells + 12 n_expected` is truncated or foreign.
+// `96 + 32 n_rows + 32 n_cells + 12 n_expected` is truncated or foreign.
 //
 // Molecule record (32 bytes, in store row order):
 //   int32 local_cell (1-based, 0 = noise)
@@ -60,7 +61,8 @@
 // cell (1-based), int32 gene (0-based in the piece's gene list), float weight.
 // The matrix is expected_count_matrix() of the chunk's run.
 
-#include "baysor/reporting/ncv_fast.h"
+#include "baysor/processing/ncv_fast.h"
+#include "baysor/utils/scratch_file.h"
 
 #include <array>
 #include <cstdint>
@@ -70,11 +72,6 @@
 #include <vector>
 
 namespace baysor {
-
-/// `chunk-<id>.seg` format version. 3: the cell table holds the five values the
-/// stitch and the finalisation read (version 2 carried the whole cell-stats
-/// row), the records are written as they are, and the header is one record.
-inline constexpr std::int32_t kChunkSegVersion = 3;
 
 /// Bit flags of the `.seg` header.
 enum ChunkSegFlags : std::int32_t {
@@ -89,8 +86,6 @@ enum ChunkSegFlags : std::int32_t {
 
 /// Where `chunk-<id>.seg` lives.
 std::string chunk_seg_path(const std::string& dir, int chunk_id);
-/// The temporary name the writer renames from.
-std::string chunk_seg_temp_path(const std::string& dir, int chunk_id);
 
 /// One molecule row of the `.seg` file (32 bytes, the layout above).
 struct ChunkSegMolecule {
@@ -122,22 +117,22 @@ struct ChunkSegExpected {
 };
 static_assert(sizeof(ChunkSegExpected) == 12, "the .seg expected-count entry is 12 bytes");
 
-/// The header of a `.seg` file: the on-disk record, written and read as it is.
+/// The header of a `.seg` file: one POD block after the 16-byte scratch
+/// prefix.
 struct ChunkSegMeta {
-    char magic[12] = {};            ///< "BAYSORSEG\0\0\0"
-    std::int32_t version = kChunkSegVersion;
-    std::int32_t chunk_id = 0;
-    std::int32_t component = 0;
-    std::int32_t local_id = 0;      ///< the chunk's id in its piece
-    std::int32_t flags = 0;         ///< ChunkSegFlags
-    std::int32_t n_cells = 0;
-    std::int32_t n_genes = 0;
+    std::int64_t chunk_id = 0;
+    std::int64_t component = 0;
+    std::int64_t local_id = 0;      ///< the chunk's id in its piece
+    std::int64_t flags = 0;         ///< ChunkSegFlags
     std::uint64_t fingerprint = 0;  ///< of the inputs, see chunk_seg_fingerprint()
     std::int64_t n_rows = 0;
+    std::int64_t n_cells = 0;
+    std::int64_t n_genes = 0;
     std::int64_t n_expected = 0;
     std::int64_t n_core = 0;        ///< core rows (the fast colours validate their count)
 };
-static_assert(sizeof(ChunkSegMeta) == 72, "the .seg header is one 72-byte record");
+static_assert(std::is_trivially_copyable_v<ChunkSegMeta>, "the .seg header is a POD block");
+static_assert(sizeof(ChunkSegMeta) == 10 * 8, "the .seg header has no padding");
 
 /// A parsed `.seg` file: its header and its sections.
 struct ChunkSegFile : ChunkSegMeta {
@@ -207,10 +202,6 @@ ChunkSegFile read_chunk_seg(const std::string& path);
 std::int64_t patch_chunk_seg_ncv_colors(const std::string& dir, int chunk_id,
                                         const FastNcvColorMap& map);
 
-/// Remove `chunk-*.seg` and their temporary files from a store directory. The
-/// driver calls it once before a fresh run; `segment_chunks()` itself never
-/// removes the results of other chunks or pieces.
-void remove_chunk_segments(const std::string& dir);
 
 /// The options of a chunk segmentation run.
 struct ChunkSegOptions {

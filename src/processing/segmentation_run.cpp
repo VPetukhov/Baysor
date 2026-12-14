@@ -1,6 +1,6 @@
 #include "baysor/processing/segmentation_run.h"
 
-#include "baysor/data_loading/chunk_fits.h"
+#include "baysor/chunked/chunk_fits.h"
 #include "baysor/data_loading/data.h"
 #include "baysor/data_loading/dataset_checks.h"
 #include "baysor/data_loading/prior_segmentation.h"
@@ -15,8 +15,8 @@
 #include "baysor/processing/models/molecule_index.h"
 #include "baysor/processing/utils/stats.h"
 #include "baysor/processing/utils/utils.h"
-#include "baysor/reporting/color_utils.h"
-#include "baysor/reporting/ncv_fast.h"
+#include "baysor/processing/color_utils.h"
+#include "baysor/processing/ncv_fast.h"
 #include "baysor/reporting/output.h"
 #include "baysor/reporting/output_stage.h"
 #include "baysor/reporting/qc_flags.h"
@@ -771,8 +771,7 @@ int segment_dataset(
         if (data.is_3d()) run_with_dims(std::integral_constant<int, 3>{}, idx_tag);
         else run_with_dims(std::integral_constant<int, 2>{}, idx_tag);
     };
-    if (use_wide_molecule_ids(data.n_molecules())) run_pipeline(TypeTag<WideMoleculeIndex>{});
-    else run_pipeline(TypeTag<NarrowMoleculeIndex>{});
+    with_molecule_index(data.n_molecules(), [&](auto tag) { run_pipeline(tag); });
 
     set_stage("finishing");
     if (n_optional_failures > 0) {

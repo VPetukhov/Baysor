@@ -1,17 +1,17 @@
-#include "baysor/data_loading/chunk_run.h"
+#include "baysor/pipeline/chunk_run.h"
 
 #include "baysor/cli/run_driver.h"
-#include "baysor/data_loading/chunk_fits.h"
-#include "baysor/data_loading/chunk_ncv.h"
-#include "baysor/data_loading/chunk_outputs.h"
-#include "baysor/data_loading/chunk_runner.h"
-#include "baysor/data_loading/chunk_stitch.h"
-#include "baysor/data_loading/chunks.h"
+#include "baysor/chunked/chunk_fits.h"
+#include "baysor/chunked/chunk_ncv.h"
+#include "baysor/chunked/chunk_outputs.h"
+#include "baysor/chunked/chunk_runner.h"
+#include "baysor/chunked/chunk_stitch.h"
+#include "baysor/chunked/chunks.h"
 #include "baysor/data_loading/data.h"
 #include "baysor/data_loading/dataset_checks.h"
-#include "baysor/data_loading/split_run.h"
+#include "baysor/pipeline/split_run.h"
 #include "baysor/processing/bmm_algorithm/checkpoint.h"
-#include "baysor/reporting/chunk_report.h"
+#include "baysor/chunked/chunk_report.h"
 #include "baysor/reporting/report_image.h"
 #include "baysor/reporting/reports.h"
 #include "baysor/utils/checkpoint_io.h"
@@ -525,15 +525,15 @@ std::string chunk_scratch_dir(const ChunkOptions& opts, const std::string& outpu
 /// the report fragments, the stitch and the finalisation) or, with `whole`, the
 /// fits and the store as well. The directory itself goes when it is left empty.
 void remove_scratch(const std::string& dir, bool whole) {
-    remove_chunk_segments(dir);
-    remove_chunk_report_files(dir);
-    remove_chunk_stitch(dir);
-    remove_chunk_final(dir);
+    const unsigned stages = kScratchSeg | kScratchReport | kScratchStitch | kScratchFinal |
+                            (whole ? (kScratchFits | kScratchStore) : 0u);
+    remove_scratch_files(dir, stages);
     if (!whole) return;
-    remove_chunk_fit_files(dir);
-    remove_chunk_store(dir);
     std::error_code ec;
-    if (std::filesystem::is_empty(dir, ec) && !ec) std::filesystem::remove(dir, ec);
+    if (std::filesystem::is_directory(dir, ec) &&
+        std::filesystem::is_empty(dir, ec) && !ec) {
+        std::filesystem::remove(dir, ec);
+    }
 }
 
 /// The fits of a chunked run and the report sample: everything every piece's
@@ -626,7 +626,7 @@ struct ChunkedRun {
                          "vectors and gene coordinates per piece, T calibrated over the chunks' "
                          "graphs, the averaging per chunk and one Lab map for the whole piece).");
         }
-        remove_chunk_fit_files(scratch_dir);
+        remove_scratch_files(scratch_dir, kScratchFits);
         std::vector<int> components;
         for (const auto& chunk : chunk_work.plan.chunks) components.push_back(chunk.component);
         std::sort(components.begin(), components.end());

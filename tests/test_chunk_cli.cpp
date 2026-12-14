@@ -24,7 +24,7 @@
 #include <string>
 #include <vector>
 
-#include "baysor/data_loading/chunks.h"
+#include "baysor/chunked/chunks.h"
 #include "test_cov_helpers.h"
 #include "test_chunk_helpers.h"
 #include "test_h5_helpers.h"
@@ -298,7 +298,10 @@ TEST(ChunkCli, FitFilesOfAnEarlierRunInTheSameScratchAreNotUsed) {
 TEST(ChunkCli, ThePlanRaisesTheSoftLimitOfOpenFilesForTheStore) {
     TempDir tmp("chunk_open_files");
     const std::string f = write_field(tmp, "field.csv", 20, 15, 15, 400);
-    const std::string opts = " -m 5 -s 4 --iters 2 -t 1 --skip-ncv-color --chunk-size 400";
+    // About 80 chunks (--chunk-size 200 on the 12,400-row field): the store
+    // and the stitch keep up to three files open per chunk, and the plan
+    // raises the soft limit of 48 to what both passes need.
+    const std::string opts = " -m 5 -s 4 --iters 2 -t 1 --skip-ncv-color --chunk-size 200";
     auto r = run_cli(tmp, "run '" + f + "'" + opts + " -o '" + tmp.file("soft") + "'", "",
                      "ulimit -Sn 48");
     EXPECT_EQ(r.exit_code, 0) << r.out << r.err;

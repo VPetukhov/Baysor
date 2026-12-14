@@ -29,9 +29,10 @@
 // `normalization_factor`, so that an injecting run gets the same length in
 // micrometres (see global_params.h).
 
-#include "baysor/data_loading/chunks.h"
+#include "baysor/chunked/chunks.h"
 #include "baysor/processing/global_params.h"
 #include "baysor/utils/resource_estimate.h"
+#include "baysor/utils/bbox.h"
 
 #include <Eigen/Sparse>
 
@@ -52,7 +53,7 @@ struct ChunkPhase1Info {
     std::int64_t counted_edges = 0;  ///< canonical edges (smaller input row is core)
     int nn_id = 0;
     double normalization_factor = 1.0;  ///< divisor normalize_points_inplace applied
-    double x_min = 0, x_max = 0, y_min = 0, y_max = 0;
+    BBox box;
     double z_min = 0, z_max = 0;
     bool has_z = false;
     /// Core molecules per prior label (index = label, 0 = unassigned), for the
@@ -392,13 +393,6 @@ ChunkComponentFit fit_chunk_component(const std::string& dir, int component,
 /// phase timings).
 void write_chunk_fits_json(const std::string& dir, const std::vector<ChunkComponentFit>& fits);
 
-/// Remove the fit scratch and the fitted parameters of a store: every
-/// `chunk-*` file with the extension `.nbr`, `.conf`, `.mrf`,
-/// `.mgraph`, `.mrfg`, `.nzg`, `.mrfprobs`, `.labels` or `.centre-keys`, every
-/// `chunk-*.params.*`, every `global-params-*` and `centres-*.bin`, and
-/// `fits.json`; the store's own `chunk-*.mol` and `chunks.json` are left to
-/// remove_chunk_store(). Used when a run discards its scratch.
-void remove_chunk_fit_files(const std::string& dir);
 
 /// The n_cells_init a run computes for a piece: the default from the molecule
 /// count, then the prior-aware cap of the monolith (2.25 x active prior

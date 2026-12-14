@@ -40,12 +40,6 @@ std::string format_number(double v) {
 
 namespace {
 
-std::string fmt(double v) {
-    char buf[32];
-    std::snprintf(buf, sizeof buf, "%.1f", v);
-    return buf;
-}
-
 std::vector<double> nice_ticks(double lo, double hi, int target = 5) {
     std::vector<double> t;
     if (!std::isfinite(lo) || !std::isfinite(hi)) return t;
@@ -120,17 +114,6 @@ std::string empty_chart(const ChartOptions& o) {
     return s.str();
 }
 
-// Compact JSON number: integers without a decimal point, other values with six
-// significant digits. The tooltip shows three significant digits, so this is
-// more than enough and keeps the payload of a 500-iteration chart small.
-std::string jnum(double v) {
-    if (!std::isfinite(v)) return "null";
-    char buf[40];
-    if (v == std::floor(v) && std::abs(v) < 1e15) std::snprintf(buf, sizeof buf, "%.0f", v);
-    else std::snprintf(buf, sizeof buf, "%.6g", v);
-    return buf;
-}
-
 /// One series of a line chart, reduced to its finite points. The static SVG
 /// and the interactive payload are both built from this, so they cannot
 /// disagree.
@@ -197,6 +180,14 @@ std::string chart_box(const std::string& svg, const std::string& payload) {
 }
 
 } // namespace
+
+std::string jnum(double v) {
+    if (!std::isfinite(v)) return "null";
+    char buf[40];
+    if (v == std::floor(v) && std::abs(v) < 1e15) std::snprintf(buf, sizeof buf, "%.0f", v);
+    else std::snprintf(buf, sizeof buf, "%.6g", v);
+    return buf;
+}
 
 std::string json_string(const std::string& s) {
     std::string o = "\"";

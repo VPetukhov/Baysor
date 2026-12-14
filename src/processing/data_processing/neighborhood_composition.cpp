@@ -48,18 +48,6 @@ QueryIds<IndexT> make_query_view(const std::vector<std::int64_t>* query_ids,
     return {&basis, static_cast<std::int64_t>(basis.size())};
 }
 
-/// Runs `callback(IdxT{})` with the molecule-ID type of a run with `n`
-/// molecules: the KD-tree stores one index per molecule, so a slide above
-/// 2^31 molecules needs 64-bit indices.
-template<class Callback>
-void with_molecule_index(std::int64_t n, Callback&& callback) {
-    if (use_wide_molecule_ids(n)) {
-        callback(WideMoleculeIndex{});
-    } else {
-        callback(NarrowMoleculeIndex{});
-    }
-}
-
 /// Median of the closest non-zero neighbour distances; the 1e-15 sentinel of
 /// `exact_closest_nonzero_distances` marks a query without one. Takes the
 /// vector by value, so a moved-in vector is reduced where it is.
@@ -365,7 +353,7 @@ void for_each_neighborhood_block(
 ) {
     const double med_closest_dist = distance_floor > 0.0 ? distance_floor : 1e-15;
     with_molecule_index(static_cast<std::int64_t>(pos_data.cols()), [&](auto tag) {
-        using IndexT = decltype(tag);
+        using IndexT = typename decltype(tag)::type;
         std::vector<IndexT> basis;
         const QueryIds<IndexT> view = make_query_view<IndexT>(
             query_ids, basis, static_cast<std::int64_t>(pos_data.cols()));
@@ -565,7 +553,7 @@ double neighborhood_distance_floor(
     constexpr int block_size = 32768;
     std::vector<double> closest_nonzero;
     with_molecule_index(n, [&](auto tag) {
-        using IndexT = decltype(tag);
+        using IndexT = typename decltype(tag)::type;
         KnnBlockSearcher<IndexT> searcher(pos_data);
         std::vector<IndexT> basis;
         closest_nonzero = exact_closest_nonzero_distances<IndexT>(
@@ -734,7 +722,7 @@ void stream_projected_neighborhood_vectors(
     const double med_closest_dist = distance_floor > 0.0 ? distance_floor : 1e-15;
 
     with_molecule_index(n_total, [&](auto tag) {
-        using IndexT = decltype(tag);
+        using IndexT = typename decltype(tag)::type;
         std::vector<IndexT> basis;
         stream_projected_typed<IndexT>(
             pos_data, genes, k, gene_emb_t, n_genes,

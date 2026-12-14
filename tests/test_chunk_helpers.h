@@ -13,7 +13,7 @@
 #include <string>
 #include <vector>
 
-#include "baysor/data_loading/chunks.h"
+#include "baysor/chunked/chunks.h"
 #include "baysor/data_loading/components.h"
 #include "baysor/data_loading/data.h"
 #include "baysor/utils/options.h"
@@ -148,7 +148,7 @@ inline StoreFixture build_store(const TempDir& dir, int n_side, double step, boo
     const DensityGrid density = scan_density_grid(fixture.csv, mol, cparams, &summary, &fine);
     const ComponentDetection det = detect_components(density, &fine, cparams);
     EXPECT_EQ(det.map.n_components, 1);
-    const ChunkGrid grid = chunk_grid_from_detection(density, fine, det);
+    const ChunkGrid grid = chunk_grid_from_detection(density, det);
     ChunkParams params;
     params.molecule_budget = single_chunk ? 1 : budget;
     params.single_chunk = single_chunk;

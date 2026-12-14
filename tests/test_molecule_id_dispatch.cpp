@@ -19,7 +19,7 @@
 #include "baysor/processing/models/expected_counts.h"
 #include "baysor/processing/models/molecule_index.h"
 #include "baysor/processing/utils/utils.h"
-#include "baysor/reporting/color_utils.h"
+#include "baysor/processing/color_utils.h"
 #include "baysor/reporting/output.h"
 
 #include "test_cov_helpers.h"

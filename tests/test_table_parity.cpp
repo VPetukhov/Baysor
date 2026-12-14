@@ -19,7 +19,7 @@
 #include <parquet/arrow/writer.h>
 #include <zlib.h>
 
-#include "baysor/data_loading/chunks.h"
+#include "baysor/chunked/chunks.h"
 #include "baysor/data_loading/components.h"
 #include "baysor/data_loading/crop.h"
 #include "baysor/data_loading/data.h"
@@ -168,7 +168,7 @@ MoleculeData store_molecules(const TempDir& dir, const std::string& path, const 
     const DensityGrid density = scan_density_grid(path, mol, cparams, &summary, &fine);
     const ComponentDetection det = detect_components(density, &fine, cparams);
     EXPECT_EQ(det.map.n_components, 1);
-    const ChunkGrid grid = chunk_grid_from_detection(density, fine, det);
+    const ChunkGrid grid = chunk_grid_from_detection(density, det);
     ChunkParams params;
     params.molecule_budget = std::max<std::int64_t>(1, summary.n_molecules / 3);
     params.halo_um = 24.0;
@@ -197,8 +197,7 @@ MoleculeData store_molecules(const TempDir& dir, const std::string& path, const 
     MoleculeData out;
     std::vector<std::uint8_t> core;
     for (const auto& c : store.meta().chunks) {
-        const MoleculeData chunk = store.load_chunk(c.id);
-        store.load_flags(c.id, &core);
+        const MoleculeData chunk = store.load_chunk(c.id, &core);
         out.gene_names = chunk.gene_names;
         if (chunk.is_3d()) out.z.assign(1, 0.0);
         for (std::size_t i = 0; i < core.size(); ++i) {

@@ -63,6 +63,15 @@ MoleculeOrderGrid molecule_order_grid(const MoleculeData& data) {
     return grid;
 }
 
+MoleculeOrderGrid molecule_order_grid(const BBox& bounds, std::int64_t n) {
+    MoleculeOrderGrid grid;
+    if (n < 2) return grid;
+    grid.min_x = bounds.x_min;
+    grid.min_y = bounds.y_min;
+    grid.cell = molecule_order_cell_size(bounds.width(), bounds.height(), n);
+    return grid;
+}
+
 double molecule_order_cell_size(double dx, double dy, std::int64_t n) {
     if (n < 2) return 0.0;
 

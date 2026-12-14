@@ -17,10 +17,10 @@
 // so a piece that fits one chunk gets the monolith's anchors and a piece cut
 // into any number of chunks gets the same anchors.
 
-#include "baysor/data_loading/chunk_fits.h"
+#include "baysor/chunked/chunk_fits.h"
 #include "baysor/processing/global_params.h"
 #include "baysor/processing/ncv_model.h"
-#include "baysor/reporting/ncv_fast.h"
+#include "baysor/processing/ncv_fast.h"
 
 #include <array>
 #include <cstdint>

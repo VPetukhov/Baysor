@@ -1,7 +1,7 @@
 #include <third_party/CLI11.hpp>
 #include "baysor/cli/run_driver.h"
-#include "baysor/data_loading/chunk_run.h"
-#include "baysor/data_loading/split_run.h"
+#include "baysor/pipeline/chunk_run.h"
+#include "baysor/pipeline/split_run.h"
 #include "baysor/processing/segmentation_run.h"
 #include "baysor/utils/docs_links.h"
 #include <spdlog/spdlog.h>
@@ -11,13 +11,13 @@
 #include "baysor/utils/options.h"
 #include "baysor/utils/resource_estimate.h"
 #include "baysor/data_loading/components.h"
-#include "baysor/data_loading/chunk_fits.h"
-#include "baysor/data_loading/chunk_ncv.h"
-#include "baysor/data_loading/chunk_outputs.h"
-#include "baysor/data_loading/chunk_runner.h"
-#include "baysor/data_loading/chunk_stitch.h"
-#include "baysor/data_loading/chunks.h"
-#include "baysor/reporting/chunk_report.h"
+#include "baysor/chunked/chunk_fits.h"
+#include "baysor/chunked/chunk_ncv.h"
+#include "baysor/chunked/chunk_outputs.h"
+#include "baysor/chunked/chunk_runner.h"
+#include "baysor/chunked/chunk_stitch.h"
+#include "baysor/chunked/chunks.h"
+#include "baysor/chunked/chunk_report.h"
 #include "baysor/data_loading/crop.h"
 #include "baysor/data_loading/data.h"
 #include "baysor/data_loading/atera.h"
@@ -32,10 +32,10 @@
 #include "baysor/processing/bmm_algorithm/segmentation_stage.h"
 #include "baysor/processing/utils/utils.h"
 #include "baysor/processing/models/expected_counts.h"
-#include "baysor/reporting/color_utils.h"
-#include "baysor/reporting/gene_structure.h"
-#include "baysor/reporting/component_merge.h"
-#include "baysor/reporting/ncv_fast.h"
+#include "baysor/processing/color_utils.h"
+#include "baysor/processing/bmm_algorithm/gene_structure.h"
+#include "baysor/chunked/component_merge.h"
+#include "baysor/processing/ncv_fast.h"
 #include "baysor/reporting/output.h"
 #include "baysor/reporting/output_stage.h"
 #include "baysor/reporting/qc_flags.h"
@@ -157,11 +157,7 @@ int cmd_preview(
                          "the scatter can label.", data.n_genes(), kGeneStructureScatterMaxGenes);
         }
     };
-    if (use_wide_molecule_ids(data.n_molecules())) {
-        preview_with_ids(TypeTag<WideMoleculeIndex>{});
-    } else {
-        preview_with_ids(TypeTag<NarrowMoleculeIndex>{});
-    }
+    with_molecule_index(data.n_molecules(), [&](auto tag) { preview_with_ids(tag); });
     // Generate HTML report
     spdlog::info("Generating HTML report...");
     ReportInputs ri;

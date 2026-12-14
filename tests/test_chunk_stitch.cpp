@@ -20,7 +20,7 @@
 #include <utility>
 #include <vector>
 
-#include "baysor/data_loading/chunk_stitch.h"
+#include "baysor/chunked/chunk_stitch.h"
 #include "baysor/utils/thread_pool.h"
 #include "test_cov_helpers.h"
 

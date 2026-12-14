@@ -213,7 +213,7 @@ TEST(GlobalParamsIo, ATruncatedNcvModelIsReportedAsATruncatedFile) {
     ASSERT_TRUE(std::filesystem::exists(ncv));
     // The magic, the version and the first field: the next one is cut.
     std::filesystem::resize_file(ncv, 20);
-    EXPECT_THROW_MSG(baysor::read_global_params(path), std::runtime_error, "truncated file");
+    EXPECT_THROW_MSG(baysor::read_global_params(path), std::runtime_error, "truncated");
 }
 
 TEST(GlobalParamsIo, NewerVersionIsRejected) {

@@ -31,6 +31,7 @@
 #include "baysor/processing/models/molecule_graph.h"
 
 #include <cstdint>
+#include <type_traits>
 #include <fstream>
 #include <string>
 #include <vector>
@@ -40,7 +41,7 @@ namespace baysor {
 /// Where a cache's graph section lives in its file and how wide its values
 /// are. The file's own header carries these fields next to its thresholds.
 struct EncodedGraphHeader {
-    std::int32_t weight_index_bytes = 3;  ///< 2-4
+    std::int64_t weight_index_bytes = 3;  ///< 2-4
     std::int64_t n_rows = 0;
     std::int64_t n_edges = 0;    ///< kept undirected edges
     std::int64_t n_weights = 0;  ///< the table's entries, 1.0 included
@@ -59,5 +60,8 @@ struct EncodedGraphHeader {
     std::int64_t table_bytes = 0;
     std::int64_t end_offset = 0;
 };
+static_assert(std::is_trivially_copyable_v<EncodedGraphHeader>,
+              "the encoded graph header is a POD block");
+static_assert(sizeof(EncodedGraphHeader) == 16 * 8, "the encoded graph header has no padding");
 
 }  // namespace baysor

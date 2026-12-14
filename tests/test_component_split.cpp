@@ -29,7 +29,7 @@
 #include "baysor/data_loading/components.h"
 #include "baysor/data_loading/data.h"
 #include "baysor/data_loading/platform.h"
-#include "baysor/reporting/component_merge.h"
+#include "baysor/chunked/component_merge.h"
 #include "baysor/reporting/output.h"
 #include "test_components_helpers.h"
 #include "test_cov_helpers.h"

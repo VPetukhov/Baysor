@@ -1,4 +1,4 @@
-#include "baysor/reporting/gene_structure.h"
+#include "baysor/processing/bmm_algorithm/gene_structure.h"
 #include "baysor/processing/bmm_algorithm/gene_pair_matrix.h"
 #include "baysor/processing/data_processing/umap_wrappers.h"
 #include "baysor/processing/models/adj_list.h"

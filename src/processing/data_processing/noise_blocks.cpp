@@ -1,6 +1,6 @@
 #include "baysor/processing/data_processing/noise_blocks.h"
 
-#include "baysor/data_loading/chunk_io.h"
+#include "baysor/utils/page_cache.h"
 #include "baysor/utils/general.h"
 #include "baysor/utils/thread_pool.h"
 
@@ -152,7 +152,7 @@ BlockNoiseFitResult fit_noise_probabilities_blocks(
         load_buffers.core.resize(static_cast<std::size_t>(largest_block));
     }
     // Warm the next streamed block's files on a helper thread while this one
-    // computes (see data_loading/chunk_io.h).
+    // computes (see utils/page_cache.h).
     PageCachePrefetcher prefetcher;
     auto prefetch_next = [&](std::size_t bi) {
         for (std::size_t k = 1; k <= blocks.size(); ++k) {

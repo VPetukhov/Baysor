@@ -55,6 +55,16 @@ struct TypeTag {
     using type = T;
 };
 
+/// Runs `callback(TypeTag<IdxT>{})` with the molecule-ID type of a run with
+/// `n` molecules and returns its result. The one dispatch of the monolith's
+/// pipeline, the preview, the duplicate search, the NCV basis and the fast
+/// colour calibration.
+template<class Callback>
+auto with_molecule_index(std::int64_t n, Callback&& callback) {
+    if (use_wide_molecule_ids(n)) return callback(TypeTag<WideMoleculeIndex>{});
+    return callback(TypeTag<NarrowMoleculeIndex>{});
+}
+
 static_assert(std::is_signed<NarrowMoleculeIndex>::value &&
                   std::is_signed<WideMoleculeIndex>::value,
               "molecule IDs are signed: -1 is used as 'none' in some code paths");

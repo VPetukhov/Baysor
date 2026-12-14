@@ -18,7 +18,7 @@
 #include <string>
 #include <vector>
 
-#include "baysor/data_loading/chunks.h"
+#include "baysor/chunked/chunks.h"
 
 #include "baysor/data_loading/components.h"
 #include "baysor/data_loading/data.h"
@@ -615,7 +615,7 @@ void store_case(const TempDir& dir, const Table& t, bool parquet,
     const DensityGrid density = scan_density_grid(path, mol, cparams, &summary, &fine);
     const ComponentDetection det = detect_components(density, &fine, cparams);
     ASSERT_EQ(det.map.n_components, 1);
-    ChunkGrid grid = chunk_grid_from_detection(density, fine, det);
+    ChunkGrid grid = chunk_grid_from_detection(density, det);
     ChunkParams params;
     params.molecule_budget = 3500;
     params.halo_um = 24.0;
@@ -671,50 +671,18 @@ void store_case(const TempDir& dir, const Table& t, bool parquet,
     ASSERT_EQ(store.meta().chunks.size(), plan.chunks.size());
     for (const auto& c : store.meta().chunks) {
         const ChunkInfo& info = plan.chunks[static_cast<std::size_t>(c.id - 1)];
-        EXPECT_EQ(c.x_min, info.x_min) << c.id;
-        EXPECT_EQ(c.x_max, info.x_max) << c.id;
-        EXPECT_EQ(c.y_min, info.y_min) << c.id;
-        EXPECT_EQ(c.y_max, info.y_max) << c.id;
-        EXPECT_GT(c.x_max, c.x_min) << c.id;
+        EXPECT_EQ(c.box.x_min, info.x_min) << c.id;
+        EXPECT_EQ(c.box.x_max, info.x_max) << c.id;
+        EXPECT_EQ(c.box.y_min, info.y_min) << c.id;
+        EXPECT_EQ(c.box.y_max, info.y_max) << c.id;
+        EXPECT_GT(c.box.x_max, c.box.x_min) << c.id;
     }
     const MoleculeData all = load_molecules(path, mol, prior);
     std::vector<std::uint8_t> core;
     std::vector<std::int64_t> core_rows;
     for (const auto& c : store.meta().chunks) {
-        const MoleculeData chunk = store.load_chunk(c.id);
+        const MoleculeData chunk = store.load_chunk(c.id, &core);
         expect_same_molecules(chunk, restrict_by_rows(all, chunk.input_row));
-        // The gene side file: the store's gene column, one int32 per row in
-        // the store's row order (the count-matrix rebuild reads this instead
-        // of the whole record).
-        {
-            const std::string gene_path = chunk_gene_path(store_dir, c.id);
-            std::ifstream gene_in(gene_path, std::ios::binary);
-            ASSERT_TRUE(gene_in) << gene_path;
-            std::array<char, kChunkGeneHeaderBytes> header{};
-            gene_in.read(header.data(), static_cast<std::streamsize>(header.size()));
-            ASSERT_TRUE(gene_in);
-            EXPECT_EQ(std::memcmp(header.data(), kChunkGeneMagic, sizeof(kChunkGeneMagic)), 0);
-            std::int32_t version = 0;
-            std::int64_t rows = 0;
-            std::memcpy(&version, header.data() + sizeof(kChunkGeneMagic), sizeof(version));
-            std::memcpy(&rows, header.data() + sizeof(kChunkGeneMagic) + sizeof(version),
-                        sizeof(rows));
-            EXPECT_EQ(version, kChunkGeneVersion);
-            EXPECT_EQ(rows, chunk.n_molecules());
-            EXPECT_EQ(std::filesystem::file_size(gene_path),
-                      static_cast<std::uintmax_t>(kChunkGeneHeaderBytes) +
-                          static_cast<std::uintmax_t>(chunk.n_molecules()) * sizeof(std::int32_t));
-            for (std::int64_t i = 0; i < chunk.n_molecules(); ++i) {
-                std::int32_t gene = 0;
-                gene_in.read(reinterpret_cast<char*>(&gene), sizeof(gene));
-                ASSERT_TRUE(gene_in) << "the gene side file is truncated at row " << i;
-                EXPECT_EQ(gene, chunk.gene[static_cast<std::size_t>(i)]) << i;
-            }
-            std::int32_t extra = 0;
-            gene_in.read(reinterpret_cast<char*>(&extra), sizeof(extra));
-            EXPECT_FALSE(gene_in) << "the gene side file has more rows than the store";
-        }
-        store.load_flags(c.id, &core);
         ASSERT_EQ(core.size(), static_cast<std::size_t>(c.core_rows + c.halo_rows));
         for (std::size_t i = 0; i < core.size(); ++i) {
             if (core[i]) core_rows.push_back(chunk.input_row[i]);
@@ -754,9 +722,6 @@ void store_case(const TempDir& dir, const Table& t, bool parquet,
     for (const auto& c : store.meta().chunks) {
         std::vector<std::uint8_t> core_of_chunk;
         const MoleculeData chunk = store.load_chunk(c.id, &core_of_chunk);
-        std::vector<std::uint8_t> flags_only;
-        store.load_flags(c.id, &flags_only);
-        EXPECT_EQ(flags_only, core_of_chunk) << "chunk " << c.id;
         std::set<std::int64_t> present(chunk.input_row.begin(), chunk.input_row.end());
         for (std::int64_t i = 0; i < chunk.n_molecules(); ++i) {
             const std::size_t k = static_cast<std::size_t>(i);
@@ -785,7 +750,7 @@ ChunkPlan plan_from_table(const TempDir& dir, const std::string& name, const Tab
     const ComponentParams cparams;
     const DensityGrid density = scan_density_grid(path, mol, cparams, &summary, &fine);
     const ComponentDetection det = detect_components(density, &fine, cparams);
-    const ChunkGrid grid = chunk_grid_from_detection(density, fine, det);
+    const ChunkGrid grid = chunk_grid_from_detection(density, det);
     ChunkParams params;
     params.molecule_budget = 3500;
     params.halo_um = 24.0;
@@ -898,7 +863,7 @@ TEST(ChunksStore, AteraRoundTripEqualsTheMonolithLoader) {
     const ComponentParams cparams;
     const DensityGrid density = scan_density_grid(path, mol, cparams, &summary, &fine);
     const ComponentDetection det = detect_components(density, &fine, cparams);
-    const ChunkGrid grid = chunk_grid_from_detection(density, fine, det);
+    const ChunkGrid grid = chunk_grid_from_detection(density, det);
     ChunkParams params;
     params.molecule_budget = 1;
     params.halo_um = 21.0;
@@ -987,23 +952,21 @@ TEST(ChunksStore, TheStoreRemovalCleansADirectoryWithoutTheMarker) {
     const std::string store = dir.file("store");
     std::filesystem::create_directories(store);
     const std::filesystem::path base(store);
-    for (const char* name : {"chunk-1.mol", "chunk-1.gene", "chunk-9.mol", "chunk-9.gene",
-                             "chunks.fingerprint"}) {
+    for (const char* name : {"chunk-1.mol", "chunk-9.mol", "chunks.fingerprint"}) {
         std::ofstream(base / name, std::ios::binary) << "stale";
     }
     std::ofstream(base / "chunk-1.nbr", std::ios::binary) << "fit scratch";
     std::ofstream(base / "notes.txt") << "not the store";
     ASSERT_FALSE(std::filesystem::exists(base / "chunks.json"));
-    remove_chunk_store(store);
-    for (const char* name : {"chunk-1.mol", "chunk-1.gene", "chunk-9.mol", "chunk-9.gene",
-                             "chunks.fingerprint"}) {
+    remove_scratch_files(store, kScratchStore);
+    for (const char* name : {"chunk-1.mol", "chunk-9.mol", "chunks.fingerprint"}) {
         EXPECT_FALSE(std::filesystem::exists(base / name)) << name;
     }
     // The fit scratch and a foreign file are not the store's.
     EXPECT_TRUE(std::filesystem::exists(base / "chunk-1.nbr"));
     EXPECT_TRUE(std::filesystem::exists(base / "notes.txt"));
     // A directory that does not exist is not an error.
-    EXPECT_NO_THROW(remove_chunk_store(dir.file("missing")));
+    EXPECT_NO_THROW(remove_scratch_files(dir.file("missing"), kScratchStore));
 }
 
 // STORE-1 / STORE-30: the scale the chunk tables estimate from a prior column is

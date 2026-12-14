@@ -23,6 +23,7 @@
 // IDs, 8 B for the wide ones) and one 8-byte Morton key; `segment_dataset`
 // builds it after the load.
 
+#include "baysor/utils/bbox.h"
 #include <cstdint>
 #include <stdexcept>
 #include <vector>
@@ -53,6 +54,8 @@ struct MoleculeOrderGrid {
 
 /// The grid of `data`: one pass over the coordinates for the bounding box.
 MoleculeOrderGrid molecule_order_grid(const MoleculeData& data);
+/// The grid of a bounding box holding `n` molecules (the same cell-size rule).
+MoleculeOrderGrid molecule_order_grid(const BBox& bounds, std::int64_t n);
 
 /// Edge of the Morton grid in coordinate units, chosen from the density of the
 /// loaded molecules (`molecule_order_grid`): `sqrt(area * kMoleculesPerMortonCell

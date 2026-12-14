@@ -17,7 +17,7 @@
 #include <unordered_set>
 #include <vector>
 
-#include "baysor/data_loading/chunks.h"
+#include "baysor/chunked/chunks.h"
 #include "baysor/data_loading/components.h"
 #include "baysor/data_loading/data.h"
 #include "baysor/utils/options.h"
@@ -113,7 +113,7 @@ Fixture make_fixture(const TempDir& dir, const CellTable& t) {
     const ComponentParams cparams;
     const DensityGrid density = scan_density_grid(f.path, f.spec.molecules, cparams, &summary, &fine);
     f.det = detect_components(density, &fine, cparams);
-    f.grid = chunk_grid_from_detection(density, fine, f.det);
+    f.grid = chunk_grid_from_detection(density, f.det);
     f.spec.components = f.det.map;
     f.spec.plan_grid = &f.grid;
     f.tables = scan_chunk_tables(f.spec);
@@ -180,7 +180,7 @@ TEST(ChunkPriorCells, TheRescanGeometryMatchesAScanWithoutTheDroppedRows) {
         return mol;
     }(), cparams, &summary, &fine);
     const ComponentDetection det = detect_components(density, &fine, cparams);
-    const ChunkGrid grid = chunk_grid_from_detection(density, fine, det);
+    const ChunkGrid grid = chunk_grid_from_detection(density, det);
 
     auto scan = [&](const std::string& path, std::int64_t min_genes) {
         ChunkScanSpec spec;
@@ -264,8 +264,9 @@ TEST(ChunkPriorCells, SnapsEligibleCellsWhole) {
         EXPECT_GT(prior_id, 0);
         expected_chunk[prior_id] = r.chunk;
     }
+    const ChunkStore prior_store(store_dir);
     for (const auto& c : meta.chunks) {
-        ChunkRowStream stream(store_dir + "/chunk-" + std::to_string(c.id) + ".mol");
+        ChunkRowStream stream(prior_store, c.id);
         while (stream.next()) {
             if (!stream.row().core) continue;
             const int prior = stream.row().prior;
@@ -312,8 +313,9 @@ TEST(ChunkPriorCells, HaloCoversEverySnappedCore) {
                   static_cast<std::int64_t>(std::floor(points[i].y / h)))].push_back(i);
     }
 
+    const ChunkStore halo_store(store_dir);
     for (const auto& c : meta.chunks) {
-        ChunkRowStream stream(store_dir + "/chunk-" + std::to_string(c.id) + ".mol");
+        ChunkRowStream stream(halo_store, c.id);
         std::unordered_set<std::int64_t> present;
         std::vector<std::size_t> core;
         while (stream.next()) {
@@ -380,10 +382,10 @@ TEST(ChunkPriorCells, HaloSourceIsTheSnappedCellBoxNotItsCentroid) {
     // One cell spanning x 100..120, y 100..101: bins (6..7, 6).
     ChunkHaloBox box;
     box.chunk = 1;
-    box.x_min = 100.0;
-    box.x_max = 120.0;
-    box.y_min = 100.0;
-    box.y_max = 101.0;
+    box.box.x_min = 100.0;
+    box.box.x_max = 120.0;
+    box.box.y_min = 100.0;
+    box.box.y_max = 101.0;
     plan.snapped_offsets.assign(n_bins + 1, 0);
     for (std::int64_t j = 6; j <= 6; ++j) {
         for (std::int64_t i = 6; i <= 7; ++i) {

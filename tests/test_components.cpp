@@ -391,7 +391,7 @@ TEST(Components, CShapeAroundAnotherPieceGivesTwoComponents) {
     // The bounding boxes overlap.
     const auto& a = det.components[0];
     const auto& b = det.components[1];
-    EXPECT_TRUE(a.x_min < b.x_max && b.x_min < a.x_max && a.y_min < b.y_max && b.y_min < a.y_max);
+    EXPECT_TRUE(a.box.intersects(b.box));
     // The ring around the inner piece: background in the gap goes to the
     // nearer piece.
     EXPECT_EQ(det.map.component_of(cx + 380, cy - 200), comps.at(1));

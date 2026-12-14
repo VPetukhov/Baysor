@@ -13,8 +13,8 @@
 #include <string>
 #include <vector>
 
-#include "baysor/data_loading/chunks.h"
-#include "baysor/reporting/chunk_report.h"
+#include "baysor/chunked/chunks.h"
+#include "baysor/chunked/chunk_report.h"
 #include "test_chunk_helpers.h"
 #include "test_cov_helpers.h"
 
@@ -143,9 +143,8 @@ TEST(ChunkReport, SummaryRoundTrip) {
     EXPECT_TRUE(r.has_trace);
 }
 
-// The summary carries a format version (3 since RUNCTL-14 / D-11 changed the
-// trace layout): the current one is read back, an older or newer one is
-// refused with the version message.
+// The scratch prefix carries the format version (1): the current one is read
+// back, another one is refused with the one message.
 TEST(ChunkReport, FormatVersionIsChecked) {
     TempDir tmp("chunk_report_version");
     ChunkReportSummary s;
@@ -159,7 +158,7 @@ TEST(ChunkReport, FormatVersionIsChecked) {
     // The version is a little-endian int32 right after the 12-byte magic.
     const std::string bytes = read_text_file(path);
     ASSERT_GE(bytes.size(), 16u);
-    EXPECT_EQ(static_cast<unsigned char>(bytes[12]), 3u);
+    EXPECT_EQ(static_cast<unsigned char>(bytes[12]), 1u);
     EXPECT_EQ(bytes[13] | bytes[14] | bytes[15], 0);
     for (int version : {2, 4}) {
         std::string other = bytes;
@@ -171,8 +170,8 @@ TEST(ChunkReport, FormatVersionIsChecked) {
             read_chunk_report_summary(vpath);
             FAIL() << "expected a format-version refusal of version " << version;
         } catch (const std::runtime_error& e) {
-            EXPECT_NE(std::string(e.what()).find("another format version"), std::string::npos)
-                << e.what();
+            EXPECT_NE(std::string(e.what()).find("written by another build; run without --resume"),
+                      std::string::npos) << e.what();
         }
     }
 }
@@ -251,11 +250,11 @@ TEST(ChunkReport, StoreInsetsReadTheChunkBoxesFromDisk) {
     const auto count_core_in_window = [&](const BBox& w) {
         std::size_t n = 0;
         for (const auto& c : meta.chunks) {
-            ChunkRowStream rows(mol_path(c.id));
+            ChunkRowStream rows(store, c.id);
             while (rows.next()) {
                 const ChunkStoreRow& row = rows.row();
                 if (!row.core) continue;
-                if (row.x < w.xmin || row.x > w.xmax || row.y < w.ymin || row.y > w.ymax) {
+                if (row.x < w.x_min || row.x > w.x_max || row.y < w.y_min || row.y > w.y_max) {
                     continue;
                 }
                 ++n;
@@ -276,16 +275,16 @@ TEST(ChunkReport, StoreInsetsReadTheChunkBoxesFromDisk) {
             read_inset_molecules(scratch, m, {source}, windows, drawn, options, &rows);
         EXPECT_EQ(rows.x.size(), kept);
         for (std::size_t i = 0; i < rows.x.size(); ++i) {
-            EXPECT_GE(rows.x[i], w.xmin);
-            EXPECT_LE(rows.x[i], w.xmax);
+            EXPECT_GE(rows.x[i], w.x_min);
+            EXPECT_LE(rows.x[i], w.x_max);
         }
         return kept;
     };
     // A window in the middle of the field, far from the origin: a store whose
     // boxes were all (0, 0, 0, 0) skipped every chunk here.
     const ChunkStoreChunk& c = meta.chunks[1];
-    const BBox middle{(c.x_min + c.x_max) / 2 - 10, (c.y_min + c.y_max) / 2 - 10,
-                      (c.x_min + c.x_max) / 2 + 10, (c.y_min + c.y_max) / 2 + 10};
+    const BBox middle{(c.box.x_min + c.box.x_max) / 2 - 10, (c.box.y_min + c.box.y_max) / 2 - 10,
+                      (c.box.x_min + c.box.x_max) / 2 + 10, (c.box.y_min + c.box.y_max) / 2 + 10};
     const std::size_t expected = count_core_in_window(middle);
     ASSERT_GT(expected, 0u);
     EXPECT_EQ(read(meta, middle), expected);
@@ -309,8 +308,8 @@ TEST(ChunkReport, StoreInsetsReadTheChunkBoxesFromDisk) {
         f << j.dump() << "\n";
     }
     const ChunkStore shrunk(scratch);
-    const BBox sliver{x_max - shrink + 1.0, shrunk.meta().chunks.front().y_min + 1.0,
-                      x_max - 1.0, shrunk.meta().chunks.front().y_max - 1.0};
+    const BBox sliver{x_max - shrink + 1.0, shrunk.meta().chunks.front().box.y_min + 1.0,
+                      x_max - 1.0, shrunk.meta().chunks.front().box.y_max - 1.0};
     const std::size_t sliver_expected = count_core_in_window(sliver);
     ASSERT_GT(sliver_expected, 0u);
     EXPECT_EQ(read(shrunk.meta(), sliver), sliver_expected);

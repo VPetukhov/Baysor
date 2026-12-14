@@ -32,9 +32,9 @@
 #include <thread>
 #include <vector>
 
-#include "baysor/data_loading/chunk_fits.h"
-#include "baysor/data_loading/chunk_io.h"
-#include "baysor/data_loading/chunks.h"
+#include "baysor/chunked/chunk_fits.h"
+#include "baysor/utils/page_cache.h"
+#include "baysor/chunked/chunks.h"
 #include "baysor/data_loading/components.h"
 #include "baysor/data_loading/data.h"
 #include "baysor/processing/data_processing/initialization.h"
@@ -47,7 +47,7 @@
 #include "baysor/processing/global_params.h"
 #include "baysor/processing/models/molecule_index.h"
 #include "baysor/processing/utils/utils.h"
-#include "baysor/reporting/gene_structure.h"
+#include "baysor/processing/bmm_algorithm/gene_structure.h"
 #include "baysor/utils/options.h"
 #include "baysor/utils/thread_pool.h"
 #include "test_chunk_helpers.h"
@@ -176,22 +176,39 @@ ChunkFitOptions fit_options(int nn_id) {
     return opts;
 }
 
+std::vector<double> read_conf(const std::string& path, std::size_t n) {
+    ScratchReader in(path);
+    in.prefix(ScratchKind::ChunkConfidence);
+    EXPECT_EQ(in.bytes(), static_cast<std::int64_t>(sizeof(ScratchPrefix) +
+                                                    sizeof(double) * n)) << path;
+    return in.get_vector<double>(n, "confidence");
+}
+
 /// The store row of every processing-order row, from the `.nbr` header.
 std::vector<std::int32_t> read_store_rows(const std::string& path, std::size_t n) {
-    std::vector<std::int32_t> out(n);
     std::ifstream in(path, std::ios::binary);
-    std::array<char, 256> header{};
-    in.read(header.data(), static_cast<std::streamsize>(header.size()));
+    ScratchPrefix prefix{};
+    in.read(reinterpret_cast<char*>(&prefix), sizeof(prefix));
     EXPECT_TRUE(in.good()) << path;
-    // The fixed header: magic, 6 int32, then 12 int64 (row_offset is the
-    // twelfth).
-    std::int64_t row_offset = 0;
-    std::memcpy(&row_offset, header.data() + 12 + 6 * 4 + 11 * 8, 8);
+    EXPECT_EQ(std::memcmp(prefix.magic, "BAYSORNBR", 9), 0);
+    EXPECT_EQ(prefix.version, kScratchVersion);
+    std::array<std::int64_t, 13> header{};
+    in.read(reinterpret_cast<char*>(header.data()),
+            static_cast<std::streamsize>(sizeof(header)));
+    EXPECT_TRUE(in.good()) << path;
+    const std::int64_t row_offset = header[12];
+    std::vector<std::int32_t> out(n);
     in.seekg(row_offset);
     in.read(reinterpret_cast<char*>(out.data()),
             static_cast<std::streamsize>(sizeof(std::int32_t) * n));
     EXPECT_TRUE(in.good()) << path;
     return out;
+}
+
+std::vector<std::int32_t> read_labels(const std::string& path, std::size_t n) {
+    ScratchReader in(path);
+    in.prefix(ScratchKind::ChunkLabels);
+    return in.get_vector<std::int32_t>(n, "labels");
 }
 
 void expect_trajectory_bitwise(const std::vector<Eigen::MatrixXd>& a,
@@ -213,8 +230,8 @@ void expect_labels_match(const std::string& dir, int chunk_id, const MoleculeDat
     ChunkStore store(dir);
     const MoleculeData stored = store.load_chunk(chunk_id);
     const std::vector<std::int32_t> labels =
-        read_binary<std::int32_t>(chunk_labels_path(dir, chunk_id),
-                                  static_cast<std::int64_t>(stored.n_molecules()));
+        read_labels(chunk_labels_path(dir, chunk_id),
+                    static_cast<std::size_t>(stored.n_molecules()));
     std::int64_t max_row = 0;
     for (std::int64_t row : stored.input_row) max_row = std::max(max_row, row);
     for (std::int64_t row : monolith.input_row) max_row = std::max(max_row, row);
@@ -256,8 +273,8 @@ FitOutputs collect_outputs(const std::string& dir, const ChunkStore& store,
     out.profiles = baysor_test::read_text_file(chunk_component_params_path(dir, 1));
     for (int id : ids) {
         const MoleculeData data = store.load_chunk(id);
-        const std::vector<std::int32_t> part = read_binary<std::int32_t>(
-            chunk_labels_path(dir, id), static_cast<std::int64_t>(data.n_molecules()));
+        const std::vector<std::int32_t> part = read_labels(
+            chunk_labels_path(dir, id), static_cast<std::size_t>(data.n_molecules()));
         out.labels.insert(out.labels.end(), part.begin(), part.end());
         out.confidences += baysor_test::read_text_file(chunk_confidence_path(dir, id));
     }
@@ -435,7 +452,7 @@ TEST(ChunkFits, SingleChunkReproducesTheMonolithParamsAndConfidences) {
     if (!mono.order.empty()) {
         permute_to_input_order(expected, mono.order);
     }
-    const std::vector<double> stored = read_binary<double>(chunk_confidence_path(fixture.store, 1),
+    const std::vector<double> stored = read_conf(chunk_confidence_path(fixture.store, 1),
                                                  static_cast<std::size_t>(n));
     for (std::int64_t i = 0; i < n; ++i) {
         EXPECT_EQ(std::memcmp(&stored[static_cast<std::size_t>(i)],
@@ -590,9 +607,8 @@ void expect_monolith_initial_cells(double quantum) {
     std::vector<double> piece_conf;
     std::vector<std::uint8_t> core;
     for (const auto& chunk : store.meta().chunks) {
-        MoleculeData data = store.load_chunk(chunk.id);
-        store.load_flags(chunk.id, &core);
-        const std::vector<double> conf = read_binary<double>(chunk_confidence_path(fixture.store, chunk.id),
+        MoleculeData data = store.load_chunk(chunk.id, &core);
+        const std::vector<double> conf = read_conf(chunk_confidence_path(fixture.store, chunk.id),
                                                    static_cast<std::size_t>(data.n_molecules()));
         for (std::int64_t i = 0; i < data.n_molecules(); ++i) {
             const auto k = static_cast<std::size_t>(i);
@@ -797,9 +813,9 @@ TEST(MrfChunks, SeveralChunksDoNotDependOnThreadsOrProbabilityStorage) {
         std::vector<std::int32_t> labels;
         for (int id : ids) {
             const MoleculeData data = store.load_chunk(id);
-            const std::vector<std::int32_t> part = read_binary<std::int32_t>(
+            const std::vector<std::int32_t> part = read_labels(
                 chunk_labels_path(fixture.store, id),
-                static_cast<std::int64_t>(data.n_molecules()));
+                static_cast<std::size_t>(data.n_molecules()));
             labels.insert(labels.end(), part.begin(), part.end());
         }
         return std::make_pair(trajectory, labels);
@@ -834,9 +850,9 @@ TEST(MrfChunks, GraphStorageModesMatchAndReportTheirIo) {
         std::vector<std::int32_t> labels;
         for (int id : ids) {
             const MoleculeData data = store.load_chunk(id);
-            const std::vector<std::int32_t> part = read_binary<std::int32_t>(
+            const std::vector<std::int32_t> part = read_labels(
                 chunk_labels_path(fixture.store, id),
-                static_cast<std::int64_t>(data.n_molecules()));
+                static_cast<std::size_t>(data.n_molecules()));
             labels.insert(labels.end(), part.begin(), part.end());
         }
         return std::make_tuple(trajectory, labels, fit);
@@ -882,38 +898,32 @@ TEST(MrfChunks, MrfInputStoresTheExactGenesAndConfidences) {
     opts.cluster_max_iters = 1;
     fit_chunk_component(fixture.store, 1, opts);
 
-    // The input file is version 2: uint16 genes (this panel numbers fewer than
-    // 65536 of them) and a 2-byte confidence index per row, so the file is far
-    // below the 12 B/row of the raw columns.
+    // The input file: uint16 genes (this panel numbers fewer than 65536 of
+    // them) and a 2-byte confidence index per row, so the file is far below
+    // the 12 B/row of the raw columns.
     std::int64_t file_bytes = 0;
     std::int64_t rows = 0;
     for (const auto& info : phase1) {
         const std::string path = chunk_mrf_input_path(fixture.store, info.chunk_id);
         std::ifstream in(path, std::ios::binary);
         ASSERT_TRUE(in) << path;
-        std::array<char, 96> header{};
+        std::array<char, 88> header{};
         in.read(header.data(), static_cast<std::streamsize>(header.size()));
         ASSERT_TRUE(in) << path;
-        std::int32_t version = 0, chunk_id = 0, gene_bytes = 0, index_bytes = 0;
-        std::int64_t n_rows = 0, n_confidence = 0, gene_offset = 0, conf_offset = 0;
-        std::int64_t table_offset = 0, stored_bytes = 0;
+        std::int32_t version = 0;
+        std::array<std::int64_t, 9> f{};
         std::memcpy(&version, header.data() + 12, 4);
-        std::memcpy(&chunk_id, header.data() + 16, 4);
-        std::memcpy(&gene_bytes, header.data() + 20, 4);
-        std::memcpy(&index_bytes, header.data() + 24, 4);
-        std::memcpy(&n_rows, header.data() + 28, 8);
-        std::memcpy(&n_confidence, header.data() + 36, 8);
-        std::memcpy(&gene_offset, header.data() + 44, 8);
-        std::memcpy(&conf_offset, header.data() + 52, 8);
-        std::memcpy(&table_offset, header.data() + 60, 8);
-        std::memcpy(&stored_bytes, header.data() + 68, 8);
-        EXPECT_EQ(version, 2) << path;
+        std::memcpy(f.data(), header.data() + 16, sizeof(f));
+        const std::int64_t chunk_id = f[0], gene_bytes = f[1], index_bytes = f[2], n_rows = f[3];
+        const std::int64_t n_confidence = f[4], gene_offset = f[5], conf_offset = f[6];
+        const std::int64_t table_offset = f[7], stored_bytes = f[8];
+        EXPECT_EQ(version, 1) << path;
         EXPECT_EQ(gene_bytes, 2) << path;
         EXPECT_EQ(index_bytes, 2) << path;
         EXPECT_EQ(chunk_id, info.chunk_id) << path;
         EXPECT_EQ(n_rows, info.rows) << path;
         EXPECT_GT(n_confidence, 1) << path;
-        EXPECT_EQ(gene_offset, 96) << path;
+        EXPECT_EQ(gene_offset, 88) << path;
         std::error_code ec;
         EXPECT_EQ(stored_bytes, static_cast<std::int64_t>(
                                     std::filesystem::file_size(path, ec)))
@@ -941,7 +951,7 @@ TEST(MrfChunks, MrfInputStoresTheExactGenesAndConfidences) {
         ASSERT_TRUE(in) << path;
         const MoleculeData data = store.load_chunk(info.chunk_id);
         const std::vector<double> confidence =
-            read_binary<double>(chunk_confidence_path(fixture.store, info.chunk_id),
+            read_conf(chunk_confidence_path(fixture.store, info.chunk_id),
                       static_cast<std::size_t>(n_rows));
         // The file is in the chunk's processing order; the store and the
         // confidence are in the store's row order, so the comparison goes
@@ -1041,44 +1051,39 @@ TEST(MrfChunks, TheCacheStoresTheImageAndItsCounts) {
         const std::string path = chunk_mrf_fit_graph_path(fixture.store, info.chunk_id);
         std::ifstream in(path, std::ios::binary);
         ASSERT_TRUE(in) << path;
-        std::vector<char> header(256, '\0');
-        in.read(header.data(), 256);
+        std::vector<char> header(232, '\0');
+        in.read(header.data(), static_cast<std::streamsize>(header.size()));
         ASSERT_TRUE(in) << path;
-        auto at_i32 = [&](std::size_t off) {
-            std::int32_t v = 0;
-            std::memcpy(&v, header.data() + off, 4);
-            return v;
-        };
         auto at_i64 = [&](std::size_t off) {
             std::int64_t v = 0;
             std::memcpy(&v, header.data() + off, 8);
             return v;
         };
-        const std::int32_t version = at_i32(12);
-        const std::int64_t n_rows = at_i64(28);
-        const std::int64_t n_edges = at_i64(36);
-        const std::int64_t file_bytes = at_i64(76);
-        const std::int32_t index_bytes = at_i32(92);
-        const std::int64_t n_weights = at_i64(112);
-        const std::int64_t max_degree = at_i64(120);
-        const std::int64_t core_offset = at_i64(128);
-        const std::int64_t core_bytes = at_i64(136);
-        const std::int64_t records_offset = at_i64(144);
-        const std::int64_t records_bytes = at_i64(152);
-        const std::int64_t words_offset = at_i64(160);
-        const std::int64_t words_bytes = at_i64(168);
-        const std::int64_t slots_offset = at_i64(176);
-        const std::int64_t slots_bytes = at_i64(184);
-        const std::int64_t table_offset = at_i64(192);
-        const std::int64_t table_bytes = at_i64(200);
-        const std::int64_t end_offset = at_i64(208);
-        EXPECT_EQ(version, 5) << path;
+        const std::int32_t version = static_cast<std::int32_t>(at_i64(12));
+        const std::int64_t n_rows = at_i64(40);
+        const std::int64_t n_edges = at_i64(48);
+        const std::int64_t file_bytes = at_i64(88);
+        const std::int64_t index_bytes = at_i64(104);
+        const std::int64_t n_weights = at_i64(128);
+        const std::int64_t max_degree = at_i64(136);
+        const std::int64_t core_offset = at_i64(144);
+        const std::int64_t core_bytes = at_i64(152);
+        const std::int64_t records_offset = at_i64(160);
+        const std::int64_t records_bytes = at_i64(168);
+        const std::int64_t words_offset = at_i64(176);
+        const std::int64_t words_bytes = at_i64(184);
+        const std::int64_t slots_offset = at_i64(192);
+        const std::int64_t slots_bytes = at_i64(200);
+        const std::int64_t table_offset = at_i64(208);
+        const std::int64_t table_bytes = at_i64(216);
+        const std::int64_t end_offset = at_i64(224);
+        EXPECT_EQ(version, 1) << path;
         EXPECT_EQ(n_rows, info.rows) << path;
         EXPECT_GT(n_edges, 0) << path;
         EXPECT_GE(index_bytes, 2) << path;
         EXPECT_LE(index_bytes, 4) << path;
         EXPECT_GT(max_degree, 0) << path;
-        EXPECT_EQ(core_offset, 256) << path;
+        EXPECT_EQ(core_offset, 232) << path;
         EXPECT_EQ(core_bytes, (n_rows + 7) / 8) << path;
         EXPECT_EQ(records_offset, core_offset + core_bytes) << path;
         const std::int64_t blocks = (n_rows + 15) / 16;
@@ -1381,29 +1386,15 @@ void write_nbr_quantiles(const std::string& dir, const std::vector<double>& dist
     const std::int64_t n = static_cast<std::int64_t>(distances.size());
     const std::int64_t e = static_cast<std::int64_t>(lengths.size());
     const std::string path = chunk_nbr_path(dir, 1);
-    std::ofstream out(path, std::ios::binary | std::ios::trunc);
-    ASSERT_TRUE(static_cast<bool>(out)) << "cannot write " << path;
-    std::array<char, 256> header{};
-    const char magic[12] = {'B', 'A', 'Y', 'S', 'O', 'R', 'N', 'B', 'R', '\0', '\0', '\0'};
-    std::memcpy(header.data(), magic, sizeof(magic));
-    std::size_t off = sizeof(magic);
-    auto put = [&](const void* p, std::size_t bytes) {
-        std::memcpy(header.data() + off, p, bytes);
-        off += bytes;
-    };
-    const std::int32_t version = 1, chunk_id = 1, zero32 = 0, nn_id = 10;
-    put(&version, sizeof(version));
-    put(&chunk_id, sizeof(chunk_id));
-    put(&zero32, sizeof(zero32));          // component
-    put(&zero32, sizeof(zero32));          // local_id
-    put(&zero32, sizeof(zero32));          // flags (2-D)
-    put(&nn_id, sizeof(nn_id));
-    const std::int64_t n_core = n, n_counted = e;
-    put(&n, sizeof(n));
-    put(&n_core, sizeof(n_core));
-    put(&e, sizeof(e));
-    put(&n_counted, sizeof(n_counted));
-    const std::int64_t distance_offset = 256;
+    constexpr std::int64_t header_bytes = 16 + 13 * 8;
+    std::array<std::int64_t, 13> header{};
+    header[0] = 1;       // chunk_id
+    header[1] = n;       // n_rows
+    header[2] = n;       // n_core
+    header[3] = e;       // n_edges
+    double factor = 1.0;
+    std::memcpy(&header[4], &factor, sizeof(factor));
+    const std::int64_t distance_offset = header_bytes;
     const std::int64_t core_offset = distance_offset + n * 8;
     const std::int64_t prior_offset = core_offset + n;
     const std::int64_t src_offset = prior_offset + n * 4;
@@ -1411,33 +1402,27 @@ void write_nbr_quantiles(const std::string& dir, const std::vector<double>& dist
     const std::int64_t length_offset = dst_offset + e * 4;
     const std::int64_t counted_offset = length_offset + e * 8;
     const std::int64_t row_offset = counted_offset + e;
-    for (std::int64_t v : {distance_offset, core_offset, prior_offset, src_offset, dst_offset,
-                           length_offset, counted_offset, row_offset}) {
-        put(&v, sizeof(v));
-    }
-    const double normalization_factor = 1.0;
-    put(&normalization_factor, sizeof(normalization_factor));
-    const double bbox[6] = {0, 0, 0, 0, 0, 0};
-    put(bbox, sizeof(bbox));
-    out.write(header.data(), static_cast<std::streamsize>(header.size()));
-    auto write_section = [&](const void* data, std::int64_t bytes) {
-        out.write(static_cast<const char*>(data), static_cast<std::streamsize>(bytes));
-    };
-    write_section(distances.data(), n * 8);
+    const std::int64_t offsets[] = {distance_offset, core_offset, prior_offset, src_offset,
+                                    dst_offset, length_offset, counted_offset, row_offset};
+    for (int i = 0; i < 8; ++i) header[static_cast<std::size_t>(5 + i)] = offsets[i];
+
+    ScratchWriter out(path, std::size_t{1} << 20);
+    out.prefix(ScratchKind::ChunkNbr);
+    out.write(header.data(), sizeof(header));
+    out.write(distances.data(), distances.size() * sizeof(double));
     std::vector<std::uint8_t> flags(static_cast<std::size_t>(n), 1);
-    write_section(flags.data(), n);
+    out.write(flags.data(), flags.size());
     std::vector<std::int32_t> prior(static_cast<std::size_t>(n), 0);
-    write_section(prior.data(), n * 4);
+    out.write(prior.data(), prior.size() * sizeof(std::int32_t));
     std::vector<std::int32_t> endpoints(static_cast<std::size_t>(e), 0);
-    write_section(endpoints.data(), e * 4);   // src
-    write_section(endpoints.data(), e * 4);   // dst
-    write_section(lengths.data(), e * 8);
+    out.write(endpoints.data(), endpoints.size() * sizeof(std::int32_t));   // src
+    out.write(endpoints.data(), endpoints.size() * sizeof(std::int32_t));   // dst
+    out.write(lengths.data(), lengths.size() * sizeof(double));
     std::vector<std::uint8_t> counted(static_cast<std::size_t>(e), 1);
-    write_section(counted.data(), e);
+    out.write(counted.data(), counted.size());
     std::vector<std::int32_t> store_row(static_cast<std::size_t>(n), 0);
-    write_section(store_row.data(), n * 4);
-    out.flush();
-    ASSERT_TRUE(static_cast<bool>(out)) << "cannot write " << path;
+    out.write(store_row.data(), store_row.size() * sizeof(std::int32_t));
+    out.commit();
 }
 
 /// The streamed quantiles of these values (one synthetic chunk).

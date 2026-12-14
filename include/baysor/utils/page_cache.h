@@ -1,7 +1,7 @@
 #pragma once
 
-// Page-cache I/O for the two chunked EM loops (`chunk_fits.cpp` and
-// `noise_blocks.cpp`). Both loops stream the same chunk files on every
+// Page-cache I/O for the two chunked EM loops (`src/chunked/chunk_fits.cpp` and
+// `src/processing/data_processing/noise_blocks.cpp`). Both loops stream the same chunk files on every
 // iteration, so the reads are not what costs the time: a page-cached read
 // into a reused buffer runs at several GB/s, while the first read of a page
 // from the device runs at the device's rate and faults.

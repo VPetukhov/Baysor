@@ -18,7 +18,7 @@
 
 namespace baysor {
 
-/// Current format version, stored in the JSON and in the trajectory file.
+/// Format version of the parameters JSON.
 inline constexpr int kGlobalParamsVersion = 1;
 
 /// Two-component noise model of the confidence stage. `signal_count` and

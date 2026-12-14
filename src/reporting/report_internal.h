@@ -17,13 +17,6 @@
 
 namespace baysor::report {
 
-/// snprintf formatting of one double, for report labels.
-inline std::string fmt(const char* f, double v) {
-    char buf[64];
-    std::snprintf(buf, sizeof buf, f, v);
-    return buf;
-}
-
 /// Prior-label statistics of the report (filled once with the maps).
 struct PriorStats {
     bool present = false;

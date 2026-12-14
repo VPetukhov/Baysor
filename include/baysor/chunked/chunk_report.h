@@ -17,9 +17,9 @@
 // (`components.png`) and a short summary of the split: pieces, chunks, the
 // shared parameters, the memory limit and the report sample.
 
-#include "baysor/data_loading/chunk_fits.h"
-#include "baysor/data_loading/chunk_runner.h"
-#include "baysor/data_loading/chunks.h"
+#include "baysor/chunked/chunk_fits.h"
+#include "baysor/chunked/chunk_runner.h"
+#include "baysor/chunked/chunks.h"
 #include "baysor/processing/bmm_algorithm/tracing.h"
 #include "baysor/reporting/qc_flags.h"
 #include "baysor/reporting/reports.h"
@@ -36,7 +36,7 @@
 namespace baysor {
 
 /// One sampled core molecule of a chunk's report summary. The fields are
-/// ordered largest first and `reserved` is the explicit tail padding, so the
+/// ordered largest first and `padding` is the explicit tail padding, so the
 /// struct has no implicit padding and the sample is written as one block.
 struct ChunkReportMolecule {
     double x = 0, y = 0, z = 0;
@@ -48,7 +48,7 @@ struct ChunkReportMolecule {
     float confidence = 0;
     float assignment_confidence = 0;
     std::uint32_t ncv_rgb = 0;  ///< packed 0xRRGGBB, 0 = no colour
-    std::uint32_t reserved = 0;  ///< padding only: always 0
+    std::uint32_t padding = 0;  ///< padding only: always 0
 };
 
 /// A chunk's convergence trace and end-of-run stability.
@@ -105,9 +105,6 @@ std::size_t read_chunk_outlines_in_windows(const std::string& path,
                                            const std::vector<BBox>& windows,
                                            std::int64_t cell_offset, PolygonCollection* out);
 
-/// Remove the report summaries, convergence traces and NCV gene sums
-/// (`chunk-*.report`, `chunk-*.conv`, `chunk-*.ncs`) of a fresh run.
-void remove_chunk_report_files(const std::string& dir);
 
 /// Write/read one chunk summary (`*.report`). The writer is atomic.
 void write_chunk_report_summary(const std::string& path, const ChunkReportSummary& summary);
