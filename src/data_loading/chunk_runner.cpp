@@ -211,14 +211,11 @@ void check_expected_entries(const std::string& path, const ChunkSegMeta& h,
 // The run's inputs
 // ============================================================================
 
-/// The fitted `n_cells_init` of one piece and its chunks, from fits.json.
-struct PieceFitInfo {
-    std::int64_t n_molecules = 0;
-    int n_cells_init = 0;                  ///< the piece's own count
-    std::map<int, int> chunk_cells_init;   ///< chunk id -> its share
-};
-
-std::map<int, PieceFitInfo> read_piece_fits(const std::string& dir) {
+/// The `n_cells_init` of every chunk, from fits.json (chunk id -> count). A
+/// chunk of several chunks starts from the piece's centres and its own count
+/// replaces this one (see segment_one); a piece of one chunk selects its cells
+/// itself, exactly as the monolith does, and this is its count.
+std::map<int, int> read_chunk_cells_init(const std::string& dir) {
     const std::string path = (fs::path(dir) / "fits.json").string();
     std::ifstream in(path, std::ios::binary);
     if (!in) {
@@ -232,20 +229,15 @@ std::map<int, PieceFitInfo> read_piece_fits(const std::string& dir) {
     } catch (const std::exception& e) {
         throw std::runtime_error("chunk runner: cannot read '" + path + "': " + e.what());
     }
-    std::map<int, PieceFitInfo> out;
+    std::map<int, int> out;
     if (!j.contains("pieces") || !j["pieces"].is_array()) {
         throw std::runtime_error("chunk runner: '" + path + "' has no pieces");
     }
     for (const auto& piece : j["pieces"]) {
-        PieceFitInfo info;
-        info.n_molecules = piece.value("n_molecules", std::int64_t{0});
-        info.n_cells_init = piece.value("n_cells_init", 0);
-        if (piece.contains("chunks") && piece["chunks"].is_array()) {
-            for (const auto& chunk : piece["chunks"]) {
-                info.chunk_cells_init[chunk.value("id", 0)] = chunk.value("n_cells_init", 0);
-            }
+        if (!piece.contains("chunks") || !piece["chunks"].is_array()) continue;
+        for (const auto& chunk : piece["chunks"]) {
+            out[chunk.value("id", 0)] = chunk.value("n_cells_init", 0);
         }
-        out[piece.value("component", 0)] = std::move(info);
     }
     return out;
 }
@@ -257,29 +249,6 @@ struct ChunkParamsInput {
     double scale = 0.0;
     std::string scale_std;
 };
-
-ChunkParamsInput read_chunk_params(const std::string& dir, const ChunkStoreChunk& chunk,
-                                   const PieceFitInfo& fit, const ChunkSegOptions& options) {
-    ChunkParamsInput out;
-    const std::string path = chunk_component_params_path(dir, chunk.component);
-    out.params = read_global_params(path);
-    if (!out.params.graph) {
-        throw std::runtime_error("chunk runner: '" + path + "' has no graph thresholds");
-    }
-    const auto it = fit.chunk_cells_init.find(chunk.id);
-    if (it == fit.chunk_cells_init.end()) {
-        throw std::runtime_error("chunk runner: fits.json has no n_cells_init for chunk " +
-                                 std::to_string(chunk.id));
-    }
-    out.n_cells = it->second;
-    if (out.n_cells <= 0) {
-        throw std::runtime_error("chunk runner: chunk " + std::to_string(chunk.id) +
-                                 " has no n_cells_init in its parameters");
-    }
-    out.scale = out.params.scale > 0 ? out.params.scale : options.scale;
-    out.scale_std = !out.params.scale_std.empty() ? out.params.scale_std : options.scale_std;
-    return out;
-}
 
 bool has_file(const std::string& path) {
     std::error_code ec;
@@ -308,9 +277,64 @@ void hash_file_contents(Hasher64& h, const std::string& path) {
     }
 }
 
+/// The store files of one piece that every chunk of it shares: the parameter
+/// file with its NCV model, the centres and the digest of those files. They
+/// used to be read and hashed once per chunk, so the set-up of a chunk grew
+/// with the size of its piece (the kidney's 7.7 M centres twice per chunk).
+class PieceInputs {
+public:
+    /// The inputs of `component`: parsed and digested on the first chunk of the
+    /// piece, kept for the next ones.
+    void load(const std::string& dir, const ChunkStoreMeta& meta, int component,
+              int n_cells, const ChunkSegOptions& options) {
+        component_ = component;
+        const std::string path = chunk_component_params_path(dir, component);
+        params.params = read_global_params(path);
+        if (!params.params.graph) {
+            throw std::runtime_error("chunk runner: '" + path + "' has no graph thresholds");
+        }
+        if (n_cells <= 0) {
+            throw std::runtime_error("chunk runner: piece " + std::to_string(component) +
+                                     " has no n_cells_init in fits.json");
+        }
+        params.n_cells = n_cells;
+        params.scale = params.params.scale > 0 ? params.params.scale : options.scale;
+        params.scale_std = !params.params.scale_std.empty() ? params.params.scale_std
+                                                          : options.scale_std;
+        const std::string centres_path = chunk_component_centres_path(dir, component);
+        if (has_file(centres_path)) centres = read_piece_centres(centres_path);
+        for (const auto& c : meta.components) {
+            if (c.id == component) is_3d_ = c.is_3d;
+        }
+        // The piece's files (the parameter file, its NCV model and, when the
+        // piece selected them, the centres) are hashed once per piece.
+        Hasher64 hasher;
+        hash_file_contents(hasher, path);
+        hash_file_contents(hasher, global_params_ncv_path(path));
+        if (!centres.empty()) hash_file_contents(hasher, centres_path);
+        files_digest = hasher.digest();
+    }
+
+    bool loaded(int component) const { return component_ == component; }
+
+    int component() const { return component_; }
+    const ChunkParamsInput& chunk_params() const { return params; }
+    const std::vector<PieceCentre>& piece_centres() const { return centres; }
+    bool is_3d() const { return is_3d_; }
+    std::uint64_t digest() const { return files_digest; }
+
+private:
+    int component_ = -1;
+    ChunkParamsInput params;
+    std::vector<PieceCentre> centres;
+    bool is_3d_ = false;
+    std::uint64_t files_digest = 0;
+};
+
 std::uint64_t chunk_seg_fingerprint(const std::string& dir, const ChunkStoreMeta& meta,
                                     const ChunkStoreChunk& chunk, const ChunkParamsInput& params,
-                                    const ChunkSegOptions& options) {
+                                    const ChunkSegOptions& options,
+                                    std::uint64_t piece_files_digest) {
     Hasher64 h;
     const std::int32_t version = kChunkSegVersion;
     h.update(&version, sizeof(version));
@@ -327,13 +351,8 @@ std::uint64_t chunk_seg_fingerprint(const std::string& dir, const ChunkStoreMeta
     hash_file_contents(h, chunk_confidence_path(dir, chunk.id));
     hash_file_contents(h, chunk_labels_path(dir, chunk.id));
     hash_file_contents(h, chunk_mrf_graph_path(dir, chunk.id));
-    hash_file_contents(h, chunk_component_params_path(dir, chunk.component));
-    hash_file_contents(h, global_params_ncv_path(chunk_component_params_path(dir, chunk.component)));
-    // The piece's initial cells (several chunks only; a one-chunk piece
-    // selects them itself and keeps its fingerprint).
-    if (has_file(chunk_component_centres_path(dir, chunk.component))) {
-        hash_file_contents(h, chunk_component_centres_path(dir, chunk.component));
-    }
+    // The piece's files, digested once when the piece's inputs were loaded.
+    h.update(&piece_files_digest, sizeof(piece_files_digest));
 
     const std::int64_t n_genes = static_cast<std::int64_t>(params.params.genes.size());
     h.update(&n_genes, sizeof(n_genes));
@@ -375,9 +394,10 @@ std::vector<T> read_pod_file(const std::string& path, std::int64_t n, const char
 }
 
 template <int N>
-ChunkSegResult segment_one(const std::string& dir, const ChunkStoreChunk& chunk,
-                           const ChunkParamsInput& params, const ChunkSegOptions& options,
-                           std::uint64_t fingerprint) {
+ChunkSegResult segment_one(const std::string& dir, const ChunkStore& store,
+                           const ChunkStoreChunk& chunk, const ChunkParamsInput& params,
+                           const std::vector<PieceCentre>& centres, bool is_3d,
+                           const ChunkSegOptions& options, std::uint64_t fingerprint) {
     using IdxT = NarrowMoleculeIndex;  // a chunk has at most 2^31 - 1 rows (the phase-1 files)
     ChunkSegResult result;
     result.chunk_id = chunk.id;
@@ -399,7 +419,6 @@ ChunkSegResult segment_one(const std::string& dir, const ChunkStoreChunk& chunk,
     stage.emplace("segmentation", chunk.component, chunk.id,
                   chunk.core_rows + chunk.halo_rows);
     const auto t_load = clock_type::now();
-    ChunkStore store(dir);
     MoleculeData data = store.load_chunk(chunk.id);
     const std::int64_t n = data.n_molecules();
     if (n <= 0) {
@@ -431,9 +450,7 @@ ChunkSegResult segment_one(const std::string& dir, const ChunkStoreChunk& chunk,
     // that are centres of the monolith's selection, by input row, with their
     // rank (the order of the monolith's initial cells).
     std::vector<std::int64_t> centre_rank;
-    const std::string centres_path = chunk_component_centres_path(dir, chunk.component);
-    if (has_file(centres_path)) {
-        const std::vector<PieceCentre> centres = read_piece_centres(centres_path);
+    if (!centres.empty()) {
         centre_rank.assign(static_cast<std::size_t>(n), -1);
         for (std::int64_t i = 0; i < n; ++i) {
             const std::int64_t row = data.input_row[static_cast<std::size_t>(i)];
@@ -477,13 +494,6 @@ ChunkSegResult segment_one(const std::string& dir, const ChunkStoreChunk& chunk,
         centre_ids.reserve(ranked.size());
         for (const auto& [rank, k] : ranked) centre_ids.push_back(k);
         std::vector<std::int64_t>().swap(centre_rank);
-        if (!centre_ids.empty() && static_cast<int>(centre_ids.size()) != params.n_cells) {
-            throw std::runtime_error(
-                "chunk runner: chunk " + std::to_string(chunk.id) + " has " +
-                std::to_string(centre_ids.size()) + " of the piece's initial cells, fits.json " +
-                std::to_string(params.n_cells) + "; the store's fits are stale (run without "
-                "--resume)");
-        }
     }
 
     // The graph: the unfiltered phase-1 edges, filtered and weighted with the
@@ -557,6 +567,9 @@ ChunkSegResult segment_one(const std::string& dir, const ChunkStoreChunk& chunk,
     // and graph stages made before its loop.
     const auto t_seg = clock_type::now();
     BmmStageParams stage_params;
+    // The chunk's initial cells: the piece's centres among its rows (their
+    // count is the chunk's `n_cells_init`), or the piece's own count for a
+    // piece that selected no centres (one chunk, exactly as the monolith).
     stage_params.n_cells = centre_ids.empty() ? params.n_cells
                                               : static_cast<int>(centre_ids.size());
     stage_params.scale = params.scale;
@@ -941,7 +954,8 @@ std::vector<ChunkSegResult> segment_chunks(const std::string& dir,
                                            const ChunkSegOptions& options) {
     ChunkStore store(dir);
     const ChunkStoreMeta& meta = store.meta();
-    const auto fits = read_piece_fits(dir);
+    const std::map<int, int> chunk_cells_init = read_chunk_cells_init(dir);
+    PieceInputs piece;
     if (options.ncv) {
         spdlog::info("Neighborhood composition colors (NCV): every chunk applies the piece's "
                      "shared colour model (fast: the averaging over the chunk's graph; full: the "
@@ -962,12 +976,17 @@ std::vector<ChunkSegResult> segment_chunks(const std::string& dir,
             const ChunkStoreChunk& chunk = meta.chunks[ci];
             if (options.component > 0 && chunk.component != options.component) continue;
             if (run_control::stop_requested()) throw RunInterrupted{run_control::stop_signal()};
-            const auto fit_it = fits.find(chunk.component);
-            if (fit_it == fits.end()) {
-                throw std::runtime_error("chunk runner: fits.json has no piece " +
-                                         std::to_string(chunk.component));
+            // The piece's own files are read and digested once per piece, not
+            // once per chunk (the set-up used to grow with the piece's size).
+            if (!piece.loaded(chunk.component)) {
+                const auto cells = chunk_cells_init.find(chunk.id);
+                if (cells == chunk_cells_init.end()) {
+                    throw std::runtime_error("chunk runner: fits.json has no n_cells_init for "
+                                             "chunk " + std::to_string(chunk.id));
+                }
+                piece.load(dir, meta, chunk.component, cells->second, options);
             }
-            const ChunkParamsInput params = read_chunk_params(dir, chunk, fit_it->second, options);
+            const ChunkParamsInput& params = piece.chunk_params();
             if (options.ncv && (!params.params.ncv || !params.params.ncv->usable()) &&
                 !warned_no_ncv) {
                 spdlog::warn(
@@ -977,7 +996,7 @@ std::vector<ChunkSegResult> segment_chunks(const std::string& dir,
                 warned_no_ncv = true;
             }
             const std::uint64_t fingerprint =
-                chunk_seg_fingerprint(dir, meta, chunk, params, options);
+                chunk_seg_fingerprint(dir, meta, chunk, params, options, piece.digest());
             const bool has_labels = has_file(chunk_labels_path(dir, chunk.id));
 
             run_control::set_stage("segmenting chunk " + std::to_string(chunk.id) + "/" +
@@ -1040,15 +1059,13 @@ std::vector<ChunkSegResult> segment_chunks(const std::string& dir,
                              chunk.core_rows, chunk.halo_rows, params.n_cells,
                              has_labels ? "MRF cluster labels" : "no molecule clustering");
             }
-            bool is_3d = false;
-            for (const auto& component : meta.components) {
-                if (component.id == chunk.component) is_3d = component.is_3d;
-            }
             ChunkSegResult result;
-            if (is_3d) {
-                result = segment_one<3>(dir, chunk, params, options, fingerprint);
+            if (piece.is_3d()) {
+                result = segment_one<3>(dir, store, chunk, params, piece.piece_centres(),
+                                        piece.is_3d(), options, fingerprint);
             } else {
-                result = segment_one<2>(dir, chunk, params, options, fingerprint);
+                result = segment_one<2>(dir, store, chunk, params, piece.piece_centres(),
+                                        piece.is_3d(), options, fingerprint);
             }
             if (options.log) {
                 const std::int64_t peak = process_peak_rss_bytes();
