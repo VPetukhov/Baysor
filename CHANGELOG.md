@@ -98,6 +98,15 @@ All notable changes to the C++ line of Baysor are documented here.
 
 ### Changed
 
+- **Stain overviews read the TIFF pyramid.** A report or preview window at
+  least 2× coarser than the stain image reads the coarsest reduced level of the
+  TIFF's pyramid (OME-TIFF SubIFDs or the reduced pages of the top-level chain)
+  instead of decoding the full-resolution image, so a whole-slide overview
+  decodes a small fraction of the pixels. The overview pixels are the vendor's
+  downsample and can differ slightly from the block mean of the full
+  resolution; finer windows and images without a pyramid read the full
+  resolution as before. See
+  [Stain images](https://kharchenkolab.github.io/Baysor/latest/reports/#stain-images).
 - **The checkpoint payload and the chunked run's summary files changed format**
   while unreleased (checkpoint format 8, chunk summary format 3): a run resumes
   only a checkpoint of the build that wrote it and a chunked run finalises only

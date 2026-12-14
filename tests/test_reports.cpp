@@ -249,16 +249,17 @@ struct TiffSpec {
     int spp = 1;
     bool tiled = false;
     uint16_t compression = COMPRESSION_NONE;
-    bool reduced_last_page = false;  // append a half-size reduced-resolution page
+    std::vector<int> pyramid;  // append one reduced page per downsampling factor
 };
 
 void write_tiff(const std::string& path, const TiffSpec& s, const std::function<double(int, int, int, int)>& value) {
     TIFF* t = TIFFOpen(path.c_str(), "w");
     ASSERT_NE(t, nullptr);
-    const int total = s.pages + (s.reduced_last_page ? 1 : 0);
+    const int total = s.pages + static_cast<int>(s.pyramid.size());
     for (int pg = 0; pg < total; ++pg) {
-        const bool reduced = pg == s.pages;
-        const uint32_t w = reduced ? s.width / 2 : s.width, h = reduced ? s.height / 2 : s.height;
+        const bool reduced = pg >= s.pages;
+        const uint32_t w = reduced ? s.width / s.pyramid[pg - s.pages] : s.width;
+        const uint32_t h = reduced ? s.height / s.pyramid[pg - s.pages] : s.height;
         TIFFSetField(t, TIFFTAG_IMAGEWIDTH, w);
         TIFFSetField(t, TIFFTAG_IMAGELENGTH, h);
         TIFFSetField(t, TIFFTAG_SAMPLESPERPIXEL, s.spp);
@@ -271,7 +272,7 @@ void write_tiff(const std::string& path, const TiffSpec& s, const std::function<
         const int bytes = s.bits / 8;
         auto put = [&](uint8_t* dst, int x, int y) {
             for (int k = 0; k < s.spp; ++k) {
-                const double v = reduced ? 255.0 : value(pg, x, y, k);
+                const double v = value(pg, x, y, k);
                 if (bytes == 1) dst[k] = static_cast<uint8_t>(v);
                 else if (bytes == 2) { const uint16_t u = static_cast<uint16_t>(v); std::memcpy(dst + 2 * k, &u, 2); }
                 else if (bytes == 4 && s.format == SAMPLEFORMAT_IEEEFP) {
@@ -282,7 +283,7 @@ void write_tiff(const std::string& path, const TiffSpec& s, const std::function<
             }
         };
         const size_t px_bytes = static_cast<size_t>(bytes) * s.spp;
-        if (s.tiled && !reduced) {
+        if (s.tiled) {
             const uint32_t tw = 16, th = 16;
             TIFFSetField(t, TIFFTAG_TILEWIDTH, tw);
             TIFFSetField(t, TIFFTAG_TILELENGTH, th);
@@ -867,9 +868,8 @@ TEST(StainImage, ParseImageArguments) {
 TEST(StainImage, AreaMeanWithinPagesAndMaxOverPages) {
     TempDir tmp("stain_basic");
     TiffSpec ts;
-    ts.width = 40; ts.height = 30; ts.pages = 3; ts.reduced_last_page = true;
-    // Page p is bright (200) in column band [10p, 10p + 10), 10 elsewhere;
-    // the reduced-resolution page (255) must be ignored.
+    ts.width = 40; ts.height = 30; ts.pages = 3;
+    // Page p is bright (200) in column band [10p, 10p + 10), 10 elsewhere.
     write_tiff(tmp.file("s.tif"), ts, [](int p, int x, int, int) { return (x >= 10 * p && x < 10 * p + 10) ? 200 : 10; });
     baysor::StainImageSpec spec{"dapi", tmp.file("s.tif"), 0.5, 100.0, 50.0};
 
@@ -896,6 +896,54 @@ TEST(StainImage, AreaMeanWithinPagesAndMaxOverPages) {
         const int col = 36 + i / 2;
         const float expected = col < 40 ? 10.0f : 0.0f;
         EXPECT_FLOAT_EQ(out[1][i], expected) << i;
+    }
+}
+
+TEST(StainImage, CoarseWindowsReadTheReducedPage) {
+    TempDir tmp("stain_pyramid");
+    // Page 0 is full resolution, page 1 is reduced 2x, page 2 is reduced 4x.
+    auto value = [](int page, int x, int y, int) {
+        if (page == 0) return 1000.0 + x + 400.0 * y;
+        if (page == 1) return 5000.0 + x + 10.0 * y;
+        return 9000.0 + x + 20.0 * y;
+    };
+    for (bool tiled : {false, true}) {
+        for (uint16_t comp : {static_cast<uint16_t>(COMPRESSION_NONE),
+                              static_cast<uint16_t>(COMPRESSION_ADOBE_DEFLATE)}) {
+            TiffSpec ts;
+            ts.width = 80; ts.height = 40; ts.bits = 16; ts.tiled = tiled; ts.compression = comp;
+            ts.pyramid = {2, 4};  // 40 x 20 and 20 x 10
+            const std::string path = tmp.file("pyr" + std::to_string(tiled) + std::to_string(comp) + ".tif");
+            write_tiff(path, ts, value);
+            const baysor::StainImageSpec spec{"dapi", path, 1.0, 0.0, 0.0};
+            auto run = [&](const baysor::RasterWindow& w) {
+                baysor::StainImageInfo info;
+                auto out = baysor::read_stain_windows(spec, {w}, &info);
+                EXPECT_EQ(info.n_pages, 1);
+                return out[0];
+            };
+            // One image pixel per output pixel: the full-resolution page.
+            const auto one = run({0.0, 0.0, 1.0, 8, 4});
+            for (int j = 0; j < 4; ++j)
+                for (int i = 0; i < 8; ++i) EXPECT_FLOAT_EQ(one[j * 8 + i], 1000.0f + i + 400.0f * j) << i << "," << j;
+            // Just below the 2x threshold: still the full-resolution page (mean of 2 x 2 pixels).
+            const auto below = run({0.0, 0.0, 1.99, 4, 2});
+            for (int j = 0; j < 2; ++j)
+                for (int i = 0; i < 4; ++i)
+                    EXPECT_NEAR(below[j * 4 + i], 1000.0 + (2 * i + 0.5) + 400.0 * (2 * j + 0.5), 1e-3) << i << "," << j;
+            // At the threshold: the 2x reduced page, one level pixel per output pixel.
+            const auto two = run({0.0, 0.0, 2.0, 6, 4});
+            for (int j = 0; j < 4; ++j)
+                for (int i = 0; i < 6; ++i) EXPECT_FLOAT_EQ(two[j * 6 + i], 5000.0f + i + 10.0f * j) << i << "," << j;
+            // 4x and 8x: the coarsest reduced page that is no larger than the output pixels.
+            const auto four = run({0.0, 0.0, 4.0, 4, 3});
+            for (int j = 0; j < 3; ++j)
+                for (int i = 0; i < 4; ++i) EXPECT_FLOAT_EQ(four[j * 4 + i], 9000.0f + i + 20.0f * j) << i << "," << j;
+            const auto eight = run({0.0, 0.0, 8.0, 2, 2});
+            for (int j = 0; j < 2; ++j)
+                for (int i = 0; i < 2; ++i)
+                    EXPECT_NEAR(eight[j * 2 + i], 9000.0 + (2 * i + 0.5) + 20.0 * (2 * j + 0.5), 1e-3) << i << "," << j;
+        }
     }
 }
 

@@ -31,3 +31,20 @@ y, x = np.indices((17, 19))
 rgb = np.stack([x + y + k * 20 for k in range(3)], axis=-1).astype('uint8')
 tifffile.imwrite(root / 'rgb8.tif', rgb, photometric='rgb', tile=(16, 16),
                  compression='jpeg2000', compressionargs={'reversible': True}, metadata=None)
+
+# WRITE-OD-1: a SubIFD pyramid (as OME-TIFF and Xenium morphology images carry
+# it) whose levels have values of their own, so a test can tell which level a
+# window read. The levels are 2x and 4x reductions of 64 x 48.
+y, x = np.indices((48, 64))
+pyramid_base = (100 + 3 * x + 50 * y).astype('uint16')
+y, x = np.indices((24, 32))
+pyramid_l1 = (2000 + 7 * x + 11 * y).astype('uint16')
+y, x = np.indices((12, 16))
+pyramid_l2 = (3000 + 9 * x + 13 * y).astype('uint16')
+with tifffile.TiffWriter(root / 'pyramid16.tif') as tif:
+    tif.write(pyramid_base, photometric='minisblack', tile=(16, 16), compression='jpeg2000',
+              compressionargs={'reversible': True}, metadata=None, subifds=2)
+    tif.write(pyramid_l1, subfiletype=1, photometric='minisblack', tile=(16, 16), compression='jpeg2000',
+              compressionargs={'reversible': True}, metadata=None)
+    tif.write(pyramid_l2, subfiletype=1, photometric='minisblack', tile=(16, 16), compression='jpeg2000',
+              compressionargs={'reversible': True}, metadata=None)
