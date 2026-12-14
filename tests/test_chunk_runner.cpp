@@ -256,7 +256,7 @@ MonolithReference run_monolith(MoleculeData data, int nn_id, double psc, int n_c
     const std::vector<double>* ac = out.seg.assignment_confidence.empty()
         ? nullptr : &out.seg.assignment_confidence;
     const std::vector<std::vector<NarrowMoleculeIndex>> ids =
-        split_ids<NarrowMoleculeIndex>(out.seg.assignment, out.seg.n_cells, /*drop_zero=*/true);
+        split_ids<NarrowMoleculeIndex>(out.seg.assignment, out.seg.n_cells);
     out.stats = compute_cell_stats_rows<NarrowMoleculeIndex>(
         data, ids, ac, clustering.assignment, out.seg.cluster_per_cell, out.seg.cell_lifespan);
     return out;

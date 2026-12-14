@@ -76,9 +76,7 @@
 
 using namespace baysor;
 
-#ifndef BAYSOR_GIT_COMMIT
-#define BAYSOR_GIT_COMMIT "unknown"
-#endif
+#include "git_commit.h"  // written at build time by cmake/git_commit.cmake
 
 // Thread-pool size: --threads (or config `threads`), else OMP_NUM_THREADS
 // (kept for existing scripts), else the physical cores.
@@ -478,7 +476,10 @@ static ChunkPreparation prepare_chunks(
     // the fits use). Until then, gate the scan with the largest cell count any
     // piece can have: `n_cells_init` is at most 2 x molecules / -m, so a piece
     // below the cap at that bound cannot need chunking.
-    const std::int64_t option_core_cap = chunk_core_cap_from_options(opts.chunks);
+    // The core cap of the plan: --chunk-size when given, else the limit's cap.
+    const std::int64_t option_core_cap = opts.chunks.molecules > 0
+        ? opts.chunks.molecules
+        : chunk_core_cap(static_cast<double>(opts.chunks.memory_limit));
     const double max_cells_per_row =
         2.0 / static_cast<double>(std::max(opts.molecules.min_molecules_per_cell, 3));
     std::int64_t plan_budget = opts.chunks.molecules > 0
@@ -1213,7 +1214,6 @@ static int segment_dataset(
                 run_control::test_interrupt_point("clustering");
             }
         }
-        if (run_control::stop_requested()) throw RunInterrupted{run_control::stop_signal()};
 
         // The soft assignment matrix (n_clusters x n_molecules) is only read by
         // the clustering itself; the labels and the convergence traces are what
@@ -1341,7 +1341,6 @@ static int segment_dataset(
                 write_segmentation_result(w, seg);
             });
             run_control::test_interrupt_point("bmm_final");
-            if (run_control::stop_requested()) throw RunInterrupted{run_control::stop_signal()};
         }
 
         const int n_cells_final = seg.n_cells;
@@ -1960,7 +1959,7 @@ static int run_split(
             // the global random stream (duplicate-point jitter, the
             // single-threaded E-step) is reseeded.
             reset_global_xoshiro_rng();
-            RunCheckpoints comp_checkpoints(comp_ckpt_opts, checkpoints.resume_command(), coordinates,
+            RunCheckpoints comp_checkpoints(comp_ckpt_opts, checkpoints.resume_command(),
                                             BAYSOR_VERSION);
             try {
                 run.exit_code = segment_dataset(coordinates, comp_opts, comp_args, run.paths, cli_cmd,
@@ -2366,7 +2365,7 @@ static int run_chunked_run(
         // finalisation's freed pages are returned first, so the stage does
         // not inherit its peak.
         release_free_heap();
-        reset_process_high_water_rss();
+        // The stage resets the high-water mark itself and keeps the peak it clears.
         MemoryStage report_stage("report", 0, 0, total_core_molecules);
         try {
             ChunkedReportInputs ri;
@@ -2558,7 +2557,7 @@ int cmd_run(
         set_stage("planning the chunks");
         chunk_work = prepare_chunks(*components, coordinates, opts, /*need_tables=*/true);
     }
-    if (chunk_work && chunk_work->needed && !opts.chunks.run_monolith &&
+    if (chunk_work && chunk_work->needed &&
         opts.segmentation.cluster_method != ClusterMethod::None &&
         opts.segmentation.cluster_method != ClusterMethod::Mrf) {
         chunk_work->needed = false;
@@ -2574,34 +2573,12 @@ int cmd_run(
 
     if (!checkpoints.options().resume) {
         const bool split = components && components->det.components.size() >= 2 &&
-                           !(chunk_work && chunk_work->needed && opts.chunks.run_monolith);
+                           !(chunk_work && chunk_work->needed);
         remove_stale_component_dirs(args.output, split ? components->det.components.size() : 0);
     }
     if (chunk_work && chunk_work->needed) {
-        if (!opts.chunks.run_monolith) {
-            return run_chunked_run(coordinates, opts, args, out_paths, cli_cmd, checkpoints,
-                                   n_threads, stain_specs, *components, *chunk_work);
-        }
-        set_stage("writing the chunk store");
-        const ChunkStoreMeta store = store_chunks(*components, *chunk_work, coordinates, opts,
-                                                   args.output);
-        const std::string scratch_dir = opts.chunks.scratch.empty()
-            ? (std::filesystem::path(args.output) / "chunks").string()
-            : opts.chunks.scratch;
-        spdlog::warn("--chunks-run-monolith: the store is written and the whole dataset is "
-                     "segmented in one run after it (the store uses disk, not the memory budget).");
-        const int rc = segment_dataset(coordinates, opts, args, out_paths, cli_cmd, checkpoints,
-                                       n_threads, stain_specs, nullptr);
-        if (!opts.chunks.keep_scratch) {
-            remove_chunk_segments(scratch_dir);
-            remove_chunk_fit_files(scratch_dir);
-            remove_chunk_store(scratch_dir);
-            std::error_code ec;
-            if (std::filesystem::is_empty(scratch_dir, ec) && !ec) {
-                std::filesystem::remove(scratch_dir, ec);
-            }
-        }
-        return rc;
+        return run_chunked_run(coordinates, opts, args, out_paths, cli_cmd, checkpoints,
+                               n_threads, stain_specs, *components, *chunk_work);
     }
     if (components && components->det.components.size() >= 2) {
         return run_split(coordinates, opts, args, out_paths, cli_cmd, checkpoints, n_threads, stain_specs,
@@ -2623,6 +2600,21 @@ static std::string shell_quote(const std::string& arg) {
         else out += c;
     }
     return out + "'";
+}
+
+/// A CLI11 check of an option value: `parse` throws for a bad value, and the
+/// message becomes the parse error. The value is then a parse error (exit code
+/// 105) like --iters or --polygon-format, not a run error (1).
+template<class Parse>
+static std::function<std::string(const std::string&)> checked_value(Parse parse) {
+    return [parse](const std::string& value) {
+        try {
+            parse(value);
+        } catch (const std::exception& e) {
+            return std::string(e.what());
+        }
+        return std::string();
+    };
 }
 
 // `baysor run --dry-run`: the same option checks and crop as a run, then the
@@ -2720,12 +2712,12 @@ static int dry_run(
     // the monolith peak (and its "crop" advice) says nothing about it.
     const bool chunk_plan_attempt = components && opts.chunks.enabled;
     std::cout << format_estimate_report(estimate, /*verdict=*/!chunk_plan_attempt);
+    const MemoryBudget budget = query_memory_budget();
     if (components) {
         const ComponentPeaks peaks = component_peaks(*components, summary, n_threads,
                                                      opts.plotting.ncv_method, args.plot, opts.segmentation);
         std::cout << "\n";
         for (const auto& line : format_component_table(*components, peaks)) std::cout << line << "\n";
-        const MemoryBudget budget = query_memory_budget();
         for (const auto& m : component_messages(*components, peaks,
                                                 budget.known ? budget.available_bytes : -1.0)) {
             if (m.warning) spdlog::warn("{}", m.text); else std::cout << m.text << "\n";
@@ -2763,18 +2755,11 @@ static int dry_run(
                                                           summary.n_genes)
                               << "\n";
                 }
-                // Every scratch file a chunked run writes (the store with its
-                // gene side file, the phase-1 and fit files, the segmentation
-                // and the finalisation streams): the same estimate the store's
-                // free-space check uses.
-                std::int64_t rows = 0;
-                for (const auto& c : chunks.plan.chunks) {
-                    rows += c.core_molecules + c.halo_molecules;
-                }
-                const std::int64_t record = store_record_bytes(coordinates, opts, summary.has_z);
-                const std::int64_t scratch = chunk_scratch_bytes(
-                    rows, static_cast<int>(chunks.plan.chunks.size()), record,
-                    kScratchEdgesPerRow, opts.segmentation.expected_counts);
+                // Every scratch file a chunked run writes: the same estimate
+                // the store's free-space check uses.
+                const std::int64_t scratch = estimated_scratch_bytes(
+                    chunks.plan, store_record_bytes(coordinates, opts, summary.has_z),
+                    opts.segmentation.expected_counts);
                 const double chunk_peak = static_cast<double>(chunks.plan.chunks.empty() ? 0
                     : std::max_element(chunks.plan.chunks.begin(), chunks.plan.chunks.end(),
                           [](const ChunkInfo& a, const ChunkInfo& b) {
@@ -2801,17 +2786,19 @@ static int dry_run(
                     std::cout << "NCV colours of the chunked pieces: full (one NCV model per "
                                  "piece, projected by every chunk).\n";
                 }
-                std::cout << format_estimate_verdict(estimate.peak_rss_bytes, chunk_peak);
+                std::cout << format_estimate_verdict(estimate.peak_rss_bytes, chunk_peak, 0.0, budget);
             } else {
                 // The plan decided against chunking after all: the run's own
                 // verdict is the monolith's, against the limit as well.
                 std::cout << format_estimate_verdict(
-                    estimate.peak_rss_bytes, -1.0, static_cast<double>(opts.chunks.memory_limit));
+                    estimate.peak_rss_bytes, -1.0,
+                    static_cast<double>(opts.chunks.memory_limit), budget);
             }
         } catch (const std::exception& e) {
             std::cerr << "warning: the chunk plan is not available: " << e.what() << "\n";
             std::cout << format_estimate_verdict(
-                estimate.peak_rss_bytes, -1.0, static_cast<double>(opts.chunks.memory_limit));
+                estimate.peak_rss_bytes, -1.0,
+                static_cast<double>(opts.chunks.memory_limit), budget);
         }
     }
     return 0;
@@ -2874,7 +2861,7 @@ static int run_command(
     start_thread_pool(n_threads, opts.threads);
     for (const auto& note : args.notes) spdlog::info("{}", note);
 
-    RunCheckpoints checkpoints(checkpoint_opts, resume_cmd, coordinates, BAYSOR_VERSION);
+    RunCheckpoints checkpoints(checkpoint_opts, resume_cmd, BAYSOR_VERSION);
     auto log_hint = [&]() {
         checkpoints.sync();
         const std::string hint = checkpoints.resume_hint();
@@ -3315,7 +3302,8 @@ int main(int argc, char* argv[]) {
                   "(N target molecules, default 150000). Writes the chosen bounds into the "
                   "params dump; combine with --x-min/... to crop inside a region"
                 : "Pick a representative window automatically: 'auto' or 'auto:N' "
-                  "(N target molecules, default 150000)");
+                  "(N target molecules, default 150000)")
+                ->check(checked_value([](const std::string& spec) { parse_crop_spec(spec); }));
         }
         sub->add_flag("--force-2d", opts.molecules.force_2d,
             "Ignore z-column in the data");
@@ -3341,7 +3329,6 @@ int main(int argc, char* argv[]) {
     bool run_no_chunks = false;
     bool run_no_chunk_prior_cells = false;
     bool run_keep_scratch = false;
-    bool run_chunks_run_monolith = false;
     bool run_chunks_force = false;
     std::string run_chunk_scratch;
     std::string run_memory_limit;
@@ -3361,7 +3348,8 @@ int main(int argc, char* argv[]) {
     run->add_option("--scale-std", opts.segmentation.scale_std,
         "Std of scale across cells. Number or 'N%' relative to scale (default: 25%)");
     run->add_option("--cluster-method", run_cluster_method,
-        "Molecule clustering prior: mrf, louvain, leiden, or none (default: mrf; legacy alias: ica_mrf)");
+        "Molecule clustering prior: mrf, louvain, leiden, or none (default: mrf; legacy alias: ica_mrf)")
+        ->check(checked_value([](const std::string& value) { parse_cluster_method(value); }));
     run->add_option("--n-clusters", opts.segmentation.n_clusters,
         "Target number of molecule clusters / major cell types (exact for mrf; merged target for louvain/leiden; default: 4 for mrf, 10 for louvain/leiden)");
     run->add_option("--cluster-resolution", opts.segmentation.cluster_resolution,
@@ -3392,10 +3380,14 @@ int main(int argc, char* argv[]) {
     run->add_option("--memory-limit", run_memory_limit,
         "Memory limit of one chunk (default 6G, a fixed plan for a 16 GB machine): a chunk's "
         "core + halo is predicted to run within it in every per-chunk stage, and the chunk "
-        "cap is derived from it; the run warns when the machine has less memory available");
+        "cap is derived from it; the run warns when the machine has less memory available")
+        ->check(checked_value([](const std::string& value) {
+            parse_memory_size(value, "--memory-limit");
+        }));
     run->add_option("--chunk-size", opts.chunks.molecules,
-        "Molecules in a chunk core (T): a tissue piece above it is cut into chunks whose cores "
-        "and halos are written to a scratch store (default: derived from --memory-limit)");
+        "Molecules in a chunk core, the hard core cap: a tissue piece above it is cut into "
+        "chunks whose cores and halos are written to a scratch store (default: derived from "
+        "--memory-limit)");
     run->add_option("--chunk-target", opts.chunks.target,
         "Target size of a chunk core as a fraction of the memory limit's core cap (default "
         "0.9): the plan aims below the cap so the seams can move mass up to the cap; 1 "
@@ -3409,8 +3401,6 @@ int main(int argc, char* argv[]) {
     run->add_flag("--no-chunk-prior-cells", run_no_chunk_prior_cells,
         "Do not snap whole prior cells into one chunk: a cell may be cut by the geometric "
         "seams (the default keeps every eligible prior cell whole)");
-    run->add_flag("--chunks-run-monolith", run_chunks_run_monolith,
-        "Developer option: write the chunk store and then segment the whole dataset in one run");
     run->add_flag("--chunks-force", run_chunks_force,
         "Developer option: plan one chunk per tissue piece whatever --chunk-size says, so the "
         "chunk machinery runs on a single block (it must reproduce the monolith's parameters)");
@@ -3420,7 +3410,8 @@ int main(int argc, char* argv[]) {
     run->add_option("-o,--output", run_output,
         "Output directory (default: segmentation)");
     run->add_option("--output-style", run_output_style,
-        "Output bundle style: legacy or parquet (default: legacy)");
+        "Output bundle style: legacy or parquet (default: legacy)")
+        ->check(checked_value([](const std::string& value) { parse_output_style(value); }));
     run->add_option("--polygon-format", run_polygon_format,
         "Polygon output format: FeatureCollection, GeometryCollection, "
         "GeometryCollectionLegacy, or none (default: FeatureCollection). "
@@ -3482,7 +3473,10 @@ int main(int argc, char* argv[]) {
     resume_flag->excludes(no_checkpoints_flag);
     run->add_option("--checkpoint-interval", run_checkpoint_interval,
         "Time between checkpoints during the segmentation iterations, e.g. 30m, 1h, 90s; "
-        "0 = checkpoints only after molecule clustering and after segmentation (default: 30m)");
+        "0 = checkpoints only after molecule clustering and after segmentation (default: 30m)")
+        ->check(checked_value([](const std::string& value) {
+            run_control::parse_duration_seconds(value);
+        }));
     run->add_option("--checkpoint-dir", run_checkpoint_dir,
         "Checkpoint directory (default: <output>/checkpoint)");
     run->add_flag("--keep-checkpoints", run_keep_checkpoints,
@@ -3595,22 +3589,11 @@ int main(int argc, char* argv[]) {
     // Dispatch
     try {
         if (run->parsed()) {
-            try {
-                opts.segmentation.cluster_method = parse_cluster_method(run_cluster_method);
-            } catch (const std::exception& e) {
-                spdlog::error("{}", e.what());
-                return 1;
-            }
+            opts.segmentation.cluster_method = parse_cluster_method(run_cluster_method);
             if (opts.segmentation.n_clusters <= 0) {
                 opts.segmentation.n_clusters = default_cluster_count(opts.segmentation.cluster_method);
             }
-            OutputStyle output_style;
-            try {
-                output_style = parse_output_style(run_output_style);
-            } catch (const std::exception& e) {
-                spdlog::error("{}", e.what());
-                return 1;
-            }
+            const OutputStyle output_style = parse_output_style(run_output_style);
             std::string resolved_run_input = run_coordinates;
             if (has_platform) {
                 // The positional arguments shift: the only one is the prior.
@@ -3686,21 +3669,10 @@ int main(int argc, char* argv[]) {
             if (run_no_chunks) opts.chunks.enabled = false;
             if (run_no_chunk_prior_cells) opts.chunks.prior_cells = false;
             if (run_keep_scratch) opts.chunks.keep_scratch = true;
-            if (run_chunks_run_monolith) opts.chunks.run_monolith = true;
             if (run_chunks_force) opts.chunks.force_single = true;
             if (!run_chunk_scratch.empty()) opts.chunks.scratch = run_chunk_scratch;
             if (!run_memory_limit.empty()) {
-                try {
-                    opts.chunks.memory_limit = parse_memory_size(run_memory_limit, "--memory-limit");
-                } catch (const std::invalid_argument& e) {
-                    spdlog::error("{}", e.what());
-                    return 1;
-                }
-            }
-            if (opts.chunks.enabled && opts.chunks.memory_limit <= 0) {
-                spdlog::error("--memory-limit (config [chunks] memory_limit) must be a positive "
-                              "memory size.");
-                return 1;
+                opts.chunks.memory_limit = parse_memory_size(run_memory_limit, "--memory-limit");
             }
             if (opts.chunks.enabled) {
                 const ChunkMinMemoryLimit minimum = chunk_min_memory_limit();
@@ -3781,20 +3753,7 @@ int main(int argc, char* argv[]) {
             run_args.crop = run_crop;
             run_args.notes = platform_notes;
             CheckpointOptions checkpoint_opts;
-            try {
-                checkpoint_opts.interval_seconds = run_control::parse_duration_seconds(run_checkpoint_interval);
-            } catch (const std::exception& e) {
-                spdlog::error("--checkpoint-interval: {}", e.what());
-                return 1;
-            }
-            if (!run_crop.empty()) {
-                try {
-                    parse_crop_spec(run_crop);
-                } catch (const std::exception& e) {
-                    spdlog::error("{}", e.what());
-                    return 1;
-                }
-            }
+            checkpoint_opts.interval_seconds = run_control::parse_duration_seconds(run_checkpoint_interval);
             // After the option checks and before anything is written: a dry
             // run creates no output directory, log or checkpoint.
             if (run_dry_run) {

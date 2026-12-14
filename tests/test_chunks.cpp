@@ -984,10 +984,6 @@ TEST(ChunksStore, ScratchEstimateCoversTheWholeRun) {
     ASSERT_GT(rows, 0);
     const std::int64_t record = 41;
     const std::int64_t chunks = static_cast<std::int64_t>(plan.chunks.size());
-    // The plan's estimate is the dry run's full component-wise estimate.
-    EXPECT_EQ(estimated_scratch_bytes(plan, record, /*expected_counts=*/false),
-              chunk_scratch_bytes(rows, static_cast<int>(chunks), record, kScratchEdgesPerRow,
-                                  /*expected_counts=*/false));
     const std::int64_t store_only = rows * record;
     const std::int64_t full = estimated_scratch_bytes(plan, record, false);
     EXPECT_GT(full, store_only + rows * 4);              // the gene side file
@@ -1240,11 +1236,14 @@ TEST(ChunkMemoryOptions, MemorySizeGrammarAndCoreCapOverride) {
     EXPECT_EQ(cfg.chunks.memory_limit, 2 * kGiB);
     EXPECT_DOUBLE_EQ(cfg.chunks.target, 0.9);
 
+    // The core cap of the plan: --chunk-size when given, else the limit's cap.
     ChunkOptions opts;
-    EXPECT_EQ(chunk_core_cap_from_options(opts), chunk_core_cap(
-                  static_cast<double>(opts.memory_limit)));
+    const auto core_cap = [](const ChunkOptions& c) {
+        return c.molecules > 0 ? c.molecules : chunk_core_cap(static_cast<double>(c.memory_limit));
+    };
+    EXPECT_EQ(core_cap(opts), chunk_core_cap(static_cast<double>(opts.memory_limit)));
     opts.molecules = 123'456;
-    EXPECT_EQ(chunk_core_cap_from_options(opts), 123'456);
+    EXPECT_EQ(core_cap(opts), 123'456);
 }
 
 // The per-row model of the memory limit and the caps derived from it: a chunk

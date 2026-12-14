@@ -148,9 +148,10 @@ struct ChunkOptions {
     /// core cap are derived from it; 6 GiB by default, a fixed plan that fits a
     /// 16 GB machine with headroom.
     std::int64_t memory_limit = std::int64_t{6} * 1024 * 1024 * 1024;
-    /// Molecules in a chunk core (T); 0 = derived from `memory_limit`
-    /// (`chunk_core_cap()`). An explicit `--chunk-size` overrides the derived
-    /// core cap, but never the memory limit's cap on core + halo.
+    /// Molecules in a chunk core, the hard core cap; 0 = derived from
+    /// `memory_limit` (`chunk_core_cap()`). An explicit `--chunk-size`
+    /// overrides the derived core cap, but never the memory limit's cap on
+    /// core + halo.
     std::int64_t molecules = 0;
     /// The soft target size of a chunk core as a fraction of the core cap
     /// (`--chunk-target`, `[chunks] target`): the plan aims below the cap so
@@ -165,16 +166,11 @@ struct ChunkOptions {
     /// Snap every eligible prior cell whole into one chunk (`--no-chunk-prior-cells`
     /// sets false). On by default; without a column prior nothing changes.
     bool prior_cells = true;
-    /// Developer switch: write the store and continue the monolith run.
-    bool run_monolith = false;
-    /// Developer switch: one chunk per tissue piece, whatever the budget says
-    /// (the chunk machinery on a single block, which must reproduce the
-    /// monolith's parameters bitwise).
+    /// Developer switch (CLI only, undocumented): one chunk per tissue piece,
+    /// whatever the budget says (the chunk machinery on a single block, which
+    /// must reproduce the monolith's parameters bitwise).
     bool force_single = false;
 };
-
-/// True when every `[chunks]` option is still at its default value.
-bool chunk_options_are_default(const ChunkOptions& opts);
 
 struct RunOptions {
     MoleculeInputOptions molecules;
@@ -190,10 +186,6 @@ struct RunOptions {
 /// B, K/KiB, M/MiB, G/GiB, T/TiB scale a decimal number (e.g. "6G", "512MiB").
 /// Throws std::invalid_argument on a malformed or non-positive value.
 std::int64_t parse_memory_size(const std::string& text, const std::string& option);
-
-/// The resolved core cap of the chunk plan: `--chunk-size` when given,
-/// otherwise the memory limit's row cap divided by the halo reserve.
-std::int64_t chunk_core_cap_from_options(const ChunkOptions& opts);
 
 /// Parse scale_std: "25%" relative to scale, or absolute number like "5.0"
 double parse_scale_std(const std::string& scale_std, double scale);
@@ -216,21 +208,21 @@ int default_param_value(const std::string& param, int min_molecules_per_cell,
 void fill_and_check_molecule_input_options(MoleculeInputOptions& opts);
 void fill_and_check_prior_input_options(PriorInputOptions& opts, int min_molecules_per_cell);
 
-/// Fill plotting defaults
 /// `--ncv-method` / `[plotting] ncv_method`: "fast", "full" or "no". Throws
 /// std::runtime_error otherwise; the Julia NCV methods "ri", "dense" and
 /// "sparse" get their own message.
 void check_ncv_method(const std::string& method);
 
+/// Fill plotting defaults and check the plotting options (check_ncv_method
+/// among them).
 void fill_and_check_plotting_options(PlottingOptions& opts, int min_molecules_per_cell,
                                      int n_genes = -1);
 
-/// Load RunOptions from a TOML file. Missing keys retain defaults. Unknown
-/// sections and keys are an error (with a did-you-mean suggestion).
-RunOptions load_config(const std::string& path);
-/// The same, starting from `base` instead of the defaults: keys missing from
-/// the file keep the values of `base` (platform presets, see platform.h).
-RunOptions load_config(const std::string& path, const RunOptions& base);
+/// Load RunOptions from a TOML file, starting from `base` (keys missing from
+/// the file keep the values of `base`; platform presets pass their own, see
+/// platform.h). Unknown sections and keys are an error (with a did-you-mean
+/// suggestion).
+RunOptions load_config(const std::string& path, const RunOptions& base = {});
 
 /// The TOML dump of RunOptions written by save_params_toml.
 std::string params_toml_string(const RunOptions& opts, const std::string& cli_cmd);
