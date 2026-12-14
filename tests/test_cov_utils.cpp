@@ -214,6 +214,8 @@ TEST(Cov1Utils_Options, FillAndCheckMoleculeInputRejectsNonPositive) {
     opts.min_molecules_per_cell = 0;
     EXPECT_THROW_MSG(baysor::fill_and_check_molecule_input_options(opts),
                      std::runtime_error, "'min_molecules_per_cell' must be positive");
+    EXPECT_THROW_MSG(baysor::fill_and_check_molecule_input_options(opts),
+                     std::runtime_error, "-m");
 
     // A valid option set gets its derived values (the old Options.FillInputOptions).
     baysor::MoleculeInputOptions ok;
@@ -695,12 +697,4 @@ TEST(Cov1Utils_Config, UnknownKeyAndSectionAreErrors) {
     }
 }
 
-TEST(Cov1Utils_Config, MinMoleculesMessageNamesFlagAndKey) {
-    baysor::MoleculeInputOptions opts;
-    opts.min_molecules_per_cell = 0;
-    EXPECT_THROW_MSG(baysor::fill_and_check_molecule_input_options(opts),
-                     std::runtime_error, "'min_molecules_per_cell' must be positive");
-    EXPECT_THROW_MSG(baysor::fill_and_check_molecule_input_options(opts),
-                     std::runtime_error, "-m");
-}
 

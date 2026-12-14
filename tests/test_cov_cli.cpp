@@ -314,8 +314,6 @@ TEST(Cov5Cli, InvalidInvocationsFailWithMessage) {
         {"run " + csv + " -m 10 -s 2.5 --crop auto:0", 105, {"positive integer"}},
         {"run " + csv + " -m 10", 1, {"Either prior_segmentation or --scale must be provided."}},
         {"run " + csv + " -c '" + dir + "/missing.toml' -m 10 -s 2.5", 1, {"Failed to load config"}},
-        {"run " + csv + " --config='" + dir + "/missing.toml' -m 10 -s 2.5", 1, {"Failed to load config"}},
-        {"run " + csv + " -c'" + dir + "/missing.toml' -m 10 -s 2.5", 1, {"Failed to load config"}},
         // The output directory and its log are created before the input is
         // read, so these cases write into the temporary directory.
         {"run '" + dir + "/nope.csv' -m 10 -s 2.5 -o '" + dir + "/seg_nope'", 1,

@@ -15,6 +15,8 @@
 #include <limits>
 #include <stdexcept>
 #include <string>
+#include <type_traits>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -125,4 +127,19 @@ TEST(SizeLimits, AdjListGuardsRejectOversizedOrNegativeCounts) {
         std::numeric_limits<std::int64_t>::max() / 2 + 1, 1, "int64");
     expect_guard_throws<std::invalid_argument>(0, -1, "n_verts");
     expect_guard_throws<std::invalid_argument>(-1, 4, "n_edges");
+}
+
+static_assert(std::is_same<decltype(baysor::AdjList<>::indptr)::value_type, std::int64_t>::value,
+              "CSR offsets must be 64-bit");
+static_assert(std::is_same<decltype(std::declval<baysor::AdjList<>>().nnz()), std::int64_t>::value,
+              "nnz must be 64-bit");
+
+TEST(SizeLimits, CsrDirectedEdgeCountIs64Bit) {
+    // 1.5 billion undirected edges: 3 billion directed edges, above INT_MAX.
+    EXPECT_EQ(baysor::csr_directed_edges(1500000000LL), 3000000000LL);
+    EXPECT_EQ(baysor::csr_directed_edges(0), 0);
+    EXPECT_THROW(baysor::csr_directed_edges(-1), std::invalid_argument);
+    EXPECT_THROW(
+        baysor::csr_directed_edges(std::numeric_limits<std::int64_t>::max() / 2 + 1),
+        std::length_error);
 }

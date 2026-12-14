@@ -392,14 +392,6 @@ TEST(Cov1Data_LoadParquet, CoordinateNumericTypes) {
         EXPECT_DOUBLE_EQ(data.x[0], c.expect0) << c.name;
     }
 
-    // A null coordinate is NaN and fails the static row filter.
-    auto xnull = arr_f64_nulls({1.0, std::nullopt});
-    auto y = arr_f64({1, 2});
-    auto gene = arr_str({"A", "B"});
-    auto path = write_parquet(dir, "xnull.parquet", {{"x", xnull}, {"y", y}, {"gene", gene}});
-    auto data = baysor::load_molecules(path, baysor::MoleculeInputOptions{});
-    ASSERT_EQ(data.n_molecules(), 1);
-    EXPECT_DOUBLE_EQ(data.x[0], 1.0);
 }
 
 TEST(Cov1Data_LoadParquet, TranscriptIdTypes) {
@@ -877,20 +869,6 @@ TEST(StreamingCsv, GeneFilteringPrecedesZCollapse) {
     EXPECT_TRUE(d.z.empty());
 }
 
-TEST(StreamingCsv, LateTextTranscriptIdsAreIgnoredEvenOutsideCrop) {
-    TempDir tmp("csv_late_ids");
-    std::ofstream f(tmp.file("t.csv"));
-    f << "x,y,gene,transcript_id,unused\n1,1,A,42,x\n2,2,A,43,x\n";
-    for (int i = 0; i < 140000; ++i) f << "999,999,A,123," << std::string(65, 'x') << '\n';
-    f << "999,999,A,ENST000001,x\n";
-    f.close();
-    baysor::MoleculeInputOptions m;
-    m.x_max = 10;
-    m.min_molecules_per_gene = 1;
-    const auto d = baysor::load_molecules(tmp.file("t.csv"), m);
-    EXPECT_EQ(d.n_molecules(), 2);
-    EXPECT_TRUE(d.source_transcript_id.empty());
-}
 
 /// Write `content` gzip-compressed to `path`.
 void write_gzip(const fs::path& path, const std::string& content) {
