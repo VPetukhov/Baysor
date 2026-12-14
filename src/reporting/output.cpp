@@ -752,7 +752,7 @@ MoleculeTableWriter::MoleculeTableWriter(const std::string& path, OutputStyle st
         return;
     }
     csv_.open(tmp_, std::ios::binary);
-    if (!csv_) throw std::runtime_error("save_molecule_table: cannot open " + tmp_);
+    if (!csv_) throw std::runtime_error("Could not write '" + path_ + "': cannot open '" + tmp_ + "'");
     text_.reserve(kCsvBufferBytes + 4096);
     if (c.transcript_id) text_ += "transcript_id,";
     text_ += "cell,gene,x,y";
@@ -827,7 +827,7 @@ void MoleculeTableWriter::flush() {
     if (!parquet_) {
         csv_.write(text_.data(), static_cast<std::streamsize>(text_.size()));
         text_.clear();
-        if (!csv_) throw std::runtime_error("save_molecule_table: cannot write " + tmp_);
+        if (!csv_) throw std::runtime_error("cannot write '" + tmp_ + "'");
         return;
     }
     ParquetColumns& p = *parquet_;
@@ -855,10 +855,18 @@ void MoleculeTableWriter::flush() {
 }
 
 void MoleculeTableWriter::finish() {
-    flush();
-    if (parquet_) parquet_->file->close();
-    else close_checked(csv_, tmp_);
-    replace_file(tmp_, path_, /*sync=*/false);
+    try {
+        flush();
+        if (parquet_) parquet_->file->close();
+        else close_checked(csv_, tmp_);
+        replace_file(tmp_, path_, /*sync=*/false);
+    } catch (const std::exception& e) {
+        // One message for every write failure of the table (the log names the
+        // file the run could not write), and no half-written `.tmp` left.
+        std::error_code ec;
+        std::filesystem::remove(tmp_, ec);
+        throw std::runtime_error("Could not write '" + path_ + "': " + e.what());
+    }
     finished_ = true;
 }
 
