@@ -10,13 +10,13 @@
 #include "baysor/data_loading/data.h"
 #include "baysor/processing/bmm_algorithm/bmm_algorithm.h"
 #include "baysor/processing/bmm_algorithm/checkpoint.h"
+#include "baysor/processing/bmm_algorithm/segmentation_stage.h"
 #include "baysor/processing/bmm_algorithm/tracing.h"
 #include "baysor/processing/data_processing/initialization.h"
 #include "baysor/processing/data_processing/molecule_order.h"
 #include "baysor/processing/data_processing/triangulation.h"
 #include "baysor/processing/global_params.h"
 #include "baysor/processing/models/cell_stats.h"
-#include "baysor/processing/models/expected_counts.h"
 #include "baysor/reporting/chunk_report.h"
 #include "baysor/reporting/color_utils.h"
 #include "baysor/utils/checkpoint_io.h"
@@ -646,97 +646,40 @@ ChunkSegResult segment_one(const std::string& dir, const ChunkStoreChunk& chunk,
     result.load_seconds = seconds_since(t_load);
 
     // Today's segmentation stage, exactly the calls of the monolith after its
-    // graph stage. The parameters the piece fitted replace the estimates.
+    // graph stage; the parameters the piece fitted replace the estimates. The
+    // chunk's random stream starts where a separate run's does, so a .seg does
+    // not depend on the chunks before it: reset it after the state is built
+    // and replay the duplicate-point jitter passes the monolith's confidence
+    // and graph stages made before its loop.
     const auto t_seg = clock_type::now();
-    const int n_iters = options.iters;
-    const int history_depth = vote_window_depth(n_iters);
-    auto bm_data = initialize_bmm_data<N, IdxT>(
-        data, std::move(graph), params.n_cells, params.scale, params.scale_std,
-        options.prior_confidence, options.min_molecules_per_cell, /*verbose=*/options.verbose,
-        centre_ids.empty() ? nullptr : &centre_ids);
-
-    // The BMM state owns the per-molecule inputs from here on (initialize_bmm_data
-    // copied them): release the chunk's copies so that only one of each is alive
-    // through the loop, exactly as the monolith lends its arrays to BmmData.
-    const bool lend_xyz = bm_data.position_data.rows() == N &&
-                          bm_data.position_data.cols() == static_cast<Eigen::Index>(n);
-    if (lend_xyz) {
-        std::vector<double>().swap(data.x);
-        std::vector<double>().swap(data.y);
-        if constexpr (N == 3) std::vector<double>().swap(data.z);
-    }
-    std::vector<double>().swap(data.confidence);
-    std::vector<int>().swap(data.cluster);
-    std::vector<int>().swap(data.prior_segmentation);
-    // The NCV projection after the loop needs the gene ids; without a model
-    // they are released with the rest of the inputs.
-    if (!(options.ncv && params.params.ncv && params.params.ncv->usable())) {
-        std::vector<int>().swap(data.gene);
-    }
-    std::vector<std::uint64_t>().swap(data.source_transcript_id);
-    release_free_heap();
-
-    // The monolith's single-threaded E-step continues the global random
-    // stream; every chunk starts from the stream a separate run starts from,
-    // so a chunk's result does not depend on the ones before it (a resumed
-    // run skips them). With duplicate coordinates the monolith's stream has
-    // passed the duplicate-point jitter of its confidence and graph stages;
-    // replay those two passes on the BMM state's position matrix (the same
-    // values, and it does not sit under another copy of them).
-    reset_global_xoshiro_rng();
-    if (edge_file.second_graph) {
-        replay_confidence_jitter_rng(bm_data.position_data);
-        replay_confidence_jitter_rng(bm_data.position_data);
-    }
-
-    BmmOptions bmm_options;
-    bmm_options.verbose = options.verbose;
-    bmm_options.min_molecules_display = options.min_molecules_per_cell;
-    if (options.iters_auto) bmm_options.plateau = PlateauRule{};
-    bmm_options.after_iteration = [&](int, bool) {
-        if (run_control::stop_requested()) throw RunInterrupted{run_control::stop_signal()};
-    };
-    // The expected-count accumulator (36 B per molecule) is allocated after
-    // the replay's position copy is gone, so the two do not overlap.
-    std::optional<ExpectedCountsAccumulator> expected_acc;
-    if (options.expected_counts) {
-        expected_acc.emplace();
-        bm_data.expected_counts = &*expected_acc;
-    }
-
-    bmm_options.n_iters = n_iters;
-    bmm_options.assignment_history_depth = history_depth;
-    const BmmHistorySummary history_summary = bmm(bm_data, bmm_options);
-
-    // Take the per-molecule inputs back from the BMM state (the monolith does
-    // the same), so that the cell stats and the .seg see the run's arrays in
-    // the processing order and the restore below can permute them.
-    if (lend_xyz) {
-        const Eigen::MatrixXd& pos = bm_data.position_data;
-        const std::size_t n_pos = static_cast<std::size_t>(pos.cols());
-        data.x.resize(n_pos);
-        data.y.resize(n_pos);
-        if constexpr (N == 3) data.z.resize(n_pos);
-        for (std::size_t i = 0; i < n_pos; ++i) {
-            const auto c = static_cast<Eigen::Index>(i);
-            data.x[i] = pos(0, c);
-            data.y[i] = pos(1, c);
-            if constexpr (N == 3) data.z[i] = pos(2, c);
-        }
-        bm_data.position_data = Eigen::MatrixXd();
-    }
-    data.confidence = std::move(bm_data.confidence);
-    data.cluster = std::move(bm_data.cluster_per_molecule);
-    data.prior_segmentation = std::move(bm_data.segment_per_molecule);
-
-    SegmentationResult seg = make_segmentation_result(bm_data, history_summary.cell_lifespan);
-    BmmStabilityStats stability = history_summary.stability;
-    if (options.iters_auto) {
-        stability.plateau_iter = bmm_options.plateau_iter;
-        stability.n_iters_run = bmm_options.end_iter;
-        stability.iters_cap = n_iters;
-    }
-    seg.stability = stability;
+    const bool has_ncv_model = options.ncv && params.params.ncv && params.params.ncv->usable();
+    BmmStageParams stage_params;
+    stage_params.n_cells = centre_ids.empty() ? params.n_cells
+                                              : static_cast<int>(centre_ids.size());
+    stage_params.scale = params.scale;
+    stage_params.scale_std = params.scale_std;
+    stage_params.prior_confidence = options.prior_confidence;
+    stage_params.min_molecules_per_cell = options.min_molecules_per_cell;
+    stage_params.iters = options.iters;
+    stage_params.iters_auto = options.iters_auto;
+    stage_params.expected_counts = options.expected_counts;
+    stage_params.verbose = options.verbose;
+    stage_params.log = false;
+    SegmentationResult seg = run_bmm_stage<N, IdxT>(
+        data, std::move(graph), stage_params,
+        centre_ids.empty() ? nullptr : &centre_ids, &data.cluster,
+        [&](BmmOptions& bmm_options, BmmData<N, IdxT>& bm_data) {
+            reset_global_xoshiro_rng();
+            if (edge_file.second_graph) {
+                replay_confidence_jitter_rng(bm_data.position_data);
+                replay_confidence_jitter_rng(bm_data.position_data);
+            }
+            bmm_options.after_iteration = [&](int, bool) {
+                if (run_control::stop_requested()) {
+                    throw RunInterrupted{run_control::stop_signal()};
+                }
+            };
+        });
     result.n_cells = seg.n_cells;
     if (seg.n_cells <= 0) {
         throw std::runtime_error("chunk runner: chunk " + std::to_string(chunk.id) +
@@ -754,25 +697,6 @@ ChunkSegResult segment_one(const std::string& dir, const ChunkStoreChunk& chunk,
         write_chunk_convergence(chunk_convergence_path(dir, chunk.id), trace);
     } catch (const std::exception& e) {
         spdlog::warn("Chunk {}: cannot write the report convergence trace: {}", chunk.id, e.what());
-    }
-
-    // The BMM state is not read again after the result is moved out; release
-    // it before the expected-count matrix is built, exactly as the monolith
-    // does, so that the matrix does not sit under the loop's peak.
-    bm_data.workspace = decltype(bm_data.workspace)();
-    bm_data.adj_list = MoleculeGraph<IdxT>();
-    release_free_heap();
-
-    // Expected counts, in the processing order the monolith computes them in.
-    if (expected_acc) {
-        ExpectedCountsParams ec_params;
-        const std::vector<int>& prior_labels = data.prior_segmentation;
-        ec_params.hard_prior = bm_data.prior_seg_confidence >= 1.0 && !prior_labels.empty();
-        seg.expected_counts = expected_count_matrix(
-            *expected_acc, bm_data.cell_of_guid(), seg.assignment, bm_data.composition_data,
-            prior_labels, seg.n_cells, data.n_genes(), ec_params);
-        bm_data.expected_counts = nullptr;
-        expected_acc.reset();
     }
 
     // The fast colours: the averaging over the chunk's graph (core + halo) with
@@ -896,9 +820,7 @@ ChunkSegResult segment_one(const std::string& dir, const ChunkStoreChunk& chunk,
     // stats are the monolith's arithmetic over ascending store rows (the monolith
     // restores the input order before its cell stats).
     if (!order.empty()) {
-        restore_molecule_order(data, order);
-        permute_to_input_order(seg.assignment, order);
-        permute_to_input_order(seg.assignment_confidence, order);
+        restore_segmentation_order(data, seg, order);
         permute_to_input_order(core, order);
         permute_to_input_order(ncv_colors, order);
         if (ncv_averaged.cols() == static_cast<Eigen::Index>(n)) {

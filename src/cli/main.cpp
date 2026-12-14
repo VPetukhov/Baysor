@@ -25,6 +25,7 @@
 #include "baysor/processing/bmm_algorithm/bmm_algorithm.h"
 #include "baysor/processing/bmm_algorithm/checkpoint.h"
 #include "baysor/processing/bmm_algorithm/molecule_clustering.h"
+#include "baysor/processing/bmm_algorithm/segmentation_stage.h"
 #include "baysor/processing/utils/utils.h"
 #include "baysor/processing/utils/convex_hull.h"
 #include "baysor/processing/bmm_algorithm/tracing.h"
@@ -1233,211 +1234,107 @@ static int segment_dataset(
 
 
         SegmentationResult seg;
-        // End-of-run stability diagnostics (log + report). Computed from the
-        // loop's own traces after bmm() returns; not part of the outputs.
-        BmmStabilityStats stability;
         if (resume_stage == CheckpointStage::BmmFinal) {
             seg = read_segmentation_result(checkpoints.reader(), data.n_molecules());
             checkpoints.finish_reading();
             spdlog::info("Segmentation restored from the checkpoint.");
         } else {
             set_stage("segmentation");
-            spdlog::info("Initializing BmmData ({}D)...", N);
-            // adj_list is not needed afterwards: move it instead of keeping two copies.
-            auto bm_data = initialize_bmm_data<N, IdxT>(
-                data, std::move(adj_list), n_cells, scale, scale_std, psc, min_mols, /*verbose=*/true);
-
-            // Wire molecule clusters into BmmData: the labels are swapped in for
-            // the loop and back right after it (and around the checkpoint
-            // write), so that only one copy exists.
-            const bool lend_clusters = !mol_clusters.empty();
-            auto swap_clusters = [&]() {
-                clustering_result->assignment.swap(bm_data.cluster_per_molecule);
-            };
-            if (lend_clusters) {
-                std::vector<int>().swap(bm_data.cluster_per_molecule);
-                swap_clusters();
-            }
-
-            // initialize_bmm_data gives the loop its own copy of the per-molecule
-            // confidence and prior labels. Keep only one copy alive through the
-            // segmentation: hand the caller's copy over now and take bm_data's
-            // copy back after the loop (the outputs and the reports read it).
-            const bool data_had_confidence = !data.confidence.empty();
-            const bool data_had_prior = !data.prior_segmentation.empty();
-            if (data_had_confidence) std::vector<double>().swap(data.confidence);
-            if (data_had_prior) std::vector<int>().swap(data.prior_segmentation);
-
-            // Vote window: fixed 50 iterations (or `n_iters` if smaller),
-            // independent of --iters above 50. Explicit --iters 500 keeps
-            // the historical depth and the previous default segmentation.
-            int history_depth = vote_window_depth(n_iters);
-
-            BmmOptions bmm_options;
-            bmm_options.n_iters = n_iters;
-            bmm_options.assignment_history_depth = history_depth;
-            bmm_options.min_molecules_display = min_mols;
-            const bool iters_auto = opts.segmentation.iters_auto;
-            if (iters_auto) bmm_options.plateau = PlateauRule{};
-            if (resume_stage == CheckpointStage::Bmm) {
-                read_bmm_state(checkpoints.reader(), bm_data);
-                bmm_options.start_iter = checkpoints.resume_iteration() + 1;
-                spdlog::info("Segmentation state restored from the checkpoint; continuing with iteration {}.",
-                             bmm_options.start_iter);
-            }
-            checkpoints.finish_reading();
-
-            // Expected counts: E-step posterior summed over the history window.
-            // The window lies after the last BMM checkpoint, so a resumed run
-            // rebuilds the sums from scratch (bmm() resets the accumulator).
-            std::optional<ExpectedCountsAccumulator> expected_acc;
-            if (opts.segmentation.expected_counts) {
-                expected_acc.emplace();
-                bm_data.expected_counts = &*expected_acc;
-            }
-
-            // Periodic checkpoints: every checkpoint_interval, and before the
-            // last history_depth iterations (whose assignment history the
-            // checkpoints do not store) if a tenth of the interval has passed.
-            // With --iters auto the window starts after the iteration at which
-            // the plateau rule fires (or at the cap), so that iteration is the
-            // last one with a checkpoint.
+            BmmStageParams stage_params;
+            stage_params.n_cells = n_cells;
+            stage_params.scale = scale;
+            stage_params.scale_std = scale_std;
+            stage_params.prior_confidence = psc;
+            stage_params.min_molecules_per_cell = min_mols;
+            stage_params.iters = n_iters;
+            stage_params.iters_auto = opts.segmentation.iters_auto;
+            stage_params.expected_counts = opts.segmentation.expected_counts;
+            stage_params.log = true;
             const bool checkpoints_on = checkpoints.options().enabled;
-            const int cap_checkpoint_iter = n_iters - history_depth;
-            auto last_checkpoint_iter = [&]() {
-                return (iters_auto && bmm_options.plateau_iter > 0) ? bmm_options.plateau_iter
-                                                                  : cap_checkpoint_iter;
+            const double checkpoint_interval = checkpoints.options().interval_seconds;
+            // The labels are lent to the loop (the stage swaps them in and
+            // back around it and around each checkpoint write). The label
+            // array and the BMM state live in this block: the loop's
+            // per-iteration callback swaps them around the checkpoint write.
+            const bool lend_clusters =
+                clustering_result && !clustering_result->assignment.empty();
+            BmmData<N, IdxT>* bmm_state = nullptr;
+            auto swap_clusters = [&]() {
+                clustering_result->assignment.swap(bmm_state->cluster_per_molecule);
             };
-            const double interval = checkpoints.options().interval_seconds;
-            bmm_options.after_iteration = [&](int iter, bool can_checkpoint) {
-                run_control::test_interrupt_point("bmm:" + std::to_string(iter));
-                const int last_ckpt = last_checkpoint_iter();
-                run_control::set_deferrable(checkpoints_on && iter + 1 <= last_ckpt);
-                const bool stop = run_control::stop_requested();
-                if (checkpoints_on && can_checkpoint) {
-                    const double since = checkpoints.seconds_since_last_save();
-                    const bool due = interval > 0 &&
-                        (since >= interval || (iter == last_ckpt && since >= interval / 10));
-                    if (stop || due) {
-                        // save() runs the payload synchronously, before its commit
-                        // thread starts: the labels are back in the clustering
-                        // result for the write only.
-                        checkpoints.save(CheckpointStage::Bmm, iter, n_iters, [&](CompressedWriter& w) {
-                            if (lend_clusters) swap_clusters();
-                            try {
-                                write_clustering_section(w, clustering_result);
-                            } catch (...) {
-                                if (lend_clusters) swap_clusters();
-                                throw;
-                            }
-                            if (lend_clusters) swap_clusters();
-                            write_bmm_state(w, bm_data);
-                        });
+            seg = run_bmm_stage<N, IdxT>(
+                data, std::move(adj_list), stage_params,
+                /*initial_centres=*/nullptr,
+                lend_clusters ? &clustering_result->assignment : nullptr,
+                [&](BmmOptions& bmm_options, BmmData<N, IdxT>& bm_data) {
+                    if (resume_stage == CheckpointStage::Bmm) {
+                        read_bmm_state(checkpoints.reader(), bm_data);
+                        bmm_options.start_iter = checkpoints.resume_iteration() + 1;
+                        spdlog::info("Segmentation state restored from the checkpoint; continuing "
+                                     "with iteration {}.", bmm_options.start_iter);
                     }
-                }
-                if (stop) throw RunInterrupted{run_control::stop_signal()};
-            };
-
-            if (iters_auto) {
-                spdlog::info("Running segmentation (--iters auto: stop at a plateau, at most {} iters, "
-                             "history_depth={})...", n_iters, history_depth);
-            } else {
-                spdlog::info("Running segmentation ({} fixed iters, history_depth={})...", // GCOVR_EXCL_LINE: gcov artifact
-                             n_iters, history_depth);
-            }
-            run_control::set_deferrable(checkpoints_on && bmm_options.start_iter <= last_checkpoint_iter());
-            // The loop reads its own position matrix; MoleculeData's
-            // coordinates are the same values and are not read until bmm()
-            // returns (the checkpoints use bm_data and the counts stored at
-            // their start). Release them for the loop and restore them from
-            // the matrix afterwards. Nothing in between may call
-            // data.n_molecules().
-            const bool lend_xyz = bm_data.position_data.rows() == data.n_dims() &&
-                                  bm_data.position_data.cols() == data.n_molecules();
-            if (lend_xyz) {
-                std::vector<double>().swap(data.x);
-                std::vector<double>().swap(data.y);
-                if (N == 3) std::vector<double>().swap(data.z);
-                release_free_heap();
-            }
-            // bmm() releases the assignment history and the loop scratch
-            // before it returns: the result stage would otherwise start on top
-            // of ~50 bytes per molecule.
-            const BmmHistorySummary history_summary = bmm(bm_data, bmm_options);
-            if (lend_clusters) swap_clusters();
-            if (lend_xyz) {
-                const Eigen::MatrixXd& pos = bm_data.position_data;
-                const std::size_t n_pos = static_cast<std::size_t>(pos.cols());
-                data.x.resize(n_pos);
-                data.y.resize(n_pos);
-                if (N == 3) data.z.resize(n_pos);
-                for (std::size_t i = 0; i < n_pos; ++i) {
-                    const auto c = static_cast<Eigen::Index>(i);
-                    data.x[i] = pos(0, c);
-                    data.y[i] = pos(1, c);
-                    if constexpr (N == 3) data.z[i] = pos(2, c);
-                }
-                bm_data.position_data = Eigen::MatrixXd();
-            }
-            run_control::set_deferrable(false);
-            run_control::test_fail_point("bmm");
-
-            // Give the per-molecule arrays back to MoleculeData (see above).
-            if (data_had_confidence) data.confidence = std::move(bm_data.confidence);
-            if (data_had_prior) data.prior_segmentation = std::move(bm_data.segment_per_molecule);
-            release_free_heap();
-
-            // End-of-run stability: change fraction over the vote window
-            // (averaged over whole 3-iteration split periods) and the
-            // cell-count drift over the last 100 iterations. Diagnostics only.
-            stability = history_summary.stability;
-            if (iters_auto) {
-                stability.plateau_iter = bmm_options.plateau_iter;
-                stability.n_iters_run = bmm_options.end_iter;
-                stability.iters_cap = n_iters;
-                spdlog::info("{}.", format_auto_stop(stability));
-            }
-            if (stability.has_change() || stability.has_drift()) {
-                std::string line = "Stability: " + format_reassignment(stability);
-                const std::string drift = format_cell_drift(stability);
-                if (!drift.empty()) {
-                    if (!line.empty() && line.back() != ' ') line += ". ";
-                    line += drift;
-                }
-                line += ".";
-                spdlog::info("{}", line);
-            }
-
-            seg = make_segmentation_result(bm_data, history_summary.cell_lifespan);
-            seg.stability = stability;
-
-            // The BMM state is not read again after the result is moved out.
-            // Release the per-molecule arrays the result stage does not use
-            // before the expected-count matrix is built, so that they do not
-            // sit under the result stage peak.
-            std::vector<double>().swap(bm_data.confidence);
-            std::vector<int>().swap(bm_data.cluster_per_molecule);
-
-            // Expected-count matrix (layer `expected`), built now so that the
-            // accumulator is released before the output stage. It is part of
-            // the post-segmentation checkpoint.
-            if (expected_acc) {
-                ExpectedCountsParams ec_params;
-                // The prior labels were handed back to MoleculeData after the
-                // loop; bmm() never modifies them, so this is the loop's copy.
-                const std::vector<int>& prior_labels =
-                    data_had_prior ? data.prior_segmentation : bm_data.segment_per_molecule;
-                ec_params.hard_prior = bm_data.prior_seg_confidence >= 1.0
-                                       && !prior_labels.empty();
-                const size_t acc_mb = expected_acc->memory_bytes() >> 20;
-                seg.expected_counts = expected_count_matrix(
-                    *expected_acc, bm_data.cell_of_guid(), seg.assignment, bm_data.composition_data,
-                    prior_labels, seg.n_cells, data.n_genes(), ec_params);
-                bm_data.expected_counts = nullptr;
-                expected_acc.reset();
-                spdlog::info("Expected counts: {} non-zeros (accumulator {} MB).",
-                             count_matrix_nnz(*seg.expected_counts), acc_mb);
-            }
+                    checkpoints.finish_reading();
+                    // The labels are swapped in for the checkpoint write and
+                    // out right after it, so that only one copy exists.
+                    bmm_state = &bm_data;
+                    // Periodic checkpoints: every checkpoint_interval, and before
+                    // the last history-depth iterations (whose assignment history
+                    // the checkpoints do not store) if a tenth of the interval has
+                    // passed. With --iters auto the window starts after the
+                    // iteration at which the plateau rule fires (or at the cap),
+                    // so that iteration is the last one with a checkpoint.
+                    bmm_options.after_iteration = [&](int iter, bool can_checkpoint) {
+                        run_control::test_interrupt_point("bmm:" + std::to_string(iter));
+                        const int last_ckpt =
+                            (stage_params.iters_auto && bmm_options.plateau_iter > 0)
+                                ? bmm_options.plateau_iter
+                                : n_iters - bmm_options.assignment_history_depth;
+                        run_control::set_deferrable(checkpoints_on && iter + 1 <= last_ckpt);
+                        const bool stop = run_control::stop_requested();
+                        if (checkpoints_on && can_checkpoint) {
+                            const double since = checkpoints.seconds_since_last_save();
+                            const bool due = checkpoint_interval > 0 &&
+                                (since >= checkpoint_interval ||
+                                 (iter == last_ckpt && since >= checkpoint_interval / 10));
+                            if (stop || due) {
+                                // save() runs the payload synchronously, before
+                                // its commit thread starts: the labels are back
+                                // in the clustering result for the write only.
+                                checkpoints.save(CheckpointStage::Bmm, iter, n_iters,
+                                                 [&](CompressedWriter& w) {
+                                    if (lend_clusters) swap_clusters();
+                                    try {
+                                        write_clustering_section(w, clustering_result);
+                                    } catch (...) {
+                                        if (lend_clusters) swap_clusters();
+                                        throw;
+                                    }
+                                    if (lend_clusters) swap_clusters();
+                                    write_bmm_state(w, bm_data);
+                                });
+                            }
+                        }
+                        if (stop) throw RunInterrupted{run_control::stop_signal()};
+                    };
+                },
+                [&](const BmmOptions& bmm_options) {
+                    if (stage_params.iters_auto) {
+                        spdlog::info("Running segmentation (--iters auto: stop at a plateau, at most "
+                                     "{} iters, history_depth={})...", n_iters,
+                                     bmm_options.assignment_history_depth);
+                    } else {
+                        spdlog::info("Running segmentation ({} fixed iters, history_depth={})...", // GCOVR_EXCL_LINE: gcov artifact
+                                     n_iters, bmm_options.assignment_history_depth);
+                    }
+                    run_control::set_deferrable(
+                        checkpoints_on &&
+                        bmm_options.start_iter <=
+                            n_iters - bmm_options.assignment_history_depth);
+                },
+                [&]() {
+                    run_control::set_deferrable(false);
+                    run_control::test_fail_point("bmm");
+                });
 
             checkpoints.save(CheckpointStage::BmmFinal, n_iters, n_iters, [&](CompressedWriter& w) {
                 write_clustering_section(w, clustering_result);
@@ -1512,9 +1409,7 @@ static int segment_dataset(
         // a temporary of one array at a time, below the segmentation peak; the
         // permutation itself (one index per molecule) is released here.
         if (!processing_order.empty()) {
-            restore_molecule_order(data, processing_order);
-            permute_to_input_order(seg.assignment, processing_order);
-            permute_to_input_order(seg.assignment_confidence, processing_order);
+            restore_segmentation_order(data, seg, processing_order);
             if (clustering_result) {
                 permute_to_input_order(clustering_result->assignment, processing_order);
             }
