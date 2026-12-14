@@ -393,12 +393,305 @@ std::vector<T> read_pod_file(const std::string& path, std::int64_t n, const char
     return out;
 }
 
+// A chunk has at most 2^31 - 1 rows (the width of the phase-1 files), so the
+// runner is narrow-index only.
+using IdxT = NarrowMoleculeIndex;
+using NcvHex = std::array<char, 7>;
+
+/// The chunk's rows in their processing order, the phase-1 core flags, the
+/// piece's centres among the rows and the graph the segmentation uses.
+struct ChunkInputs {
+    MoleculeData data;
+    std::vector<std::uint8_t> core;
+    std::vector<IdxT> order;
+    std::vector<IdxT> centre_ids;
+    MoleculeGraph<IdxT> graph;
+    bool has_labels = false;
+    bool replay_jitter = false;  ///< the graph is the second (jittered) adjacency
+
+    std::int64_t n() const { return data.n_molecules(); }
+};
+
+/// Step 1: the chunk's rows, its fitted confidence and the piece's MRF labels
+/// (both in the store's order), the chunk's processing order, the piece's
+/// centres among its rows and the graph built from the phase-1 edges.
+ChunkInputs load_chunk_inputs(const std::string& dir, const ChunkStore& store,
+                              const ChunkStoreChunk& chunk,
+                              const std::vector<PieceCentre>& centres,
+                              const GraphParams& graph_params, ChunkSegResult* result) {
+    ChunkInputs in;
+    in.data = store.load_chunk(chunk.id);
+    const std::int64_t n = in.n();
+    if (n <= 0) {
+        throw std::runtime_error("chunk runner: chunk " + std::to_string(chunk.id) +
+                                 " has no rows");
+    }
+    if (n != chunk.core_rows + chunk.halo_rows) {
+        throw std::runtime_error("chunk runner: chunk " + std::to_string(chunk.id) +
+                                 " does not match the store's metadata");
+    }
+    if (n > std::numeric_limits<std::int32_t>::max()) {
+        throw std::runtime_error("chunk runner: chunk " + std::to_string(chunk.id) +
+                                 " is too large for the phase-1 files");
+    }
+    result->rows = n;
+
+    // The phase-1 graph: the core flags and the unfiltered edges, in the
+    // chunk's processing order. The edge arrays are moved (not copied), so a
+    // 3D chunk's three edges per molecule exist once while the graph is built.
+    ChunkEdgeFile edge_file = load_chunk_edge_file(dir, chunk.id);
+    if (edge_file.n_rows != n || edge_file.n_core != chunk.core_rows) {
+        throw std::runtime_error("chunk runner: the .nbr file of chunk " +
+                                 std::to_string(chunk.id) + " does not match the store");
+    }
+    in.replay_jitter = edge_file.second_graph;
+    in.core = std::move(edge_file.core);
+    result->core_rows = static_cast<std::int64_t>(std::count_if(
+        in.core.begin(), in.core.end(), [](std::uint8_t c) { return c != 0; }));
+    // The piece's initial cells (a piece of several chunks): the chunk's rows
+    // that are centres of the monolith's selection, by input row, with their
+    // rank (the order of the monolith's initial cells).
+    std::vector<std::int64_t> centre_rank;
+    if (!centres.empty()) {
+        centre_rank.assign(static_cast<std::size_t>(n), -1);
+        for (std::int64_t i = 0; i < n; ++i) {
+            const std::int64_t row = in.data.input_row[static_cast<std::size_t>(i)];
+            const auto it = std::lower_bound(
+                centres.begin(), centres.end(), row,
+                [](const PieceCentre& c, std::int64_t r) { return c.input_row < r; });
+            if (it != centres.end() && it->input_row == row) {
+                centre_rank[static_cast<std::size_t>(i)] = it->rank;
+            }
+        }
+    }
+    // The input row of every molecule is not read by phase 2: the .seg is
+    // written in the store's row order and nothing maps back to the input.
+    std::vector<std::int64_t>().swap(in.data.input_row);
+
+    // The fitted confidence and the piece's final MRF labels, both in the
+    // store's row order. A piece without molecule clustering has no .labels.
+    in.data.confidence =
+        read_pod_file<double>(chunk_confidence_path(dir, chunk.id), n, "confidence");
+    in.has_labels = has_file(chunk_labels_path(dir, chunk.id));
+    if (in.has_labels) {
+        const std::vector<std::int32_t> labels = read_pod_file<std::int32_t>(
+            chunk_labels_path(dir, chunk.id), n, "cluster labels");
+        in.data.cluster.assign(labels.begin(), labels.end());
+    }
+
+    // The chunk's processing order, the order phase 1 used: the .nbr graph and
+    // the .seg's per-molecule arrays are indexed in it, and the monolith's
+    // segmentation sees its molecules in it. The core flags of the .nbr are
+    // already in it.
+    in.order = spatial_molecule_order<IdxT>(in.data);
+    if (!in.order.empty()) permute_molecules(in.data, in.order);
+    if (!centre_rank.empty()) {
+        std::vector<std::pair<std::int64_t, IdxT>> ranked;
+        for (std::int64_t k = 0; k < n; ++k) {
+            const std::size_t row = in.order.empty() ? static_cast<std::size_t>(k)
+                : static_cast<std::size_t>(in.order[static_cast<std::size_t>(k)]);
+            if (centre_rank[row] >= 0) ranked.emplace_back(centre_rank[row], static_cast<IdxT>(k));
+        }
+        std::sort(ranked.begin(), ranked.end());
+        in.centre_ids.reserve(ranked.size());
+        for (const auto& [rank, k] : ranked) in.centre_ids.push_back(k);
+    }
+
+    // The graph: the unfiltered phase-1 edges, filtered and weighted with the
+    // piece's thresholds in the chunk's normalised units (ratio 1 for a piece
+    // that fits one chunk, so that case is the monolith's graph bitwise).
+    AdjacencyResult<IdxT> edges;
+    edges.edge_src = std::move(edge_file.src);
+    edges.edge_dst = std::move(edge_file.dst);
+    edges.edge_dists = std::move(edge_file.lengths);
+    edges.normalization_factor = edge_file.normalization_factor;
+    filter_long_edges(edges, /*n_mads=*/2.0, &graph_params, edges.normalization_factor, nullptr);
+    in.graph = build_molecule_graph_compact_from_edges<IdxT>(edges, n, &graph_params, nullptr);
+    return in;
+}
+
+/// Step 2 (fast colours): average the gene coordinates over the chunk's graph
+/// with the piece's calibrated number of rounds and write the core rows to
+/// `chunk-<id>.ncvavg` in the store's row order.
+void average_fast_colours(const std::string& dir, const ChunkStoreChunk& chunk,
+                          const NcvColorModel& model, const ChunkInputs& in, bool log,
+                          ChunkSegResult* result) {
+    const auto t0 = clock_type::now();
+    const std::int64_t n = in.n();
+    FastNcvGeneCoordinates gene_coords;
+    gene_coords.coords = model.fast_gene_coords;
+    gene_coords.used = model.fast_gene_used;
+    gene_coords.n_used = model.fast_gene_used_count;
+    gene_coords.pca = model.fast_gene_pca;
+    FastNcvAverageStats average_stats;
+    const Eigen::MatrixXf averaged = average_gene_coordinates<IdxT>(
+        in.graph, in.data.gene, gene_coords, model.fast_rounds, &average_stats);
+    // The core rows in the store's row order: `core` is in the processing
+    // order and order[j] is the store row of processing row j.
+    Eigen::MatrixXf core_averaged(3, result->core_rows);
+    {
+        std::vector<IdxT> processing_of(static_cast<std::size_t>(n));
+        for (std::int64_t j = 0; j < n; ++j) {
+            processing_of[static_cast<std::size_t>(in.order.empty() ? j : in.order[j])] =
+                static_cast<IdxT>(j);
+        }
+        Eigen::Index col = 0;
+        for (std::int64_t row = 0; row < n; ++row) {
+            const std::int64_t i = processing_of[static_cast<std::size_t>(row)];
+            if (in.core[static_cast<std::size_t>(i)]) {
+                core_averaged.col(col++) = averaged.col(static_cast<Eigen::Index>(i));
+            }
+        }
+    }
+    write_chunk_ncv_average(dir, chunk.id, core_averaged);
+    result->ncv_average_seconds = seconds_since(t0);
+    if (log) {
+        spdlog::info("Chunk {}: averaged the gene coordinates over {} rows with T={} in {:.1f} s "
+                     "(the averaging keeps {:.1f}% of the variance).", chunk.id, n,
+                     model.fast_rounds, result->ncv_average_seconds, 100.0 * average_stats.kept());
+    }
+}
+
+/// Step 2 (full colours): project the piece's fixed model on the chunk's core
+/// molecules, a block of molecules at a time. With `plot`, also accumulate and
+/// write the per-gene sums of the report's whole-piece manifold.
+std::vector<NcvHex> project_full_ncv(const std::string& dir, const ChunkStoreChunk& chunk,
+                                     const NcvColorModel& model, const ChunkInputs& in,
+                                     bool plot, double* seconds) {
+    const auto t0 = clock_type::now();
+    const std::int64_t n = in.n();
+    std::vector<std::int64_t> core_ids;
+    core_ids.reserve(static_cast<std::size_t>(std::count_if(
+        in.core.begin(), in.core.end(), [](std::uint8_t c) { return c != 0; })));
+    for (std::int64_t i = 0; i < n; ++i) {
+        if (in.core[static_cast<std::size_t>(i)]) core_ids.push_back(i);
+    }
+    NcvHex halo_color{};
+    std::memcpy(halo_color.data(), "#808080", halo_color.size());
+    std::vector<NcvHex> colors(static_cast<std::size_t>(n), halo_color);
+    const Eigen::MatrixXd pos = in.data.position_matrix();
+    const int n_genes = static_cast<int>(in.data.gene_names.size());
+    Eigen::MatrixXd gene_sums;
+    std::vector<std::int64_t> gene_molecules;
+    if (plot) {
+        gene_sums = Eigen::MatrixXd::Zero(model.n_components, n_genes);
+        gene_molecules.assign(static_cast<std::size_t>(n_genes), 0);
+    }
+    project_ncv_colors_streaming(
+        model, pos, in.data.gene, n_genes, &core_ids,
+        [&](std::int64_t first, const std::vector<std::string>& block) {
+            for (std::size_t j = 0; j < block.size(); ++j) {
+                const std::int64_t row = core_ids[static_cast<std::size_t>(first) + j];
+                NcvHex& hex = colors[static_cast<std::size_t>(row)];
+                hex.fill('\0');
+                std::memcpy(hex.data(), block[j].data(), std::min(block[j].size(), hex.size()));
+            }
+        },
+        plot ? NcvVectorSink([&](std::int64_t, const std::vector<std::int64_t>& ids,
+                                 const Eigen::MatrixXf& vecs) {
+                   for (std::size_t j = 0; j < ids.size(); ++j) {
+                       const std::int64_t row = ids[j];
+                       const int g = in.data.gene[static_cast<std::size_t>(row)] - 1;
+                       if (g < 0 || g >= n_genes) continue;
+                       gene_sums.col(g) += vecs.col(static_cast<Eigen::Index>(j)).cast<double>();
+                       ++gene_molecules[static_cast<std::size_t>(g)];
+                   }
+               })
+             : NcvVectorSink());
+    if (plot) {
+        write_chunk_ncv_gene_sums(chunk_ncv_gene_sums_path(dir, chunk.id), gene_sums,
+                                  gene_molecules);
+    }
+    *seconds = seconds_since(t0);
+    return colors;
+}
+
+/// Step 4: the `.seg` file: the cell table and one record per row. The cell
+/// centroid is summed in the same per-cell order as the monolith's cell stats,
+/// so the stitch's home decisions are the monolith's.
+void write_chunk_seg(const std::string& dir, const ChunkStoreChunk& chunk, const ChunkInputs& in,
+                     const SegmentationResult& seg, const std::vector<NcvHex>& ncv_colors,
+                     std::uint64_t fingerprint, ChunkSegResult* result) {
+    const std::int64_t n = in.n();
+    const bool has_z = in.data.is_3d();
+    const bool has_lifespan = !seg.cell_lifespan.empty();
+    const bool has_ac = !seg.assignment_confidence.empty();
+    const bool has_cell_cluster = !seg.cluster_per_cell.empty();
+    std::vector<ChunkSegCell> cells(static_cast<std::size_t>(seg.n_cells));
+    std::vector<double> sum_x(cells.size(), 0.0);
+    std::vector<double> sum_y(cells.size(), 0.0);
+    for (std::int64_t i = 0; i < n; ++i) {
+        const int cell = seg.assignment[static_cast<std::size_t>(i)];
+        if (cell < 1 || cell > seg.n_cells) continue;
+        const std::size_t k = static_cast<std::size_t>(cell - 1);
+        sum_x[k] += in.data.x[static_cast<std::size_t>(i)];
+        sum_y[k] += in.data.y[static_cast<std::size_t>(i)];
+        ++cells[k].n_transcripts;
+    }
+    for (std::size_t k = 0; k < cells.size(); ++k) {
+        // A cell without molecules has the zero centroid, as its cell-stats row
+        // had.
+        const double denom = cells[k].n_transcripts > 0
+            ? static_cast<double>(cells[k].n_transcripts) : 1.0;
+        cells[k].x = sum_x[k] / denom;
+        cells[k].y = sum_y[k] / denom;
+        cells[k].cluster = has_cell_cluster ? seg.cluster_per_cell[k] : 0;
+        cells[k].lifespan = has_lifespan ? seg.cell_lifespan[k] : 0;
+    }
+
+    ChunkSegMeta meta;
+    meta.chunk_id = chunk.id;
+    meta.component = chunk.component;
+    meta.local_id = chunk.local_id;
+    meta.fingerprint = fingerprint;
+    meta.n_rows = n;
+    meta.n_cells = seg.n_cells;
+    meta.n_genes = in.data.n_genes();
+    meta.n_expected = seg.expected_counts ? count_matrix_nnz(*seg.expected_counts) : 0;
+    meta.n_core = result->core_rows;
+    meta.flags = (has_z ? kSegHasZ : 0) | (in.has_labels ? kSegHasCluster : 0) |
+                 (seg.expected_counts ? kSegHasExpectedCounts : 0) |
+                 (has_lifespan ? kSegHasLifespan : 0) |
+                 (has_ac ? kSegHasAssignmentConfidence : 0) |
+                 (!ncv_colors.empty() ? kSegHasNcv : 0) |
+                 (has_cell_cluster ? kSegHasCellCluster : 0);
+    SegWriter writer(chunk_seg_temp_path(dir, chunk.id), chunk_seg_path(dir, chunk.id), meta);
+    for (std::int64_t i = 0; i < n; ++i) {
+        ChunkSegMolecule mol;
+        mol.local_cell = seg.assignment[static_cast<std::size_t>(i)];
+        mol.cluster = in.has_labels ? in.data.cluster[static_cast<std::size_t>(i)] : 0;
+        mol.assignment_confidence =
+            has_ac ? seg.assignment_confidence[static_cast<std::size_t>(i)] : 0.0;
+        mol.confidence = in.data.confidence[static_cast<std::size_t>(i)];
+        mol.core = in.core[static_cast<std::size_t>(i)] ? 1 : 0;
+        if (!ncv_colors.empty()) mol.ncv_color = ncv_colors[static_cast<std::size_t>(i)];
+        writer.pod(mol);
+    }
+    writer.write(cells.data(), cells.size() * sizeof(ChunkSegCell));
+    if (seg.expected_counts) {
+        std::visit([&](const auto& matrix) {
+            using M = std::decay_t<decltype(matrix)>;
+            for (std::int64_t row = 0; row < matrix.rows(); ++row) {
+                for (typename M::InnerIterator it(matrix, row); it; ++it) {
+                    const ChunkSegExpected entry{static_cast<std::int32_t>(row + 1),
+                                                 static_cast<std::int32_t>(it.col()),
+                                                 static_cast<float>(it.value())};
+                    writer.pod(entry);
+                }
+            }
+        }, *seg.expected_counts);
+    }
+    writer.finish();
+    result->n_expected = meta.n_expected;
+    result->seg_bytes =
+        static_cast<std::int64_t>(fs::file_size(chunk_seg_path(dir, chunk.id)));
+}
+
 template <int N>
 ChunkSegResult segment_one(const std::string& dir, const ChunkStore& store,
                            const ChunkStoreChunk& chunk, const ChunkParamsInput& params,
                            const std::vector<PieceCentre>& centres, bool is_3d,
                            const ChunkSegOptions& options, std::uint64_t fingerprint) {
-    using IdxT = NarrowMoleculeIndex;  // a chunk has at most 2^31 - 1 rows (the phase-1 files)
     ChunkSegResult result;
     result.chunk_id = chunk.id;
     result.component = chunk.component;
@@ -415,147 +708,21 @@ ChunkSegResult segment_one(const std::string& dir, const ChunkStore& store,
     // The previous chunk's pages belong to the allocator, not to this chunk:
     // hand them back before the next one allocates (a chunk is the peak).
     release_free_heap();
+    const auto t_start = clock_type::now();
     std::optional<MemoryStage> stage;
     stage.emplace("segmentation", chunk.component, chunk.id,
                   chunk.core_rows + chunk.halo_rows);
     const auto t_load = clock_type::now();
-    MoleculeData data = store.load_chunk(chunk.id);
-    const std::int64_t n = data.n_molecules();
-    if (n <= 0) {
-        throw std::runtime_error("chunk runner: chunk " + std::to_string(chunk.id) +
-                                 " has no rows");
-    }
-    if (n != chunk.core_rows + chunk.halo_rows) {
-        throw std::runtime_error("chunk runner: chunk " + std::to_string(chunk.id) +
-                                 " does not match the store's metadata");
-    }
-    if (n > std::numeric_limits<std::int32_t>::max()) {
-        throw std::runtime_error("chunk runner: chunk " + std::to_string(chunk.id) +
-                                 " is too large for the phase-1 files");
-    }
-    result.rows = n;
-
-    // The phase-1 graph: the core flags and the unfiltered edges, in the
-    // chunk's processing order. The edge arrays are moved (not copied), so a
-    // 3D chunk's three edges per molecule exist once while the graph is built.
-    ChunkEdgeFile edge_file = load_chunk_edge_file(dir, chunk.id);
-    if (edge_file.n_rows != n || edge_file.n_core != chunk.core_rows) {
-        throw std::runtime_error("chunk runner: the .nbr file of chunk " +
-                                 std::to_string(chunk.id) + " does not match the store");
-    }
-    std::vector<std::uint8_t> core = std::move(edge_file.core);
-    result.core_rows = static_cast<std::int64_t>(std::count_if(
-        core.begin(), core.end(), [](std::uint8_t c) { return c != 0; }));
-    // The piece's initial cells (a piece of several chunks): the chunk's rows
-    // that are centres of the monolith's selection, by input row, with their
-    // rank (the order of the monolith's initial cells).
-    std::vector<std::int64_t> centre_rank;
-    if (!centres.empty()) {
-        centre_rank.assign(static_cast<std::size_t>(n), -1);
-        for (std::int64_t i = 0; i < n; ++i) {
-            const std::int64_t row = data.input_row[static_cast<std::size_t>(i)];
-            const auto it = std::lower_bound(
-                centres.begin(), centres.end(), row,
-                [](const PieceCentre& c, std::int64_t r) { return c.input_row < r; });
-            if (it != centres.end() && it->input_row == row) {
-                centre_rank[static_cast<std::size_t>(i)] = it->rank;
-            }
-        }
-    }
-    // The input row of every molecule is not read by phase 2: the .seg is
-    // written in the store's row order and nothing maps back to the input.
-    std::vector<std::int64_t>().swap(data.input_row);
-
-    // The fitted confidence and the piece's final MRF labels, both in the
-    // store's row order. A piece without molecule clustering has no .labels.
-    data.confidence = read_pod_file<double>(chunk_confidence_path(dir, chunk.id), n, "confidence");
-    const bool has_labels = has_file(chunk_labels_path(dir, chunk.id));
-    if (has_labels) {
-        const std::vector<std::int32_t> labels = read_pod_file<std::int32_t>(
-            chunk_labels_path(dir, chunk.id), n, "cluster labels");
-        data.cluster.assign(labels.begin(), labels.end());
-    }
-
-    // The chunk's processing order, the order phase 1 used: the .nbr graph and
-    // the .seg's per-molecule arrays are indexed in it, and the monolith's
-    // segmentation sees its molecules in it. The core flags of the .nbr are
-    // already in it.
-    const std::vector<IdxT> order = spatial_molecule_order<IdxT>(data);
-    if (!order.empty()) permute_molecules(data, order);
-    std::vector<IdxT> centre_ids;
-    if (!centre_rank.empty()) {
-        std::vector<std::pair<std::int64_t, IdxT>> ranked;
-        for (std::int64_t k = 0; k < n; ++k) {
-            const std::size_t row = order.empty() ? static_cast<std::size_t>(k)
-                : static_cast<std::size_t>(order[static_cast<std::size_t>(k)]);
-            if (centre_rank[row] >= 0) ranked.emplace_back(centre_rank[row], static_cast<IdxT>(k));
-        }
-        std::sort(ranked.begin(), ranked.end());
-        centre_ids.reserve(ranked.size());
-        for (const auto& [rank, k] : ranked) centre_ids.push_back(k);
-        std::vector<std::int64_t>().swap(centre_rank);
-    }
-
-    // The graph: the unfiltered phase-1 edges, filtered and weighted with the
-    // piece's thresholds in the chunk's normalised units (ratio 1 for a piece
-    // that fits one chunk, so that case is the monolith's graph bitwise).
-    AdjacencyResult<IdxT> edges;
-    edges.edge_src = std::move(edge_file.src);
-    edges.edge_dst = std::move(edge_file.dst);
-    edges.edge_dists = std::move(edge_file.lengths);
-    edges.normalization_factor = edge_file.normalization_factor;
-    filter_long_edges(edges, /*n_mads=*/2.0, &*params.params.graph,
-                      edges.normalization_factor, nullptr);
-    MoleculeGraph<IdxT> graph = build_molecule_graph_compact_from_edges<IdxT>(
-        edges, n, &*params.params.graph, nullptr);
-    std::vector<IdxT>().swap(edges.edge_src);
-    std::vector<IdxT>().swap(edges.edge_dst);
-    std::vector<double>().swap(edges.edge_dists);
+    ChunkInputs in = load_chunk_inputs(dir, store, chunk, centres, *params.params.graph, &result);
+    const std::int64_t n = in.n();
     result.load_seconds = seconds_since(t_load);
+    release_free_heap();
 
+    const auto t_seg = clock_type::now();
     const bool has_ncv_model = options.ncv && params.params.ncv && params.params.ncv->usable();
-    // The fast colours: the averaging over the chunk's graph (core + halo) with
-    // the piece's calibrated number of rounds, on the graph the segmentation
-    // uses (the loop drops its own copy of it). 3 floats per core row go to
-    // `chunk-<id>.ncvavg` in the store's row order; the piece-wide Lab map and
-    // the hex colours come after every chunk of the piece is segmented
-    // (apply_chunk_ncv_colors).
     if (has_ncv_model && params.params.ncv->fast) {
         stage.emplace("ncv average", chunk.component, chunk.id, n);
-        const auto t_average = clock_type::now();
-        FastNcvGeneCoordinates gene_coords;
-        gene_coords.coords = params.params.ncv->fast_gene_coords;
-        gene_coords.used = params.params.ncv->fast_gene_used;
-        gene_coords.n_used = params.params.ncv->fast_gene_used_count;
-        gene_coords.pca = params.params.ncv->fast_gene_pca;
-        FastNcvAverageStats average_stats;
-        const Eigen::MatrixXf averaged = average_gene_coordinates<IdxT>(
-            graph, data.gene, gene_coords, params.params.ncv->fast_rounds, &average_stats);
-        // The core rows in the store's row order: `core` is in the processing
-        // order and order[j] is the store row of processing row j.
-        Eigen::MatrixXf core_averaged(3, result.core_rows);
-        {
-            std::vector<IdxT> processing_of(static_cast<std::size_t>(n));
-            for (std::int64_t j = 0; j < n; ++j) {
-                processing_of[static_cast<std::size_t>(order.empty() ? j : order[j])] =
-                    static_cast<IdxT>(j);
-            }
-            Eigen::Index col = 0;
-            for (std::int64_t row = 0; row < n; ++row) {
-                const std::int64_t i = processing_of[static_cast<std::size_t>(row)];
-                if (core[static_cast<std::size_t>(i)]) {
-                    core_averaged.col(col++) = averaged.col(static_cast<Eigen::Index>(i));
-                }
-            }
-        }
-        write_chunk_ncv_average(dir, chunk.id, core_averaged);
-        result.ncv_average_seconds = seconds_since(t_average);
-        if (options.log) {
-            spdlog::info("Chunk {}: averaged the gene coordinates over {} rows with T={} in {:.1f} s "
-                         "(the averaging keeps {:.1f}% of the variance).", chunk.id, n,
-                         params.params.ncv->fast_rounds, result.ncv_average_seconds,
-                         100.0 * average_stats.kept());
-        }
+        average_fast_colours(dir, chunk, *params.params.ncv, in, options.log, &result);
         release_free_heap();
     }
 
@@ -565,13 +732,12 @@ ChunkSegResult segment_one(const std::string& dir, const ChunkStore& store,
     // not depend on the chunks before it: reset it after the state is built
     // and replay the duplicate-point jitter passes the monolith's confidence
     // and graph stages made before its loop.
-    const auto t_seg = clock_type::now();
     BmmStageParams stage_params;
     // The chunk's initial cells: the piece's centres among its rows (their
     // count is the chunk's `n_cells_init`), or the piece's own count for a
     // piece that selected no centres (one chunk, exactly as the monolith).
-    stage_params.n_cells = centre_ids.empty() ? params.n_cells
-                                              : static_cast<int>(centre_ids.size());
+    stage_params.n_cells = in.centre_ids.empty() ? params.n_cells
+                                                 : static_cast<int>(in.centre_ids.size());
     stage_params.scale = params.scale;
     stage_params.scale_std = params.scale_std;
     stage_params.prior_confidence = options.prior_confidence;
@@ -580,13 +746,15 @@ ChunkSegResult segment_one(const std::string& dir, const ChunkStore& store,
     stage_params.iters_auto = options.iters_auto;
     stage_params.expected_counts = options.expected_counts;
     stage_params.verbose = options.verbose;
+    // The stage's own lines are the monolith's; the runner logs per chunk.
     stage_params.log = false;
+    const bool replay_jitter = in.replay_jitter;
     SegmentationResult seg = run_bmm_stage<N, IdxT>(
-        data, std::move(graph), stage_params,
-        centre_ids.empty() ? nullptr : &centre_ids, &data.cluster,
+        in.data, std::move(in.graph), stage_params,
+        in.centre_ids.empty() ? nullptr : &in.centre_ids, &in.data.cluster,
         [&](BmmOptions& bmm_options, BmmData<N, IdxT>& bm_data) {
             reset_global_xoshiro_rng();
-            if (edge_file.second_graph) {
+            if (replay_jitter) {
                 replay_confidence_jitter_rng(bm_data.position_data);
                 replay_confidence_jitter_rng(bm_data.position_data);
             }
@@ -616,161 +784,34 @@ ChunkSegResult segment_one(const std::string& dir, const ChunkStore& store,
     }
 
     // The shared NCV colour of the piece, projected for this chunk's core
-    // molecules with the piece's fixed model (`--ncv-method full`). This runs
-    // after the BMM loop for the same reason as in the monolith: the loop owns
-    // the position matrix and hands it back there, and the monolith's NCV stage runs
-    // after that. The fast colours have already averaged the chunk's gene
-    // coordinates (before the loop) and take the piece-wide Lab map later, so
-    // they skip this projection. The colours are streamed a block of molecules at a time
-    // and kept as the .seg's seven bytes per row.
-    using NcvHex = std::array<char, 7>;
+    // molecules with the piece's fixed model (`--ncv-method full`). It runs
+    // after the loop, as in the monolith (the loop owns the position matrix
+    // and hands it back); the fast colours averaged the gene coordinates
+    // before the loop and take the piece-wide Lab map later.
     std::vector<NcvHex> ncv_colors;
-    if (options.ncv && params.params.ncv && params.params.ncv->usable() &&
-        !params.params.ncv->fast) {
+    if (has_ncv_model && !params.params.ncv->fast) {
         stage.emplace("ncv projection", chunk.component, chunk.id, n);
-        const auto t_ncv = clock_type::now();
-        std::vector<std::int64_t> core_ids;
-        core_ids.reserve(static_cast<std::size_t>(result.core_rows));
-        for (std::int64_t i = 0; i < n; ++i) {
-            if (core[static_cast<std::size_t>(i)]) core_ids.push_back(i);
-        }
-        NcvHex halo_color{};
-        std::memcpy(halo_color.data(), "#808080", halo_color.size());
-        ncv_colors.assign(static_cast<std::size_t>(n), halo_color);
-        const Eigen::MatrixXd pos = data.position_matrix();
-        // The report's whole-piece gene manifold is the mean projected NCV
-        // vector per gene. The sums are accumulated here, in the same pass
-        // that colours the core molecules; every molecule is core in exactly
-        // one chunk, so the chunks' sums add up to the piece.
-        const int n_genes = static_cast<int>(data.gene_names.size());
-        Eigen::MatrixXd gene_sums;
-        std::vector<std::int64_t> gene_molecules;
-        const bool report_gene_sums = options.plot;
-        if (report_gene_sums) {
-            gene_sums = Eigen::MatrixXd::Zero(params.params.ncv->n_components, n_genes);
-            gene_molecules.assign(static_cast<std::size_t>(n_genes), 0);
-        }
-        project_ncv_colors_streaming(
-            *params.params.ncv, pos, data.gene, n_genes,
-            &core_ids, [&](std::int64_t first, const std::vector<std::string>& block) {
-                for (std::size_t j = 0; j < block.size(); ++j) {
-                    const std::int64_t row = core_ids[static_cast<std::size_t>(first) + j];
-                    NcvHex& hex = ncv_colors[static_cast<std::size_t>(row)];
-                    hex.fill('\0');
-                    std::memcpy(hex.data(), block[j].data(), std::min(block[j].size(), hex.size()));
-                }
-            },
-            report_gene_sums
-                ? NcvVectorSink([&](std::int64_t, const std::vector<std::int64_t>& ids,
-                                    const Eigen::MatrixXf& vecs) {
-                      for (std::size_t j = 0; j < ids.size(); ++j) {
-                          const std::int64_t row = ids[j];
-                          const int g = data.gene[static_cast<std::size_t>(row)] - 1;
-                          if (g < 0 || g >= n_genes) continue;
-                          gene_sums.col(g) += vecs.col(static_cast<Eigen::Index>(j)).cast<double>();
-                          ++gene_molecules[static_cast<std::size_t>(g)];
-                      }
-                  })
-                : NcvVectorSink());
-        if (report_gene_sums) {
-            write_chunk_ncv_gene_sums(chunk_ncv_gene_sums_path(dir, chunk.id), gene_sums,
-                                      gene_molecules);
-        }
-        result.ncv_seconds = seconds_since(t_ncv);
+        ncv_colors = project_full_ncv(dir, chunk, *params.params.ncv, in, options.plot,
+                                      &result.ncv_seconds);
     }
-    std::vector<int>().swap(data.gene);
+    std::vector<int>().swap(in.data.gene);
     result.segmentation_seconds =
         seconds_since(t_seg) - result.ncv_seconds - result.ncv_average_seconds;
 
-    // Back to the store's row order: the .seg is written in it and the cell
-    // stats are the monolith's arithmetic over ascending store rows (the monolith
-    // restores the input order before its cell stats).
-    if (!order.empty()) {
-        restore_segmentation_order(data, seg, order);
-        permute_to_input_order(core, order);
-        permute_to_input_order(ncv_colors, order);
+    // Back to the store's row order: the .seg is written in it and the
+    // colours are the rows' (the monolith restores the input order before its
+    // outputs too).
+    if (!in.order.empty()) {
+        restore_segmentation_order(in.data, seg, in.order);
+        permute_to_input_order(in.core, in.order);
+        permute_to_input_order(ncv_colors, in.order);
     }
 
     stage.emplace("seg write", chunk.component, chunk.id, n);
     const auto t_write = clock_type::now();
-    // The cell table: the centroid and the size of every local cell (the
-    // monolith's cell-stats arithmetic, so the stitch's home decisions are
-    // unchanged) and the cluster and lifespan the finalisation reads.
-    const bool has_z = data.is_3d();
-    const bool has_lifespan = !seg.cell_lifespan.empty();
-    const bool has_ac = !seg.assignment_confidence.empty();
-    const bool has_cell_cluster = !seg.cluster_per_cell.empty();
-    std::vector<ChunkSegCell> cells(static_cast<std::size_t>(seg.n_cells));
-    std::vector<double> sum_x(cells.size(), 0.0);
-    std::vector<double> sum_y(cells.size(), 0.0);
-    for (std::int64_t i = 0; i < n; ++i) {
-        const int cell = seg.assignment[static_cast<std::size_t>(i)];
-        if (cell < 1 || cell > seg.n_cells) continue;
-        const std::size_t k = static_cast<std::size_t>(cell - 1);
-        sum_x[k] += data.x[static_cast<std::size_t>(i)];
-        sum_y[k] += data.y[static_cast<std::size_t>(i)];
-        ++cells[k].n_transcripts;
-    }
-    for (std::size_t k = 0; k < cells.size(); ++k) {
-        // A cell without molecules (split_ids kept an empty group) has the
-        // zero centroid, as the cell-stats row did.
-        const double denom = cells[k].n_transcripts > 0
-            ? static_cast<double>(cells[k].n_transcripts) : 1.0;
-        cells[k].x = sum_x[k] / denom;
-        cells[k].y = sum_y[k] / denom;
-        cells[k].cluster = has_cell_cluster ? seg.cluster_per_cell[k] : 0;
-        cells[k].lifespan = has_lifespan ? seg.cell_lifespan[k] : 0;
-    }
-
-    ChunkSegMeta meta;
-    meta.chunk_id = chunk.id;
-    meta.component = chunk.component;
-    meta.local_id = chunk.local_id;
-    meta.fingerprint = fingerprint;
-    meta.n_rows = n;
-    meta.n_cells = seg.n_cells;
-    meta.n_genes = data.n_genes();
-    meta.n_expected = seg.expected_counts ? count_matrix_nnz(*seg.expected_counts) : 0;
-    meta.n_core = result.core_rows;
-    meta.flags = (has_z ? kSegHasZ : 0) | (has_labels ? kSegHasCluster : 0) |
-                 (seg.expected_counts ? kSegHasExpectedCounts : 0) |
-                 (has_lifespan ? kSegHasLifespan : 0) |
-                 (has_ac ? kSegHasAssignmentConfidence : 0) |
-                 (!ncv_colors.empty() ? kSegHasNcv : 0) |
-                 (has_cell_cluster ? kSegHasCellCluster : 0);
-    {
-        SegWriter writer(chunk_seg_temp_path(dir, chunk.id), chunk_seg_path(dir, chunk.id), meta);
-        for (std::int64_t i = 0; i < n; ++i) {
-            ChunkSegMolecule mol;
-            mol.local_cell = seg.assignment[static_cast<std::size_t>(i)];
-            mol.cluster = has_labels ? data.cluster[static_cast<std::size_t>(i)] : 0;
-            mol.assignment_confidence = has_ac
-                ? seg.assignment_confidence[static_cast<std::size_t>(i)] : 0.0;
-            mol.confidence = data.confidence[static_cast<std::size_t>(i)];
-            mol.core = core[static_cast<std::size_t>(i)] ? 1 : 0;
-            if (!ncv_colors.empty()) mol.ncv_color = ncv_colors[static_cast<std::size_t>(i)];
-            writer.pod(mol);
-        }
-        writer.write(cells.data(), cells.size() * sizeof(ChunkSegCell));
-        if (seg.expected_counts) {
-            std::visit([&](const auto& matrix) {
-                using M = std::decay_t<decltype(matrix)>;
-                for (std::int64_t row = 0; row < matrix.rows(); ++row) {
-                    for (typename M::InnerIterator it(matrix, row); it; ++it) {
-                        const ChunkSegExpected entry{static_cast<std::int32_t>(row + 1),
-                                                     static_cast<std::int32_t>(it.col()),
-                                                     static_cast<float>(it.value())};
-                        writer.pod(entry);
-                    }
-                }
-            }, *seg.expected_counts);
-        }
-        writer.finish();
-    }
-    result.n_expected = meta.n_expected;
+    write_chunk_seg(dir, chunk, in, seg, ncv_colors, fingerprint, &result);
     result.write_seconds = seconds_since(t_write);
-    result.seconds = seconds_since(t_load);
-    result.seg_bytes = static_cast<std::int64_t>(fs::file_size(chunk_seg_path(dir, chunk.id)));
+    result.seconds = seconds_since(t_start);
     return result;
 }
 
