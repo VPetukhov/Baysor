@@ -47,11 +47,36 @@ namespace baysor {
 
 namespace {
 
+/// The prior's labels counted once, 64-bit: `per_label[label]` molecules carry
+/// that label (`[0]` holds the unlabelled ones, also the negative labels),
+/// `labelled` molecules carry a label above 0, and `n_segments` labels above 0
+/// occur at least once. The diagnostics, the coverage check and the initial
+/// cells all read this one vector.
+struct PriorLabelCounts {
+    std::vector<std::int64_t> per_label;
+    std::int64_t labelled = 0;
+    int n_segments = 0;
+};
+
+PriorLabelCounts count_prior_labels(const std::vector<int>& prior) {
+    PriorLabelCounts counts;
+    for (int label : prior) {
+        const auto bucket = static_cast<std::size_t>(std::max(label, 0));
+        if (bucket >= counts.per_label.size()) counts.per_label.resize(bucket + 1, 0);
+        ++counts.per_label[bucket];
+    }
+    for (std::size_t label = 1; label < counts.per_label.size(); ++label) {
+        if (counts.per_label[label] > 0) ++counts.n_segments;
+    }
+    if (!counts.per_label.empty()) counts.labelled = static_cast<std::int64_t>(prior.size()) - counts.per_label[0];
+    return counts;
+}
+
 /// Load the prior segmentation of a run: its labels, the scale it estimates
 /// when `--estimate-scale-from-prior` is set, and after it the diagnostics and
 /// the coverage check (a prior that covers almost no molecule is a unit or
 /// origin mismatch, not a usable prior).
-void load_prior_stage(MoleculeData& data, RunOptions& opts) {
+PriorLabelCounts load_prior_stage(MoleculeData& data, RunOptions& opts) {
     using run_control::set_stage;
     set_stage("loading the prior segmentation");
     std::optional<std::string> prior_load_error;
@@ -69,27 +94,14 @@ void load_prior_stage(MoleculeData& data, RunOptions& opts) {
         prior_load_error = e.what();
     }
 
+    const PriorLabelCounts counts = count_prior_labels(data.prior_segmentation);
+
     // Prior diagnostics: always report the type, the number of segments, how
     // many molecules carry a prior label and the molecule bounding box. The
     // image loader logs the mask size next to it, so a unit or origin mismatch
     // is visible at a glance.
     const int64_t n_molecules = data.n_molecules();
-    int64_t n_with_prior = 0;
-    int max_prior_label = 0;
-    for (int label : data.prior_segmentation) {
-        if (label > 0) ++n_with_prior;
-        max_prior_label = std::max(max_prior_label, label);
-    }
-    int n_prior_segments = 0;
-    if (max_prior_label > 0) {
-        std::vector<char> seen(static_cast<size_t>(max_prior_label) + 1, 0);
-        for (int label : data.prior_segmentation) {
-            if (label > 0 && !seen[static_cast<size_t>(label)]) {
-                seen[static_cast<size_t>(label)] = 1;
-                ++n_prior_segments;
-            }
-        }
-    }
+    const int64_t n_with_prior = counts.labelled;
     if (!data.prior_segmentation.empty()) {
         const auto [min_x, max_x] = std::minmax_element(data.x.begin(), data.x.end());
         const auto [min_y, max_y] = std::minmax_element(data.y.begin(), data.y.end());
@@ -106,7 +118,7 @@ void load_prior_stage(MoleculeData& data, RunOptions& opts) {
         spdlog::info(
             "Prior diagnostics: type={}, segments={}, molecules inside the prior={}/{} "
             "({:.2f}%), molecule bbox x=[{:.4g}, {:.4g}], y=[{:.4g}, {:.4g}]{}",
-            to_string(opts.prior.type), n_prior_segments, n_with_prior, n_molecules, pct,
+            to_string(opts.prior.type), counts.n_segments, n_with_prior, n_molecules, pct,
             *min_x, *max_x, *min_y, *max_y, z_bbox);
     }
 
@@ -136,33 +148,24 @@ void load_prior_stage(MoleculeData& data, RunOptions& opts) {
     } else if (prior_load_error) {
         throw std::runtime_error(*prior_load_error);
     }
+    return counts;
 }
 
 /// The initial number of cells of a run: the configured value, or the default,
 /// capped by the prior's segments (the rule the chunk fits use too).
-void infer_initial_cells(MoleculeData& data, RunOptions& opts) {
+void infer_initial_cells(MoleculeData& data, RunOptions& opts, const PriorLabelCounts& prior) {
     int inferred_n_cells_init = default_param_value(
         "n_cells_init", opts.molecules.min_molecules_per_cell, data.n_molecules());
 
-    if (!data.prior_segmentation.empty()) {
-        const int max_label = *std::max_element(data.prior_segmentation.begin(), data.prior_segmentation.end());
-        if (max_label > 0) {
-            // 64-bit molecule counts per prior label; [0]: the unassigned molecules.
-            std::vector<std::int64_t> counts(static_cast<std::size_t>(max_label) + 1, 0);
-            for (int lab : data.prior_segmentation) ++counts[static_cast<std::size_t>(std::max(lab, 0))];
-            const auto n_active_prior_segments =
-                std::count_if(counts.begin() + 1, counts.end(), [](std::int64_t c) { return c > 0; });
-            if (n_active_prior_segments > 0) {
-                inferred_n_cells_init = piece_n_cells_init(data.n_molecules(), counts,
-                                                           opts.molecules.min_molecules_per_cell);
-                spdlog::info( // GCOVR_EXCL_LINE: gcov artifact
-                    "Using prior-aware n_cells_init={} (active prior segments={}, unassigned molecules={}, "
-                    "default without prior would be {}).",
-                    inferred_n_cells_init, n_active_prior_segments, counts[0],
-                    default_param_value("n_cells_init", opts.molecules.min_molecules_per_cell, data.n_molecules())
-                );
-            }
-        }
+    if (prior.n_segments > 0) {
+        inferred_n_cells_init = piece_n_cells_init(data.n_molecules(), prior.per_label,
+                                                   opts.molecules.min_molecules_per_cell);
+        spdlog::info( // GCOVR_EXCL_LINE: gcov artifact
+            "Using prior-aware n_cells_init={} (active prior segments={}, unassigned molecules={}, "
+            "default without prior would be {}).",
+            inferred_n_cells_init, prior.n_segments, prior.per_label[0],
+            default_param_value("n_cells_init", opts.molecules.min_molecules_per_cell, data.n_molecules())
+        );
     }
 
     opts.segmentation.n_cells_init = inferred_n_cells_init;
@@ -745,9 +748,11 @@ int segment_dataset(
 
     fill_and_check_plotting_options(opts.plotting, opts.molecules.min_molecules_per_cell, data.n_genes());
 
-    if (opts.prior.type != PriorInputType::None) load_prior_stage(data, opts);
-
-    if (opts.segmentation.n_cells_init <= 0) infer_initial_cells(data, opts);
+    // One pass over the prior's labels: the diagnostics, the coverage check and
+    // the initial cells read the same counts.
+    const PriorLabelCounts prior_counts = opts.prior.type == PriorInputType::None
+        ? PriorLabelCounts{} : load_prior_stage(data, opts);
+    if (opts.segmentation.n_cells_init <= 0) infer_initial_cells(data, opts, prior_counts);
 
     if (opts.segmentation.scale <= 0) {
         // main rejects a run without both a prior and a scale, so a prior is
