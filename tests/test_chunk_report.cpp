@@ -13,8 +13,8 @@
 #include <string>
 #include <vector>
 
-#include "baysor/data_loading/chunks.h"
-#include "baysor/reporting/chunk_report.h"
+#include "baysor/chunked/chunks.h"
+#include "baysor/chunked/chunk_report.h"
 #include "test_cov_helpers.h"
 
 #include <nlohmann/json.hpp>

@@ -13,7 +13,7 @@
 #include <string>
 #include <vector>
 
-#include "baysor/reporting/color_utils.h"
+#include "baysor/processing/color_utils.h"
 #include "baysor/reporting/report_image.h"
 
 #include "test_cov_helpers.h"

@@ -1,11 +1,11 @@
 // Phase 2 of a chunked piece: the segmentation of one chunk with the piece's
 // fitted parameters, and the per-chunk result file (see chunk_runner.h).
 
-#include "baysor/data_loading/chunk_runner.h"
+#include "baysor/chunked/chunk_runner.h"
 
-#include "baysor/data_loading/chunk_fits.h"
-#include "baysor/data_loading/chunk_ncv.h"
-#include "baysor/data_loading/chunks.h"
+#include "baysor/chunked/chunk_fits.h"
+#include "baysor/chunked/chunk_ncv.h"
+#include "baysor/chunked/chunks.h"
 #include "baysor/data_loading/data.h"
 #include "baysor/processing/bmm_algorithm/bmm_algorithm.h"
 #include "baysor/processing/bmm_algorithm/checkpoint.h"
@@ -16,9 +16,9 @@
 #include "baysor/processing/data_processing/triangulation.h"
 #include "baysor/processing/global_params.h"
 #include "baysor/processing/models/cell_stats.h"
-#include "baysor/reporting/chunk_report.h"
+#include "baysor/chunked/chunk_report.h"
 #include "baysor/reporting/report_image.h"
-#include "baysor/reporting/color_utils.h"
+#include "baysor/processing/color_utils.h"
 #include "baysor/utils/checkpoint_io.h"
 #include "baysor/utils/general.h"
 #include "baysor/utils/resource_estimate.h"

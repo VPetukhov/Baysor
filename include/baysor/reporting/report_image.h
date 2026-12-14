@@ -3,6 +3,8 @@
 // Small image helpers for the HTML reports: 8-bit images, PNG encoding,
 // base64 data URIs and colour maps. No third-party dependency beyond zlib.
 
+#include "baysor/utils/strings.h"
+
 #include <cstdint>
 #include <string>
 #include <string_view>
@@ -81,10 +83,6 @@ bool parse_hex_color(const std::string& hex, Rgb& out);
 /// "#RRGGBB" as the packed 0xRRGGBB of `pack_rgb`; `fallback` when the string
 /// is not a colour.
 std::uint32_t packed_hex_color(std::string_view hex, std::uint32_t fallback = 0);
-
-/// `#RRGGBB` (upper case) of a packed 0xRRGGBB colour: the text the molecule
-/// table's `ncv_color` column gets when the row is written.
-std::string hex_color(std::uint32_t rgb);
 
 std::string to_hex(Rgb c);
 

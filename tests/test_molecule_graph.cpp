@@ -28,7 +28,7 @@
 #include "baysor/processing/data_processing/noise_estimation.h"
 #include "baysor/processing/data_processing/triangulation.h"
 #include "baysor/processing/models/molecule_graph.h"
-#include "baysor/reporting/gene_structure.h"
+#include "baysor/processing/bmm_algorithm/gene_structure.h"
 #include "baysor/utils/general.h"
 #include "baysor/utils/thread_pool.h"
 #include "test_compare_helpers.h"

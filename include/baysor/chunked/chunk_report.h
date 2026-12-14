@@ -17,9 +17,9 @@
 // (`components.png`) and a short summary of the split: pieces, chunks, the
 // shared parameters, the memory limit and the report sample.
 
-#include "baysor/data_loading/chunk_fits.h"
-#include "baysor/data_loading/chunk_runner.h"
-#include "baysor/data_loading/chunks.h"
+#include "baysor/chunked/chunk_fits.h"
+#include "baysor/chunked/chunk_runner.h"
+#include "baysor/chunked/chunks.h"
 #include "baysor/processing/bmm_algorithm/tracing.h"
 #include "baysor/reporting/qc_flags.h"
 #include "baysor/reporting/reports.h"

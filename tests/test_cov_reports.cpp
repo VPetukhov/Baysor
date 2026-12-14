@@ -14,8 +14,8 @@
 #include <vector>
 
 #include "baysor/processing/models/adj_list.h"
-#include "baysor/reporting/color_utils.h"
-#include "baysor/reporting/gene_structure.h"
+#include "baysor/processing/color_utils.h"
+#include "baysor/processing/bmm_algorithm/gene_structure.h"
 #include "baysor/reporting/report_image.h"
 
 namespace {

@@ -2,7 +2,7 @@
 
 #include "baysor/processing/models/adj_list.h"
 #include "baysor/processing/models/molecule_graph.h"
-#include "baysor/reporting/color_utils.h"
+#include "baysor/processing/color_utils.h"
 #include "baysor/utils/options.h"
 #include <Eigen/Dense>
 #include <Eigen/Sparse>

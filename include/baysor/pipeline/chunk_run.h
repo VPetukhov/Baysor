@@ -7,7 +7,7 @@
 // into components/<id>/ and merged like a split run.
 
 #include "baysor/cli/run_driver.h"
-#include "baysor/data_loading/chunks.h"
+#include "baysor/chunked/chunks.h"
 #include "baysor/reporting/output.h"
 #include "baysor/utils/options.h"
 

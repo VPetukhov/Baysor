@@ -5,7 +5,7 @@
 
 #include "baysor/processing/bmm_algorithm/molecule_clustering.h"
 #include "baysor/processing/bmm_algorithm/gene_pair_matrix.h"
-#include "baysor/reporting/gene_structure.h"
+#include "baysor/processing/bmm_algorithm/gene_structure.h"
 #include "baysor/utils/general.h"
 #include "baysor/utils/thread_pool.h"
 

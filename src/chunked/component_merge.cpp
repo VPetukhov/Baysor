@@ -1,10 +1,10 @@
-#include "baysor/reporting/component_merge.h"
+#include "baysor/chunked/component_merge.h"
 
 #include "baysor/data_loading/data.h"
 #include "baysor/reporting/output.h"
 #include "baysor/utils/checkpoint_io.h"
 
-#include "output_internal.h"
+#include "../reporting/output_internal.h"
 
 #include <arrow/api.h>
 #include <arrow/io/api.h>

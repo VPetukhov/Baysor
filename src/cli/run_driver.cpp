@@ -1,8 +1,8 @@
 #include "baysor/cli/run_driver.h"
 
-#include "baysor/data_loading/chunks.h"
-#include "baysor/data_loading/chunk_run.h"
-#include "baysor/data_loading/split_run.h"
+#include "baysor/chunked/chunks.h"
+#include "baysor/pipeline/chunk_run.h"
+#include "baysor/pipeline/split_run.h"
 #include "baysor/processing/bmm_algorithm/checkpoint.h"
 #include "baysor/processing/segmentation_run.h"
 #include "baysor/utils/progress.h"

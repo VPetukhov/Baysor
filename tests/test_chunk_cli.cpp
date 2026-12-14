@@ -24,7 +24,7 @@
 #include <string>
 #include <vector>
 
-#include "baysor/data_loading/chunks.h"
+#include "baysor/chunked/chunks.h"
 #include "test_cov_helpers.h"
 
 namespace {

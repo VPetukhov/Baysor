@@ -22,7 +22,7 @@
 #include "baysor/processing/models/component.h"
 #include "baysor/processing/distributions/mv_normal.h"
 #include "baysor/processing/distributions/categorical_smoothed.h"
-#include "baysor/reporting/color_utils.h"
+#include "baysor/processing/color_utils.h"
 #include "baysor/reporting/report_image.h"
 #include "baysor/reporting/output.h"
 

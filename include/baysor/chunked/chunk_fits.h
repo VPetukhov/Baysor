@@ -29,7 +29,7 @@
 // `normalization_factor`, so that an injecting run gets the same length in
 // micrometres (see global_params.h).
 
-#include "baysor/data_loading/chunks.h"
+#include "baysor/chunked/chunks.h"
 #include "baysor/processing/global_params.h"
 #include "baysor/utils/resource_estimate.h"
 

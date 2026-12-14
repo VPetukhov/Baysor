@@ -1,4 +1,4 @@
-#include "baysor/reporting/ncv_fast.h"
+#include "baysor/processing/ncv_fast.h"
 #include "baysor/data_loading/data.h"
 #include "baysor/processing/data_processing/initialization.h"
 #include "baysor/processing/data_processing/triangulation.h"

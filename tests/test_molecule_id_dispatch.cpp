@@ -17,7 +17,7 @@
 #include "baysor/processing/models/bmm_workspace.h"
 #include "baysor/reporting/output.h"
 #include "baysor/processing/data_processing/neighborhood_composition.h"
-#include "baysor/reporting/color_utils.h"
+#include "baysor/processing/color_utils.h"
 #include "test_cov_helpers.h"
 #include "baysor/processing/models/expected_counts.h"
 #include "baysor/processing/models/molecule_index.h"

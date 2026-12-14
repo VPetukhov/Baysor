@@ -5,7 +5,7 @@
 // provenance helpers, the tissue-piece detection and automatic crop that `run`,
 // the dry run and `preview` share, and the option checks of the CLI.
 
-#include "baysor/data_loading/chunks.h"
+#include "baysor/chunked/chunks.h"
 #include "baysor/data_loading/components.h"
 #include "baysor/data_loading/crop.h"
 #include "baysor/reporting/output.h"

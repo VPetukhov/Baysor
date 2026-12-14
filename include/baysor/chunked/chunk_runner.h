@@ -60,7 +60,7 @@
 // cell (1-based), int32 gene (0-based in the piece's gene list), float weight.
 // The matrix is expected_count_matrix() of the chunk's run.
 
-#include "baysor/reporting/ncv_fast.h"
+#include "baysor/processing/ncv_fast.h"
 
 #include <array>
 #include <cstdint>

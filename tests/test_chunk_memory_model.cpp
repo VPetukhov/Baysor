@@ -12,7 +12,7 @@
 #include <string>
 #include <vector>
 
-#include "baysor/data_loading/chunks.h"
+#include "baysor/chunked/chunks.h"
 #include "baysor/utils/options.h"
 #include "baysor/utils/resource_estimate.h"
 #include "test_chunk_grid_fixtures.h"

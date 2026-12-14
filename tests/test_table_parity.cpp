@@ -19,7 +19,7 @@
 #include <parquet/arrow/writer.h>
 #include <zlib.h>
 
-#include "baysor/data_loading/chunks.h"
+#include "baysor/chunked/chunks.h"
 #include "baysor/data_loading/components.h"
 #include "baysor/data_loading/crop.h"
 #include "baysor/data_loading/data.h"

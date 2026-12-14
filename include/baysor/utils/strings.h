@@ -97,4 +97,17 @@ inline std::string format_clock_duration(double seconds) {
     return buffer;
 }
 
+/// `#RRGGBB` (upper case) of a packed 0xRRGGBB colour: the text the molecule
+/// table's `ncv_color` column gets when the row is written.
+inline std::string hex_color(std::uint32_t rgb) {
+    static constexpr char kHex[] = "0123456789ABCDEF";
+    std::string s = "#000000";
+    for (int i = 0; i < 3; ++i) {
+        const unsigned v = (rgb >> (16 - 8 * i)) & 0xffu;
+        s[1 + 2 * i] = kHex[v >> 4];
+        s[2 + 2 * i] = kHex[v & 15];
+    }
+    return s;
+}
+
 } // namespace baysor

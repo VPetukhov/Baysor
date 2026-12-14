@@ -3,11 +3,11 @@
 
 #include <gtest/gtest.h>
 
-#include "baysor/data_loading/chunk_ncv.h"
+#include "baysor/chunked/chunk_ncv.h"
 #include "baysor/processing/global_params.h"
 #include "baysor/processing/ncv_model.h"
 #include "baysor/processing/utils/utils.h"
-#include "baysor/reporting/color_utils.h"
+#include "baysor/processing/color_utils.h"
 #include "baysor/utils/thread_pool.h"
 
 #include "test_cov_helpers.h"

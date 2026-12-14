@@ -1,5 +1,5 @@
 #include "baysor/data_loading/components.h"
-#include "baysor/data_loading/chunks.h"
+#include "baysor/chunked/chunks.h"
 
 #include <algorithm>
 #include <cmath>

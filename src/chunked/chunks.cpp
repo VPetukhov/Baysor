@@ -1,4 +1,4 @@
-#include "baysor/data_loading/chunks.h"
+#include "baysor/chunked/chunks.h"
 
 #include <algorithm>
 #include <array>

@@ -12,7 +12,7 @@
 // molecule UMAP and no per-molecule neighbour search.
 
 #include "baysor/processing/models/molecule_graph.h"
-#include "baysor/reporting/color_utils.h"
+#include "baysor/processing/color_utils.h"
 
 #include <Eigen/Dense>
 #include <algorithm>

@@ -32,9 +32,9 @@
 #include <thread>
 #include <vector>
 
-#include "baysor/data_loading/chunk_fits.h"
+#include "baysor/chunked/chunk_fits.h"
 #include "baysor/data_loading/chunk_io.h"
-#include "baysor/data_loading/chunks.h"
+#include "baysor/chunked/chunks.h"
 #include "baysor/data_loading/components.h"
 #include "baysor/data_loading/data.h"
 #include "baysor/processing/data_processing/initialization.h"
@@ -47,7 +47,7 @@
 #include "baysor/processing/global_params.h"
 #include "baysor/processing/models/molecule_index.h"
 #include "baysor/processing/utils/utils.h"
-#include "baysor/reporting/gene_structure.h"
+#include "baysor/processing/bmm_algorithm/gene_structure.h"
 #include "baysor/utils/options.h"
 #include "baysor/utils/thread_pool.h"
 #include "test_cov_helpers.h"

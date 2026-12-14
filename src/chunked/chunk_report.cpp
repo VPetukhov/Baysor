@@ -3,15 +3,15 @@
 // that a report can be rebuilt from the scratch results without loading a
 // whole piece.
 
-#include "baysor/reporting/chunk_report.h"
+#include "baysor/chunked/chunk_report.h"
 
-#include "baysor/data_loading/chunk_stitch.h"
-#include "baysor/data_loading/chunk_outputs.h"
+#include "baysor/chunked/chunk_stitch.h"
+#include "baysor/chunked/chunk_outputs.h"
 #include "baysor/reporting/report_image.h"
 #include "baysor/utils/checkpoint_io.h"
 #include "baysor/utils/resource_estimate.h"
 
-#include "report_internal.h"
+#include "../reporting/report_internal.h"
 
 #include <arrow/api.h>
 #include <arrow/compute/api.h>

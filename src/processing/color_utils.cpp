@@ -1,5 +1,5 @@
-#include "baysor/reporting/color_utils.h"
-#include "baysor/reporting/report_image.h"
+#include "baysor/processing/color_utils.h"
+#include "baysor/utils/strings.h"
 #include "baysor/processing/data_processing/neighborhood_composition.h"
 #include "baysor/processing/data_processing/umap_wrappers.h"
 #include "baysor/processing/models/adj_list.h"

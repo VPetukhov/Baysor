@@ -1,6 +1,6 @@
 #include "baysor/processing/segmentation_run.h"
 
-#include "baysor/data_loading/chunk_fits.h"
+#include "baysor/chunked/chunk_fits.h"
 #include "baysor/data_loading/data.h"
 #include "baysor/data_loading/dataset_checks.h"
 #include "baysor/data_loading/prior_segmentation.h"
@@ -15,8 +15,8 @@
 #include "baysor/processing/models/molecule_index.h"
 #include "baysor/processing/utils/stats.h"
 #include "baysor/processing/utils/utils.h"
-#include "baysor/reporting/color_utils.h"
-#include "baysor/reporting/ncv_fast.h"
+#include "baysor/processing/color_utils.h"
+#include "baysor/processing/ncv_fast.h"
 #include "baysor/reporting/output.h"
 #include "baysor/reporting/output_stage.h"
 #include "baysor/reporting/qc_flags.h"

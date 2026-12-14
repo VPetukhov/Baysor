@@ -1,9 +1,9 @@
-#include "baysor/data_loading/chunk_fits.h"
+#include "baysor/chunked/chunk_fits.h"
 
-#include "baysor/data_loading/chunk_graph_cache.h"
+#include "baysor/chunked/chunk_graph_cache.h"
 #include "baysor/data_loading/chunk_io.h"
-#include "baysor/data_loading/chunk_ncv.h"
-#include "baysor/data_loading/chunks.h"
+#include "baysor/chunked/chunk_ncv.h"
+#include "baysor/chunked/chunks.h"
 #include "baysor/data_loading/data.h"
 #include "baysor/processing/data_processing/initialization.h"
 #include "baysor/processing/data_processing/molecule_order.h"

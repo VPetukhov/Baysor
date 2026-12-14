@@ -233,20 +233,20 @@ add_library(baysor_lib
 
     # Data loading
     src/data_loading/atera.cpp
-    src/data_loading/chunk_fits.cpp
-    src/data_loading/chunk_ncv.cpp
-    src/data_loading/chunk_run.cpp
-    src/data_loading/chunk_runner.cpp
-    src/data_loading/chunk_stitch.cpp
-    src/data_loading/chunk_outputs.cpp
-    src/data_loading/chunks.cpp
+    src/chunked/chunk_fits.cpp
+    src/chunked/chunk_ncv.cpp
+    src/pipeline/chunk_run.cpp
+    src/chunked/chunk_runner.cpp
+    src/chunked/chunk_stitch.cpp
+    src/chunked/chunk_outputs.cpp
+    src/chunked/chunks.cpp
     src/data_loading/components.cpp
     src/data_loading/crop.cpp
     src/data_loading/dataset_checks.cpp
     src/data_loading/data.cpp
     src/data_loading/platform.cpp
     src/data_loading/prior_segmentation.cpp
-    src/data_loading/split_run.cpp
+    src/pipeline/split_run.cpp
 
     # Processing - distributions
     src/processing/distributions/mv_normal.cpp
@@ -286,12 +286,12 @@ add_library(baysor_lib
     src/processing/utils/convex_hull.cpp
 
     # Reporting
-    src/reporting/color_utils.cpp
-    src/reporting/ncv_fast.cpp
-    src/reporting/gene_structure.cpp
+    src/processing/color_utils.cpp
+    src/processing/ncv_fast.cpp
+    src/processing/bmm_algorithm/gene_structure.cpp
     src/reporting/output.cpp
     src/reporting/output_stage.cpp
-    src/reporting/component_merge.cpp
+    src/chunked/component_merge.cpp
     src/reporting/qc_flags.cpp
     src/reporting/report_image.cpp
     src/reporting/report_raster.cpp
@@ -300,7 +300,7 @@ add_library(baysor_lib
     src/reporting/svg_charts.cpp
     src/reporting/report_html.cpp
     src/reporting/components_report.cpp
-    src/reporting/chunk_report.cpp
+    src/chunked/chunk_report.cpp
     src/reporting/reports.cpp
     src/reporting/dataset_report.cpp
     src/reporting/gene_manifold.cpp

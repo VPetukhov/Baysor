@@ -1,16 +1,16 @@
 // The shared NCV colour model of a chunked tissue piece (see chunk_ncv.h).
 
-#include "baysor/data_loading/chunk_ncv.h"
+#include "baysor/chunked/chunk_ncv.h"
 
-#include "baysor/data_loading/chunk_fits.h"
-#include "baysor/data_loading/chunk_runner.h"
-#include "baysor/data_loading/chunks.h"
+#include "baysor/chunked/chunk_fits.h"
+#include "baysor/chunked/chunk_runner.h"
+#include "baysor/chunked/chunks.h"
 #include "baysor/processing/data_processing/molecule_order.h"
 #include "baysor/processing/data_processing/neighborhood_composition.h"
-#include "baysor/reporting/color_utils.h"
+#include "baysor/processing/color_utils.h"
 #include "baysor/processing/data_processing/initialization.h"
 #include "baysor/processing/data_processing/triangulation.h"
-#include "baysor/reporting/ncv_fast.h"
+#include "baysor/processing/ncv_fast.h"
 #include "baysor/utils/checkpoint_io.h"
 #include "baysor/utils/general.h"
 #include "baysor/utils/resource_estimate.h"

@@ -1,7 +1,7 @@
-#include "baysor/data_loading/chunk_stitch.h"
+#include "baysor/chunked/chunk_stitch.h"
 
-#include "baysor/data_loading/chunk_runner.h"
-#include "baysor/data_loading/chunks.h"
+#include "baysor/chunked/chunk_runner.h"
+#include "baysor/chunked/chunks.h"
 #include "baysor/utils/checkpoint_io.h"
 #include "baysor/utils/general.h"
 #include "baysor/utils/thread_pool.h"
