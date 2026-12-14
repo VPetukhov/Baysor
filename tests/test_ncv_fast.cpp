@@ -16,6 +16,7 @@
 #include <algorithm>
 #include <cmath>
 #include <map>
+#include <numeric>
 #include <random>
 #include <set>
 #include <string>
@@ -771,8 +772,10 @@ TEST(NcvFastCli, SeveralChunksShareOneFastPalette) {
     std::mt19937 rng(17);
     std::normal_distribution<double> jitter(0.0, 3.0);
     std::string csv = "x,y,gene\n";
-    for (int cj = 0; cj < 24; ++cj) {
-        for (int ci = 0; ci < 40; ++ci) {
+    // A 20 x 12-cell checkerboard (7,200 molecules): the runs stay small; the
+    // full NCV colours' UMAP fit dominates the cost of this test (TALGO-2).
+    for (int cj = 0; cj < 12; ++cj) {
+        for (int ci = 0; ci < 20; ++ci) {
             for (int m = 0; m < 30; ++m) {
                 const int g = (ci + cj) % 2 == 0 ? 1 : 3;
                 csv += std::to_string(ci * 20.0 + 10.0 + jitter(rng)) + "," +
@@ -783,7 +786,7 @@ TEST(NcvFastCli, SeveralChunksShareOneFastPalette) {
     }
     const std::string path = tmp.write("field.csv", csv);
     const std::string opts =
-        " -m 10 -s 4 --iters 10 --no-checkpoints -t 2 --chunk-size 9000";
+        " -m 10 -s 4 --iters 10 --no-checkpoints -t 2 --chunk-size 2500";
     const fs::path fast = tmp.path / "fast";
     auto r = baysor_test::cli::run_cli(tmp, "run '" + path + "'" + opts + " -o '" +
                                               fast.string() + "'");
@@ -798,6 +801,45 @@ TEST(NcvFastCli, SeveralChunksShareOneFastPalette) {
     for (const std::string& c : colours) {
         ASSERT_EQ(c.size(), 7u) << c;
         EXPECT_EQ(c[0], '#');
+    }
+
+    // The title of the test: the chunks share one palette. The checkerboard
+    // has two cell types, so the dominant colour of the G1 molecules (and of
+    // the G3 ones) is the same in the first and in the last chunk of the
+    // piece; a palette per chunk would give unrelated colours.
+    {
+        const auto xs = baysor_test::csv_column(fast / "segmentation.csv", "x");
+        const auto genes = baysor_test::csv_column(fast / "segmentation.csv", "gene");
+        ASSERT_EQ(xs.size(), colours.size());
+        std::vector<std::size_t> order(xs.size());
+        std::iota(order.begin(), order.end(), 0);
+        std::sort(order.begin(), order.end(),
+                  [&](std::size_t a, std::size_t b) { return std::stod(xs[a]) < std::stod(xs[b]); });
+        const auto mode = [&](std::size_t lo, std::size_t hi, const char* gene) {
+            std::map<std::string, int> counts;
+            for (std::size_t k = lo; k < hi; ++k) {
+                const std::size_t i = order[k];
+                if (genes[i] == gene) ++counts[colours[i]];
+            }
+            std::string best;
+            int n = -1;
+            for (const auto& [c, count] : counts) {
+                if (count > n) { n = count; best = c; }
+            }
+            return best;
+        };
+        const std::size_t n = order.size();
+        for (const char* gene : {"G1", "G3"}) {
+            const std::string first = mode(0, n / 4, gene);
+            const std::string last = mode(3 * n / 4, n, gene);
+            ASSERT_EQ(first.size(), 7u) << gene;
+            ASSERT_EQ(last.size(), 7u) << gene;
+            for (int digit : {1, 3, 5}) {
+                const int a = std::stoi(first.substr(digit, 2), nullptr, 16);
+                const int b = std::stoi(last.substr(digit, 2), nullptr, 16);
+                EXPECT_LE(std::abs(a - b), 10) << gene << ": " << first << " vs " << last;
+            }
+        }
     }
 
     const fs::path full = tmp.path / "full";
