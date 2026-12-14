@@ -197,8 +197,7 @@ MoleculeData store_molecules(const TempDir& dir, const std::string& path, const 
     MoleculeData out;
     std::vector<std::uint8_t> core;
     for (const auto& c : store.meta().chunks) {
-        const MoleculeData chunk = store.load_chunk(c.id);
-        store.load_flags(c.id, &core);
+        const MoleculeData chunk = store.load_chunk(c.id, &core);
         out.gene_names = chunk.gene_names;
         if (chunk.is_3d()) out.z.assign(1, 0.0);
         for (std::size_t i = 0; i < core.size(); ++i) {

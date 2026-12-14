@@ -62,6 +62,7 @@
 #include "baysor/data_loading/components.h"
 #include "baysor/data_loading/data.h"
 #include "baysor/utils/options.h"
+#include "baysor/utils/scratch_file.h"
 
 namespace baysor {
 
@@ -715,19 +716,6 @@ ChunkPriorInput collect_chunk_prior_cells(std::vector<ChunkComponentTable>& tabl
 // Chunk store
 // ============================================================================
 
-/// The header of one chunk file.
-struct ChunkFileHeader {
-    std::int32_t version = 1;
-    std::int32_t record_bytes = 0;
-    std::int32_t component = 0;
-    std::int32_t chunk_id = 0;
-    std::int32_t local_id = 0;
-    std::int32_t flags = 0;  ///< ChunkStoreFlags
-    std::int64_t n_rows = 0;
-    std::int64_t n_core = 0;
-    std::int64_t n_input_rows = 0;
-};
-
 /// Bit flags shared by every file of a store.
 enum ChunkStoreFlags : int {
     kChunkHasZ = 1 << 0,
@@ -761,30 +749,23 @@ struct ChunkStoreComponent {
     bool is_3d = false;
 };
 
-/// chunks.json of a store.
+/// chunks.json of a store: what the readers and the outputs need.
 struct ChunkStoreMeta {
     std::int32_t format_version = 1;
-    ChunkParams params;
     double halo_um = 0;
-    int halo_bins = 0;
-    int margin_bins = 0;
     std::int32_t flags = 0;
-    bool has_z_column = false;  ///< the record layout has a z field
     bool is_3d = false;         ///< at least one component keeps z
     std::int32_t record_bytes = 0;
     std::int64_t n_molecules = 0;   ///< stored rows (core + halo)
     std::int64_t n_input_rows = 0;  ///< rows of the input table
     std::int64_t scratch_bytes = 0;
-    /// The plan's prior-cell counts (empty/zero without a prior).
-    ChunkPriorStats prior_stats;
-    ChunkGrid grid;
     ChunkMap map;
     std::vector<ChunkStoreComponent> components;
     std::vector<ChunkStoreChunk> chunks;
 };
 
-/// Write the store of `plan` into `dir` (one `chunk-<id>.mol` and
-/// `chunk-<id>.gene` per chunk, the fingerprint `chunks.fingerprint` and, last,
+/// Write the store of `plan` into `dir` (one `chunk-<id>.mol` per chunk with
+/// the records only, the fingerprint `chunks.fingerprint` and, last,
 /// `chunks.json`) in one streaming pass over `spec.input`, through bounded
 /// per-chunk buffers. The free space is checked first. Existing files of a
 /// previous store in `dir` are replaced. Returns the store metadata.
@@ -801,6 +782,8 @@ std::optional<ChunkStoreMeta> reuse_chunk_store(const ChunkPlan& plan, const Chu
                                                 const ChunkTableResult& tables,
                                                 const std::string& dir);
 
+class ChunkRowStream;
+
 /// Read access to a written store.
 class ChunkStore {
 public:
@@ -810,8 +793,10 @@ public:
     /// The chunk's rows as a MoleculeData equal to the monolith loader's data
     /// restricted to them; with `core`, also every row's core flag (1 = core).
     MoleculeData load_chunk(int chunk_id, std::vector<std::uint8_t>* core = nullptr) const;
-    /// The core flag of every row of a chunk (1 = core, 0 = halo).
-    void load_flags(int chunk_id, std::vector<std::uint8_t>* core) const;
+    /// A streaming reader of the chunk's stored rows (created by the store:
+    /// the record layout and the row count come from chunks.json and the file
+    /// holds the records only).
+    ChunkRowStream rows(int chunk_id, std::int64_t block_records = 16384) const;
 
 private:
     std::string dir_;
@@ -848,13 +833,15 @@ struct ChunkRecordLayout {
 
 /// A streaming reader of one `chunk-<id>.mol` file: the records are in the
 /// store's row order (input row order within the piece), the memory is one
-/// block of records (about 1 MiB).
+/// block of records (about 1 MiB). Created by the store (ChunkStore::rows):
+/// the layout and the row count are chunks.json's, the file holds the records
+/// only and its size is checked when the stream opens.
 class ChunkRowStream {
 public:
-    explicit ChunkRowStream(const std::string& path, std::int64_t block_records = 16384);
+    ChunkRowStream(const ChunkStore& store, int chunk_id, std::int64_t block_records = 16384);
     bool next();                        ///< false after the last row
     const ChunkStoreRow& row() const { return row_; }
-    std::int64_t rows() const { return rows_total_; }    ///< from the header
+    std::int64_t rows() const { return rows_total_; }
     int chunk_id() const { return chunk_id_; }
     int flags() const { return layout_.flags; }
 
@@ -873,22 +860,6 @@ private:
     std::vector<char> block_;
     ChunkStoreRow row_;
 };
-
-/// Remove the store files of `dir` (chunks.json, chunks.fingerprint and the
-/// chunk-*.mol and chunk-*.gene files); leaves other files alone.
-void remove_chunk_store(const std::string& dir);
-
-/// `chunk-<id>.gene`: the store's gene column, one int32 per row in the same
-/// order as the `.mol` records. The readers that need only the gene of every
-/// row (the count-matrix rebuild) read this 4 B/row file instead of the whole
-/// record.
-std::string chunk_gene_path(const std::string& dir, int chunk_id);
-
-/// The gene side file's fixed header: 12-byte magic, int32 version, int64
-/// rows (the store's row count, which the readers validate).
-extern const char kChunkGeneMagic[12];
-constexpr std::int64_t kChunkGeneHeaderBytes = 24;
-constexpr std::int32_t kChunkGeneVersion = 1;
 
 /// Stop with a clear error when the scratch directory cannot hold
 /// `need_bytes`. `available_override` (test-only) replaces the free space the

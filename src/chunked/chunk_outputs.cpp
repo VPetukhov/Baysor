@@ -56,81 +56,31 @@ constexpr std::int32_t kFinalVersion = 1;
 // Binary fragment files
 // ============================================================================
 
-constexpr char kCellsMagic[16] = {'B', 'A', 'Y', 'S', 'O', 'R', 'F', 'C',
-                                  'E', 'L', 'L', 'S', '\0', '\0', '\0', '\0'};
-constexpr std::int64_t kFragmentHeaderBytes = 48;
-
+/// The header of every finalisation fragment: one POD block after the
+/// 16-byte scratch prefix.
 struct FragmentHeader {
-    std::int32_t version = kFinalVersion;
-    std::int32_t n_cells = 0;
-    std::int32_t n_genes = 0;
-    std::int32_t flags = 0;
+    std::int64_t n_cells = 0;
+    std::int64_t n_genes = 0;
+    std::int64_t flags = 0;
     std::int64_t entries = 0;
     std::uint64_t fingerprint = 0;
 };
+static_assert(std::is_trivially_copyable_v<FragmentHeader>,
+              "the fragment header is a POD block");
+static_assert(sizeof(FragmentHeader) == 5 * 8, "the fragment header has no padding");
+constexpr std::int64_t kFragmentHeaderBytes = sizeof(ScratchPrefix) + sizeof(FragmentHeader);
 
-/// The header is one 32-byte POD after the 16-byte magic.
-std::array<char, kFragmentHeaderBytes> serialise_fragment_header(const char* magic,
-                                                                 const FragmentHeader& h) {
-    std::array<char, kFragmentHeaderBytes> bytes{};
-    static_assert(sizeof(FragmentHeader) == 32, "the fragment header is one 32-byte block");
-    static_assert(std::is_trivially_copyable_v<FragmentHeader>);
-    std::memcpy(bytes.data(), magic, 16);
-    std::memcpy(bytes.data() + 16, &h, sizeof(h));
-    return bytes;
-}
-
-FragmentHeader parse_fragment_header(std::ifstream& in, const char* magic, const std::string& path) {
-    std::array<char, kFragmentHeaderBytes> bytes{};
-    in.read(bytes.data(), static_cast<std::streamsize>(bytes.size()));
-    if (!in || std::memcmp(bytes.data(), magic, 16) != 0) {
-        throw std::runtime_error("chunk finalize: '" + path + "' is not a fragment file");
-    }
-    FragmentHeader h;
-    std::memcpy(&h, bytes.data() + 16, sizeof(h));
-    if (h.version != kFinalVersion) {
-        throw std::runtime_error("chunk finalize: '" + path + "' is of another format version");
+FragmentHeader parse_fragment_header(std::ifstream& in, ScratchKind kind,
+                                     const std::string& path) {
+    read_scratch_prefix(in, kind, path);
+    FragmentHeader h{};
+    in.read(reinterpret_cast<char*>(&h), static_cast<std::streamsize>(sizeof(h)));
+    if (!in) throw std::runtime_error("chunk finalize: '" + path + "' is truncated");
+    if (h.n_cells < 0 || h.n_genes < 0 || h.entries < 0) {
+        throw std::runtime_error("chunk finalize: '" + path + "' has an invalid header");
     }
     return h;
 }
-
-/// A buffered binary writer of a fragment body (`path` is the temporary file of
-/// write_file_atomically).
-class BinWriter {
-public:
-    BinWriter(const std::string& path, const char* magic, const FragmentHeader& header)
-        : path_(path) {
-        out_.open(path, std::ios::binary | std::ios::trunc);
-        if (!out_) throw std::runtime_error("chunk finalize: cannot write '" + path + "'");
-        const auto bytes = serialise_fragment_header(magic, header);
-        out_.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
-        buffer_.reserve(1 << 20);
-    }
-
-    template<class T>
-    void pod(const T& v) {
-        const char* p = reinterpret_cast<const char*>(&v);
-        buffer_.insert(buffer_.end(), p, p + sizeof(T));
-    }
-
-    /// Flush the body; the caller renames the file.
-    void finish() {
-        flush();
-        close_checked(out_, path_);
-    }
-
-private:
-    void flush() {
-        if (buffer_.empty()) return;
-        out_.write(buffer_.data(), static_cast<std::streamsize>(buffer_.size()));
-        buffer_.clear();
-        if (!out_) throw std::runtime_error("chunk finalize: cannot write '" + path_ + "'");
-    }
-
-    std::string path_;
-    std::ofstream out_;
-    std::vector<char> buffer_;
-};
 
 /// The fixed part of one `final-<id>.cells` record: the cell-stats row without
 /// its prior-label counts, written as one block.
@@ -174,23 +124,22 @@ void write_cells_fragment(const std::string& path, const std::vector<FinalCell>&
                   "the .cells record is written as one block");
     static_assert(sizeof(FinalCellRecord) == 104, "the .cells record is a 104-byte block");
     FragmentHeader header;
-    header.n_cells = static_cast<std::int32_t>(cells.size());
+    header.n_cells = static_cast<std::int64_t>(cells.size());
     header.n_genes = n_genes;
     header.entries = static_cast<std::int64_t>(cells.size());
     header.fingerprint = fingerprint;
-    write_file_atomically(path, [&](const std::string& tmp) {
-        BinWriter w(tmp, kCellsMagic, header);
-        for (const auto& c : cells) {
-            w.pod(static_cast<const FinalCellRecord&>(c));
-            const std::int32_t n_prior = static_cast<std::int32_t>(c.prior_counts.size());
-            w.pod(n_prior);
-            for (const auto& [label, count] : c.prior_counts) {
-                w.pod(label);
-                w.pod(count);
-            }
+    ScratchWriter w(path, std::size_t{1} << 20);
+    w.header(ScratchKind::ChunkFinalCells, header);
+    for (const auto& c : cells) {
+        w.put(static_cast<const FinalCellRecord&>(c));
+        const std::int32_t n_prior = static_cast<std::int32_t>(c.prior_counts.size());
+        w.put(n_prior);
+        for (const auto& [label, count] : c.prior_counts) {
+            w.put(label);
+            w.put(count);
         }
-        w.finish();
-    });
+    }
+    w.commit();
 }
 
 /// Reads the cell records of one `final-<id>.cells` fragment one at a time, so
@@ -200,7 +149,7 @@ public:
     CellFragmentReader(const std::string& path, std::uint64_t fingerprint) : path_(path) {
         in_.open(path, std::ios::binary);
         if (!in_) throw std::runtime_error("chunk finalize: no '" + path + "'");
-        header_ = parse_fragment_header(in_, kCellsMagic, path);
+        header_ = parse_fragment_header(in_, ScratchKind::ChunkFinalCells, path);
         if (header_.fingerprint != fingerprint) {
             throw std::runtime_error("chunk finalize: '" + path + "' belongs to another stitch");
         }
@@ -227,13 +176,13 @@ public:
         return true;
     }
 
-    std::int32_t n_cells() const { return header_.n_cells; }
+    std::int32_t n_cells() const { return static_cast<std::int32_t>(header_.n_cells); }
 
 private:
     std::string path_;
     std::ifstream in_;
     FragmentHeader header_;
-    std::int32_t rows_read_ = 0;
+    std::int64_t rows_read_ = 0;
 };
 
 // ============================================================================
@@ -241,9 +190,10 @@ private:
 // ============================================================================
 
 std::string polygon_fragment_path(const std::string& dir, int chunk_id, bool stack, bool parquet) {
-    return (fs::path(chunk_final_dir(dir)) /
-            ("final-" + std::to_string(chunk_id) + (stack ? ".polygons3d." : ".polygons2d.") +
-             (parquet ? "parquet" : "json"))).string();
+    const ScratchKind kind = parquet
+        ? (stack ? ScratchKind::ChunkPolygons3dParquet : ScratchKind::ChunkPolygons2dParquet)
+        : (stack ? ScratchKind::ChunkPolygons3dJson : ScratchKind::ChunkPolygons2dJson);
+    return scratch_path(dir, kind, chunk_id);
 }
 
 // ============================================================================
@@ -288,9 +238,10 @@ std::uint64_t final_fingerprint(std::uint64_t stitch_fingerprint, const ChunkSeg
 /// (three streaming passes over the core rows).
 std::vector<double> piece_z_breaks(const std::string& dir, const std::vector<int>& chunk_ids,
                                    int max_z_slices) {
+    const ChunkStore store(dir);
     const auto for_each_z = [&](const std::function<void(double)>& fn) {
         for (int id : chunk_ids) {
-            ChunkRowStream rows((fs::path(dir) / ("chunk-" + std::to_string(id) + ".mol")).string());
+            ChunkRowStream rows(store, id);
             while (rows.next()) {
                 if (rows.row().core) fn(rows.row().z);
             }
@@ -665,68 +616,15 @@ FinalChunkStats finalize_one_chunk(const std::string& dir, const ChunkStoreChunk
 // The piece's files from the fragments
 // ============================================================================
 
-/// A buffered stream of the int32 genes of one `chunk-<id>.gene` file: the
-/// store's gene column in the store's row order.
-class GeneStream {
-public:
-    explicit GeneStream(const std::string& path) {
-        in_.open(path, std::ios::binary);
-        if (!in_) throw std::runtime_error("chunk finalize: no '" + path + "'");
-        std::array<char, kChunkGeneHeaderBytes> header{};
-        in_.read(header.data(), static_cast<std::streamsize>(header.size()));
-        std::int32_t version = 0;
-        std::memcpy(&version, header.data() + sizeof(kChunkGeneMagic), sizeof(version));
-        std::memcpy(&rows_, header.data() + sizeof(kChunkGeneMagic) + sizeof(version),
-                    sizeof(rows_));
-        if (!in_ || std::memcmp(header.data(), kChunkGeneMagic, sizeof(kChunkGeneMagic)) != 0 ||
-            version != kChunkGeneVersion || rows_ < 0) {
-            throw std::runtime_error("chunk finalize: '" + path +
-                                     "' is not a gene side file");
-        }
-        buffer_.resize(kBlock);
-    }
-    /// The next gene, or false after the last row (the row count is the
-    /// header's).
-    bool next(std::int32_t* gene) {
-        if (at_ >= size_) {
-            if (read_ >= rows_) return false;
-            fill();
-        }
-        *gene = buffer_[at_++];
-        return true;
-    }
-    std::int64_t rows() const { return rows_; }
-
-private:
-    void fill() {
-        const std::size_t want = static_cast<std::size_t>(std::min<std::int64_t>(
-            static_cast<std::int64_t>(kBlock), rows_ - read_));
-        in_.read(reinterpret_cast<char*>(buffer_.data()),
-                 static_cast<std::streamsize>(want * sizeof(std::int32_t)));
-        size_ = static_cast<std::size_t>(in_.gcount()) / sizeof(std::int32_t);
-        at_ = 0;
-        read_ += static_cast<std::int64_t>(size_);
-        if (size_ == 0) throw std::runtime_error("chunk finalize: a .gene file is truncated");
-    }
-
-    static constexpr std::size_t kBlock = 1 << 18;
-    std::ifstream in_;
-    std::vector<std::int32_t> buffer_;
-    std::int64_t rows_ = 0;
-    std::int64_t read_ = 0;
-    std::size_t at_ = 0;
-    std::size_t size_ = 0;
-};
-
 /// The core rows of every chunk of a piece in input row order.
 class MoleculeTableStream {
 public:
-    MoleculeTableStream(const std::string& dir, const std::vector<int>& chunk_ids) {
+    MoleculeTableStream(const std::string& dir, const std::vector<int>& chunk_ids)
+        : store_(dir) {
         for (int id : chunk_ids) {
             Stream s;
             s.chunk_id = id;
-            s.rows = std::make_unique<ChunkRowStream>(
-                (fs::path(dir) / ("chunk-" + std::to_string(id) + ".mol")).string());
+            s.rows = std::make_unique<ChunkRowStream>(store_, id);
             s.seg = std::make_unique<ChunkSegMoleculeStream>(chunk_seg_path(dir, id));
             s.fin = std::make_unique<ChunkFinStream>(chunk_fin_path(dir, id));
             if (!advance(s)) continue;
@@ -779,6 +677,7 @@ private:
         return false;
     }
 
+    ChunkStore store_;
     std::vector<Stream> streams_;
     std::priority_queue<HeapItem, std::vector<HeapItem>, std::greater<HeapItem>> heap_;
     ChunkStoreRow current_row_;
@@ -1082,13 +981,12 @@ private:
             std::vector<std::vector<std::pair<std::int32_t, float>>> counts(
                 static_cast<std::size_t>(range.n_cells));
             ChunkFinStream fin(chunk_fin_path(dir_, range.chunk_id), stitch_fingerprint_);
-            // The gene column of the store, not the whole 49 B record: this
-            // rebuild needs nothing else from it.
-            GeneStream genes(chunk_gene_path(dir_, range.chunk_id));
+            const ChunkStore store(dir_);
+            ChunkRowStream rows(store, range.chunk_id);
             const std::int32_t first = range.first_cell;
             const std::int32_t last = range.first_cell + range.n_cells - 1;
-            std::int32_t gene = 0;
-            while (genes.next(&gene)) {
+            while (rows.next()) {
+                const std::int32_t gene = rows.row().gene;
                 const std::int32_t cell = fin.next();
                 if (cell < first || cell > last) continue;
                 if (gene > 0 && gene <= n_genes_) {
@@ -1317,12 +1215,10 @@ std::string chunk_final_dir(const std::string& dir) {
     return (fs::path(dir) / "final").string();
 }
 std::string chunk_final_cells_path(const std::string& dir, int chunk_id) {
-    return (fs::path(chunk_final_dir(dir)) / ("final-" + std::to_string(chunk_id) + ".cells"))
-        .string();
+    return scratch_path(dir, ScratchKind::ChunkFinalCells, chunk_id);
 }
 std::string chunk_final_marker_path(const std::string& dir, int chunk_id) {
-    return (fs::path(chunk_final_dir(dir)) / ("final-" + std::to_string(chunk_id) + ".json"))
-        .string();
+    return scratch_path(dir, ScratchKind::ChunkFinalMarker, chunk_id);
 }
 
 namespace {
@@ -1331,8 +1227,7 @@ namespace {
 /// earlier run finalised (the chunks' markers only tell that their fragments
 /// exist; the merge is the expensive part).
 std::string piece_marker_path(const std::string& dir, int component) {
-    return (fs::path(chunk_final_dir(dir)) / ("piece-" + std::to_string(component) + ".json"))
-        .string();
+    return scratch_path(dir, ScratchKind::FinalPieceMarker, component);
 }
 
 /// The piece's output files that the merge stages write.
@@ -1387,10 +1282,7 @@ std::optional<ChunkFinalizeResult> kept_piece(const std::string& dir, int compon
 
 }  // namespace
 
-void remove_chunk_final(const std::string& dir) {
-    std::error_code ec;
-    fs::remove_all(chunk_final_dir(dir), ec);
-}
+
 
 ChunkFinalizeResult finalize_chunks(const std::string& dir, int component,
                                     const ChunkFinalizeOptions& options) {

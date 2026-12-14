@@ -30,6 +30,8 @@ const ScratchKindInfo kKinds[] = {
     {".ncvavg", "chunk-", "BAYSORAVG", kScratchSeg, true, false, "chunk NCV average file"},
     {".bin", "centres-", "BYCENTR1", kScratchFits, true, false, "piece centres file"},
     {".json", "global-params-", nullptr, kScratchFits, true, false, "piece parameters file"},
+    {".ncv.bin", "global-params-", "BNCVMOD\0", kScratchFits, true, false, "piece NCV model"},
+    {".profiles.bin", "global-params-", "BGPTRAJ\0", kScratchFits, true, false, "profile trajectory"},
     {"", "fits.json", nullptr, kScratchFits, false, false, "chunk fits summary"},
     {".fin", "chunk-", "BAYSORLABEL", kScratchStitch, true, false, "stitch label file"},
     {".map", "chunk-", "BAYSORMAP", kScratchStitch, true, false, "stitch cell map"},
@@ -157,7 +159,7 @@ void fill_magic(char magic[12], const char* text) {
 
 } // namespace
 
-void write_scratch_prefix(std::ostream& out, ScratchKind kind) {
+ScratchPrefix make_scratch_prefix(ScratchKind kind) {
     const ScratchKindInfo& info = scratch_kind_info(kind);
     if (info.magic == nullptr) {
         throw std::logic_error(std::string("scratch kind '") + info.what + "' is not binary");
@@ -165,6 +167,12 @@ void write_scratch_prefix(std::ostream& out, ScratchKind kind) {
     ScratchPrefix prefix{};
     fill_magic(prefix.magic, info.magic);
     prefix.version = kScratchVersion;
+    return prefix;
+}
+
+void write_scratch_prefix(std::ostream& out, ScratchKind kind) {
+    const ScratchKindInfo& info = scratch_kind_info(kind);
+    const ScratchPrefix prefix = make_scratch_prefix(kind);
     out.write(reinterpret_cast<const char*>(&prefix), sizeof(prefix));
     if (!out) throw std::runtime_error(std::string("cannot write the header of a ") + info.what);
 }

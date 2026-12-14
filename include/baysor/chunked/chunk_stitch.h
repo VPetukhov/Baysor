@@ -248,7 +248,5 @@ std::uint64_t stitched_fingerprint(const std::string& dir, int component);
 /// The stitch diagnostics of a piece from `stitch.json`.
 StitchDiagnostics stitched_diagnostics(const std::string& dir, int component);
 
-/// Remove the stitch results (`chunk-*.fin`, `chunk-*.map`, `stitch.json`).
-void remove_chunk_stitch(const std::string& dir);
 
 }  // namespace baysor

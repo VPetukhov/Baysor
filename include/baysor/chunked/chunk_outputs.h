@@ -111,7 +111,5 @@ std::string chunk_final_dir(const std::string& dir);
 std::string chunk_final_cells_path(const std::string& dir, int chunk_id);
 std::string chunk_final_marker_path(const std::string& dir, int chunk_id);
 
-/// Remove the finalisation fragments and their markers.
-void remove_chunk_final(const std::string& dir);
 
 }  // namespace baysor

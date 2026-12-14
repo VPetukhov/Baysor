@@ -35,42 +35,28 @@ constexpr std::int32_t kStitchVersion = 1;
 // Label files (.fin, .map)
 // ============================================================================
 
-constexpr char kLabelMagic[12] = {'B', 'A', 'Y', 'S', 'O', 'R', 'L', 'A', 'B', 'E', 'L', '\0'};
-constexpr std::int64_t kLabelHeaderBytes = 32;
+constexpr std::int64_t kLabelHeaderBytes = sizeof(ScratchPrefix) + 2 * sizeof(std::int64_t);
 
-/// The 32-byte header of a `.fin`/`.map` file.
+/// The payload of a `.fin`/`.map` header after the 16-byte scratch prefix.
 struct LabelHeader {
-    std::int32_t version = kStitchVersion;
     std::int64_t count = 0;
     std::uint64_t fingerprint = 0;
 };
-
-/// Writes the header (the one place that lays it out).
-void write_label_header(std::ostream& out, const LabelHeader& h) {
-    std::array<char, kLabelHeaderBytes> bytes{};
-    std::memcpy(bytes.data(), kLabelMagic, sizeof(kLabelMagic));
-    std::size_t off = sizeof(kLabelMagic);
-    std::memcpy(bytes.data() + off, &h.version, sizeof(h.version)); off += 4;
-    std::memcpy(bytes.data() + off, &h.count, sizeof(h.count)); off += 8;
-    std::memcpy(bytes.data() + off, &h.fingerprint, sizeof(h.fingerprint));
-    out.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
-}
+static_assert(std::is_trivially_copyable_v<LabelHeader>, "the label header is a POD block");
+static_assert(sizeof(LabelHeader) == 2 * 8, "the label header has no padding");
 
 /// Reads a header (the one place that parses it). False, with `why`, on a
 /// truncated file, a foreign magic or another version.
-bool read_label_header(std::istream& in, LabelHeader* h, std::string* why) {
-    std::array<char, kLabelHeaderBytes> bytes{};
-    in.read(bytes.data(), static_cast<std::streamsize>(bytes.size()));
-    if (!in || std::memcmp(bytes.data(), kLabelMagic, sizeof(kLabelMagic)) != 0) {
-        if (why) *why = "not a label file";
+bool read_label_header(std::istream& in, ScratchKind kind, LabelHeader* h, std::string* why) {
+    try {
+        read_scratch_prefix(in, kind, "label file");
+    } catch (const std::exception& e) {
+        if (why) *why = e.what();
         return false;
     }
-    std::size_t off = sizeof(kLabelMagic);
-    std::memcpy(&h->version, bytes.data() + off, sizeof(h->version)); off += 4;
-    std::memcpy(&h->count, bytes.data() + off, sizeof(h->count)); off += 8;
-    std::memcpy(&h->fingerprint, bytes.data() + off, sizeof(h->fingerprint));
-    if (h->version != kStitchVersion) {
-        if (why) *why = "another format version";
+    in.read(reinterpret_cast<char*>(h), static_cast<std::streamsize>(sizeof(*h)));
+    if (!in) {
+        if (why) *why = "truncated";
         return false;
     }
     return true;
@@ -79,7 +65,7 @@ bool read_label_header(std::istream& in, LabelHeader* h, std::string* why) {
 /// Checks a label file's header and size without reading its values: the
 /// stitch's resume check (whole `.fin` files are 4 B per molecule of the
 /// piece, 4.5 GB on the kidney).
-bool check_label_file(const std::string& path, std::int64_t expected_count,
+bool check_label_file(const std::string& path, ScratchKind kind, std::int64_t expected_count,
                       std::uint64_t expected_fingerprint, std::string* why) {
     std::ifstream in(path, std::ios::binary);
     if (!in) {
@@ -87,7 +73,7 @@ bool check_label_file(const std::string& path, std::int64_t expected_count,
         return false;
     }
     LabelHeader h;
-    if (!read_label_header(in, &h, why)) return false;
+    if (!read_label_header(in, kind, &h, why)) return false;
     if (h.count != expected_count) {
         if (why) *why = "another row count";
         return false;
@@ -106,10 +92,10 @@ bool check_label_file(const std::string& path, std::int64_t expected_count,
 }
 
 /// Reads a label file whole (the finalisation).
-bool read_label_file(const std::string& path, std::int64_t expected_count,
+bool read_label_file(const std::string& path, ScratchKind kind, std::int64_t expected_count,
                      std::uint64_t expected_fingerprint, std::vector<std::int32_t>* values,
                      std::string* why) {
-    if (!check_label_file(path, expected_count, expected_fingerprint, why)) return false;
+    if (!check_label_file(path, kind, expected_count, expected_fingerprint, why)) return false;
     values->assign(static_cast<std::size_t>(expected_count), 0);
     if (expected_count > 0) {
         std::ifstream in(path, std::ios::binary);
@@ -126,33 +112,19 @@ bool read_label_file(const std::string& path, std::int64_t expected_count,
 }
 
 /// Writes a label file whole (the `.map` of a chunk).
-void write_label_file(const std::string& path, std::int64_t count, std::uint64_t fingerprint,
-                      const std::vector<std::int32_t>& values) {
+void write_label_file(const std::string& path, ScratchKind kind, std::int64_t count,
+                      std::uint64_t fingerprint, const std::vector<std::int32_t>& values) {
     if (static_cast<std::int64_t>(values.size()) != count) {
         throw std::runtime_error("chunk stitch: the label file's value count does not match");
     }
-    const std::string tmp = path + ".tmp";
-    {
-        std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
-        if (!out) throw std::runtime_error("chunk stitch: cannot write '" + tmp + "'");
-        LabelHeader h;
-        h.count = count;
-        h.fingerprint = fingerprint;
-        write_label_header(out, h);
-        if (!values.empty()) {
-            out.write(reinterpret_cast<const char*>(values.data()),
-                      static_cast<std::streamsize>(values.size() * sizeof(std::int32_t)));
-        }
-        out.flush();
-        if (!out) throw std::runtime_error("chunk stitch: cannot write '" + tmp + "'");
-    }
-    std::error_code ec;
-    fs::rename(tmp, path, ec);
-    if (ec) {
-        fs::remove(tmp, ec);
-        throw std::runtime_error("chunk stitch: cannot rename '" + tmp + "' to '" + path + "': " +
-                                 ec.message());
-    }
+    LabelHeader h;
+    h.count = count;
+    h.fingerprint = fingerprint;
+    ScratchWriter out(path, std::size_t{1} << 20);
+    out.header(kind, h);
+    out.put_vector(values);
+    out.set_expected_bytes(kLabelHeaderBytes + count * 4);
+    out.commit();
 }
 
 /// A streaming `.fin` writer: the pass writes the rows of every chunk in the
@@ -161,13 +133,12 @@ void write_label_file(const std::string& path, std::int64_t count, std::uint64_t
 class LabelWriter {
 public:
     LabelWriter(const std::string& path, std::int64_t count, std::uint64_t fingerprint)
-        : path_(path), tmp_(path + ".tmp"), count_expected_(count) {
-        out_.open(tmp_, std::ios::binary | std::ios::trunc);
-        if (!out_) throw std::runtime_error("chunk stitch: cannot write '" + tmp_ + "'");
+        : out_(path, std::size_t{1} << 16), count_expected_(count) {
         LabelHeader h;
         h.count = count;
         h.fingerprint = fingerprint;
-        write_label_header(out_, h);
+        out_.header(ScratchKind::ChunkFin, h);
+        out_.set_expected_bytes(kLabelHeaderBytes + count * 4);
         buffer_.reserve(1 << 16);
     }
 
@@ -179,34 +150,22 @@ public:
     void finish() {
         flush();
         if (count_ != count_expected_) {
-            throw std::runtime_error("chunk stitch: '" + tmp_ + "' got " + std::to_string(count_) +
-                                     " values, expected " + std::to_string(count_expected_));
+            throw std::runtime_error("chunk stitch: '" + out_.path() + "' got " +
+                                     std::to_string(count_) + " values, expected " +
+                                     std::to_string(count_expected_));
         }
-        out_.flush();
-        if (!out_) throw std::runtime_error("chunk stitch: cannot write '" + tmp_ + "'");
-        out_.close();
-        std::error_code ec;
-        fs::rename(tmp_, path_, ec);
-        if (ec) {
-            fs::remove(tmp_, ec);
-            throw std::runtime_error("chunk stitch: cannot rename '" + tmp_ + "' to '" + path_ +
-                                     "': " + ec.message());
-        }
+        out_.commit();
     }
 
 private:
     void flush() {
         if (buffer_.empty()) return;
-        out_.write(reinterpret_cast<const char*>(buffer_.data()),
-                   static_cast<std::streamsize>(buffer_.size() * sizeof(std::int32_t)));
+        out_.write(buffer_.data(), buffer_.size() * sizeof(std::int32_t));
         count_ += static_cast<std::int64_t>(buffer_.size());
         buffer_.clear();
-        if (!out_) throw std::runtime_error("chunk stitch: cannot write '" + tmp_ + "'");
     }
 
-    std::string path_;
-    std::string tmp_;
-    std::ofstream out_;
+    ScratchWriter out_;
     std::vector<std::int32_t> buffer_;
     std::int64_t count_ = 0;
     std::int64_t count_expected_ = 0;
@@ -235,13 +194,13 @@ public:
 
 private:
     void open() {
+        store_ = std::make_unique<ChunkStore>(dir_);
         streams_.reserve(chunk_ids_.size());
         for (std::size_t c = 0; c < chunk_ids_.size(); ++c) {
             const int id = chunk_ids_[c];
             Stream s;
             s.dense = static_cast<int>(c);
-            s.rows = std::make_unique<ChunkRowStream>(
-                (fs::path(dir_) / ("chunk-" + std::to_string(id) + ".mol")).string());
+            s.rows = std::make_unique<ChunkRowStream>(*store_, id);
             // Collecting the rows synchronises the two streams; the .seg blocks
             // are small (128 KiB) because every chunk of the piece is open.
             s.seg = std::make_unique<ChunkSegMoleculeStream>(chunk_seg_path(dir_, id), 4096);
@@ -326,6 +285,7 @@ private:
 
     std::string dir_;
     std::vector<int> chunk_ids_;
+    std::unique_ptr<ChunkStore> store_;
     std::vector<Stream> streams_;
     std::priority_queue<HeapItem, std::vector<HeapItem>, std::greater<HeapItem>> heap_;
 };
@@ -778,20 +738,21 @@ std::int32_t stitch_molecule_label(const StitchLabeling& labeling,
 // ============================================================================
 
 std::string chunk_fin_path(const std::string& dir, int chunk_id) {
-    return (fs::path(dir) / ("chunk-" + std::to_string(chunk_id) + ".fin")).string();
+    return scratch_path(dir, ScratchKind::ChunkFin, chunk_id);
 }
 std::string chunk_map_path(const std::string& dir, int chunk_id) {
-    return (fs::path(dir) / ("chunk-" + std::to_string(chunk_id) + ".map")).string();
+    return scratch_path(dir, ScratchKind::ChunkMap, chunk_id);
 }
 std::string chunk_stitch_json_path(const std::string& dir) {
-    return (fs::path(dir) / "stitch.json").string();
+    return scratch_path(dir, ScratchKind::StitchJson);
 }
 
 std::vector<std::int32_t> read_chunk_fin(const std::string& dir, int chunk_id,
                                          std::int64_t rows, std::uint64_t fingerprint) {
     std::vector<std::int32_t> values;
     std::string why;
-    if (!read_label_file(chunk_fin_path(dir, chunk_id), rows, fingerprint, &values, &why)) {
+    if (!read_label_file(chunk_fin_path(dir, chunk_id), ScratchKind::ChunkFin, rows, fingerprint,
+                         &values, &why)) {
         throw std::runtime_error("chunk stitch: '" + chunk_fin_path(dir, chunk_id) + "' is " + why);
     }
     return values;
@@ -801,7 +762,8 @@ std::vector<std::int32_t> read_chunk_map(const std::string& dir, int chunk_id, i
                                          std::uint64_t fingerprint) {
     std::vector<std::int32_t> values;
     std::string why;
-    if (!read_label_file(chunk_map_path(dir, chunk_id), n_cells, fingerprint, &values, &why)) {
+    if (!read_label_file(chunk_map_path(dir, chunk_id), ScratchKind::ChunkMap, n_cells,
+                         fingerprint, &values, &why)) {
         throw std::runtime_error("chunk stitch: '" + chunk_map_path(dir, chunk_id) + "' is " + why);
     }
     return values;
@@ -812,7 +774,7 @@ ChunkFinStream::ChunkFinStream(const std::string& path, std::uint64_t fingerprin
     if (!in_) throw std::runtime_error("chunk stitch: no '" + path + "'");
     LabelHeader h;
     std::string why;
-    if (!read_label_header(in_, &h, &why)) {
+    if (!read_label_header(in_, ScratchKind::ChunkFin, &h, &why)) {
         throw std::runtime_error("chunk stitch: '" + path + "' is " + why);
     }
     if (h.count < 0) {
@@ -945,10 +907,12 @@ ChunkStitchResult stitch_chunks(const std::string& dir, int component,
                 std::string why;
                 for (const auto& info : result.chunks) {
                     // Headers and sizes only: a whole .fin is 4 B per row.
-                    if (!check_label_file(chunk_fin_path(dir, info.chunk_id), info.rows,
-                                          result.fingerprint, &why) ||
-                        !check_label_file(chunk_map_path(dir, info.chunk_id), info.n_cells,
-                                          result.fingerprint, &why)) {
+                    if (!check_label_file(chunk_fin_path(dir, info.chunk_id),
+                                          ScratchKind::ChunkFin, info.rows, result.fingerprint,
+                                          &why) ||
+                        !check_label_file(chunk_map_path(dir, info.chunk_id),
+                                          ScratchKind::ChunkMap, info.n_cells, result.fingerprint,
+                                          &why)) {
                         complete = false;
                         break;
                     }
@@ -1049,8 +1013,8 @@ ChunkStitchResult stitch_chunks(const std::string& dir, int component,
                     labeling.version_global[static_cast<std::size_t>(
                         labeling.version_offsets[c] + ci)];
             }
-            write_label_file(chunk_map_path(dir, chunks[c].id), result.chunks[c].n_cells,
-                             result.fingerprint, map_values);
+            write_label_file(chunk_map_path(dir, chunks[c].id), ScratchKind::ChunkMap,
+                             result.chunks[c].n_cells, result.fingerprint, map_values);
         }
         result.diag.noise_molecules = n_noise;
         result.diag.translated_molecules = n_translated;
@@ -1091,17 +1055,6 @@ StitchDiagnostics stitched_diagnostics(const std::string& dir, int component) {
     return record ? record->diag : StitchDiagnostics{};
 }
 
-void remove_chunk_stitch(const std::string& dir) {
-    std::error_code ec;
-    if (!fs::is_directory(dir, ec)) return;
-    for (const auto& entry : fs::directory_iterator(dir, ec)) {
-        if (!entry.is_regular_file(ec)) continue;
-        const std::string name = entry.path().filename().string();
-        if (name.rfind("chunk-", 0) != 0) continue;
-        const std::string ext = entry.path().extension().string();
-        if (ext == ".fin" || ext == ".map") fs::remove(entry.path(), ec);
-    }
-    fs::remove(chunk_stitch_json_path(dir), ec);
-}
+
 
 }  // namespace baysor

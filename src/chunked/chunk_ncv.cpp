@@ -50,13 +50,13 @@ struct NcvRows {
 };
 
 std::vector<double> read_confidence(const std::string& path, std::int64_t n) {
-    std::vector<double> values(static_cast<std::size_t>(n));
-    std::ifstream in(path, std::ios::binary);
-    if (!in) throw std::runtime_error("chunk ncv: cannot open the confidence '" + path + "'");
-    in.read(reinterpret_cast<char*>(values.data()),
-            static_cast<std::streamsize>(values.size() * sizeof(double)));
-    if (!in) throw std::runtime_error("chunk ncv: truncated confidence '" + path + "'");
-    return values;
+    ScratchReader in(path);
+    in.prefix(ScratchKind::ChunkConfidence);
+    if (in.bytes() != static_cast<std::int64_t>(sizeof(ScratchPrefix)) +
+                          n * static_cast<std::int64_t>(sizeof(double))) {
+        throw std::runtime_error("chunk ncv: truncated confidence '" + path + "'");
+    }
+    return in.get_vector<double>(static_cast<std::size_t>(n), "confidence");
 }
 
 /// Load one chunk's rows with its core flags and the fitted confidence, in the
@@ -66,8 +66,7 @@ std::vector<double> read_confidence(const std::string& path, std::int64_t n) {
 NcvRows load_rows(const ChunkStore& store, const std::string& dir, int chunk_id,
                   bool processing_order) {
     NcvRows rows;
-    rows.data = store.load_chunk(chunk_id);
-    store.load_flags(chunk_id, &rows.core);
+    rows.data = store.load_chunk(chunk_id, &rows.core);
     const std::int64_t n = rows.data.n_molecules();
     rows.confidence = read_confidence(chunk_confidence_path(dir, chunk_id), n);
     if (!processing_order) return rows;
@@ -591,74 +590,60 @@ ChunkNcvFitResult fit_chunk_ncv_model(const std::string& dir, int component,
 
 namespace {
 
-constexpr char kNcvAverageMagic[10] = {'B', 'A', 'Y', 'S', 'O', 'R', 'A', 'V', 'G', '\0'};
-constexpr std::int32_t kNcvAverageVersion = 1;
+struct NcvAverageHeader {
+    std::int64_t chunk_id = 0;
+    std::int64_t n_core = 0;
+};
+static_assert(std::is_trivially_copyable_v<NcvAverageHeader>,
+              "the .ncvavg header is a POD block");
+static_assert(sizeof(NcvAverageHeader) == 2 * 8, "the .ncvavg header has no padding");
 
 }  // namespace
 
 std::string chunk_ncv_average_path(const std::string& dir, int chunk_id) {
-    return (fs::path(dir) / ("chunk-" + std::to_string(chunk_id) + ".ncvavg")).string();
+    return scratch_path(dir, ScratchKind::ChunkNcvAverage, chunk_id);
 }
 
 void write_chunk_ncv_average(const std::string& dir, int chunk_id,
                              const Eigen::MatrixXf& averaged) {
-    const std::string path = chunk_ncv_average_path(dir, chunk_id);
-    const std::string tmp = path + ".tmp";
-    std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
-    if (!out) throw std::runtime_error("chunk ncv: cannot write '" + tmp + "'");
-    out.write(kNcvAverageMagic, sizeof(kNcvAverageMagic));
-    out.write(reinterpret_cast<const char*>(&kNcvAverageVersion), sizeof(kNcvAverageVersion));
-    out.write(reinterpret_cast<const char*>(&chunk_id), sizeof(chunk_id));
-    const std::int64_t core = static_cast<std::int64_t>(averaged.cols());
-    out.write(reinterpret_cast<const char*>(&core), sizeof(core));
     if (averaged.rows() != 3) {
         throw std::runtime_error("chunk ncv: the averaged coordinates must have 3 rows");
     }
-    if (averaged.size() > 0) {
-        // Eigen stores a column-major 3 x n matrix as one contiguous block, the
-        // per-row order the reader expects.
-        out.write(reinterpret_cast<const char*>(averaged.data()),
-                  static_cast<std::streamsize>(averaged.size() * sizeof(float)));
-    }
-    out.flush();
-    if (!out) throw std::runtime_error("chunk ncv: cannot write '" + tmp + "'");
-    out.close();
-    std::error_code ec;
-    fs::rename(tmp, path, ec);
-    if (ec) {
-        fs::remove(tmp, ec);
-        throw std::runtime_error("chunk ncv: cannot rename '" + tmp + "' to '" + path + "'");
-    }
+    const std::string path = chunk_ncv_average_path(dir, chunk_id);
+    NcvAverageHeader header;
+    header.chunk_id = chunk_id;
+    header.n_core = static_cast<std::int64_t>(averaged.cols());
+    ScratchWriter out(path, std::size_t{1} << 20);
+    out.header(ScratchKind::ChunkNcvAverage, header);
+    // Eigen stores a column-major 3 x n matrix as one contiguous block, the
+    // per-row order the reader expects.
+    out.write(averaged.data(), static_cast<std::size_t>(averaged.size()) * sizeof(float));
+    out.set_expected_bytes(static_cast<std::int64_t>(sizeof(ScratchPrefix) + sizeof(header)) +
+                           header.n_core * 3 * static_cast<std::int64_t>(sizeof(float)));
+    out.commit();
 }
 
 Eigen::MatrixXf read_chunk_ncv_average(const std::string& dir, int chunk_id,
                                        std::int64_t expected_core) {
     const std::string path = chunk_ncv_average_path(dir, chunk_id);
-    std::ifstream in(path, std::ios::binary);
-    if (!in) throw std::runtime_error("chunk ncv: cannot open '" + path + "'");
-    char magic[sizeof(kNcvAverageMagic)]{};
-    in.read(magic, sizeof(magic));
-    std::int32_t version = 0;
-    int id = -1;
-    std::int64_t core = -1;
-    in.read(reinterpret_cast<char*>(&version), sizeof(version));
-    in.read(reinterpret_cast<char*>(&id), sizeof(id));
-    in.read(reinterpret_cast<char*>(&core), sizeof(core));
-    if (!in || std::memcmp(magic, kNcvAverageMagic, sizeof(magic)) != 0 ||
-        version != kNcvAverageVersion || id != chunk_id || core < 0) {
-        throw std::runtime_error("chunk ncv: '" + path + "' is not a version " +
-                                 std::to_string(kNcvAverageVersion) +
-                                 " averaged-coordinate file of chunk " + std::to_string(chunk_id));
+    ScratchReader in(path);
+    const NcvAverageHeader header = in.header<NcvAverageHeader>(ScratchKind::ChunkNcvAverage);
+    if (header.chunk_id != chunk_id || header.n_core < 0 ||
+        in.bytes() != static_cast<std::int64_t>(sizeof(ScratchPrefix) + sizeof(header)) +
+                           header.n_core * 3 * static_cast<std::int64_t>(sizeof(float))) {
+        throw std::runtime_error("chunk ncv: '" + path +
+                                 "' is not an averaged-coordinate file of chunk " +
+                                 std::to_string(chunk_id));
     }
+    const std::int64_t core = header.n_core;
     if (expected_core >= 0 && core != expected_core) {
         throw std::runtime_error("chunk ncv: '" + path + "' has " + std::to_string(core) +
                                  " core rows, the .seg " + std::to_string(expected_core));
     }
     Eigen::MatrixXf out(3, static_cast<Eigen::Index>(core));
     if (core > 0) {
-        in.read(reinterpret_cast<char*>(out.data()),
-                static_cast<std::streamsize>(core * 3 * sizeof(float)));
-        if (!in) throw std::runtime_error("chunk ncv: truncated '" + path + "'");
+        in.read(out.data(), static_cast<std::size_t>(core * 3 * sizeof(float)),
+                "averaged coordinates");
     }
     return out;
 }

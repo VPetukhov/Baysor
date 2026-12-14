@@ -264,8 +264,9 @@ TEST(ChunkPriorCells, SnapsEligibleCellsWhole) {
         EXPECT_GT(prior_id, 0);
         expected_chunk[prior_id] = r.chunk;
     }
+    const ChunkStore prior_store(store_dir);
     for (const auto& c : meta.chunks) {
-        ChunkRowStream stream(store_dir + "/chunk-" + std::to_string(c.id) + ".mol");
+        ChunkRowStream stream(prior_store, c.id);
         while (stream.next()) {
             if (!stream.row().core) continue;
             const int prior = stream.row().prior;
@@ -312,8 +313,9 @@ TEST(ChunkPriorCells, HaloCoversEverySnappedCore) {
                   static_cast<std::int64_t>(std::floor(points[i].y / h)))].push_back(i);
     }
 
+    const ChunkStore halo_store(store_dir);
     for (const auto& c : meta.chunks) {
-        ChunkRowStream stream(store_dir + "/chunk-" + std::to_string(c.id) + ".mol");
+        ChunkRowStream stream(halo_store, c.id);
         std::unordered_set<std::int64_t> present;
         std::vector<std::size_t> core;
         while (stream.next()) {

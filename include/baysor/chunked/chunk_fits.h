@@ -392,13 +392,6 @@ ChunkComponentFit fit_chunk_component(const std::string& dir, int component,
 /// phase timings).
 void write_chunk_fits_json(const std::string& dir, const std::vector<ChunkComponentFit>& fits);
 
-/// Remove the fit scratch and the fitted parameters of a store: every
-/// `chunk-*` file with the extension `.nbr`, `.conf`, `.mrf`,
-/// `.mgraph`, `.mrfg`, `.nzg`, `.mrfprobs`, `.labels` or `.centre-keys`, every
-/// `chunk-*.params.*`, every `global-params-*` and `centres-*.bin`, and
-/// `fits.json`; the store's own `chunk-*.mol` and `chunks.json` are left to
-/// remove_chunk_store(). Used when a run discards its scratch.
-void remove_chunk_fit_files(const std::string& dir);
 
 /// The n_cells_init a run computes for a piece: the default from the molecule
 /// count, then the prior-aware cap of the monolith (2.25 x active prior

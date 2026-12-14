@@ -42,6 +42,8 @@ enum class ScratchKind : int {
     ChunkNcvAverage,
     PieceCentres,
     PieceParams,
+    PieceNcvModel,
+    PieceTrajectory,
     PieceFits,
     // stitch
     ChunkFin,
@@ -109,6 +111,8 @@ struct ScratchPrefix {
 };
 static_assert(sizeof(ScratchPrefix) == 16, "the scratch prefix is 16 bytes");
 
+/// The prefix of `kind` (throws when the kind is a JSON file).
+ScratchPrefix make_scratch_prefix(ScratchKind kind);
 /// Write the prefix of `kind` (throws when the kind is a JSON file).
 void write_scratch_prefix(std::ostream& out, ScratchKind kind);
 /// Read and validate the prefix of `kind`: a foreign magic names the file and
@@ -127,10 +131,15 @@ public:
     ScratchWriter(const ScratchWriter&) = delete;
     ScratchWriter& operator=(const ScratchWriter&) = delete;
 
+    /// Write the 16-byte prefix of `kind` only (a file with a bare array body).
+    void prefix(ScratchKind kind) {
+        const ScratchPrefix p = make_scratch_prefix(kind);
+        write(&p, sizeof(p));
+    }
     template <class H>
     void header(ScratchKind kind, const H& h) {
         static_assert(std::is_trivially_copyable_v<H>, "a scratch header is a POD block");
-        write_scratch_prefix(out_, kind);
+        prefix(kind);
         write(&h, sizeof(H));
     }
     void write(const void* data, std::size_t bytes);
@@ -170,6 +179,8 @@ class ScratchReader {
 public:
     explicit ScratchReader(const std::string& path);
 
+    /// Read and validate the 16-byte prefix of `kind` only.
+    void prefix(ScratchKind kind) { read_scratch_prefix(in_, kind, path_); }
     template <class H>
     H header(ScratchKind kind) {
         static_assert(std::is_trivially_copyable_v<H>, "a scratch header is a POD block");

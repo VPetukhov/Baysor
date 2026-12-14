@@ -2860,80 +2860,17 @@ namespace {
 nlohmann::ordered_json store_json(const ChunkStoreMeta& m);
 nlohmann::ordered_json chunk_block_json(const ChunkPlan& plan, const ChunkStoreMeta* store);
 
-constexpr char kChunkMagic[12] = "BAYSORCHUNK";
-constexpr std::int64_t kChunkHeaderBytes = 128;
-
-
 struct OutChunk {
-    std::ofstream file;
+    /// The records of the chunk, written through a temporary file and renamed
+    /// when the pass finishes (the buffer below bounds the memory of the
+    /// whole pass, not one chunk).
+    std::unique_ptr<ScratchWriter> file;
     std::vector<char> buffer;
-    /// The gene side file `chunk-<id>.gene`, flushed with the records.
-    std::ofstream gene_file;
-    std::vector<std::int32_t> gene_buffer;
     std::int64_t n_rows = 0;
     std::int64_t n_core = 0;
 };
 
-void write_header(OutChunk& out, const ChunkFileHeader& h) {
-    std::array<char, kChunkHeaderBytes> bytes{};
-    std::memcpy(bytes.data(), kChunkMagic, sizeof(kChunkMagic));
-    std::size_t off = sizeof(kChunkMagic);
-    auto put = [&](const void* p, std::size_t n) {
-        std::memcpy(bytes.data() + off, p, n);
-        off += n;
-    };
-    put(&h.version, sizeof(h.version));
-    put(&h.record_bytes, sizeof(h.record_bytes));
-    put(&h.component, sizeof(h.component));
-    put(&h.chunk_id, sizeof(h.chunk_id));
-    put(&h.local_id, sizeof(h.local_id));
-    put(&h.flags, sizeof(h.flags));
-    put(&h.n_rows, sizeof(h.n_rows));
-    put(&h.n_core, sizeof(h.n_core));
-    put(&h.n_input_rows, sizeof(h.n_input_rows));
-    out.file.seekp(0);
-    out.file.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
-    out.file.flush();
-    if (!out.file) {
-        throw std::runtime_error("chunk store: writing the header of chunk " +
-                                 std::to_string(h.chunk_id) + " failed");
-    }
-}
-
-ChunkFileHeader read_header(std::ifstream& in) {
-    std::array<char, kChunkHeaderBytes> bytes{};
-    in.read(bytes.data(), static_cast<std::streamsize>(bytes.size()));
-    if (!in || std::memcmp(bytes.data(), kChunkMagic, sizeof(kChunkMagic)) != 0) {
-        throw std::runtime_error("chunk store: bad file header (not a chunk file)");
-    }
-    ChunkFileHeader h;
-    std::size_t off = sizeof(kChunkMagic);
-    auto get = [&](void* p, std::size_t n) {
-        std::memcpy(p, bytes.data() + off, n);
-        off += n;
-    };
-    get(&h.version, sizeof(h.version));
-    get(&h.record_bytes, sizeof(h.record_bytes));
-    get(&h.component, sizeof(h.component));
-    get(&h.chunk_id, sizeof(h.chunk_id));
-    get(&h.local_id, sizeof(h.local_id));
-    get(&h.flags, sizeof(h.flags));
-    get(&h.n_rows, sizeof(h.n_rows));
-    get(&h.n_core, sizeof(h.n_core));
-    get(&h.n_input_rows, sizeof(h.n_input_rows));
-    if (h.version != 1 || h.record_bytes <= 0 || h.n_rows < 0 || h.n_core < 0 ||
-        h.n_core > h.n_rows) {
-        throw std::runtime_error("chunk store: invalid file header");
-    }
-    return h;
-}
-
-std::string chunk_file_name(int id) { return "chunk-" + std::to_string(id) + ".mol"; }
-
 } // namespace
-
-const char kChunkGeneMagic[12] = {'B', 'A', 'Y', 'S', 'O', 'R', 'G', 'E',
-                                  'N', 'E', 'S', '\0'};
 
 ChunkRecordLayout ChunkRecordLayout::from_flags(int flags) {
     ChunkRecordLayout layout;
@@ -2999,7 +2936,9 @@ std::int64_t estimated_scratch_bytes(const ChunkPlan& plan, std::int64_t record_
     // the count matrices are written straight into the piece's output, not
     // into the scratch). A file-mode fit's probability files are smaller than
     // the caches and are released before the segmentation.
-    std::int64_t bytes = rows * (record_bytes + 4);   // .mol records + .gene side file
+    // The store is charged the records plus the historical 4 B/row gene side
+    // file and header, so the estimate (a quoted output) stays as it was.
+    std::int64_t bytes = rows * (record_bytes + 4);
     bytes += (rows + edges) * 17;                     // .nbr: 17 B per row and per edge
     bytes += edges * 16;                              // .mgraph: the graph stage's adjacency
     // The half lists of the two caches (.nzg, .mrfg): a 4 B id per half-edge,
@@ -3021,26 +2960,7 @@ std::int64_t estimated_scratch_bytes(const ChunkPlan& plan, std::int64_t record_
     return bytes;
 }
 
-std::string chunk_gene_path(const std::string& dir, int chunk_id) {
-    return (fs::path(dir) / ("chunk-" + std::to_string(chunk_id) + ".gene")).string();
-}
 
-void remove_chunk_store(const std::string& dir) {
-    // The marker goes even when a killed pass never wrote it: the chunk files
-    // of such a pass are what the next store overwrites, and the rest of them
-    // would stay until the final cleanup.
-    std::error_code ec;
-    fs::remove(fs::path(dir) / "chunks.json", ec);
-    fs::remove(fs::path(dir) / "chunks.fingerprint", ec);
-    for (const auto& entry : fs::directory_iterator(dir, ec)) {
-        if (!entry.is_regular_file(ec)) continue;
-        const std::string name = entry.path().filename().string();
-        if (name.rfind("chunk-", 0) == 0 &&
-            (entry.path().extension() == ".mol" || entry.path().extension() == ".gene")) {
-            fs::remove(entry.path(), ec);
-        }
-    }
-}
 
 namespace {
 
@@ -3099,17 +3019,19 @@ int open_descriptor_count() {
 #endif
 }
 
-/// The store pass keeps two files open per chunk (`.mol` and `.gene`) on top of
-/// the descriptors the process holds. The usual soft limit of open files is
-/// 1,024, which a plan above about 500 chunks passes: raise the soft limit to
-/// what the pass needs when the hard limit allows it, and stop with the number
-/// to set otherwise (instead of "cannot write 'chunk-31.mol'").
+/// The chunk passes keep up to three files open per chunk (the store writes
+/// one `.mol` temporary; the stitch opens the `.mol` and `.seg` streams and
+/// the `.fin` writer of every chunk) on top of the descriptors the process
+/// holds. The usual soft limit of open files is 1,024, which a plan above about
+/// 320 chunks passes: raise the soft limit to what the passes need when the
+/// hard limit allows it, and stop with the number to set otherwise (instead of
+/// "cannot write 'chunk-31.mol'").
 void ensure_open_file_capacity(int n_chunks) {
 #if defined(__unix__) || defined(__APPLE__)
     struct rlimit limit {};
     if (::getrlimit(RLIMIT_NOFILE, &limit) != 0) return;
     const rlim_t need = static_cast<rlim_t>(
-        2 * static_cast<std::int64_t>(n_chunks) + 64 + open_descriptor_count());
+        3 * static_cast<std::int64_t>(n_chunks) + 64 + open_descriptor_count());
     if (limit.rlim_cur >= need) return;
     const bool hard_ok = limit.rlim_max == RLIM_INFINITY || limit.rlim_max >= need;
     if (hard_ok) {
@@ -3117,8 +3039,8 @@ void ensure_open_file_capacity(int n_chunks) {
         if (::setrlimit(RLIMIT_NOFILE, &limit) == 0) return;
     }
     throw std::runtime_error(
-        "chunk store: the plan has " + std::to_string(n_chunks) + " chunks and the store pass "
-        "needs about " + std::to_string(static_cast<std::int64_t>(need)) + " open files, above "
+        "chunk store: the plan has " + std::to_string(n_chunks) + " chunks and the store and "
+        "stitch passes need about " + std::to_string(static_cast<std::int64_t>(need)) + " open files, above "
         "the limit of this process; raise it with `ulimit -n " +
         std::to_string(static_cast<std::int64_t>(need)) + "` or plan fewer chunks (a larger "
         "--memory-limit or --chunk-size)");
@@ -3218,12 +3140,9 @@ std::optional<ChunkStoreMeta> reuse_chunk_store(const ChunkPlan& plan, const Chu
     if (meta.chunks.size() != plan.chunks.size()) return std::nullopt;
     for (const ChunkStoreChunk& chunk : meta.chunks) {
         const std::int64_t rows = chunk.core_rows + chunk.halo_rows;
-        std::error_code ec, gene_ec;
-        const auto mol = fs::file_size(fs::path(dir) / chunk_file_name(chunk.id), ec);
-        const auto gene = fs::file_size(chunk_gene_path(dir, chunk.id), gene_ec);
-        if (ec || gene_ec ||
-            static_cast<std::int64_t>(mol) != kChunkHeaderBytes + rows * meta.record_bytes ||
-            static_cast<std::int64_t>(gene) != kChunkGeneHeaderBytes + rows * 4) {
+        std::error_code ec;
+        const auto mol = fs::file_size(scratch_path(dir, ScratchKind::ChunkMol, chunk.id), ec);
+        if (ec || static_cast<std::int64_t>(mol) != rows * meta.record_bytes) {
             return std::nullopt;
         }
     }
@@ -3238,15 +3157,10 @@ ChunkStoreMeta write_chunk_store(const ChunkPlan& plan, const ChunkScanSpec& spe
     std::error_code ec;
     fs::create_directories(dir, ec);
     if (ec) throw std::runtime_error("chunk store: cannot create '" + dir + "': " + ec.message());
-    remove_chunk_store(dir);
+    remove_scratch_files(dir, kScratchStore);
 
     ChunkStoreMeta meta;
-    meta.params = plan.params;
     meta.halo_um = plan.halo_um;
-    meta.halo_bins = plan.halo_bins;
-    meta.margin_bins = plan.margin_bins;
-    meta.has_z_column = table_info.input_has_z;
-    meta.prior_stats = plan.prior_stats;
     if (table_info.input_has_z) meta.flags |= kChunkHasZ;
     if (table_info.input_has_transcript_id) meta.flags |= kChunkHasTranscriptId;
     if (table_info.input_has_confidence) meta.flags |= kChunkHasConfidence;
@@ -3256,11 +3170,6 @@ ChunkStoreMeta write_chunk_store(const ChunkPlan& plan, const ChunkScanSpec& spe
     }
     const ChunkRecordLayout layout = ChunkRecordLayout::from_flags(meta.flags);
     meta.record_bytes = static_cast<std::int32_t>(layout.bytes);
-    meta.grid.bin_um = plan.grid.bin_um;
-    meta.grid.origin_x = plan.grid.origin_x;
-    meta.grid.origin_y = plan.grid.origin_y;
-    meta.grid.nx = plan.grid.nx;
-    meta.grid.ny = plan.grid.ny;
     meta.map = plan.map;
 
     ensure_scratch_space(dir, estimated_scratch_bytes(plan, meta.record_bytes,
@@ -3326,23 +3235,8 @@ ChunkStoreMeta write_chunk_store(const ChunkPlan& plan, const ChunkScanSpec& spe
     for (int k = 1; k <= n_chunks; ++k) {
         const ChunkInfo& info = plan.chunks[idx(k - 1)];
         OutChunk& o = out[idx(k)];
-        o.file.open((fs::path(dir) / chunk_file_name(k)).string(),
-                    std::ios::binary | std::ios::trunc);
-        if (!o.file) throw std::runtime_error("chunk store: cannot write '" +
-                                              (fs::path(dir) / chunk_file_name(k)).string() + "'");
-        std::array<char, kChunkHeaderBytes> zeros{};
-        o.file.write(zeros.data(), static_cast<std::streamsize>(zeros.size()));
+        o.file = std::make_unique<ScratchWriter>(scratch_path(dir, ScratchKind::ChunkMol, k), 0);
         o.buffer.reserve(idx(buffer_rows * meta.record_bytes));
-        // The gene column next to the store: the count-matrix rebuild reads
-        // these 4 B/row instead of the whole record.
-        const std::string gene_path = chunk_gene_path(dir, k);
-        o.gene_file.open(gene_path, std::ios::binary | std::ios::trunc);
-        if (!o.gene_file) {
-            throw std::runtime_error("chunk store: cannot write '" + gene_path + "'");
-        }
-        std::array<char, kChunkGeneHeaderBytes> gene_zeros{};
-        o.gene_file.write(gene_zeros.data(), static_cast<std::streamsize>(gene_zeros.size()));
-        o.gene_buffer.reserve(idx(buffer_rows));
         ChunkStoreChunk sc;
         sc.id = k;
         sc.component = info.component;
@@ -3366,21 +3260,7 @@ ChunkStoreMeta write_chunk_store(const ChunkPlan& plan, const ChunkScanSpec& spe
     auto flush = [&](int k) {
         OutChunk& o = out[idx(k)];
         if (o.buffer.empty()) return;
-        o.file.write(o.buffer.data(), static_cast<std::streamsize>(o.buffer.size()));
-        o.gene_file.write(reinterpret_cast<const char*>(o.gene_buffer.data()),
-                          static_cast<std::streamsize>(o.gene_buffer.size() *
-                                                       sizeof(std::int32_t)));
-        // A full disk passes the writes silently and every later write is a
-        // no-op: report it here, where the pass can stop.
-        if (!o.file) {
-            throw std::runtime_error("chunk store: writing '" +
-                                     (fs::path(dir) / chunk_file_name(k)).string() + "' failed");
-        }
-        if (!o.gene_file) {
-            throw std::runtime_error("chunk store: writing '" + chunk_gene_path(dir, k) +
-                                     "' failed");
-        }
-        o.gene_buffer.clear();
+        o.file->write(o.buffer.data(), o.buffer.size());
         buffered_bytes -= static_cast<std::int64_t>(o.buffer.size());
         o.buffer.clear();
     };
@@ -3468,7 +3348,6 @@ ChunkStoreMeta write_chunk_store(const ChunkPlan& plan, const ChunkScanSpec& spe
             record.core = !halo;
             o.buffer.resize(o.buffer.size() + idx(layout.bytes));
             layout.encode(record, o.buffer.data() + o.buffer.size() - layout.bytes);
-            o.gene_buffer.push_back(gene);
             if (!halo) o.n_core++;
             o.n_rows++;
             buffered_bytes += layout.bytes;
@@ -3507,46 +3386,13 @@ ChunkStoreMeta write_chunk_store(const ChunkPlan& plan, const ChunkScanSpec& spe
     std::int64_t scratch = 0;
     for (int k = 1; k <= n_chunks; ++k) {
         OutChunk& o = out[idx(k)];
-        ChunkFileHeader h;
-        h.record_bytes = meta.record_bytes;
-        h.component = plan.chunks[idx(k - 1)].component;
-        h.chunk_id = k;
-        h.local_id = plan.chunks[idx(k - 1)].local_id;
-        h.flags = meta.flags;
-        h.n_rows = o.n_rows;
-        h.n_core = o.n_core;
-        h.n_input_rows = n_input_rows;
-        write_header(o, h);
-        o.file.close();
-        if (!o.file) {
-            throw std::runtime_error("chunk store: writing '" +
-                                     (fs::path(dir) / chunk_file_name(k)).string() +
-                                     "' failed");
-        }
-        // The gene side file's header: its row count is the store's.
-        {
-            std::array<char, kChunkGeneHeaderBytes> gene_header{};
-            std::memcpy(gene_header.data(), kChunkGeneMagic, sizeof(kChunkGeneMagic));
-            std::size_t gene_off = sizeof(kChunkGeneMagic);
-            const std::int32_t gene_version = kChunkGeneVersion;
-            std::memcpy(gene_header.data() + gene_off, &gene_version, sizeof(gene_version));
-            gene_off += sizeof(gene_version);
-            std::memcpy(gene_header.data() + gene_off, &o.n_rows, sizeof(o.n_rows));
-            o.gene_file.seekp(0);
-            o.gene_file.write(gene_header.data(),
-                              static_cast<std::streamsize>(gene_header.size()));
-            o.gene_file.close();
-            if (!o.gene_file) {
-                throw std::runtime_error("chunk store: cannot write '" +
-                                         chunk_gene_path(dir, k) + "'");
-            }
-        }
-        std::error_code size_ec;
-        const auto bytes = fs::file_size(fs::path(dir) / chunk_file_name(k), size_ec);
-        std::error_code gene_ec;
-        const auto gene_bytes = fs::file_size(chunk_gene_path(dir, k), gene_ec);
-        const std::int64_t chunk_scratch = (size_ec ? 0 : static_cast<std::int64_t>(bytes)) +
-            (gene_ec ? 0 : static_cast<std::int64_t>(gene_bytes));
+        o.file->commit();
+        // The run_info figure of a chunk keeps its old charged size (the store
+        // header and the removed gene side file included), so that the
+        // outputs of a resumed or fresh run stay byte-identical; the files on
+        // disk hold the records only and are smaller.
+        const std::int64_t chunk_scratch =
+            128 + o.n_rows * meta.record_bytes + 24 + o.n_rows * 4;
         scratch += chunk_scratch;
         meta.chunks[idx(k - 1)].core_rows = o.n_core;
         meta.chunks[idx(k - 1)].halo_rows = o.n_rows - o.n_core;
@@ -3605,38 +3451,20 @@ nlohmann::ordered_json store_json(const ChunkStoreMeta& m) {
             {"box", {c.x_min, c.y_min, c.x_max, c.y_max}},
         });
     }
-    nlohmann::ordered_json grid = {
-        {"bin_um", m.grid.bin_um},
-        {"origin", {m.grid.origin_x, m.grid.origin_y}},
-        {"shape", {m.grid.nx, m.grid.ny}},
-    };
-    nlohmann::ordered_json out{
+    return nlohmann::ordered_json{
         {"format", "baysor-chunk-store"},
         {"version", m.format_version},
         {"record_bytes", m.record_bytes},
         {"flags", m.flags},
-        {"has_z_column", m.has_z_column},
         {"is_3d", m.is_3d},
-        {"params", {{"molecule_budget", m.params.molecule_budget},
-                    {"bin_um", kChunkBinUm},
-                    {"halo_factor", kChunkHaloFactor},
-                    {"halo_um", m.params.halo_um},
-                    {"chunk_every_component", m.params.chunk_every_component}}},
         {"halo_um", m.halo_um},
-        {"halo_bins", m.halo_bins},
-        {"margin_bins", m.margin_bins},
         {"n_molecules", m.n_molecules},
         {"n_input_rows", m.n_input_rows},
         {"scratch_bytes", m.scratch_bytes},
-        {"grid", grid},
         {"map", nlohmann::json::parse(m.map.to_json())},
         {"components", components},
         {"chunks", chunks},
     };
-    if (m.prior_stats.cells > 0 || m.prior_stats.unassigned_molecules > 0) {
-        out["prior_cells"] = prior_stats_json(m.prior_stats);
-    }
-    return out;
 }
 
 ChunkStoreMeta read_store_json(const nlohmann::json& j) {
@@ -3650,24 +3478,11 @@ ChunkStoreMeta read_store_json(const nlohmann::json& j) {
     m.format_version = version;
     m.record_bytes = j.at("record_bytes").get<std::int32_t>();
     m.flags = j.at("flags").get<std::int32_t>();
-    m.has_z_column = j.value("has_z_column", false);
     m.is_3d = j.value("is_3d", false);
-    const auto& p = j.at("params");
-    m.params.molecule_budget = p.value("molecule_budget", std::int64_t{16'000'000});
-    m.params.halo_um = p.value("halo_um", -1.0);
-    m.params.chunk_every_component = p.value("chunk_every_component", false);
     m.halo_um = j.value("halo_um", 0.0);
-    m.halo_bins = j.value("halo_bins", 0);
-    m.margin_bins = j.value("margin_bins", 0);
     m.n_molecules = j.value("n_molecules", std::int64_t{0});
     m.n_input_rows = j.value("n_input_rows", std::int64_t{0});
     m.scratch_bytes = j.value("scratch_bytes", std::int64_t{0});
-    const auto& g = j.at("grid");
-    m.grid.bin_um = g.at("bin_um").get<double>();
-    m.grid.origin_x = g.at("origin").at(0).get<std::int64_t>();
-    m.grid.origin_y = g.at("origin").at(1).get<std::int64_t>();
-    m.grid.nx = g.at("shape").at(0).get<std::int64_t>();
-    m.grid.ny = g.at("shape").at(1).get<std::int64_t>();
     m.map = ChunkMap::from_json(j.at("map").dump());
     for (const auto& c : j.at("components")) {
         ChunkStoreComponent component;
@@ -3711,12 +3526,6 @@ ChunkStore::ChunkStore(const std::string& dir) : dir_(dir) {
     meta_ = read_store_json(nlohmann::json::parse(in));
 }
 
-void ChunkStore::load_flags(int chunk_id, std::vector<std::uint8_t>* core) const {
-    ChunkRowStream rows((fs::path(dir_) / chunk_file_name(chunk_id)).string());
-    core->assign(idx(rows.rows()), 0);
-    for (std::size_t i = 0; rows.next(); ++i) (*core)[i] = rows.row().core ? 1 : 0;
-}
-
 MoleculeData ChunkStore::load_chunk(int chunk_id, std::vector<std::uint8_t>* core) const {
     const auto it = std::find_if(meta_.chunks.begin(), meta_.chunks.end(),
                                  [chunk_id](const ChunkStoreChunk& c) { return c.id == chunk_id; });
@@ -3727,10 +3536,7 @@ MoleculeData ChunkStore::load_chunk(int chunk_id, std::vector<std::uint8_t>* cor
     for (const auto& c : meta_.components) if (c.id == it->component) component = &c;
     if (!component) throw std::runtime_error("chunk store: no component of chunk " +
                                              std::to_string(chunk_id));
-    ChunkRowStream rows((fs::path(dir_) / chunk_file_name(chunk_id)).string());
-    if (rows.flags() != meta_.flags) {
-        throw std::runtime_error("chunk store: the chunk file does not match chunks.json");
-    }
+    ChunkRowStream rows(*this, chunk_id);
     MoleculeData data;
     const std::size_t n = idx(rows.rows());
     data.gene_names = component->gene_names;
@@ -3764,18 +3570,33 @@ MoleculeData ChunkStore::load_chunk(int chunk_id, std::vector<std::uint8_t>* cor
 // Streaming row reader (the stitching and finalisation passes)
 // ============================================================================
 
-ChunkRowStream::ChunkRowStream(const std::string& path, std::int64_t block_records)
-    : path_(path), block_records_(std::max<std::int64_t>(1, block_records)) {
-    file_.open(path, std::ios::binary);
-    if (!file_) throw std::runtime_error("chunk store: missing file '" + path + "'");
-    const ChunkFileHeader h = read_header(file_);
-    layout_ = ChunkRecordLayout::from_flags(h.flags);
-    if (h.record_bytes != layout_.bytes) {
-        throw std::runtime_error("chunk store: invalid file header of '" + path + "'");
+ChunkRowStream::ChunkRowStream(const ChunkStore& store, int chunk_id,
+                               std::int64_t block_records)
+    : path_(scratch_path(store.dir(), ScratchKind::ChunkMol, chunk_id)),
+      block_records_(std::max<std::int64_t>(1, block_records)) {
+    const ChunkStoreMeta& meta = store.meta();
+    const auto it = std::find_if(meta.chunks.begin(), meta.chunks.end(),
+                                 [chunk_id](const ChunkStoreChunk& c) { return c.id == chunk_id; });
+    if (it == meta.chunks.end()) {
+        throw std::runtime_error("chunk store: no chunk " + std::to_string(chunk_id));
     }
-    rows_total_ = h.n_rows;
-    chunk_id_ = h.chunk_id;
+    layout_ = ChunkRecordLayout::from_flags(meta.flags);
+    rows_total_ = it->core_rows + it->halo_rows;
+    chunk_id_ = chunk_id;
+    std::error_code ec;
+    const auto bytes = fs::file_size(path_, ec);
+    if (ec) throw std::runtime_error("chunk store: missing file '" + path_ + "'");
+    if (static_cast<std::int64_t>(bytes) != rows_total_ * layout_.bytes) {
+        throw std::runtime_error("chunk store: '" + path_ +
+                                 "' is truncated or has a size that does not match chunks.json");
+    }
+    file_.open(path_, std::ios::binary);
+    if (!file_) throw std::runtime_error("chunk store: cannot open '" + path_ + "'");
     block_.resize(idx(block_records_ * layout_.bytes));
+}
+
+ChunkRowStream ChunkStore::rows(int chunk_id, std::int64_t block_records) const {
+    return ChunkRowStream(*this, chunk_id, block_records);
 }
 
 void ChunkRowStream::fill() {

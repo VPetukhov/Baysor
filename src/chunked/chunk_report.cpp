@@ -43,97 +43,30 @@ namespace {
 
 namespace fs = std::filesystem;
 
-// One magic and one version per file format: a file of one kind must not pass
-// the check of another.
-constexpr char kSummaryMagic[12] = {'B', 'A', 'Y', 'S', 'O', 'R', 'R', 'E', 'P', '\0', '\0', '\0'};
-constexpr std::int32_t kSummaryVersion = 3;
-constexpr char kConvMagic[12] = {'B', 'A', 'Y', 'S', 'O', 'R', 'C', 'O', 'N', 'V', '\0', '\0'};
-constexpr std::int32_t kConvVersion = 1;
-constexpr char kOutlineMagic[12] = {'B', 'A', 'Y', 'S', 'O', 'R', 'O', 'U', 'T', 'L', '\0', '\0'};
-constexpr std::int32_t kOutlineVersion = 1;
-constexpr char kNcvSumsMagic[12] = {'B', 'A', 'Y', 'S', 'O', 'R', 'N', 'C', 'S', '\0', '\0', '\0'};
-constexpr std::int32_t kNcvSumsVersion = 1;
-
-/// The magic and version of one format.
-struct FileKind {
-    const char* magic;
-    std::int32_t version;
-};
-constexpr FileKind kSummaryFile{kSummaryMagic, kSummaryVersion};
-constexpr FileKind kConvFile{kConvMagic, kConvVersion};
-constexpr FileKind kOutlineFile{kOutlineMagic, kOutlineVersion};
-constexpr FileKind kNcvSumsFile{kNcvSumsMagic, kNcvSumsVersion};
 constexpr std::int32_t kHasTrace = 1 << 3;
 
-template <class T>
-void put(std::ofstream& out, const T& value) {
-    out.write(reinterpret_cast<const char*>(&value), sizeof(T));
-    if (!out) throw std::runtime_error("chunk report: cannot write the summary");
-}
-
-template <class T>
-T get(std::ifstream& in) {
-    T value{};
-    in.read(reinterpret_cast<char*>(&value), sizeof(T));
-    if (!in) throw std::runtime_error("chunk report: a summary is truncated");
-    return value;
-}
-
-void put_string(std::ofstream& out, const std::string& s) {
-    const std::int32_t n = static_cast<std::int32_t>(s.size());
-    put(out, n);
-    if (n > 0) out.write(s.data(), n);
-    if (!out) throw std::runtime_error("chunk report: cannot write the summary");
-}
-
-std::string get_string(std::ifstream& in) {
-    const std::int32_t n = get<std::int32_t>(in);
-    if (n < 0 || n > (1 << 28)) throw std::runtime_error("chunk report: a summary string is invalid");
-    std::string s(static_cast<std::size_t>(n), '\0');
-    if (n > 0) in.read(s.data(), n);
-    if (!in) throw std::runtime_error("chunk report: a summary is truncated");
-    return s;
-}
-
-void write_header(std::ofstream& out, const FileKind& kind) {
-    out.write(kind.magic, 12);
-    put<std::int32_t>(out, kind.version);
-}
-
-void check_header(std::ifstream& in, const FileKind& kind, const std::string& path,
-                  const char* what) {
-    char magic[12] = {};
-    in.read(magic, sizeof(magic));
-    if (!in || std::memcmp(magic, kind.magic, sizeof(magic)) != 0) {
-        throw std::runtime_error("chunk report: '" + path + "' is not " + what);
-    }
-    if (get<std::int32_t>(in) != kind.version) {
-        throw std::runtime_error("chunk report: '" + path + "' has another format version");
-    }
-}
-
-void write_trace(std::ofstream& out, const ChunkReportTrace& trace) {
+void write_trace(ScratchWriter& out, const ChunkReportTrace& trace) {
     for (const auto* v : {&trace.n_components.thresholds, &trace.n_components.counts}) {
-        put<std::int32_t>(out, static_cast<std::int32_t>(v->size()));
-        for (int x : *v) put<std::int32_t>(out, x);
+        out.put(static_cast<std::int32_t>(v->size()));
+        for (int x : *v) out.put(static_cast<std::int32_t>(x));
     }
-    for_each_stability_field(trace.stability, [&out](const auto& v) { put(out, v); });
+    for_each_stability_field(trace.stability, [&out](const auto& v) { out.put(v); });
 }
 
-ChunkReportTrace read_trace(std::ifstream& in) {
+ChunkReportTrace read_trace(ScratchReader& in) {
     ChunkReportTrace trace;
     for (auto* v : {&trace.n_components.thresholds, &trace.n_components.counts}) {
-        const std::int32_t n = get<std::int32_t>(in);
+        const std::int32_t n = in.get<std::int32_t>("a trace");
         if (n < 0 || n > (1 << 28)) throw std::runtime_error("chunk report: a trace is invalid");
         v->resize(static_cast<std::size_t>(n));
-        for (int& x : *v) x = get<std::int32_t>(in);
+        for (int& x : *v) x = in.get<std::int32_t>("a trace");
     }
     const ComponentTrace& c = trace.n_components;
     if (c.thresholds.empty() ? !c.counts.empty() : c.counts.size() % c.thresholds.size() != 0) {
         throw std::runtime_error("chunk report: a trace is invalid");
     }
     for_each_stability_field(trace.stability,
-                             [&in](auto& v) { v = get<std::remove_reference_t<decltype(v)>>(in); });
+                             [&in](auto& v) { v = in.get<std::remove_reference_t<decltype(v)>>("a trace"); });
     return trace;
 }
 
@@ -141,44 +74,33 @@ void write_summary(const std::string& path, const ChunkReportSummary& s) {
     static_assert(std::is_trivially_copyable_v<ChunkReportMolecule>);
     static_assert(sizeof(ChunkReportMolecule) == 64,
                   "the sample record is one 64-byte block, padding included");
-    write_file_atomically(path, [&](const std::string& tmp) {
-        std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
-        if (!out) throw std::runtime_error("chunk report: cannot write '" + tmp + "'");
-        write_header(out, kSummaryFile);
-        put(out, s.chunk_id);
-        put(out, s.component);
-        put<std::int32_t>(out, s.flags);
-        put<std::int32_t>(out, s.is_3d ? 1 : 0);
-        put(out, s.n_core);
-        put<std::int32_t>(out, static_cast<std::int32_t>(s.molecules.size()));
-        if (!s.molecules.empty()) {
-            out.write(reinterpret_cast<const char*>(s.molecules.data()),
-                      static_cast<std::streamsize>(s.molecules.size() * sizeof(ChunkReportMolecule)));
-            if (!out) throw std::runtime_error("chunk report: cannot write the summary");
-        }
-        put<std::int32_t>(out, static_cast<std::int32_t>(s.distances.size()));
-        if (!s.distances.empty()) {
-            out.write(reinterpret_cast<const char*>(s.distances.data()),
-                      static_cast<std::streamsize>(s.distances.size() * sizeof(double)));
-            if (!out) throw std::runtime_error("chunk report: cannot write the summary");
-        }
-        write_trace(out, s.trace);
-        close_checked(out, tmp);
-    });
+    ScratchWriter out(path, std::size_t{1} << 20);
+    out.prefix(ScratchKind::ChunkReport);
+    out.put(s.chunk_id);
+    out.put(s.component);
+    out.put<std::int32_t>(s.flags);
+    out.put<std::int32_t>(s.is_3d ? 1 : 0);
+    out.put(s.n_core);
+    out.put<std::int32_t>(static_cast<std::int32_t>(s.molecules.size()));
+    out.put_vector(s.molecules);
+    out.put<std::int32_t>(static_cast<std::int32_t>(s.distances.size()));
+    out.put_vector(s.distances);
+    write_trace(out, s.trace);
+    out.commit();
 }
 
 }  // namespace
 
 std::string chunk_report_summary_path(const std::string& dir, int chunk_id) {
-    return (fs::path(dir) / ("chunk-" + std::to_string(chunk_id) + ".report")).string();
+    return scratch_path(dir, ScratchKind::ChunkReport, chunk_id);
 }
 
 std::string chunk_convergence_path(const std::string& dir, int chunk_id) {
-    return (fs::path(dir) / ("chunk-" + std::to_string(chunk_id) + ".conv")).string();
+    return scratch_path(dir, ScratchKind::ChunkConv, chunk_id);
 }
 
 std::string chunk_ncv_gene_sums_path(const std::string& dir, int chunk_id) {
-    return (fs::path(dir) / ("chunk-" + std::to_string(chunk_id) + ".ncs")).string();
+    return scratch_path(dir, ScratchKind::ChunkNcs, chunk_id);
 }
 
 void write_chunk_ncv_gene_sums(const std::string& path, const Eigen::MatrixXd& sums,
@@ -186,113 +108,88 @@ void write_chunk_ncv_gene_sums(const std::string& path, const Eigen::MatrixXd& s
     if (sums.cols() != static_cast<Eigen::Index>(molecules.size())) {
         throw std::runtime_error("chunk report: the NCV gene sums do not match the gene table");
     }
-    write_file_atomically(path, [&](const std::string& tmp) {
-        std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
-        if (!out) throw std::runtime_error("chunk report: cannot write '" + tmp + "'");
-        write_header(out, kNcvSumsFile);
-        put<std::int32_t>(out, static_cast<std::int32_t>(sums.rows()));
-        put<std::int32_t>(out, static_cast<std::int32_t>(sums.cols()));
-        for (std::int64_t n : molecules) put<std::int64_t>(out, n);
-        // Row-major, gene by gene: the report reads one gene at a time.
-        for (Eigen::Index g = 0; g < sums.cols(); ++g) {
-            for (Eigen::Index k = 0; k < sums.rows(); ++k) put<double>(out, sums(k, g));
-        }
-        close_checked(out, tmp);
-    });
+    ScratchWriter out(path, std::size_t{1} << 20);
+    out.prefix(ScratchKind::ChunkNcs);
+    out.put<std::int32_t>(static_cast<std::int32_t>(sums.rows()));
+    out.put<std::int32_t>(static_cast<std::int32_t>(sums.cols()));
+    for (std::int64_t n : molecules) out.put(n);
+    // Row-major, gene by gene: the report reads one gene at a time.
+    for (Eigen::Index g = 0; g < sums.cols(); ++g) {
+        for (Eigen::Index k = 0; k < sums.rows(); ++k) out.put(sums(k, g));
+    }
+    out.commit();
 }
 
 ChunkNcvGeneSums read_chunk_ncv_gene_sums(const std::string& path) {
-    std::ifstream in(path, std::ios::binary);
-    if (!in) throw std::runtime_error("chunk report: cannot read '" + path + "'");
-    check_header(in, kNcvSumsFile, path, "an NCV gene-sum file");
+    ScratchReader in(path);
+    in.prefix(ScratchKind::ChunkNcs);
     ChunkNcvGeneSums s;
-    s.n_components = get<std::int32_t>(in);
-    s.n_genes = get<std::int32_t>(in);
+    s.n_components = in.get<std::int32_t>("an NCV gene-sum file");
+    s.n_genes = in.get<std::int32_t>("an NCV gene-sum file");
     if (s.n_components < 0 || s.n_components > 1000 || s.n_genes < 0 || s.n_genes > (1 << 26)) {
         throw std::runtime_error("chunk report: '" + path + "' has an invalid shape");
     }
     s.molecules.resize(static_cast<std::size_t>(s.n_genes));
-    for (auto& n : s.molecules) n = get<std::int64_t>(in);
+    for (auto& n : s.molecules) n = in.get<std::int64_t>("an NCV gene-sum file");
     s.sums.resize(s.n_components, s.n_genes);
     for (Eigen::Index g = 0; g < s.n_genes; ++g) {
-        for (Eigen::Index k = 0; k < s.n_components; ++k) s.sums(k, g) = get<double>(in);
+        for (Eigen::Index k = 0; k < s.n_components; ++k) {
+            s.sums(k, g) = in.get<double>("an NCV gene-sum file");
+        }
     }
     return s;
 }
 
 std::string chunk_outline_path(const std::string& dir, int chunk_id) {
-    return (fs::path(chunk_final_dir(dir)) /
-            ("final-" + std::to_string(chunk_id) + ".outline"))
-        .string();
+    return scratch_path(dir, ScratchKind::ChunkOutline, chunk_id);
 }
 
 void write_chunk_outlines(const std::string& path, const PolygonCollection& polygons) {
-    write_file_atomically(path, [&](const std::string& tmp) {
-        std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
-        if (!out) throw std::runtime_error("chunk report: cannot write '" + tmp + "'");
-        write_header(out, kOutlineFile);
-        put<std::int32_t>(out, static_cast<std::int32_t>(polygons.size()));
-        for (const auto& [name, poly] : polygons) {
-            const int cell = cell_id_from_name(name);
-            if (cell <= 0 || poly.size() == 0) {
-                put<std::int32_t>(out, 0);
-                put<std::int32_t>(out, 0);
-                continue;
-            }
-            const bool cols = poly.rows() == 2;
-            const int n = static_cast<int>(cols ? poly.cols() : poly.rows());
-            put<std::int32_t>(out, cell);
-            put<std::int32_t>(out, n);
-            // The vertices as one block, without the per-vertex write.
-            std::vector<double> xy(static_cast<std::size_t>(2 * n));
-            for (int k = 0; k < n; ++k) {
-                xy[static_cast<std::size_t>(2 * k)] = cols ? poly(0, k) : poly(k, 0);
-                xy[static_cast<std::size_t>(2 * k) + 1] = cols ? poly(1, k) : poly(k, 1);
-            }
-            out.write(reinterpret_cast<const char*>(xy.data()),
-                      static_cast<std::streamsize>(xy.size() * sizeof(double)));
-            if (!out) throw std::runtime_error("chunk report: cannot write the outlines");
+    ScratchWriter out(path, std::size_t{1} << 20);
+    out.prefix(ScratchKind::ChunkOutline);
+    out.put<std::int32_t>(static_cast<std::int32_t>(polygons.size()));
+    for (const auto& [name, poly] : polygons) {
+        const int cell = cell_id_from_name(name);
+        if (cell <= 0 || poly.size() == 0) {
+            out.put<std::int32_t>(0);
+            out.put<std::int32_t>(0);
+            continue;
         }
-        close_checked(out, tmp);
-    });
-}
-
-namespace {
-
-/// The file format check both outline readers share.
-std::ifstream open_outline_file(const std::string& path, std::int32_t* n_polygons) {
-    std::ifstream in(path, std::ios::binary);
-    if (!in) return in;
-    check_header(in, kOutlineFile, path, "an outline file");
-    *n_polygons = get<std::int32_t>(in);
-    if (*n_polygons < 0 || *n_polygons > (1 << 26)) {
-        throw std::runtime_error("chunk report: an outline file is invalid");
+        const bool cols = poly.rows() == 2;
+        const int n = static_cast<int>(cols ? poly.cols() : poly.rows());
+        out.put<std::int32_t>(cell);
+        out.put<std::int32_t>(n);
+        // The vertices as one block, without the per-vertex write.
+        std::vector<double> xy(static_cast<std::size_t>(2 * n));
+        for (int k = 0; k < n; ++k) {
+            xy[static_cast<std::size_t>(2 * k)] = cols ? poly(0, k) : poly(k, 0);
+            xy[static_cast<std::size_t>(2 * k) + 1] = cols ? poly(1, k) : poly(k, 1);
+        }
+        out.write(xy.data(), xy.size() * sizeof(double));
     }
-    return in;
+    out.commit();
 }
-
-}  // namespace
 
 std::size_t read_chunk_outlines_in_windows(const std::string& path, const std::vector<BBox>& windows,
                                            std::int64_t cell_offset,
                                            PolygonCollection* out) {
-    std::ifstream in(path, std::ios::binary);
-    if (!in) return 0;
-    std::int32_t n_polygons = 0;
-    in = open_outline_file(path, &n_polygons);
-    if (!in) return 0;
+    std::ifstream probe(path, std::ios::binary);
+    if (!probe) return 0;
+    probe.close();
+    ScratchReader in(path);
+    in.prefix(ScratchKind::ChunkOutline);
+    const std::int32_t n_polygons = in.get<std::int32_t>("an outline file");
+    if (n_polygons < 0 || n_polygons > (1 << 26)) {
+        throw std::runtime_error("chunk report: an outline file is invalid");
+    }
     std::size_t kept = 0;
     std::vector<double> xy;
     for (std::int32_t i = 0; i < n_polygons; ++i) {
-        const std::int32_t cell = get<std::int32_t>(in);
-        const std::int32_t n = get<std::int32_t>(in);
+        const std::int32_t cell = in.get<std::int32_t>("an outline file");
+        const std::int32_t n = in.get<std::int32_t>("an outline file");
         if (n < 0 || n > (1 << 28)) throw std::runtime_error("chunk report: an outline is invalid");
         xy.resize(static_cast<std::size_t>(2 * std::max<std::int32_t>(n, 0)));
-        if (!xy.empty()) {
-            in.read(reinterpret_cast<char*>(xy.data()),
-                    static_cast<std::streamsize>(xy.size() * sizeof(double)));
-            if (!in) throw std::runtime_error("chunk report: an outline is truncated");
-        }
+        if (!xy.empty()) in.read(xy.data(), xy.size() * sizeof(double), "an outline file");
         if (cell <= 0 || n == 0) continue;
         // The polygon's own bbox against the drawn windows: only the insets
         // that show it need it.
@@ -430,7 +327,8 @@ std::size_t read_store_insets(const std::string& dir, const ChunkStoreMeta& meta
         if (component >= 0 && chunk.component != component) continue;
         if (!chunk_meets_windows(chunk, pad, drawn)) continue;
         const std::int64_t n_rows = chunk.core_rows + chunk.halo_rows;
-        ChunkRowStream rows((fs::path(dir) / ("chunk-" + std::to_string(chunk.id) + ".mol")).string());
+        const ChunkStore store(dir);
+        ChunkRowStream rows(store, chunk.id);
         ChunkSegMoleculeStream seg(chunk_seg_path(dir, chunk.id));
         ChunkFinStream fin(chunk_fin_path(dir, chunk.id));
         std::int64_t i = 0;
@@ -649,73 +547,49 @@ std::size_t read_inset_molecules(const std::string& dir, const ChunkStoreMeta& m
     return kept;
 }
 
-void remove_chunk_report_files(const std::string& dir) {
-    std::error_code ec;
-    if (!fs::is_directory(dir, ec)) return;
-    for (const auto& entry : fs::directory_iterator(dir, ec)) {
-        if (!entry.is_regular_file(ec)) continue;
-        const std::string name = entry.path().filename().string();
-        if (name.rfind("chunk-", 0) != 0) continue;
-        const std::string ext = entry.path().extension().string();
-        if (ext == ".report" || ext == ".conv" || ext == ".ncs") fs::remove(entry.path(), ec);
-    }
-}
+
 
 void write_chunk_report_summary(const std::string& path, const ChunkReportSummary& summary) {
     write_summary(path, summary);
 }
 
 ChunkReportSummary read_chunk_report_summary(const std::string& path) {
-    std::ifstream in(path, std::ios::binary);
-    if (!in) throw std::runtime_error("chunk report: cannot read '" + path + "'");
-    check_header(in, kSummaryFile, path, "a report summary");
+    ScratchReader in(path);
+    in.prefix(ScratchKind::ChunkReport);
     ChunkReportSummary s;
-    s.chunk_id = get<std::int32_t>(in);
-    s.component = get<std::int32_t>(in);
-    s.flags = get<std::int32_t>(in);
-    s.is_3d = get<std::int32_t>(in) != 0;
-    s.n_core = get<std::int64_t>(in);
-    const std::int32_t n_molecules = get<std::int32_t>(in);
+    s.chunk_id = in.get<std::int32_t>("a report summary");
+    s.component = in.get<std::int32_t>("a report summary");
+    s.flags = in.get<std::int32_t>("a report summary");
+    s.is_3d = in.get<std::int32_t>("a report summary") != 0;
+    s.n_core = in.get<std::int64_t>("a report summary");
+    const std::int32_t n_molecules = in.get<std::int32_t>("a report summary");
     if (n_molecules < 0 || n_molecules > (1 << 28)) throw std::runtime_error("chunk report: a sample is invalid");
-    s.molecules.resize(static_cast<std::size_t>(n_molecules));
-    if (n_molecules > 0) {
-        in.read(reinterpret_cast<char*>(s.molecules.data()),
-                static_cast<std::streamsize>(s.molecules.size() * sizeof(ChunkReportMolecule)));
-        if (!in) throw std::runtime_error("chunk report: a sample is truncated");
-    }
-    const std::int32_t n_distances = get<std::int32_t>(in);
+    s.molecules = in.get_vector<ChunkReportMolecule>(
+        static_cast<std::size_t>(n_molecules), "a report summary");
+    const std::int32_t n_distances = in.get<std::int32_t>("a report summary");
     if (n_distances < 0 || n_distances > (1 << 28)) throw std::runtime_error("chunk report: distances are invalid");
-    s.distances.resize(static_cast<std::size_t>(n_distances));
-    if (n_distances > 0) {
-        in.read(reinterpret_cast<char*>(s.distances.data()),
-                static_cast<std::streamsize>(s.distances.size() * sizeof(double)));
-        if (!in) throw std::runtime_error("chunk report: a summary is truncated");
-    }
+    s.distances = in.get_vector<double>(static_cast<std::size_t>(n_distances), "a report summary");
     s.trace = read_trace(in);
     s.has_trace = (s.flags & kHasTrace) != 0;
     return s;
 }
 
 void write_chunk_convergence(const std::string& path, const ChunkReportTrace& trace) {
-    write_file_atomically(path, [&](const std::string& tmp) {
-            std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
-            if (!out) throw std::runtime_error("chunk report: cannot write '" + tmp + "'");
-            write_header(out, kConvFile);
-            write_trace(out, trace);
-            close_checked(out, tmp);
-    });
+    ScratchWriter out(path, std::size_t{1} << 16);
+    out.prefix(ScratchKind::ChunkConv);
+    write_trace(out, trace);
+    out.commit();
 }
 
 bool read_chunk_convergence(const std::string& path, ChunkReportTrace* trace) {
-    std::ifstream in(path, std::ios::binary);
-    if (!in) return false;
     try {
-        check_header(in, kConvFile, path, "a convergence file");
+        ScratchReader in(path);
+        in.prefix(ScratchKind::ChunkConv);
+        *trace = read_trace(in);
+        return true;
     } catch (const std::exception&) {
         return false;
     }
-    *trace = read_trace(in);
-    return true;
 }
 
 bool report_sample_keeps(std::int64_t core_index, std::int64_t input_row, std::int64_t stride,
@@ -742,7 +616,8 @@ void write_chunk_report_summary_from_files(const std::string& dir, const ChunkSt
         read_chunk_fin(dir, chunk.id, n_rows, /*fingerprint=*/0);
     const std::vector<double> distances = chunk_phase1_distances(dir, chunk.id);
 
-    ChunkRowStream rows((fs::path(dir) / ("chunk-" + std::to_string(chunk.id) + ".mol")).string());
+    const ChunkStore store(dir);
+    ChunkRowStream rows(store, chunk.id);
     ChunkSegMoleculeStream seg(chunk_seg_path(dir, chunk.id));
     std::int64_t i = 0, core_index = 0;
     while (rows.next()) {

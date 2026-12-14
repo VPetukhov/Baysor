@@ -25,9 +25,8 @@ inline float ncv_log_transform(float value) {
     return std::log(value * 10000.0f + 1e-5f);
 }
 
-/// Version of the companion binary file written next to a parameters JSON; a
-/// file of another version is not read.
-inline constexpr int kNcvModelVersion = 2;
+/// Format version of the NCV model stored with a piece's parameters.
+inline constexpr int kNcvModelVersion = 1;
 
 /// The LAB normalisation of `fit_lab_normalization_params` /
 /// `apply_lab_normalization_params`, stored so that a chunk applies the

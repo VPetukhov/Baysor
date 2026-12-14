@@ -408,7 +408,11 @@ TEST(ChunkRunner, SingleChunkNcvColorsMatchTheMonolith) {
     ChunkStore store(fixture.store);
     MoleculeData data = store.load_chunk(1);
     const std::int64_t n = data.n_molecules();
-    data.confidence = read_binary_file<double>(chunk_confidence_path(fixture.store, 1), n);
+    {
+        ScratchReader conf(chunk_confidence_path(fixture.store, 1));
+        conf.prefix(ScratchKind::ChunkConfidence);
+        data.confidence = conf.get_vector<double>(static_cast<std::size_t>(n), "confidence");
+    }
     std::vector<NarrowMoleculeIndex> order = spatial_molecule_order<NarrowMoleculeIndex>(data);
     if (!order.empty()) permute_molecules(data, order);
     const int k = default_param_value("composition_neighborhood",
@@ -581,7 +585,7 @@ TEST(ChunkRunner, OneChunkPieceReportSummaryIsSampledWithTheRunsStride) {
         EXPECT_EQ(static_cast<std::int64_t>(summary.molecules.size()),
                   (summary.n_core + stride - 1) / stride) << stride;
         std::filesystem::remove(chunk_report_summary_path(fixture.store, 1));
-        remove_chunk_final(fixture.store);
+        remove_scratch_files(fixture.store, kScratchFinal);
     }
 }
 
@@ -602,7 +606,7 @@ TEST(ChunkRunner, TheSegFormatVersionIsChecked) {
 
     // This build reads its own file back whole.
     const ChunkSegFile seg = read_chunk_seg(path);
-    EXPECT_EQ(seg.version, kChunkSegVersion);
+    EXPECT_EQ(static_cast<unsigned char>(bytes[12]), static_cast<unsigned char>(kScratchVersion));
     EXPECT_EQ(static_cast<std::int64_t>(seg.molecules.size()), seg.n_rows);
     EXPECT_EQ(static_cast<std::int64_t>(seg.cells.size()), seg.n_cells);
     EXPECT_EQ(static_cast<std::int64_t>(seg.expected.size()), seg.n_expected);
@@ -616,15 +620,16 @@ TEST(ChunkRunner, TheSegFormatVersionIsChecked) {
     EXPECT_THROW_MSG(read_chunk_seg_meta(path), std::runtime_error,
                      "is truncated or has a size that does not match its header");
 
-    // The previous format version (2): refused with both version numbers.
+    // A file of another build (version 2): refused with the one message.
     {
         std::string old = bytes;
         const std::int32_t version = 2;
-        std::memcpy(old.data() + offsetof(ChunkSegMeta, version), &version, sizeof(version));
+        std::memcpy(old.data() + 12, &version, sizeof(version));
         std::ofstream out(path, std::ios::binary | std::ios::trunc);
         out.write(old.data(), static_cast<std::streamsize>(old.size()));
     }
     EXPECT_THROW_MSG(read_chunk_seg_meta(path), std::runtime_error,
-                     "has .seg format version 2; this Baysor reads version 3");
-    EXPECT_THROW_MSG(read_chunk_seg(path), std::runtime_error, "has .seg format version 2");
+                     "was written by another build; run without --resume");
+    EXPECT_THROW_MSG(read_chunk_seg(path), std::runtime_error,
+                     "was written by another build; run without --resume");
 }

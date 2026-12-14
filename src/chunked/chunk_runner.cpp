@@ -56,12 +56,11 @@ double seconds_since(const clock_type::time_point& t0) {
 // The .seg file
 // ============================================================================
 
-constexpr char kSegMagic[12] = {'B', 'A', 'Y', 'S', 'O', 'R', 'S', 'E', 'G', '\0', '\0', '\0'};
-constexpr std::int64_t kSegHeaderBytes = sizeof(ChunkSegMeta);
+constexpr std::int64_t kSegHeaderBytes = sizeof(ScratchPrefix) + sizeof(ChunkSegMeta);
 constexpr std::int64_t kSegMoleculeBytes = sizeof(ChunkSegMolecule);
 constexpr std::int64_t kSegCellBytes = sizeof(ChunkSegCell);
 constexpr std::int64_t kSegExpectedBytes = sizeof(ChunkSegExpected);
-constexpr std::int64_t kSegFlagsOffset = offsetof(ChunkSegMeta, flags);
+constexpr std::int64_t kSegFlagsOffset = sizeof(ScratchPrefix) + offsetof(ChunkSegMeta, flags);
 constexpr std::size_t kSegCoreOffset = offsetof(ChunkSegMolecule, core);
 constexpr std::size_t kSegColorOffset = offsetof(ChunkSegMolecule, ncv_color);
 
@@ -80,99 +79,15 @@ std::int64_t seg_expected_offset(const ChunkSegMeta& h) {
     return seg_cell_offset(h) + h.n_cells * kSegCellBytes;
 }
 
-/// A buffered binary writer of a `.seg` file: the header first, then the
-/// sections; finish() checks the written size against the header and renames
-/// the temporary file to the final name, so a truncated file never appears
-/// under a final name.
-class SegWriter {
-public:
-    SegWriter(std::string tmp_path, std::string path, ChunkSegMeta header)
-        : tmp_path_(std::move(tmp_path)), path_(std::move(path)) {
-        std::memcpy(header.magic, kSegMagic, sizeof(kSegMagic));
-        header_ = header;
-        out_.open(tmp_path_, std::ios::binary | std::ios::trunc);
-        if (!out_) fail();
-        buffer_.reserve(kBufferBytes);
-        write(&header_, sizeof(header_));
-    }
-
-    void write(const void* data, std::size_t n) {
-        if (n == 0) return;
-        if (buffer_.size() + n > buffer_.capacity()) flush();
-        if (n > buffer_.capacity()) {
-            out_.write(static_cast<const char*>(data), static_cast<std::streamsize>(n));
-            if (!out_) fail();
-        } else {
-            const char* p = static_cast<const char*>(data);
-            buffer_.insert(buffer_.end(), p, p + n);
-        }
-        offset_ += static_cast<std::int64_t>(n);
-    }
-
-    template <class T>
-    void pod(const T& v) {
-        write(&v, sizeof(v));
-    }
-
-    void finish() {
-        flush();
-        out_.flush();
-        if (!out_) fail();
-        out_.close();
-        if (!out_) fail();
-        const std::int64_t want = seg_file_bytes(header_);
-        if (offset_ != want) {
-            throw std::runtime_error("chunk runner: the .seg sections of '" + tmp_path_ + "' take " +
-                                     std::to_string(offset_) + " bytes, the header says " +
-                                     std::to_string(want));
-        }
-        std::error_code ec;
-        fs::rename(tmp_path_, path_, ec);
-        if (ec) {
-            fs::remove(tmp_path_, ec);
-            throw std::runtime_error("chunk runner: cannot rename '" + tmp_path_ + "' to '" + path_ +
-                                     "': " + ec.message());
-        }
-    }
-
-private:
-    static constexpr std::size_t kBufferBytes = 1 << 20;
-
-    void flush() {
-        if (buffer_.empty()) return;
-        out_.write(buffer_.data(), static_cast<std::streamsize>(buffer_.size()));
-        buffer_.clear();
-        if (!out_) fail();
-    }
-
-    [[noreturn]] void fail() const {
-        throw std::runtime_error("chunk runner: cannot write '" + tmp_path_ + "'");
-    }
-
-    std::string tmp_path_;
-    std::string path_;
-    ChunkSegMeta header_;
-    std::ofstream out_;
-    std::vector<char> buffer_;
-    std::int64_t offset_ = 0;
-};
-
-/// Read and validate a `.seg` header: the magic, the version and the file size
-/// against the header's counts. Throws std::runtime_error on a missing,
-/// truncated or foreign file.
+/// Read and validate a `.seg` header: the prefix (magic and version) and the
+/// file size against the header's counts. Throws std::runtime_error on a
+/// missing, truncated or foreign file.
 ChunkSegMeta read_seg_header(std::istream& in, const std::string& path) {
-    ChunkSegMeta h;
-    in.read(reinterpret_cast<char*>(&h), sizeof(h));
+    read_scratch_prefix(in, ScratchKind::ChunkSeg, path);
+    ChunkSegMeta h{};
+    in.read(reinterpret_cast<char*>(&h), static_cast<std::streamsize>(sizeof(h)));
     if (!in) throw std::runtime_error("chunk runner: '" + path + "' is truncated");
-    if (std::memcmp(h.magic, kSegMagic, sizeof(kSegMagic)) != 0) {
-        throw std::runtime_error("chunk runner: '" + path + "' is not a .seg file");
-    }
-    if (h.version != kChunkSegVersion) {
-        throw std::runtime_error("chunk runner: '" + path + "' has .seg format version " +
-                                 std::to_string(h.version) + "; this Baysor reads version " +
-                                 std::to_string(kChunkSegVersion));
-    }
-    if (h.n_rows < 0 || h.n_cells < 0 || h.n_genes < 0 || h.n_expected < 0) {
+    if (h.n_rows < 0 || h.n_cells < 0 || h.n_genes < 0 || h.n_expected < 0 || h.n_core < 0) {
         throw std::runtime_error("chunk runner: '" + path + "' has an invalid header");
     }
     std::error_code ec;
@@ -336,7 +251,7 @@ std::uint64_t chunk_seg_fingerprint(const std::string& dir, const ChunkStoreMeta
                                     const ChunkSegOptions& options,
                                     std::uint64_t piece_files_digest) {
     Hasher64 h;
-    const std::int32_t version = kChunkSegVersion;
+    const std::int32_t version = kScratchVersion;
     h.update(&version, sizeof(version));
     h.update(&meta.format_version, sizeof(meta.format_version));
     h.update(&chunk.id, sizeof(chunk.id));
@@ -346,7 +261,7 @@ std::uint64_t chunk_seg_fingerprint(const std::string& dir, const ChunkStoreMeta
     h.update(&chunk.halo_rows, sizeof(chunk.halo_rows));
     h.update(&meta.record_bytes, sizeof(meta.record_bytes));
     h.update(&meta.flags, sizeof(meta.flags));
-    hash_file_contents(h, (fs::path(dir) / ("chunk-" + std::to_string(chunk.id) + ".mol")).string());
+    hash_file_contents(h, scratch_path(dir, ScratchKind::ChunkMol, chunk.id));
     hash_file_contents(h, chunk_nbr_path(dir, chunk.id));
     hash_file_contents(h, chunk_confidence_path(dir, chunk.id));
     hash_file_contents(h, chunk_labels_path(dir, chunk.id));
@@ -381,16 +296,16 @@ std::uint64_t chunk_seg_fingerprint(const std::string& dir, const ChunkStoreMeta
 // ============================================================================
 
 template <class T>
-std::vector<T> read_pod_file(const std::string& path, std::int64_t n, const char* what) {
-    std::vector<T> out(static_cast<std::size_t>(n));
-    std::ifstream in(path, std::ios::binary);
-    if (!in) throw std::runtime_error("chunk runner: cannot open the " + std::string(what) +
-                                      " '" + path + "'");
-    in.read(reinterpret_cast<char*>(out.data()),
-            static_cast<std::streamsize>(n * static_cast<std::int64_t>(sizeof(T))));
-    if (!in) throw std::runtime_error("chunk runner: truncated " + std::string(what) + " '" +
-                                      path + "'");
-    return out;
+std::vector<T> read_pod_file(const std::string& path, ScratchKind kind, std::int64_t n,
+                             const char* what) {
+    ScratchReader in(path);
+    in.prefix(kind);
+    if (in.bytes() != static_cast<std::int64_t>(sizeof(ScratchPrefix)) +
+                          n * static_cast<std::int64_t>(sizeof(T))) {
+        throw std::runtime_error("chunk runner: truncated " + std::string(what) + " '" +
+                                 path + "'");
+    }
+    return in.get_vector<T>(static_cast<std::size_t>(n), what);
 }
 
 // A chunk has at most 2^31 - 1 rows (the width of the phase-1 files), so the
@@ -471,11 +386,12 @@ ChunkInputs load_chunk_inputs(const std::string& dir, const ChunkStore& store,
     // The fitted confidence and the piece's final MRF labels, both in the
     // store's row order. A piece without molecule clustering has no .labels.
     in.data.confidence =
-        read_pod_file<double>(chunk_confidence_path(dir, chunk.id), n, "confidence");
+        read_pod_file<double>(chunk_confidence_path(dir, chunk.id), ScratchKind::ChunkConfidence,
+                              n, "confidence");
     in.has_labels = has_file(chunk_labels_path(dir, chunk.id));
     if (in.has_labels) {
         const std::vector<std::int32_t> labels = read_pod_file<std::int32_t>(
-            chunk_labels_path(dir, chunk.id), n, "cluster labels");
+            chunk_labels_path(dir, chunk.id), ScratchKind::ChunkLabels, n, "cluster labels");
         in.data.cluster.assign(labels.begin(), labels.end());
     }
 
@@ -656,7 +572,9 @@ void write_chunk_seg(const std::string& dir, const ChunkStoreChunk& chunk, const
                  (has_ac ? kSegHasAssignmentConfidence : 0) |
                  (!ncv_colors.empty() ? kSegHasNcv : 0) |
                  (has_cell_cluster ? kSegHasCellCluster : 0);
-    SegWriter writer(chunk_seg_temp_path(dir, chunk.id), chunk_seg_path(dir, chunk.id), meta);
+    ScratchWriter writer(chunk_seg_path(dir, chunk.id), std::size_t{1} << 20);
+    writer.header(ScratchKind::ChunkSeg, meta);
+    writer.set_expected_bytes(seg_file_bytes(meta));
     for (std::int64_t i = 0; i < n; ++i) {
         ChunkSegMolecule mol;
         mol.local_cell = seg.assignment[static_cast<std::size_t>(i)];
@@ -666,7 +584,7 @@ void write_chunk_seg(const std::string& dir, const ChunkStoreChunk& chunk, const
         mol.confidence = in.data.confidence[static_cast<std::size_t>(i)];
         mol.core = in.core[static_cast<std::size_t>(i)] ? 1 : 0;
         if (!ncv_colors.empty()) mol.ncv_color = ncv_colors[static_cast<std::size_t>(i)];
-        writer.pod(mol);
+        writer.put(mol);
     }
     writer.write(cells.data(), cells.size() * sizeof(ChunkSegCell));
     if (seg.expected_counts) {
@@ -677,15 +595,14 @@ void write_chunk_seg(const std::string& dir, const ChunkStoreChunk& chunk, const
                     const ChunkSegExpected entry{static_cast<std::int32_t>(row + 1),
                                                  static_cast<std::int32_t>(it.col()),
                                                  static_cast<float>(it.value())};
-                    writer.pod(entry);
+                    writer.put(entry);
                 }
             }
         }, *seg.expected_counts);
     }
-    writer.finish();
+    writer.commit();
     result->n_expected = meta.n_expected;
-    result->seg_bytes =
-        static_cast<std::int64_t>(fs::file_size(chunk_seg_path(dir, chunk.id)));
+    result->seg_bytes = seg_file_bytes(meta);
 }
 
 template <int N>
@@ -879,7 +796,7 @@ std::int64_t patch_chunk_seg_ncv_colors(const std::string& dir, int chunk_id,
     }
     io.clear();
     io.seekp(kSegFlagsOffset);
-    const std::int32_t flags = header.flags | kSegHasNcv;
+    const std::int64_t flags = header.flags | kSegHasNcv;
     io.write(reinterpret_cast<const char*>(&flags), sizeof(flags));
     io.flush();
     if (!io) throw std::runtime_error("chunk runner: cannot write the NCV colours to '" + path + "'");
@@ -891,23 +808,7 @@ std::int64_t patch_chunk_seg_ncv_colors(const std::string& dir, int chunk_id,
 // ============================================================================
 
 std::string chunk_seg_path(const std::string& dir, int chunk_id) {
-    return (fs::path(dir) / ("chunk-" + std::to_string(chunk_id) + ".seg")).string();
-}
-
-std::string chunk_seg_temp_path(const std::string& dir, int chunk_id) {
-    return (fs::path(dir) / ("chunk-" + std::to_string(chunk_id) + ".seg.tmp")).string();
-}
-
-void remove_chunk_segments(const std::string& dir) {
-    std::error_code ec;
-    if (!fs::is_directory(dir, ec)) return;
-    for (const auto& entry : fs::directory_iterator(dir, ec)) {
-        if (!entry.is_regular_file(ec)) continue;
-        const std::string name = entry.path().filename().string();
-        if (name.rfind("chunk-", 0) != 0) continue;
-        const std::string ext = entry.path().extension().string();
-        if (ext == ".seg" || ext == ".tmp" || ext == ".ncvavg") fs::remove(entry.path(), ec);
-    }
+    return scratch_path(dir, ScratchKind::ChunkSeg, chunk_id);
 }
 
 ChunkSegMeta read_chunk_seg_meta(const std::string& path) {
