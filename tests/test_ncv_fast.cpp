@@ -528,13 +528,20 @@ TEST(NcvFast, NcvMethodConfig) {
                                     std::string("[plotting]\nncv_method = \"") + value + "\"\n");
         EXPECT_EQ(baysor::load_config(path).plotting.ncv_method, value);
     }
+    // The loader keeps the value; fill_and_check_plotting_options (which every
+    // run and the CLI call) is the one check, as for the other enum-like strings.
     for (const char* legacy : {"ri", "dense", "sparse"}) {
         const auto path = dir.write(std::string("l_") + legacy + ".toml",
                                     std::string("[plotting]\nncv_method = \"") + legacy + "\"\n");
-        EXPECT_THROW_MSG(baysor::load_config(path), std::runtime_error, "were the NCV methods of the Julia Baysor");
+        auto opts = baysor::load_config(path);
+        EXPECT_EQ(opts.plotting.ncv_method, legacy);
+        EXPECT_THROW_MSG(baysor::fill_and_check_plotting_options(opts.plotting, 3),
+                         std::runtime_error, "were the NCV methods of the Julia Baysor");
     }
     const auto bad = dir.write("bad.toml", "[plotting]\nncv_method = \"umap\"\n");
-    EXPECT_THROW_MSG(baysor::load_config(bad), std::runtime_error, "ncv_method");
+    auto bad_opts = baysor::load_config(bad);
+    EXPECT_THROW_MSG(baysor::fill_and_check_plotting_options(bad_opts.plotting, 3),
+                     std::runtime_error, "ncv_method");
 
     // The params dump writes the effective value and reads back.
     baysor::RunOptions opts;
@@ -686,9 +693,9 @@ TEST(NcvFastCli, ResumeMayChangeTheMethod) {
     const std::string csv = write_two_block_csv(tmp);
     const fs::path out = tmp.path / "out";
     const std::string base = "run '" + csv + "' -m 10 -s 3 --iters 5 -t 2 -o '" + out.string() + "'";
-    setenv("BAYSOR_TEST_FAIL_AT", "ncv", 1);
+    setenv("BAYSOR_TEST", "fail_at=ncv", 1);
     auto r = baysor_test::cli::run_cli(tmp, base);
-    unsetenv("BAYSOR_TEST_FAIL_AT");
+    unsetenv("BAYSOR_TEST");
     ASSERT_EQ(r.exit_code, 3) << r.out << r.err;
     for (const std::string extra : {"--ncv-method no", "--skip-ncv-color", "--ncv-method full"}) {
         r = baysor_test::cli::run_cli(tmp, base + " --keep-checkpoints --resume " + extra);

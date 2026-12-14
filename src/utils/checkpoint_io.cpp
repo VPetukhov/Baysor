@@ -46,15 +46,6 @@ std::string errno_text() {
     return errno != 0 ? std::string(std::strerror(errno)) : std::string("I/O error");
 }
 
-#ifndef _WIN32
-void fsync_path(const std::string& path, bool directory) {
-    const int fd = ::open(path.c_str(), directory ? O_RDONLY | O_DIRECTORY : O_RDONLY);
-    if (fd < 0) return;
-    ::fsync(fd);
-    ::close(fd);
-}
-#endif
-
 std::uint64_t mix64(std::uint64_t x) {
     x ^= x >> 33;
     x *= 0xff51afd7ed558ccdULL;
@@ -64,22 +55,15 @@ std::uint64_t mix64(std::uint64_t x) {
     return x;
 }
 
-// Flushes the directory entry of `path` to disk (POSIX; no-op elsewhere).
-void sync_parent_directory(const std::string& path) {
+// Flushes `path` to disk: a file, or with `directory` a directory entry
+// (POSIX; no-op elsewhere). A file that cannot be flushed is an error.
+void sync_path(const std::string& path, bool directory) {
 #ifndef _WIN32
-    fs::path parent = fs::path(path).parent_path();
-    if (parent.empty()) parent = ".";
-    fsync_path(parent.string(), /*directory=*/true);
-#else
-    (void)path;
-#endif
-}
-
-// Flushes the file `path` to disk (POSIX; no-op elsewhere).
-void sync_file(const std::string& path) {
-#ifndef _WIN32
-    const int fd = ::open(path.c_str(), O_RDONLY);
-    if (fd < 0) throw std::runtime_error("cannot open '" + path + "' (" + errno_text() + ")");
+    const int fd = ::open(path.c_str(), O_RDONLY | (directory ? O_DIRECTORY : 0));
+    if (fd < 0) {
+        if (directory) return;  // the entry of a directory that is gone: nothing to flush
+        throw std::runtime_error("cannot open '" + path + "' (" + errno_text() + ")");
+    }
     const int err = (::fsync(fd) != 0) ? errno : 0;
     ::close(fd);
     if (err != 0 && err != EINVAL && err != EROFS) {
@@ -87,6 +71,7 @@ void sync_file(const std::string& path) {
     }
 #else
     (void)path;
+    (void)directory;
 #endif
 }
 
@@ -97,22 +82,25 @@ void sync_file(const std::string& path) {
 // ============================================================================
 
 void replace_file(const std::string& tmp_path, const std::string& path, bool sync) {
-    if (sync) sync_file(tmp_path);
+    if (sync) sync_path(tmp_path, /*directory=*/false);
     std::error_code ec;
     fs::rename(tmp_path, path, ec);
     if (ec) throw std::runtime_error("cannot rename '" + tmp_path + "' (" + ec.message() + ")");
-    if (sync) sync_parent_directory(path);
+    if (sync) {
+        fs::path parent = fs::path(path).parent_path();
+        if (parent.empty()) parent = ".";
+        sync_path(parent.string(), /*directory=*/true);
+    }
 }
 
 void write_file_atomically(const std::string& path,
-                           const std::function<void(const std::string&)>& write,
-                           bool sync) {
+                           const std::function<void(const std::string&)>& write) {
     const std::string tmp = path + ".tmp";
     std::error_code ec;
     fs::remove(tmp, ec);
     try {
         write(tmp);
-        if (fs::exists(tmp, ec)) replace_file(tmp, path, sync);
+        if (fs::exists(tmp, ec)) replace_file(tmp, path, /*sync=*/false);
     } catch (const std::bad_alloc&) {
         fs::remove(tmp, ec);
         throw;
@@ -269,17 +257,12 @@ void CompressedWriter::write(const void* data, std::size_t n_bytes) {
     }
 }
 
-void CompressedWriter::finish(bool sync) {
+void CompressedWriter::finish() {
     if (!impl_->block.empty()) impl_->flush_block();  // the last, partially filled block
     impl_->flush_block();  // the end marker
     blosc2_free_ctx(impl_->cctx);
     impl_->cctx = nullptr;
     if (std::fflush(impl_->f) != 0) impl_->fail(errno_text());
-#ifndef _WIN32
-    if (sync && ::fsync(fileno(impl_->f)) != 0 && errno != EINVAL && errno != EROFS) impl_->fail(errno_text());
-#else
-    (void)sync;
-#endif
     std::FILE* f = impl_->f;
     impl_->f = nullptr;
     if (std::fclose(f) != 0) impl_->fail(errno_text());

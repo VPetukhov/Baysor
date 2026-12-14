@@ -68,6 +68,29 @@ The test suite is GTest-based and lives in `tests/`. Build and run it with:
 `--test` runs `ctest` in the build directory. Please run the suite before
 submitting changes; do not weaken tests to make them pass.
 
+### Test-only switches
+
+A few environment variables exist for the tests, the profiling runs and the
+benchmarks. They are not a supported interface; they can change at any time:
+
+- `BAYSOR_TEST` is the test hooks: a comma-separated list of `name` or
+  `name=value`, read once at the start of the process. `interrupt_at=<point>`
+  simulates SIGTERM at a point of the run (the first-signal path), and
+  `fail_at=<point>` throws there (`fail_at=<point>:oom` throws an
+  out-of-memory error). The points are the `run_control::test_*_point()` calls
+  in the code, e.g. `bmm:<iteration>`, `chunk:<id>`, `clustering`, `load`,
+  `ncv`, `polygons`, `counts`. Example: `BAYSOR_TEST=interrupt_at=bmm:5` or
+  `BAYSOR_TEST=interrupt_at=chunk:2,fail_at=ncv`.
+- `BAYSOR_FORCE_WIDE_INDICES=1` runs with 64-bit molecule IDs below the size
+  that switches to them (see [Resources](resources.md#molecule-and-edge-limits)).
+- `BAYSOR_CHUNK_MEM_TRACE=1` prints the per-stage memory trace of a chunked
+  run (see [Resources](resources.md#chunks)).
+- `BAYSOR_POOL_SPIN_US` is the spin time of an idle thread-pool worker in
+  microseconds (the profiling suite of `baysor-benchmarks` sets 0).
+
+The test suite's own paths come from compile definitions
+(`BAYSOR_TEST_DATA_DIR`, `BAYSOR_CLI_PATH`), not from the environment.
+
 ## Coverage
 
 ```bash
