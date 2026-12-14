@@ -444,33 +444,15 @@ std::string overview_section(const Context& c, const std::vector<Inset>& insets)
     h += section_start("ds-overview", "Overview");
     std::string overview_fig;
     {
-        std::string ctl = "<div class=\"ctl\" data-scope=\"#ds-ov, #ds-ov-leg\"><div class=\"grp\"><span>Layer:</span>";
-        for (size_t i = 0; i < modes.size(); ++i) {
-            ctl += "<label><input type=\"radio\" name=\"ov-mol\" data-g=\"mol\" value=\"" + modes[i].first + "\"" +
-                   (i == 0 ? " checked" : "") + "> " + esc(modes[i].second) + "</label>";
+        std::string extra;
+        if (!insets.empty()) extra += "<div class=\"grp\"><label><input type=\"checkbox\" data-g=\"boxes\" checked> inset boxes</label></div>";
+        // A sampled chunked report has only its inset windows' outlines;
+        // the whole-tissue overview must not show them as if complete.
+        bool outlines_on = false;
+        if (!c.in.polygon_loader && outline_layer_state(c.polys, c.overview, outlines_on)) {
+            extra += outline_toggle(outlines_on);
         }
-        ctl += "<label>opacity <input type=\"range\" data-op=\"mol\" min=\"0\" max=\"100\" value=\"100\" style=\"width:80px\"></label></div>";
-        if (!c.stains.empty()) {
-            ctl += "<div class=\"grp\"><span>Stain:</span><label><input type=\"radio\" name=\"ov-bg\" data-g=\"bg\" value=\"none\" checked> none</label>";
-            for (size_t i = 0; i < c.stains.size(); ++i) {
-                ctl += "<label><input type=\"radio\" name=\"ov-bg\" data-g=\"bg\" value=\"" + stain_key(i) + "\"> " +
-                       esc(c.stains[i].spec.name) + "</label>";
-            }
-            if (c.stains.size() > 1) ctl += "<label><input type=\"radio\" name=\"ov-bg\" data-g=\"bg\" value=\"all\"> all</label>";
-            ctl += "</div>";
-        }
-        if (!insets.empty()) ctl += "<div class=\"grp\"><label><input type=\"checkbox\" data-g=\"boxes\" checked> inset boxes</label></div>";
-        {
-            // A sampled chunked report has only its inset windows' outlines;
-            // the whole-tissue overview must not show them as if complete.
-            bool outlines_on = false;
-            if (!c.in.polygon_loader &&
-                outline_layer_state(c.polys, c.overview, outlines_on)) {
-                ctl += outline_toggle(outlines_on);
-            }
-        }
-        ctl += "</div>";
-        overview_fig = ctl;
+        overview_fig = layer_controls(c, "#ds-ov, #ds-ov-leg", "ov", "Layer:", modes, false, extra);
     }
     {
         const int vh = std::clamp(static_cast<int>(1100.0 * c.overview.height / std::max(1, c.overview.width)), 420, 1000);
@@ -509,7 +491,8 @@ std::string overview_section(const Context& c, const std::vector<Inset>& insets)
         if (c.has_ncv) mm.push_back({"ncv", "NCV colour"});
         if (c.has_clusters) mm.push_back({"cluster", c.has_assignment ? "cluster (noise grey)" : "cluster"});
         if (mm.empty()) mm.push_back({"plain", "molecules"});
-        std::string insets_fig = layer_controls(c, "#ds-insets-g, #lightbox", "dsi", mm, !c.polys.empty());
+        std::string insets_fig = layer_controls(c, "#ds-insets-g, #lightbox", "dsi", "Molecules:", mm, true,
+                                               c.polys.empty() ? std::string() : outline_toggle(true));
         insets_fig += "<div id=\"ds-insets-g\">" + inset_gallery(c, insets, "ds-inset-") + "</div>";
         const std::string good = c.has_assignment
             ? "Molecules should form groups that stay inside their outlines, with noise molecules grey."

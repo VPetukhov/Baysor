@@ -803,9 +803,11 @@ std::string outline_toggle(bool on) {
 }
 
 std::string layer_controls(const Context& c, const std::string& scope, const std::string& prefix,
-                           const std::vector<std::pair<std::string, std::string>>& mol_modes, bool polygons) {
+                           const std::string& caption,
+                           const std::vector<std::pair<std::string, std::string>>& mol_modes,
+                           bool composite_swatches, const std::string& extra) {
     std::string s = "<div class=\"ctl\" data-scope=\"" + esc(scope) + "\">";
-    s += "<div class=\"grp\"><span>Molecules:</span>";
+    s += "<div class=\"grp\"><span>" + caption + "</span>";
     for (size_t i = 0; i < mol_modes.size(); ++i) {
         s += "<label><input type=\"radio\" name=\"" + prefix + "-mol\" data-g=\"mol\" value=\"" + mol_modes[i].first +
              "\"" + (i == 0 ? " checked" : "") + "> " + esc(mol_modes[i].second) + "</label>";
@@ -819,9 +821,9 @@ std::string layer_controls(const Context& c, const std::string& scope, const std
                  "\"> " + esc(c.stains[i].spec.name) + "</label>";
         }
         if (c.stains.size() > 1) {
-            s += "<label title=\"additive colour composite\"><input type=\"radio\" name=\"" + prefix +
-                 "-bg\" data-g=\"bg\" value=\"all\"> all";
-            for (size_t i = 0; i < c.stains.size() && i < 4; ++i) {
+            s += composite_swatches ? "<label title=\"additive colour composite\">" : "<label>";
+            s += "<input type=\"radio\" name=\"" + prefix + "-bg\" data-g=\"bg\" value=\"all\"> all";
+            for (size_t i = 0; composite_swatches && i < c.stains.size() && i < 4; ++i) {
                 static const char* tint[4] = {"#2673ff", "#59ff40", "#ff33d9", "#ffcc33"};
                 s += std::string(" <span class=\"sw\" style=\"background:") + tint[i] + "\"></span>" + esc(c.stains[i].spec.name);
             }
@@ -829,10 +831,7 @@ std::string layer_controls(const Context& c, const std::string& scope, const std
         }
         s += "</div>";
     }
-    if (polygons) {
-        s += "<div class=\"grp\"><label><input type=\"checkbox\" data-g=\"poly\" checked> cell outlines</label></div>";
-    }
-    return s + "</div>";
+    return s + extra + "</div>";
 }
 
 std::string inset_layers(const Context& c, const Inset& inset, const std::vector<std::string>& mol_uris,

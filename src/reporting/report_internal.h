@@ -259,10 +259,13 @@ std::string folded_summary(const std::string& id, const std::string& table_html,
                            const std::vector<Warning>& warnings);
 
 /// Layer controls for molecules/background/polygons. `scope` is a CSS
-/// selector of the elements the controls apply to.
+/// selector of the elements the controls apply to; `caption` names the
+/// molecule group and `extra` is appended after the stain group (for the
+/// controls only one viewer has).
 std::string layer_controls(const Context& c, const std::string& scope, const std::string& prefix,
+                           const std::string& caption,
                            const std::vector<std::pair<std::string, std::string>>& mol_modes,
-                           bool polygons);
+                           bool composite_swatches, const std::string& extra);
 
 /// The "cell outlines" checkbox of a whole-tissue view (group "poly").
 std::string outline_toggle(bool on);
