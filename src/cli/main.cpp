@@ -1967,7 +1967,7 @@ static int run_split(
     const std::string outputs_text = fmt::format(
         "style={} plot={} skip_ncv_color={} polygon_format={} count_matrix_format={}",
         to_string(args.output_style), args.plot, args.skip_ncv_color,
-        static_cast<int>(args.polygon_format), args.count_matrix_format);
+        to_string(args.polygon_format), args.count_matrix_format);
     Hasher64 map_hasher;
     map_hasher.update_string(det.map.to_json());
     char map_hash[17];

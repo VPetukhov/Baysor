@@ -196,6 +196,16 @@ PolygonFormat parse_polygon_format(const std::string& format) {
         ". Expected one of FeatureCollection, GeometryCollection, GeometryCollectionLegacy, none");
 }
 
+const char* to_string(PolygonFormat format) {
+    switch (format) {
+        case PolygonFormat::FeatureCollection: return "FeatureCollection";
+        case PolygonFormat::GeometryCollection: return "GeometryCollection";
+        case PolygonFormat::GeometryCollectionLegacy: return "GeometryCollectionLegacy";
+        case PolygonFormat::None: return "none";
+    }
+    return "FeatureCollection";  // GCOVR_EXCL_LINE: unreachable
+}
+
 /// One polygon as the GeoJSON member of `format`; nlohmann's keys are sorted,
 /// as the hand-written merge of a split run writes them.
 nlohmann::json polygon_to_geojson_member(const std::string& cell_name,

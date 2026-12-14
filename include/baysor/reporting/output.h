@@ -39,6 +39,10 @@ enum class PolygonFormat {
 /// Throws std::invalid_argument for unknown values.
 PolygonFormat parse_polygon_format(const std::string& format);
 
+/// The canonical name of a polygon format (the CLI's spelling: `FeatureCollection`,
+/// `GeometryCollection`, `GeometryCollectionLegacy`, `none`).
+const char* to_string(PolygonFormat format);
+
 /// Output file paths
 struct OutputPaths {
     std::string segmented_df;
