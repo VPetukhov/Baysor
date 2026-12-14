@@ -747,6 +747,9 @@ std::string generate_report(const ReportInputs& inputs) {
     const report::MapRaster mr = report::build_map_raster(c);
     c.mr = &mr;
     report::build_molecule_maps(c);
+    c.mol_support = report::make_support_layer("mol", "molecules in the kernel", mr.mol_n_eff, mr.win.width, mr.win.height);
+    c.mol_support.tiles = report::image_tiles(c.mol_support.index, mr.win, std::max(64, c.st.map_tile),
+                                              [](const Image8& im) { return png_data_uri(im, 9); });
 
     auto insets = report::plan_dataset_insets(c, inputs.settings.n_dataset_insets);
     const bool qc = c.has_assignment;

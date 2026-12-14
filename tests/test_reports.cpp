@@ -1709,9 +1709,12 @@ TEST(Reports, FiguresAreNotDuplicatedBetweenTabs) {
     std::set<std::string> images;
     for (const auto& uri : data_uris(html)) EXPECT_TRUE(images.insert(uri).second);
     EXPECT_NE(html.find("data-image-ref=\""), std::string::npos);
+    // The map palettes are written once for the whole page (HTML-17).
+    EXPECT_EQ(occurrences(html, "class=\"palettes\""), 1u);
 
     // Preview keeps its noise-model charts in Statistics too.
     const std::string& preview_html = cached_preview_html();
+    EXPECT_EQ(occurrences(preview_html, "class=\"palettes\""), 1u);
     EXPECT_EQ(occurrences(preview_html, "data-fig=\"ds-noise-model\""), 1u);
     EXPECT_EQ(occurrences(preview_html, "data-fig=\"ds-mol-conf-hist\""), 1u);
 }

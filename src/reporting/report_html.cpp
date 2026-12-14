@@ -688,6 +688,7 @@ std::string page_tail() {
          "<div class=\"viewer\"><div class=\"stage\"></div>"
          "<div class=\"vctl\"><button data-zoom=\"1.5\">+</button><button data-zoom=\"0.667\">&minus;</button>"
          "<button data-zoom=\"fit\">fit</button></div><div class=\"coord\"></div></div></div>\n";
+    t += map_palettes_script() + "\n";
     t += "<script>" + std::string(kScript) + std::string(kChartScript) + "</script>\n</body>\n</html>\n";
     return t;
 }
@@ -798,6 +799,14 @@ std::string zoom_buttons() {
 std::string outline_toggle(bool on) {
     return "<div class=\"grp\"><label><input type=\"checkbox\" data-g=\"poly\"" + std::string(on ? " checked" : "") +
            "> cell outlines</label></div>";
+}
+
+OutlineLayer build_outline_layer(const PolygonSet* polygons, const RasterWindow& win) {
+    OutlineLayer out;
+    if (!polygons || polygons->empty()) return out;
+    if ((out.show = outline_layer_state(*polygons, win, out.on)))
+        out.uri = outline_uri(outline_raster(*polygons, win, /*line_px=*/1, /*min_cell_px=*/2.0));
+    return out;
 }
 
 std::string layer_controls(const Context& c, const std::string& scope, const std::string& prefix,
@@ -929,6 +938,19 @@ std::vector<TileRect> tile_rects(int width, int height, int T) {
     return tiles;
 }
 
+std::vector<std::pair<RasterWindow, std::string>> image_tiles(const Image8& img, const RasterWindow& win, int T,
+                                                              const std::function<std::string(const Image8&)>& enc) {
+    const std::vector<TileRect> rects = tile_rects(img.width, img.height, T);
+    std::vector<std::pair<RasterWindow, std::string>> out(rects.size());
+    parallel_for(0, static_cast<std::int64_t>(rects.size()), 1, [&](std::int64_t k) {
+        const TileRect& r = rects[static_cast<size_t>(k)];
+        const RasterWindow tw{win.x0 + r.x * win.um_per_px, win.y0 + r.y * win.um_per_px, win.um_per_px, r.w, r.h};
+        const bool whole = r.w == img.width && r.h == img.height;
+        out[static_cast<size_t>(k)] = {tw, enc(whole ? img : crop_image(img, r.x, r.y, r.w, r.h))};
+    });
+    return out;
+}
+
 std::vector<std::pair<RasterWindow, std::string>> render_overview_tiles(const Context& c,
                                                                          const std::vector<uint32_t>& rgb,
                                                                          const std::vector<uint8_t>* include,
@@ -997,11 +1019,10 @@ std::string overview_viewer(const Context& c, const std::string& id, const Raste
     // Cell outlines of the whole view: one raster at this resolution, not one
     // SVG path per cell (a slide has up to millions of cells). Hidden layers
     // keep no src until they are switched on.
-    bool outlines_on = false;
-    if (outline_layer_state(c.polys, stage, outlines_on)) {
-        const Image8 ol = outline_raster(c.polys, stage, /*line_px=*/1, /*min_cell_px=*/2.0);
+    const OutlineLayer outline = build_outline_layer(&c.polys, stage);
+    if (outline.show) {
         s += "<img class=\"poly big\" alt=\"\" decoding=\"async\" data-g=\"poly\" data-k=\"on\"" + boxattrs(stage) +
-             " style=\"" + (outlines_on ? "" : "display:none;") + place(stage) + "\" data-src=\"" + outline_uri(ol) + "\">";
+             " style=\"" + (outline.on ? "" : "display:none;") + place(stage) + "\" data-src=\"" + outline.uri + "\">";
     }
     if (!insets.empty()) {
         const double fs = std::max(14.0, std::max(stage.width, stage.height) / 45.0);
@@ -1067,7 +1088,7 @@ std::string map_uri(const MapLayer& L, const Image8& img) {
 }
 
 std::string map_viewer(const std::string& id, const RasterWindow& win, const std::vector<MapLayer>& layers,
-                       const std::vector<SupportLayer>& supports, int tile_px, const PolygonSet* polys) {
+                       const std::vector<const SupportLayer*>& supports, int tile_px, const OutlineLayer* outline) {
     if (layers.empty()) return "";
     const int T = std::max(64, tile_px);
     const std::vector<TileRect> tiles = tile_rects(win.width, win.height, T);
@@ -1082,9 +1103,11 @@ std::string map_viewer(const std::string& id, const RasterWindow& win, const std
             const TileRect& t = tiles[j % nt];
             uris[j] = map_uri(L, nt == 1 ? L.index : crop_image(L.index, t.x, t.y, t.w, t.h));
         } else if (j < nt * (nl + ns)) {
-            const SupportLayer& S = supports[(j - nt * nl) / nt];
-            const TileRect& t = tiles[(j - nt * nl) % nt];
-            uris[j] = png_data_uri(nt == 1 ? S.index : crop_image(S.index, t.x, t.y, t.w, t.h), 9);
+            const SupportLayer& S = *supports[(j - nt * nl) / nt];
+            const size_t k = (j - nt * nl) % nt;
+            const TileRect& t = tiles[k];
+            uris[j] = S.tiles.size() == nt ? S.tiles[k].second
+                : png_data_uri(nt == 1 ? S.index : crop_image(S.index, t.x, t.y, t.w, t.h), 9);
         } else {
             const MapLayer& L = layers[j - nt * (nl + ns)];
             uris[j] = map_uri(L, downscale_index_image(L.index, thumb_factor, L.palette == 'c'));
@@ -1096,16 +1119,15 @@ std::string map_viewer(const std::string& id, const RasterWindow& win, const std
                std::to_string(t.w) + "\" data-h=\"" + std::to_string(t.h) + "\" style=\"left:" + std::to_string(t.x) +
                "px;top:" + std::to_string(t.y) + "px;width:" + std::to_string(t.w) + "px;height:" + std::to_string(t.h) + "px";
     };
-    std::string s = map_palettes_script();
+    std::string s;
     s += "<div class=\"ctl\" data-scope=\"#" + id + ", #" + id + "-leg\"><div class=\"grp\"><span>Map:</span>";
     for (size_t i = 0; i < nl; ++i) {
         s += "<label><input type=\"radio\" name=\"" + id + "-map\" data-g=\"map\" value=\"" + esc(layers[i].key) + "\"" +
              (i == 0 ? " checked" : "") + "> " + esc(layers[i].title) + "</label>";
     }
     s += "</div>";
-    bool outlines_on = false;
-    const bool show_outlines = polys && outline_layer_state(*polys, win, outlines_on);
-    if (show_outlines) s += outline_toggle(outlines_on);
+    const bool show_outlines = outline && outline->show;
+    if (show_outlines) s += outline_toggle(outline->on);
     s += "</div>";
     const int vh = std::clamp(static_cast<int>(1000.0 * win.height / std::max(1, win.width)), 360, 760);
     s += stage_open(id, "viewer mapview", win, "80vh", vh);
@@ -1117,20 +1139,19 @@ std::string map_viewer(const std::string& id, const RasterWindow& win, const std
     }
     for (size_t i = 0; i < ns; ++i) {
         for (size_t k = 0; k < nt; ++k) {
-            s += "<img class=\"sup big\" alt=\"\" decoding=\"async\" data-sup=\"" + esc(supports[i].key) + "\"" +
+            s += "<img class=\"sup big\" alt=\"\" decoding=\"async\" data-sup=\"" + esc(supports[i]->key) + "\"" +
                  tile_attrs(tiles[k]) + ";display:none\" data-src=\"" + uris[nt * nl + i * nt + k] + "\">";
         }
     }
     if (show_outlines) {
-        const Image8 ol = outline_raster(*polys, win, /*line_px=*/1, /*min_cell_px=*/2.0);
         s += "<img class=\"poly big\" alt=\"\" decoding=\"async\" data-g=\"poly\" data-k=\"on\" data-x=\"0\" data-y=\"0\" data-w=\"" +
              std::to_string(win.width) + "\" data-h=\"" + std::to_string(win.height) + "\" style=\"left:0;top:0;width:" +
              std::to_string(win.width) + "px;height:" + std::to_string(win.height) + "px" +
-             (outlines_on ? "" : ";display:none") + "\" data-src=\"" + outline_uri(ol) + "\">";
+             (outline->on ? "" : ";display:none") + "\" data-src=\"" + outline->uri + "\">";
     }
     s += "</div>" + zoom_buttons();
     for (const auto& L : layers) s += map_meta_html(L);
-    for (const auto& S : supports) s += support_meta_html(S);
+    for (const SupportLayer* S : supports) s += support_meta_html(*S);
     s += "</div><div class=\"readout\" id=\"" + id + "-ro\">Tap or hover the map for the value and its support.</div>";
     s += "<div class=\"maplegend\" id=\"" + id + "-leg\">";
     for (size_t i = 0; i < nl; ++i) {

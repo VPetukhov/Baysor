@@ -119,24 +119,6 @@ std::vector<double> box_blur(const std::vector<double>& v, int nx, int ny) {
     return out;
 }
 
-// Encode an image in tiles of at most T pixels (the window of each tile in um).
-std::vector<std::pair<RasterWindow, std::string>> image_tiles(const Image8& img, const RasterWindow& win, int T,
-                                                              const std::function<std::string(const Image8&)>& enc) {
-    const std::vector<TileRect> rects = tile_rects(img.width, img.height, T);
-    std::vector<RasterWindow> wins;
-    wins.reserve(rects.size());
-    for (const TileRect& r : rects) {
-        wins.push_back({win.x0 + r.x * win.um_per_px, win.y0 + r.y * win.um_per_px, win.um_per_px, r.w, r.h});
-    }
-    std::vector<std::pair<RasterWindow, std::string>> out(wins.size());
-    parallel_for(0, static_cast<std::int64_t>(wins.size()), 1, [&](std::int64_t k) {
-        const TileRect& r = rects[static_cast<size_t>(k)];
-        const bool whole = r.w == img.width && r.h == img.height;
-        out[static_cast<size_t>(k)] = {wins[static_cast<size_t>(k)], enc(whole ? img : crop_image(img, r.x, r.y, r.w, r.h))};
-    });
-    return out;
-}
-
 // Tissue mask on another raster: molecule density (bandwidth h) above the
 // threshold of the main map raster. `counts` is the unblurred all-molecule
 // count of that raster, which the gene-map pass splats anyway.
@@ -298,7 +280,7 @@ void overview_layers(const Context& c, std::vector<OverviewLayer>& layers,
         const MapRaster& mr = *c.mr;
         const int W = mr.win.width, H = mr.win.height;
         const int T = std::max(64, c.st.map_tile);
-        const SupportLayer sup = make_support_layer("mol", "molecules in the kernel", mr.mol_n_eff, W, H);
+        const SupportLayer& sup = c.mol_support;
         bool first_map = true;
         auto add_map = [&](const std::string& key, const std::string& label, const std::string& title,
                            const std::vector<float>& v, const std::vector<uint8_t>& state, double lo, double hi,
@@ -319,7 +301,7 @@ void overview_layers(const Context& c, std::vector<OverviewLayer>& layers,
             L.tiles = image_tiles(M.index, mr.win, T, [&](const Image8& im) { return map_uri(M, im); });
             L.meta = map_meta_html(M);
             if (first_map) {
-                L.meta = map_palettes_script() + L.meta + support_meta_html(sup);
+                L.meta = L.meta + support_meta_html(sup);
                 first_map = false;
             }
             layers.push_back(std::move(L));
@@ -354,7 +336,7 @@ void overview_layers(const Context& c, std::vector<OverviewLayer>& layers,
         OverviewLayer S;
         S.css_class = "sup";
         S.extra_attrs = "data-sup=\"mol\"";
-        S.tiles = image_tiles(sup.index, mr.win, T, [](const Image8& im) { return png_data_uri(im, 9); });
+        S.tiles = sup.tiles;
         layers.push_back(std::move(S));
     }
     modes.push_back({"none", "none"});
@@ -629,6 +611,7 @@ struct GeneMapRaster {
     RasterWindow win;
     double h_cluster = 0.0;
     std::vector<uint8_t> tissue;
+    OutlineLayer outline;
 };
 
 std::string gene_maps_figure(const Context& c, GeneMapRaster* shared) {
@@ -757,24 +740,26 @@ std::string gene_maps_figure(const Context& c, GeneMapRaster* shared) {
             L.unit = " molecules/µm²";
             L.legend = svg_colorbar(0.0, hi, false);
         });
+        OutlineLayer outline = build_outline_layer(c.outlines(), gw);
+        if (shared) {
+            shared->win = gw;
+            shared->h_cluster = hc;
+            shared->tissue = tissue_g;
+            shared->outline = std::move(outline);
+        }
+        const OutlineLayer& gene_outline = shared ? shared->outline : outline;
         h += figure_block(
             "ds-gene-maps",
             "Each map is the smoothed density of one gene, switched by the chips or the thumbnails. A good map "
             "follows the tissue architecture and agrees with the overview. Dots or empty holes mean the gene is too "
             "sparse for this bandwidth; straight edges mean tiles or bins.",
-            map_viewer("ds-genev", gw, glayers, {}, c.st.map_tile,
-                       c.outlines()),
+            map_viewer("ds-genev", gw, glayers, {}, c.st.map_tile, &gene_outline),
             "Genes are ranked by the chi-square of their counts in ≥ 16 µm bins against the total molecule "
             "density, minus its Poisson expectation; genes whose map correlates above 0.85 with one already shown "
             "are skipped. Gaussian kernel density, h = " + fmt("%.2f", hg) + " µm, " + fmt("%.2f", pg) +
                 " µm/px; colour 0 to the 99.5th percentile in tissue, transparent outside tissue.",
             "tap a thumbnail to switch the gene; tap or hover the map for the density.");
 
-        if (shared) {
-            shared->win = gw;
-            shared->h_cluster = hc;
-            shared->tissue = tissue_g;
-        }
     }
     return h;
 }
@@ -827,7 +812,7 @@ std::string cluster_maps_section(const Context& c, const GeneMapRaster& gm) {
                 "cluster dominates. Clusters should form contiguous regions about a cell wide or larger. A speckled "
                 "mix means noisy clustering; a cluster that follows only tissue edges is an artifact.",
                 map_viewer("ds-clusterv", gw, clayers, {}, c.st.map_tile,
-                           c.outlines()),
+                           &gm.outline),
                 "Kernel share, h = " + fmt("%.2f", hc) + " µm; grey means fewer than " +
                     fmt("%.0f", kMinMolNeff) + " assigned molecules in the kernel. The <a href=\"#qc-maps\">QC maps</a> "
                     "tab's Dominant cluster map shows the winning cluster at each spot instead.",
