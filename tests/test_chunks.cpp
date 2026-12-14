@@ -39,16 +39,14 @@ std::string data_path(const std::string& name) {
     return std::string(BAYSOR_TEST_DATA_DIR) + "/chunks/" + name;
 }
 
-struct S2Fixture {
+struct GridFixture {
     double bin_um = 16;
     std::int64_t origin_x = 0, origin_y = 0;
     std::int64_t nx = 0, ny = 0;
-    std::int64_t budget = 0;
     std::vector<std::int32_t> mass, signal;
-    std::vector<std::int16_t> labels;
 };
 
-S2Fixture read_fixture(const std::string& name) {
+GridFixture read_fixture(const std::string& name) {
     // A missing or broken fixture fails this one test: the reader throws
     // instead of continuing with empty vectors (TCHUNK-12).
     auto fail = [&](const std::string& what) -> std::runtime_error {
@@ -62,29 +60,26 @@ S2Fixture read_fixture(const std::string& name) {
     std::uint32_t version = 0;
     in.read(reinterpret_cast<char*>(&version), sizeof(version));
     if (!in.good()) throw fail("short header");
-    if (version != 1u) throw fail("wrong version " + std::to_string(version));
-    S2Fixture f;
+    if (version != 2u) throw fail("wrong version " + std::to_string(version));
+    GridFixture f;
     in.read(reinterpret_cast<char*>(&f.bin_um), sizeof(f.bin_um));
     in.read(reinterpret_cast<char*>(&f.origin_x), sizeof(f.origin_x));
     in.read(reinterpret_cast<char*>(&f.origin_y), sizeof(f.origin_y));
     in.read(reinterpret_cast<char*>(&f.nx), sizeof(f.nx));
     in.read(reinterpret_cast<char*>(&f.ny), sizeof(f.ny));
-    in.read(reinterpret_cast<char*>(&f.budget), sizeof(f.budget));
     if (!in.good() || f.nx <= 0 || f.ny <= 0 || f.nx > 1'000'000 || f.ny > 1'000'000) {
         throw fail("bad header");
     }
     const std::size_t n = static_cast<std::size_t>(f.nx * f.ny);
     f.mass.resize(n);
     f.signal.resize(n);
-    f.labels.resize(n);
     in.read(reinterpret_cast<char*>(f.mass.data()), static_cast<std::streamsize>(n * 4));
     in.read(reinterpret_cast<char*>(f.signal.data()), static_cast<std::streamsize>(n * 4));
-    in.read(reinterpret_cast<char*>(f.labels.data()), static_cast<std::streamsize>(n * 2));
     if (!in.good()) throw fail("short data");
     return f;
 }
 
-ChunkGrid grid_of(const S2Fixture& f) {
+ChunkGrid grid_of(const GridFixture& f) {
     ChunkGrid g;
     g.bin_um = f.bin_um;
     g.origin_x = f.origin_x;
@@ -363,19 +358,19 @@ TEST(ChunksPlanner, TargetAtTheCapOnTheStudySlides) {
         std::int64_t budget;
     };
     const Cell cells[] = {
-        {"m2n_atera_kidney_T16M.bin", "atera_kidney", 16'000'000},
-        {"grid_atera_breast.bin", "atera_breast", 16'000'000},
-        {"m2n_xenium_prime_ovarian_T4M.bin", "xenium_prime_ovarian", 4'000'000},
-        {"m2n_xenium_prime_ovarian_T16M.bin", "xenium_prime_ovarian", 16'000'000},
-        {"m2n_xenium_breast_rep1_T4M.bin", "xenium_breast_rep1", 2'000'000},
-        {"m2n_xenium_breast_rep1_T4M.bin", "xenium_breast_rep1", 4'000'000},
-        {"grid_xenium_breast_rep2.bin", "xenium_breast_rep2", 2'000'000},
-        {"grid_xenium_breast_rep2.bin", "xenium_breast_rep2", 4'000'000},
-        {"grid_xenium_lung_cancer.bin", "xenium_lung_cancer", 2'000'000},
-        {"grid_xenium_lung_cancer.bin", "xenium_lung_cancer", 4'000'000},
+        {"atera_kidney.bin", "atera_kidney", 16'000'000},
+        {"atera_breast.bin", "atera_breast", 16'000'000},
+        {"xenium_prime_ovarian.bin", "xenium_prime_ovarian", 4'000'000},
+        {"xenium_prime_ovarian.bin", "xenium_prime_ovarian", 16'000'000},
+        {"xenium_breast_rep1.bin", "xenium_breast_rep1", 2'000'000},
+        {"xenium_breast_rep1.bin", "xenium_breast_rep1", 4'000'000},
+        {"xenium_breast_rep2.bin", "xenium_breast_rep2", 2'000'000},
+        {"xenium_breast_rep2.bin", "xenium_breast_rep2", 4'000'000},
+        {"xenium_lung_cancer.bin", "xenium_lung_cancer", 2'000'000},
+        {"xenium_lung_cancer.bin", "xenium_lung_cancer", 4'000'000},
     };
     for (const auto& cell : cells) {
-        const S2Fixture f = read_fixture(cell.fixture);
+        const GridFixture f = read_fixture(cell.fixture);
         const ChunkGrid grid = grid_of(f);
         ChunkParams params;
         params.molecule_budget = cell.budget;
@@ -1124,19 +1119,19 @@ TEST(ChunksPlanner, SlackTargetsOnTheStudySlides) {
         std::int64_t budget;
     };
     const Cell cells[] = {
-        {"m2n_atera_kidney_T16M.bin", "atera_kidney", 16'000'000},
-        {"grid_atera_breast.bin", "atera_breast", 16'000'000},
-        {"m2n_xenium_prime_ovarian_T4M.bin", "xenium_prime_ovarian", 4'000'000},
-        {"m2n_xenium_prime_ovarian_T16M.bin", "xenium_prime_ovarian", 16'000'000},
-        {"m2n_xenium_breast_rep1_T4M.bin", "xenium_breast_rep1", 2'000'000},
-        {"m2n_xenium_breast_rep1_T4M.bin", "xenium_breast_rep1", 4'000'000},
-        {"grid_xenium_breast_rep2.bin", "xenium_breast_rep2", 2'000'000},
-        {"grid_xenium_breast_rep2.bin", "xenium_breast_rep2", 4'000'000},
-        {"grid_xenium_lung_cancer.bin", "xenium_lung_cancer", 2'000'000},
-        {"grid_xenium_lung_cancer.bin", "xenium_lung_cancer", 4'000'000},
+        {"atera_kidney.bin", "atera_kidney", 16'000'000},
+        {"atera_breast.bin", "atera_breast", 16'000'000},
+        {"xenium_prime_ovarian.bin", "xenium_prime_ovarian", 4'000'000},
+        {"xenium_prime_ovarian.bin", "xenium_prime_ovarian", 16'000'000},
+        {"xenium_breast_rep1.bin", "xenium_breast_rep1", 2'000'000},
+        {"xenium_breast_rep1.bin", "xenium_breast_rep1", 4'000'000},
+        {"xenium_breast_rep2.bin", "xenium_breast_rep2", 2'000'000},
+        {"xenium_breast_rep2.bin", "xenium_breast_rep2", 4'000'000},
+        {"xenium_lung_cancer.bin", "xenium_lung_cancer", 2'000'000},
+        {"xenium_lung_cancer.bin", "xenium_lung_cancer", 4'000'000},
     };
     for (const auto& cell : cells) {
-        const S2Fixture f = read_fixture(cell.fixture);
+        const GridFixture f = read_fixture(cell.fixture);
         const ChunkGrid grid = grid_of(f);
         std::int64_t mass = 0;
         for (std::int32_t m : f.mass) mass += m;
@@ -1175,13 +1170,13 @@ TEST(ChunksPlanner, DefaultMemoryLimitOnTheStudySlides) {
     const std::int64_t target = static_cast<std::int64_t>(
         std::llround(0.9 * static_cast<double>(core_cap)));
     for (const auto& name : {
-             "m2n_atera_kidney_T16M.bin",
-             "grid_atera_breast.bin",
-             "m2n_xenium_prime_ovarian_T4M.bin",
-             "m2n_xenium_breast_rep1_T4M.bin",
-             "grid_xenium_breast_rep2.bin",
+             "atera_kidney.bin",
+             "atera_breast.bin",
+             "xenium_prime_ovarian.bin",
+             "xenium_breast_rep1.bin",
+             "xenium_breast_rep2.bin",
          }) {
-        const S2Fixture f = read_fixture(name);
+        const GridFixture f = read_fixture(name);
         const ChunkGrid grid = grid_of(f);
         std::int64_t mass = 0;
         for (std::int32_t m : f.mass) mass += m;
@@ -1360,7 +1355,7 @@ TEST(ChunksPlanner, RowCapFitsEveryStageOfTheModel) {
 // The soft target: the plan aims below the cap, every chunk stays within it and
 // the count comes from the target.
 TEST(ChunksPlanner, SoftTargetKeepsEveryChunkWithinTheCap) {
-    const S2Fixture f = read_fixture("grid_xenium_breast_rep2.bin");
+    const GridFixture f = read_fixture("xenium_breast_rep2.bin");
     const ChunkGrid grid = grid_of(f);
     std::int64_t mass = 0;
     for (std::int32_t m : f.mass) mass += m;
@@ -1427,7 +1422,7 @@ TEST(ChunksPlanner, AnUnsplittableChunkIsNotCountedAsSplit) {
 // near the planned rows, the post-halo check splits the chunks that do not
 // fit, and every final chunk fits.
 TEST(ChunksPlanner, PostHaloSplitMakesEveryChunkFitTheMemoryLimit) {
-    const S2Fixture f = read_fixture("grid_atera_breast.bin");
+    const GridFixture f = read_fixture("atera_breast.bin");
     const ChunkGrid grid = grid_of(f);
     const std::int64_t budget = 16'000'000;
     const std::int64_t row_budget = 16'000'000;
@@ -1505,7 +1500,7 @@ TEST(ChunksPlanner, TheCellTermShrinksTheRowCap) {
 // binding stage.
 TEST(ChunksPlanner, PredictChunkPeaksScalesTheCellsWithTheRows) {
     constexpr double kGiB = 1024.0 * 1024.0 * 1024.0;
-    const S2Fixture f = read_fixture("m2n_atera_kidney_T16M.bin");
+    const GridFixture f = read_fixture("atera_kidney.bin");
     const ChunkGrid grid = grid_of(f);
     ChunkParams params;
     params.molecule_budget = 20'000'000;
