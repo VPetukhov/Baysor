@@ -230,8 +230,8 @@ void expect_labels_match(const std::string& dir, int chunk_id, const MoleculeDat
     ChunkStore store(dir);
     const MoleculeData stored = store.load_chunk(chunk_id);
     const std::vector<std::int32_t> labels =
-        read_binary<std::int32_t>(chunk_labels_path(dir, chunk_id),
-                                  static_cast<std::int64_t>(stored.n_molecules()));
+        read_labels(chunk_labels_path(dir, chunk_id),
+                    static_cast<std::size_t>(stored.n_molecules()));
     std::int64_t max_row = 0;
     for (std::int64_t row : stored.input_row) max_row = std::max(max_row, row);
     for (std::int64_t row : monolith.input_row) max_row = std::max(max_row, row);
@@ -273,8 +273,8 @@ FitOutputs collect_outputs(const std::string& dir, const ChunkStore& store,
     out.profiles = baysor_test::read_text_file(chunk_component_params_path(dir, 1));
     for (int id : ids) {
         const MoleculeData data = store.load_chunk(id);
-        const std::vector<std::int32_t> part = read_binary<std::int32_t>(
-            chunk_labels_path(dir, id), static_cast<std::int64_t>(data.n_molecules()));
+        const std::vector<std::int32_t> part = read_labels(
+            chunk_labels_path(dir, id), static_cast<std::size_t>(data.n_molecules()));
         out.labels.insert(out.labels.end(), part.begin(), part.end());
         out.confidences += baysor_test::read_text_file(chunk_confidence_path(dir, id));
     }
@@ -452,7 +452,7 @@ TEST(ChunkFits, SingleChunkReproducesTheMonolithParamsAndConfidences) {
     if (!mono.order.empty()) {
         permute_to_input_order(expected, mono.order);
     }
-    const std::vector<double> stored = read_binary<double>(chunk_confidence_path(fixture.store, 1),
+    const std::vector<double> stored = read_conf(chunk_confidence_path(fixture.store, 1),
                                                  static_cast<std::size_t>(n));
     for (std::int64_t i = 0; i < n; ++i) {
         EXPECT_EQ(std::memcmp(&stored[static_cast<std::size_t>(i)],
@@ -813,9 +813,9 @@ TEST(MrfChunks, SeveralChunksDoNotDependOnThreadsOrProbabilityStorage) {
         std::vector<std::int32_t> labels;
         for (int id : ids) {
             const MoleculeData data = store.load_chunk(id);
-            const std::vector<std::int32_t> part = read_binary<std::int32_t>(
+            const std::vector<std::int32_t> part = read_labels(
                 chunk_labels_path(fixture.store, id),
-                static_cast<std::int64_t>(data.n_molecules()));
+                static_cast<std::size_t>(data.n_molecules()));
             labels.insert(labels.end(), part.begin(), part.end());
         }
         return std::make_pair(trajectory, labels);
@@ -850,9 +850,9 @@ TEST(MrfChunks, GraphStorageModesMatchAndReportTheirIo) {
         std::vector<std::int32_t> labels;
         for (int id : ids) {
             const MoleculeData data = store.load_chunk(id);
-            const std::vector<std::int32_t> part = read_binary<std::int32_t>(
+            const std::vector<std::int32_t> part = read_labels(
                 chunk_labels_path(fixture.store, id),
-                static_cast<std::int64_t>(data.n_molecules()));
+                static_cast<std::size_t>(data.n_molecules()));
             labels.insert(labels.end(), part.begin(), part.end());
         }
         return std::make_tuple(trajectory, labels, fit);
@@ -951,7 +951,7 @@ TEST(MrfChunks, MrfInputStoresTheExactGenesAndConfidences) {
         ASSERT_TRUE(in) << path;
         const MoleculeData data = store.load_chunk(info.chunk_id);
         const std::vector<double> confidence =
-            read_binary<double>(chunk_confidence_path(fixture.store, info.chunk_id),
+            read_conf(chunk_confidence_path(fixture.store, info.chunk_id),
                       static_cast<std::size_t>(n_rows));
         // The file is in the chunk's processing order; the store and the
         // confidence are in the store's row order, so the comparison goes
