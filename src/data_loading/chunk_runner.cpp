@@ -503,6 +503,52 @@ ChunkSegResult segment_one(const std::string& dir, const ChunkStoreChunk& chunk,
     std::vector<double>().swap(edges.edge_dists);
     result.load_seconds = seconds_since(t_load);
 
+    const bool has_ncv_model = options.ncv && params.params.ncv && params.params.ncv->usable();
+    // The fast colours: the averaging over the chunk's graph (core + halo) with
+    // the piece's calibrated number of rounds, on the graph the segmentation
+    // uses (the loop drops its own copy of it). 3 floats per core row go to
+    // `chunk-<id>.ncvavg` in the store's row order; the piece-wide Lab map and
+    // the hex colours come after every chunk of the piece is segmented
+    // (apply_chunk_ncv_colors).
+    if (has_ncv_model && params.params.ncv->fast) {
+        stage.emplace("ncv average", chunk.component, chunk.id, n);
+        const auto t_average = clock_type::now();
+        FastNcvGeneCoordinates gene_coords;
+        gene_coords.coords = params.params.ncv->fast_gene_coords;
+        gene_coords.used = params.params.ncv->fast_gene_used;
+        gene_coords.n_used = params.params.ncv->fast_gene_used_count;
+        gene_coords.pca = params.params.ncv->fast_gene_pca;
+        FastNcvAverageStats average_stats;
+        const Eigen::MatrixXf averaged = average_gene_coordinates<IdxT>(
+            graph, data.gene, gene_coords, params.params.ncv->fast_rounds, &average_stats);
+        // The core rows in the store's row order: `core` is in the processing
+        // order and order[j] is the store row of processing row j.
+        Eigen::MatrixXf core_averaged(3, result.core_rows);
+        {
+            std::vector<IdxT> processing_of(static_cast<std::size_t>(n));
+            for (std::int64_t j = 0; j < n; ++j) {
+                processing_of[static_cast<std::size_t>(order.empty() ? j : order[j])] =
+                    static_cast<IdxT>(j);
+            }
+            Eigen::Index col = 0;
+            for (std::int64_t row = 0; row < n; ++row) {
+                const std::int64_t i = processing_of[static_cast<std::size_t>(row)];
+                if (core[static_cast<std::size_t>(i)]) {
+                    core_averaged.col(col++) = averaged.col(static_cast<Eigen::Index>(i));
+                }
+            }
+        }
+        write_chunk_ncv_average(dir, chunk.id, core_averaged);
+        result.ncv_average_seconds = seconds_since(t_average);
+        if (options.log) {
+            spdlog::info("Chunk {}: averaged the gene coordinates over {} rows with T={} in {:.1f} s "
+                         "(the averaging keeps {:.1f}% of the variance).", chunk.id, n,
+                         params.params.ncv->fast_rounds, result.ncv_average_seconds,
+                         100.0 * average_stats.kept());
+        }
+        release_free_heap();
+    }
+
     // Today's segmentation stage, exactly the calls of the monolith after its
     // graph stage; the parameters the piece fitted replace the estimates. The
     // chunk's random stream starts where a separate run's does, so a .seg does
@@ -510,7 +556,6 @@ ChunkSegResult segment_one(const std::string& dir, const ChunkStoreChunk& chunk,
     // and replay the duplicate-point jitter passes the monolith's confidence
     // and graph stages made before its loop.
     const auto t_seg = clock_type::now();
-    const bool has_ncv_model = options.ncv && params.params.ncv && params.params.ncv->usable();
     BmmStageParams stage_params;
     stage_params.n_cells = centre_ids.empty() ? params.n_cells
                                               : static_cast<int>(centre_ids.size());
@@ -557,63 +602,13 @@ ChunkSegResult segment_one(const std::string& dir, const ChunkStoreChunk& chunk,
         spdlog::warn("Chunk {}: cannot write the report convergence trace: {}", chunk.id, e.what());
     }
 
-    // The fast colours: the averaging over the chunk's graph (core + halo) with
-    // the piece's calibrated number of rounds. The BMM loop drops its graph in
-    // its refinement phase, so the graph is rebuilt from the phase-1 edges --
-    // the same filter, weights and order the segmentation used -- and released
-    // with the averaging; 3 floats per core row go to `chunk-<id>.ncvavg`. The
-    // piece-wide Lab map and the hex colours come after every chunk of the
-    // piece is segmented (apply_chunk_ncv_colors).
-    Eigen::MatrixXf ncv_averaged;
-    if (options.ncv && params.params.ncv && params.params.ncv->usable() &&
-        params.params.ncv->fast) {
-        stage.emplace("ncv average", chunk.component, chunk.id, n);
-        const auto t_average = clock_type::now();
-        ChunkEdgeFile colour_edges = load_chunk_edge_file(dir, chunk.id);
-        AdjacencyResult<IdxT> colour_adjacency;
-        colour_adjacency.edge_src = std::move(colour_edges.src);
-        colour_adjacency.edge_dst = std::move(colour_edges.dst);
-        colour_adjacency.edge_dists = std::move(colour_edges.lengths);
-        colour_adjacency.normalization_factor = colour_edges.normalization_factor;
-        filter_long_edges(colour_adjacency, /*n_mads=*/2.0, &*params.params.graph,
-                          colour_adjacency.normalization_factor, nullptr);
-        MoleculeGraph<IdxT> colour_graph = build_molecule_graph_compact_from_edges<IdxT>(
-            colour_adjacency, n, &*params.params.graph, nullptr);
-        std::vector<IdxT>().swap(colour_adjacency.edge_src);
-        std::vector<IdxT>().swap(colour_adjacency.edge_dst);
-        std::vector<double>().swap(colour_adjacency.edge_dists);
-        if (colour_graph.n_molecules() != n) {
-            throw std::runtime_error("chunk runner: chunk " + std::to_string(chunk.id) + " has " +
-                                     std::to_string(colour_graph.n_molecules()) +
-                                     " graph molecules and " + std::to_string(n) + " rows");
-        }
-        FastNcvGeneCoordinates gene_coords;
-        gene_coords.coords = params.params.ncv->fast_gene_coords;
-        gene_coords.used = params.params.ncv->fast_gene_used;
-        gene_coords.n_used = params.params.ncv->fast_gene_used_count;
-        gene_coords.pca = params.params.ncv->fast_gene_pca;
-        FastNcvAverageStats average_stats;
-        ncv_averaged = average_gene_coordinates<IdxT>(
-            colour_graph, data.gene, gene_coords, params.params.ncv->fast_rounds,
-            &average_stats);
-        colour_graph = MoleculeGraph<IdxT>();
-        release_free_heap();
-        result.ncv_average_seconds = seconds_since(t_average);
-        if (options.log) {
-            spdlog::info("Chunk {}: averaged the gene coordinates over {} rows with T={} in {:.1f} s "
-                         "(the averaging keeps {:.1f}% of the variance).", chunk.id, n,
-                         params.params.ncv->fast_rounds, result.ncv_average_seconds,
-                         100.0 * average_stats.kept());
-        }
-    }
-
     // The shared NCV colour of the piece, projected for this chunk's core
     // molecules with the piece's fixed model (`--ncv-method full`). This runs
     // after the BMM loop for the same reason as in the monolith: the loop owns
     // the position matrix and hands it back there, and the monolith's NCV stage runs
     // after that. The fast colours have already averaged the chunk's gene
-    // coordinates (above) and take the piece-wide Lab map later, so they skip
-    // this projection. The colours are streamed a block of molecules at a time
+    // coordinates (before the loop) and take the piece-wide Lab map later, so
+    // they skip this projection. The colours are streamed a block of molecules at a time
     // and kept as the .seg's seven bytes per row.
     using NcvHex = std::array<char, 7>;
     std::vector<NcvHex> ncv_colors;
@@ -681,28 +676,6 @@ ChunkSegResult segment_one(const std::string& dir, const ChunkStoreChunk& chunk,
         restore_segmentation_order(data, seg, order);
         permute_to_input_order(core, order);
         permute_to_input_order(ncv_colors, order);
-        if (ncv_averaged.cols() == static_cast<Eigen::Index>(n)) {
-            Eigen::MatrixXf store_order(3, ncv_averaged.cols());
-            for (std::int64_t j = 0; j < n; ++j) {
-                store_order.col(static_cast<Eigen::Index>(order[static_cast<std::size_t>(j)])) =
-                    ncv_averaged.col(static_cast<Eigen::Index>(j));
-            }
-            ncv_averaged.swap(store_order);
-        }
-    }
-    if (ncv_averaged.cols() > 0) {
-        // The fast colours' averaged coordinates of the core rows, in the
-        // store's row order: the piece-wide stage fits the Lab map on them and
-        // writes the hex colours into the .seg files.
-        Eigen::MatrixXf core_averaged(3, result.core_rows);
-        Eigen::Index col = 0;
-        for (std::int64_t i = 0; i < n; ++i) {
-            if (core[static_cast<std::size_t>(i)]) {
-                core_averaged.col(col++) = ncv_averaged.col(static_cast<Eigen::Index>(i));
-            }
-        }
-        write_chunk_ncv_average(dir, chunk.id, core_averaged);
-        ncv_averaged = Eigen::MatrixXf();
     }
 
     stage.emplace("seg write", chunk.component, chunk.id, n);

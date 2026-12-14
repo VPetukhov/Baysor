@@ -56,11 +56,13 @@ SegmentationResult run_bmm_stage(
     // had none, and adding values would change its outputs).
     const bool had_confidence = !data.confidence.empty();
     const bool had_prior = !data.prior_segmentation.empty();
+    const bool had_genes = !data.gene.empty();
     std::vector<double>().swap(data.x);
     std::vector<double>().swap(data.y);
     if constexpr (N == 3) std::vector<double>().swap(data.z);
     if (had_confidence) std::vector<double>().swap(data.confidence);
     if (had_prior) std::vector<int>().swap(data.prior_segmentation);
+    std::vector<int>().swap(data.gene);
 
     BmmOptions bmm_options;
     bmm_options.n_iters = params.iters;
@@ -103,6 +105,14 @@ SegmentationResult run_bmm_stage(
     if (after_loop) after_loop();
     if (had_confidence) data.confidence = std::move(bm_data.confidence);
     if (had_prior) data.prior_segmentation = std::move(bm_data.segment_per_molecule);
+    // The gene ids were the loop's (0-based) copy of composition_data; the
+    // caller's 1-based array comes back from it (the NCV stages read it).
+    if (had_genes) {
+        data.gene.resize(bm_data.composition_data.size());
+        for (std::size_t i = 0; i < data.gene.size(); ++i) {
+            data.gene[i] = bm_data.composition_data[i] + 1;
+        }
+    }
     release_free_heap();
 
     // End-of-run stability: the change fraction over the vote window (averaged
