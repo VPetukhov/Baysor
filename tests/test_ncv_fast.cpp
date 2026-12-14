@@ -693,9 +693,7 @@ TEST(NcvFastCli, ResumeMayChangeTheMethod) {
     const std::string csv = write_two_block_csv(tmp);
     const fs::path out = tmp.path / "out";
     const std::string base = "run '" + csv + "' -m 10 -s 3 --iters 5 -t 2 -o '" + out.string() + "'";
-    setenv("BAYSOR_TEST", "fail_at=ncv", 1);
-    auto r = baysor_test::cli::run_cli(tmp, base);
-    unsetenv("BAYSOR_TEST");
+    auto r = baysor_test::cli::run_cli(tmp, base, "BAYSOR_TEST=fail_at=ncv");
     ASSERT_EQ(r.exit_code, 3) << r.out << r.err;
     for (const std::string extra : {"--ncv-method no", "--skip-ncv-color", "--ncv-method full"}) {
         r = baysor_test::cli::run_cli(tmp, base + " --keep-checkpoints --resume " + extra);
