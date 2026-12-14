@@ -377,11 +377,24 @@ PolygonCollection build_polygons_for_cells(
     auto bboxes = boundary_boxes_per_cell<IdxT>(pos2d, mids_per_cell);
     auto ids_per_bbox = internal::extract_ids_per_bbox<IdxT>(pos2d, bboxes);
 
+    // The padding of the 1- and 2-molecule cells and of the bounding-box
+    // fallback: `offset_rel` times the mean nearest-neighbour distance. It is
+    // computed on this thread, before the pool runs, and only when a cell needs
+    // it: the distance search allocates ~32 MiB per block, and on a worker its
+    // freed pages would stay in that worker's malloc arena.
     double offset = -1.0;
     auto cell_offset = [&]() {
         if (offset < 0.0) offset = mean_nn_offset<IdxT>(pos2d, offset_rel);
         return offset;
     };
+    bool any_small_cell = false;
+    for (const auto& ids : mids_per_cell) {
+        if (!ids.empty() && ids.size() < 3) {
+            any_small_cell = true;
+            break;
+        }
+    }
+    if (any_small_cell) cell_offset();
 
     // Free-form polygon of one cell; empty if the estimation fails.
     auto cell_polygon = [&](std::int64_t cid) -> Eigen::MatrixXd {
@@ -464,10 +477,16 @@ PolygonCollection build_polygons_for_cells(
     std::vector<Eigen::MatrixXd> polygons_by_cell(static_cast<std::size_t>(max_label));
     parallel_for(1, max_label + 1, 32, [&](std::int64_t cid) {
         if (mids_per_cell[static_cast<std::size_t>(cid - 1)].empty()) return;
-        Eigen::MatrixXd poly = cell_polygon(cid);
-        polygons_by_cell[static_cast<std::size_t>(cid - 1)] =
-            poly.cols() >= 3 ? std::move(poly) : bbox_polygon(cid);
+        polygons_by_cell[static_cast<std::size_t>(cid - 1)] = cell_polygon(cid);
     });
+    // The cells whose estimation failed keep the padded bounding box (every
+    // cell with a molecule needs a polygon). Here, not in the pool: the offset
+    // they may need is computed on this thread (see above).
+    for (int cid = 1; cid <= max_label; ++cid) {
+        if (mids_per_cell[static_cast<std::size_t>(cid - 1)].empty()) continue;
+        if (polygons_by_cell[static_cast<std::size_t>(cid - 1)].cols() >= 3) continue;
+        polygons_by_cell[static_cast<std::size_t>(cid - 1)] = bbox_polygon(cid);
+    }
 
     PolygonCollection polygons;
     // The bucket count of this map decides the order the polygons are written
