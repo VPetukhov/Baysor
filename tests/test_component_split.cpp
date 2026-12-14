@@ -40,18 +40,13 @@ namespace {
 
 using namespace baysor;
 using baysor_test::TempDir;
+using baysor_test::csv_column;
+using baysor_test::lines_of;
 using baysor_test::read_text_file;
 using baysor_test::h5_numbers;
 using baysor_test::h5_strings;
 namespace fs = std::filesystem;
 
-std::vector<std::string> lines_of(const std::string& text) {
-    std::vector<std::string> lines;
-    std::istringstream in(text);
-    std::string line;
-    while (std::getline(in, line)) lines.push_back(line);
-    return lines;
-}
 
 using CountMatrix = Eigen::SparseMatrix<float, Eigen::RowMajor, int>;
 
@@ -473,23 +468,22 @@ TEST(ComponentSplitCli, SplitRunEqualsSeparateRunsAndMerges) {
     ASSERT_FALSE(mol.empty());
     EXPECT_EQ(mol[0], "transcript_id,cell,gene,x,y,confidence,cluster,ncv_color,assignment_confidence,"
                       "component,is_noise");
+    const auto mol_cell = csv_column(o / "segmentation.csv", "cell");
+    const auto mol_x = csv_column(o / "segmentation.csv", "x");
+    const auto mol_y = csv_column(o / "segmentation.csv", "y");
+    const auto mol_component = csv_column(o / "segmentation.csv", "component");
+    const auto mol_noise = csv_column(o / "segmentation.csv", "is_noise");
     std::map<std::string, int> cell_component;
-    std::size_t n_rows = 0;
-    for (std::size_t k = 1; k < mol.size(); ++k) {
-        std::vector<std::string> fields;
-        std::istringstream row(mol[k]);
-        std::string field;
-        while (std::getline(row, field, ',')) fields.push_back(field);
-        ASSERT_EQ(fields.size(), 11u);
-        EXPECT_TRUE(fields[10] == "true" || fields[10] == "false") << mol[k];
-        const int c = std::stoi(fields[9]);
-        EXPECT_EQ(map.component_of(std::stod(fields[3]), std::stod(fields[4])), c);
-        if (fields[1] != "0") {
-            auto [it, inserted] = cell_component.emplace(fields[1], c);
-            EXPECT_EQ(it->second, c) << fields[1];
+    for (std::size_t k = 0; k < mol_cell.size(); ++k) {
+        EXPECT_TRUE(mol_noise[k] == "true" || mol_noise[k] == "false") << mol[k + 1];
+        const int c = std::stoi(mol_component[k]);
+        EXPECT_EQ(map.component_of(std::stod(mol_x[k]), std::stod(mol_y[k])), c);
+        if (mol_cell[k] != "0") {
+            auto [it, inserted] = cell_component.emplace(mol_cell[k], c);
+            EXPECT_EQ(it->second, c) << mol_cell[k];
         }
-        ++n_rows;
     }
+    const std::size_t n_rows = mol_cell.size();
     EXPECT_EQ(n_rows + 1, in_lines.size());  // no gene filter: every molecule
     const auto cells = lines_of(read_text_file(o / "segmentation_cell_stats.csv"));
     std::set<std::string> names;

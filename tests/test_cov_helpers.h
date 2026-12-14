@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <memory>
@@ -150,6 +151,23 @@ inline std::string toml_value(const std::string& toml, const std::string& key) {
     if (pos == std::string::npos) return "";
     pos += prefix.size();
     return toml.substr(pos, toml.find('\n', pos) - pos);
+}
+
+/// The lines of `text`, without line ends.
+inline std::vector<std::string> lines_of(const std::string& text) {
+    std::vector<std::string> lines;
+    std::istringstream in(text);
+    std::string line;
+    while (std::getline(in, line)) lines.push_back(line);
+    return lines;
+}
+
+/// Two double matrices are bitwise equal (NaN-safe).
+inline void expect_probs_bitwise(const Eigen::MatrixXd& a, const Eigen::MatrixXd& b) {
+    ASSERT_EQ(a.rows(), b.rows());
+    ASSERT_EQ(a.cols(), b.cols());
+    EXPECT_EQ(std::memcmp(a.data(), b.data(),
+                          static_cast<std::size_t>(a.size()) * sizeof(double)), 0);
 }
 
 /// `colors` holds `expected_n` strings of the form "#rrggbb".

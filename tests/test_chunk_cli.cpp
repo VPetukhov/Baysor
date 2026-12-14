@@ -26,56 +26,20 @@
 
 #include "baysor/data_loading/chunks.h"
 #include "test_cov_helpers.h"
+#include "test_chunk_helpers.h"
 #include "test_h5_helpers.h"
 
 namespace {
 
 using namespace baysor;
 using baysor_test::TempDir;
+using baysor_test::lines_of;
 using baysor_test::read_text_file;
+using baysor_test::write_field;
 using baysor_test::cli::run_cli;
 using baysor_test::h5_strings;
 namespace fs = std::filesystem;
 
-std::vector<std::string> lines_of(const std::string& text) {
-    std::vector<std::string> lines;
-    std::istringstream in(text);
-    std::string line;
-    while (std::getline(in, line)) lines.push_back(line);
-    return lines;
-}
-
-/// A 400 x 300 µm field of cells on a 20 µm lattice (20 x 15 cells), two
-/// genes per cell type plus a little ambient RNA. `coincident_pairs` pairs of
-/// molecules share their coordinates exactly (the graph stage jitters them,
-/// so the monolith builds its graph twice).
-std::string write_field(const TempDir& tmp, const std::string& name, unsigned seed,
-                        int coincident_pairs = 0) {
-    std::mt19937 rng(seed);
-    std::normal_distribution<double> jitter(0.0, 3.0);
-    std::uniform_real_distribution<double> u(0.0, 1.0);
-    std::ofstream f(tmp.path / name);
-    f.precision(10);
-    f << "x,y,gene\n";
-    for (int cj = 0; cj < 15; ++cj) {
-        for (int ci = 0; ci < 20; ++ci) {
-            const int g0 = (ci + cj) % 2 == 0 ? 1 : 3;
-            for (int m = 0; m < 40; ++m) {
-                f << ci * 20.0 + 10.0 + jitter(rng) << ',' << cj * 20.0 + 10.0 + jitter(rng)
-                  << ",G" << g0 + (u(rng) < 0.2 ? 1 : 0) << "\n";
-            }
-        }
-    }
-    for (int m = 0; m < 400; ++m) {
-        f << 400.0 * u(rng) << ',' << 300.0 * u(rng) << ",G" << (1 + static_cast<int>(4 * u(rng))) << "\n";
-    }
-    for (int pair = 0; pair < coincident_pairs; ++pair) {
-        for (int copy = 0; copy < 2; ++copy) {
-            f << 100.5 + 37.25 * pair << ',' << 100.5 + 21.5 * pair << ",G1\n";
-        }
-    }
-    return tmp.file(name);
-}
 
 /// Two tissue blobs far enough apart for two pieces (`--component-gap 50`), 4,000
 /// molecules each.
@@ -121,7 +85,7 @@ std::shared_ptr<arrow::Table> read_parquet_table(const std::string& path) {
 
 TEST(ChunkCli, OneChunkPieceWritesTheMonolithsOutputs) {
     TempDir tmp("chunk_identity");
-    const std::string f = write_field(tmp, "field.csv", 11);
+    const std::string f = write_field(tmp, "field.csv", 20, 15, 11, 400);
     const std::string opts = " -m 5 -s 6 --iters 20 -t 1 --skip-ncv-color";
     const std::string mono = tmp.file("mono");
     const std::string chunk = tmp.file("chunk");
@@ -175,7 +139,7 @@ TEST(ChunkCli, OneChunkPieceWritesTheMonolithsOutputs) {
 // chunked run of the same input in both styles).
 TEST(ChunkCli, OneChunkPieceHasTheMonolithsOutputSchemas) {
     TempDir tmp("chunk_schema");
-    const std::string f = with_transcript_ids(tmp, write_field(tmp, "field.csv", 13), "ids.csv");
+    const std::string f = with_transcript_ids(tmp, write_field(tmp, "field.csv", 20, 15, 13, 400), "ids.csv");
     const std::string opts = " -m 5 -s 6 --iters 20 -t 1 --skip-ncv-color";
     for (const char* style : {"legacy", "parquet"}) {
         const std::string o = std::string(" --output-style ") + style;
@@ -213,7 +177,7 @@ TEST(ChunkCli, OneChunkPieceHasTheMonolithsOutputSchemas) {
 // E-step shows in the labels.
 TEST(ChunkCli, OneChunkPieceWithCoincidentMoleculesWritesTheMonolithsOutputs) {
     TempDir tmp("chunk_identity_dup");
-    const std::string f = write_field(tmp, "field.csv", 11, /*coincident_pairs=*/2);
+    const std::string f = write_field(tmp, "field.csv", 20, 15, 11, 400, /*coincident_pairs=*/2);
     const std::string opts = " -m 5 -s 6 --iters 60 -t 2 --skip-ncv-color";
     const std::string mono = tmp.file("mono");
     const std::string chunk = tmp.file("chunk");
@@ -283,7 +247,7 @@ TEST(ChunkCli, OneChunkPieceOf3dDataWithCopiedMoleculesRunsAndWritesTheMonoliths
 // and names the limit that holds the plan (a dry run says so in a warning).
 TEST(ChunkCli, ALimitWhoseRowCapIsBelowTheHaloScaleIsRefused) {
     TempDir tmp("chunk_small_limit");
-    const std::string f = write_field(tmp, "field.csv", 14);
+    const std::string f = write_field(tmp, "field.csv", 20, 15, 14, 400);
     const ChunkMinMemoryLimit need = chunk_min_memory_limit(600, 0.4, 2, 4);
     const std::int64_t mib = 1LL << 20;
     const std::string limit = std::to_string((need.bytes + mib - 1) / mib) + "M";
@@ -305,7 +269,7 @@ TEST(ChunkCli, ALimitWhoseRowCapIsBelowTheHaloScaleIsRefused) {
 // them: its outputs are those of a run into an empty scratch.
 TEST(ChunkCli, FitFilesOfAnEarlierRunInTheSameScratchAreNotUsed) {
     TempDir tmp("chunk_stale_fits");
-    const std::string f = write_field(tmp, "field.csv", 13);
+    const std::string f = write_field(tmp, "field.csv", 20, 15, 13, 400);
     const std::string common = " -m 5 -s 4 --iters 20 -t 1 --skip-ncv-color --chunk-size 2000";
     const std::string stale = tmp.file("stale");
     const std::string fresh = tmp.file("fresh");
@@ -333,7 +297,7 @@ TEST(ChunkCli, FitFilesOfAnEarlierRunInTheSameScratchAreNotUsed) {
 // run with the number to set instead of "cannot write 'chunk-31.mol'".
 TEST(ChunkCli, ThePlanRaisesTheSoftLimitOfOpenFilesForTheStore) {
     TempDir tmp("chunk_open_files");
-    const std::string f = write_field(tmp, "field.csv", 15);
+    const std::string f = write_field(tmp, "field.csv", 20, 15, 15, 400);
     const std::string opts = " -m 5 -s 4 --iters 2 -t 1 --skip-ncv-color --chunk-size 400";
     auto r = run_cli(tmp, "run '" + f + "'" + opts + " -o '" + tmp.file("soft") + "'", "",
                      "ulimit -Sn 48");
@@ -346,7 +310,7 @@ TEST(ChunkCli, ThePlanRaisesTheSoftLimitOfOpenFilesForTheStore) {
 
 TEST(ChunkCli, SeveralChunksWriteOneSetOfOutputsAndResume) {
     TempDir tmp("chunk_multi");
-    const std::string f = write_field(tmp, "field.csv", 12);
+    const std::string f = write_field(tmp, "field.csv", 20, 15, 12, 400);
     const std::string opts =
         " -m 5 -s 4 --iters 20 -t 1 --skip-ncv-color --n-clusters 2 --chunk-size 2000";
     const std::string out = tmp.file("out");
@@ -481,7 +445,7 @@ TEST(ChunkCli, SeveralChunksCarryTheSharedNcvColours) {
     // the piece's model and the merged table carries the colour of every
     // molecule, in the monolith's column position.
     TempDir tmp("chunk_ncv");
-    const std::string f = write_field(tmp, "field.csv", 13);
+    const std::string f = write_field(tmp, "field.csv", 20, 15, 13, 400);
     const std::string out = tmp.file("out");
     auto r = run_cli(tmp, "run '" + f + "' -m 5 -s 4 --iters 20 -t 1 --n-clusters 2 "
                           "--chunk-size 2000 -o '" + out + "'");
@@ -515,7 +479,7 @@ TEST(ChunkCli, SeveralChunksCarryTheSharedNcvColours) {
 
 TEST(ChunkCli, SeveralChunksWriteTsvAndParquetCountMatrices) {
     TempDir tmp("chunk_formats");
-    const std::string f = write_field(tmp, "field.csv", 14);
+    const std::string f = write_field(tmp, "field.csv", 20, 15, 14, 400);
     const std::string opts = " -m 5 -s 4 --iters 20 -t 1 --skip-ncv-color --n-clusters 2 "
                              "--chunk-size 2000";
     const std::string tsv = tmp.file("tsv");
@@ -572,7 +536,7 @@ TEST(ChunkCli, CountMatricesAreSizedByTheFinalisationMarkers) {
     // exactly the markers' sum (the writer throws otherwise, this checks it
     // from the outside and that both matrices agree with the chunks).
     TempDir tmp("chunk_matrix_markers");
-    const std::string f = write_field(tmp, "field.csv", 15);
+    const std::string f = write_field(tmp, "field.csv", 20, 15, 15, 400);
     const std::string out = tmp.file("out");
     const std::string scratch = tmp.file("scratch");
     auto r = run_cli(tmp, "run '" + f + "' -m 5 -s 4 --iters 20 -t 1 --skip-ncv-color "
@@ -702,7 +666,7 @@ TEST(ChunkCli, AFailedPolygonStageOfAChunkedPieceEndsWithExitCode3) {
     // CHUNKOUT-7: the polygons of a multi-chunk piece were not an optional stage, so a failure
     // ended the run with exit code 1 after every chunk had been segmented.
     TempDir tmp("chunk_fail_polygons");
-    const std::string f = write_field(tmp, "field.csv", 16);
+    const std::string f = write_field(tmp, "field.csv", 20, 15, 16, 400);
     const std::string out = tmp.file("out");
     const auto r = run_cli(tmp, "run '" + f + "' -m 5 -s 4 --iters 12 -t 1 --skip-ncv-color "
                                 "--n-clusters 2 --chunk-size 2000 -o '" + out + "'",
@@ -720,7 +684,7 @@ TEST(ChunkCli, TheCountMatrixIsTheLastOutputOfAChunkedPiece) {
     // CHUNKOUT-6: the count matrix of a chunked piece was written before the molecule table
     // and the polygons; a run that stops at it has every other file.
     TempDir tmp("chunk_counts_last");
-    const std::string f = write_field(tmp, "field.csv", 17);
+    const std::string f = write_field(tmp, "field.csv", 20, 15, 17, 400);
     const std::string out = tmp.file("out");
     const auto r = run_cli(tmp, "run '" + f + "' -m 5 -s 4 --iters 12 -t 1 --skip-ncv-color "
                                 "--n-clusters 2 --chunk-size 2000 -o '" + out + "'",
@@ -737,7 +701,7 @@ TEST(ChunkCli, AnErrorInAChunkedRunPrintsTheResumeHint) {
     // MAIN-7: only the interruption printed the note that the finished chunks are kept; a failed
     // or out-of-memory chunked run ended without a word about --resume.
     TempDir tmp("chunk_error_hint");
-    const std::string f = write_field(tmp, "field.csv", 18);
+    const std::string f = write_field(tmp, "field.csv", 20, 15, 18, 400);
     const std::string out = tmp.file("out");
     const auto r = run_cli(tmp, "run '" + f + "' -m 5 -s 4 --iters 12 -t 1 --skip-ncv-color "
                                 "--n-clusters 2 --chunk-size 2000 -o '" + out + "'",
@@ -815,7 +779,7 @@ TEST(ChunkCli, EveryChunkedPieceHasItsOwnScaleFromItsPriorCells) {
 TEST(ChunkCli, TheMemoryTraceFollowsTheValueOfItsVariable) {
     // XCUT-4: BAYSOR_CHUNK_MEM_TRACE=0 switched the trace on (any value did).
     TempDir tmp("chunk_mem_trace");
-    const std::string f = write_field(tmp, "field.csv", 19);
+    const std::string f = write_field(tmp, "field.csv", 20, 15, 19, 400);
     const std::string args = "run '" + f + "' -m 5 -s 4 --iters 6 -t 1 --skip-ncv-color "
                              "--chunks-force -o '" + tmp.file("out") + "'";
     auto r = run_cli(tmp, args, "BAYSOR_CHUNK_MEM_TRACE=0");
@@ -831,7 +795,7 @@ TEST(ChunkCli, AResumeWithPlotFinalisesTheChunksThatHaveNoOutlines) {
     // CHUNKOUT-8: a chunk finalised without --plot was kept by a resumed run with --plot, and
     // its outline sidecar and report summary were missing.
     TempDir tmp("chunk_resume_plot");
-    const std::string f = write_field(tmp, "field.csv", 20);
+    const std::string f = write_field(tmp, "field.csv", 20, 15, 20, 400);
     const std::string out = tmp.file("out");
     const std::string scratch = tmp.file("scratch");
     const std::string run = "run '" + f + "' -m 5 -s 4 --iters 12 -t 1 --skip-ncv-color "
@@ -855,7 +819,7 @@ TEST(ChunkCli, ARunTheChunkLineCannotServeFallsBackToTheMonolith) {
     // E-32 (b): a run that would be chunked but asks for Leiden clustering (or has an image or
     // boundary prior) stopped with an error; it now segments in one run and says so.
     TempDir tmp("chunk_monolith_fallback");
-    const std::string f = write_field(tmp, "field.csv", 22);
+    const std::string f = write_field(tmp, "field.csv", 20, 15, 22, 400);
     const std::string out = tmp.file("out");
     const auto r = run_cli(tmp, "run '" + f + "' -m 5 -s 4 --iters 6 -t 1 --skip-ncv-color "
                                 "--chunks-force --cluster-method leiden -o '" + out + "'");
