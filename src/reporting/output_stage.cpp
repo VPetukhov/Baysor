@@ -112,14 +112,13 @@ void write_molecule_table(const OutputStageInputs& in, MoleculeData& data,
     save_molecule_table(data, assignment, data.gene_names, in.output_style,
                         in.paths->segmented_df, &ncv_color, &assignment_confidence,
                         cluster_per_molecule.empty() ? nullptr : &cluster_per_molecule);
-    // The molecule table is the last reader of the NCV colours and the
-    // transcript IDs without --plot (the reports read both). Release them
-    // before the polygon estimation, whose transient is the outputs-stage peak.
-    if (!in.plot) {
-        if (in.ncv_color) std::vector<std::uint32_t>().swap(*in.ncv_color);
-        std::vector<std::uint64_t>().swap(data.source_transcript_id);
-        release_free_heap();
-    }
+    // The molecule table is the last reader of the transcript IDs; the reports
+    // read the NCV colours only. Release the IDs before the polygon estimation
+    // (the outputs-stage peak) for every run; the colours go when no report
+    // follows.
+    std::vector<std::uint64_t>().swap(data.source_transcript_id);
+    if (!in.plot && in.ncv_color) std::vector<std::uint32_t>().swap(*in.ncv_color);
+    release_free_heap();
 }
 
 /// The cell stats (with the QC flags) as the run's matrix and its table.
