@@ -689,7 +689,7 @@ bool reject_positional_atera_zip(const std::string& input) {
 /// `baysor run`: the option checks, the input resolution and the dispatch to
 /// the dry run or to run_command.
 int dispatch_run(CliArgs& args, RunOptions& opts, const PlatformPreset& preset, bool has_platform,
-                 int argc, char** argv, const std::string& cli_cmd, int n_threads) {
+                 const std::string& cli_cmd, int n_threads) {
     opts.segmentation.cluster_method = parse_cluster_method(args.run_cluster_method);
     if (opts.segmentation.n_clusters <= 0) {
         opts.segmentation.n_clusters = default_cluster_count(opts.segmentation.cluster_method);
@@ -813,15 +813,8 @@ int dispatch_run(CliArgs& args, RunOptions& opts, const PlatformPreset& preset, 
         ? (std::filesystem::path(args.run_output) / "checkpoint").string()
         : args.run_checkpoint_dir;
 
-    // The command that resumes this run.
-    std::string resume_cmd;
-    bool has_resume = false;
-    for (int i = 0; i < argc; ++i) {
-        if (i > 0) resume_cmd += " ";
-        resume_cmd += shell_quote(argv[i]);
-        has_resume = has_resume || std::string(argv[i]) == "--resume";
-    }
-    if (!has_resume) resume_cmd += " --resume";
+    // The command that resumes this run (no second --resume on a resumed run).
+    const std::string resume_cmd = cli_cmd + (args.run_resume ? "" : " --resume");
 
     return run_command(resolved_run_input, opts, run_args, checkpoint_opts, cli_cmd, resume_cmd,
                        n_threads);
@@ -949,16 +942,16 @@ int main(int argc, char* argv[]) {
     // its signal mask).
     const int n_threads = resolve_thread_count(opts.threads);
 
-    // Reconstruct CLI command string for params dump.
+    // Reconstruct the shell-quoted CLI command string for the dump, info and reports.
     std::string cli_cmd;
     for (int i = 0; i < argc; ++i) {
         if (i > 0) cli_cmd += " ";
-        cli_cmd += argv[i];
+        cli_cmd += shell_quote(argv[i]);
     }
 
     try {
         if (args.run->parsed()) {
-            return dispatch_run(args, opts, preset, has_platform, argc, argv, cli_cmd, n_threads);
+            return dispatch_run(args, opts, preset, has_platform, cli_cmd, n_threads);
         }
         start_thread_pool(n_threads, opts.threads);
         if (args.preview->parsed()) {

@@ -1069,6 +1069,30 @@ TEST(Cov5Cli, RunInfoAndPriorDiagnostics) {
     EXPECT_EQ(dump.find("baysor_version"), std::string::npos) << dump;
 }
 
+TEST(Cov5Cli, RecordedCommandIsShellQuoted) {
+    // MAIN-14 item 5: the dump, run_info.json and the report record one
+    // shell-quoted command, so arguments with spaces can be pasted again.
+    TempDir tmp("quoted_cmd");
+    const std::string csv = write_cells_csv(tmp, "my data.csv", 2, 2, 20);
+    const fs::path out = tmp.path / "out dir";
+    const auto r = run_cli(tmp, "run '" + csv + "' :cell_id -m 5 -s 6 --iters 5 -t 1 "
+                                  "--skip-ncv-color -p -o '" + out.string() + "'");
+    ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
+    const std::string quoted_csv = "'" + csv + "'";
+    const std::string quoted_out = "'" + out.string() + "'";
+    const std::string info = read_text_file(out / "run_info.json");
+    EXPECT_NE(info.find(quoted_csv), std::string::npos) << info;
+    EXPECT_NE(info.find(quoted_out), std::string::npos) << info;
+    const std::string dump = read_text_file(out / "segmentation_params.dump.toml");
+    EXPECT_NE(dump.find(quoted_csv), std::string::npos) << dump;
+    EXPECT_NE(dump.find(quoted_out), std::string::npos) << dump;
+    const std::string report = read_text_file(out / "report.html");
+    const std::string esc_csv = "&#39;" + csv + "&#39;";
+    const std::string esc_out = "&#39;" + out.string() + "&#39;";
+    EXPECT_NE(report.find(esc_csv), std::string::npos);
+    EXPECT_NE(report.find(esc_out), std::string::npos);
+}
+
 TEST(Cov5Cli, WarningsAndErrorsAlsoOnStderr) {
     TempDir tmp("robust_stderr");
     const std::string csv = tmp.write("m.csv", clumped_csv(20));
