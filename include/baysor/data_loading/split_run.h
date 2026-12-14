@@ -11,6 +11,10 @@
 #include "baysor/utils/options.h"
 
 #include <nlohmann/json.hpp>
+#include <spdlog/sinks/basic_file_sink.h>
+#include <spdlog/spdlog.h>
+
+#include <memory>
 
 #include <cstdint>
 #include <string>
@@ -39,6 +43,26 @@ struct ComponentRun {
     bool kept = false;            ///< finished by an earlier run (--resume)
     std::string failure;          ///< a check of the input failed for this piece (it is not merged)
     QcFlagSummary qc;             ///< the piece's QC summary, for the run report
+};
+
+/// A logger that also writes to one component's log file, for the lifetime
+/// of the object (the run's console, stderr and log file keep every line).
+class ComponentLogScope {
+public:
+    ComponentLogScope(const std::string& path, bool append) : previous_(spdlog::default_logger()) {
+        auto sinks = previous_->sinks();
+        sinks.push_back(std::make_shared<spdlog::sinks::basic_file_sink_mt>(path, /*truncate=*/!append));
+        auto logger = std::make_shared<spdlog::logger>("baysor", sinks.begin(), sinks.end());
+        logger->set_level(previous_->level());
+        logger->flush_on(previous_->flush_level());
+        spdlog::set_default_logger(logger);
+    }
+    ~ComponentLogScope() { spdlog::set_default_logger(previous_); }
+    ComponentLogScope(const ComponentLogScope&) = delete;
+    ComponentLogScope& operator=(const ComponentLogScope&) = delete;
+
+private:
+    std::shared_ptr<spdlog::logger> previous_;
 };
 
 nlohmann::json summary_to_json(const SegmentationSummary& s);

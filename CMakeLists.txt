@@ -244,6 +244,7 @@ add_library(baysor_lib
     src/data_loading/data.cpp
     src/data_loading/platform.cpp
     src/data_loading/prior_segmentation.cpp
+    src/data_loading/split_run.cpp
 
     # Processing - distributions
     src/processing/distributions/mv_normal.cpp
@@ -372,6 +373,11 @@ add_custom_target(baysor_git_commit
     COMMENT "Recording the git commit")
 add_dependencies(baysor baysor_git_commit)
 target_include_directories(baysor PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
+# The library writes run_info.json and the checkpoint version too (the split and
+# chunked drivers say who they are), so it sees the same version and commit.
+add_dependencies(baysor_lib baysor_git_commit)
+target_include_directories(baysor_lib PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
+target_compile_definitions(baysor_lib PRIVATE BAYSOR_VERSION="${PROJECT_VERSION}")
 install(TARGETS baysor RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 
 # Release binaries (packaging/) ship the VC++ runtime DLLs next to baysor.exe;
