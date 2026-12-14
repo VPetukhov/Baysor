@@ -15,15 +15,15 @@ BBox points_bbox(const std::vector<double>& x, const std::vector<double>& y) {
     if (x.empty() || y.empty()) return b;
     auto [xmn, xmx] = std::minmax_element(x.begin(), x.end());
     auto [ymn, ymx] = std::minmax_element(y.begin(), y.end());
-    b.xmin = *xmn; b.xmax = *xmx;
-    b.ymin = *ymn; b.ymax = *ymx;
+    b.x_min = *xmn; b.x_max = *xmx;
+    b.y_min = *ymn; b.y_max = *ymx;
     return b;
 }
 
 RasterWindow window_for_bbox(const BBox& box, double um_per_px) {
     RasterWindow w;
-    w.x0 = box.xmin;
-    w.y0 = box.ymin;
+    w.x0 = box.x_min;
+    w.y0 = box.y_min;
     w.um_per_px = um_per_px > 0 ? um_per_px : 1.0;
     w.width = std::max(1, static_cast<int>(std::ceil(box.width() / w.um_per_px)));
     w.height = std::max(1, static_cast<int>(std::ceil(box.height() / w.um_per_px)));
@@ -46,8 +46,8 @@ RasterWindow centered_window(double cx, double cy, double side_um, int side_px) 
 SpatialIndex::SpatialIndex(const std::vector<double>& x, const std::vector<double>& y, double cell_um)
     : x_(&x), y_(&y) {
     const BBox b = points_bbox(x, y);
-    x0_ = b.xmin;
-    y0_ = b.ymin;
+    x0_ = b.x_min;
+    y0_ = b.y_min;
     // The cell is widened until the grid fits kMaxGridBins, exactly as
     // make_grid() does: coordinates in wrong units (nanometres read as
     // micrometres) would ask for billions of cells and overflow both the
@@ -108,8 +108,8 @@ std::int64_t Grid::cell(double x, double y) const {
 Grid make_grid(const BBox& box, double bin) {
     Grid g;
     g.bin = bin > 0 ? bin : 1.0;
-    g.x0 = box.xmin;
-    g.y0 = box.ymin;
+    g.x0 = box.x_min;
+    g.y0 = box.y_min;
     // +1e-9 keeps the points on the max edge inside the last bin.
     auto set_bins = [&]() {
         g.nx = std::max(1, static_cast<int>(std::floor(box.width() / g.bin + 1e-9)) + 1);
@@ -191,8 +191,8 @@ PolygonSet make_polygon_set(const PolygonCollection& polygons) {
             const double y = p(1, i);
             c.push_back(x);
             c.push_back(y);
-            b.xmin = std::min(b.xmin, x); b.xmax = std::max(b.xmax, x);
-            b.ymin = std::min(b.ymin, y); b.ymax = std::max(b.ymax, y);
+            b.x_min = std::min(b.x_min, x); b.x_max = std::max(b.x_max, x);
+            b.y_min = std::min(b.y_min, y); b.y_max = std::max(b.y_max, y);
         }
         set.cell_id.push_back(it.id);
         set.coords.push_back(std::move(c));
@@ -210,11 +210,11 @@ namespace {
 // Pixel bounds of a polygon bbox in the window, clamped; false when the
 // polygon misses the window.
 bool pixel_bounds(const BBox& b, const RasterWindow& win, double& x0, double& y0, double& x1, double& y1) {
-    if (!(b.xmax >= win.x0 && b.xmin <= win.x1() && b.ymax >= win.y0 && b.ymin <= win.y1())) return false;
-    x0 = (b.xmin - win.x0) / win.um_per_px;
-    y0 = (b.ymin - win.y0) / win.um_per_px;
-    x1 = (b.xmax - win.x0) / win.um_per_px;
-    y1 = (b.ymax - win.y0) / win.um_per_px;
+    if (!(b.x_max >= win.x0 && b.x_min <= win.x1() && b.y_max >= win.y0 && b.y_min <= win.y1())) return false;
+    x0 = (b.x_min - win.x0) / win.um_per_px;
+    y0 = (b.y_min - win.y0) / win.um_per_px;
+    x1 = (b.x_max - win.x0) / win.um_per_px;
+    y1 = (b.y_max - win.y0) / win.um_per_px;
     return x1 >= 0 && y1 >= 0 && x0 <= win.width && y0 <= win.height;
 }
 

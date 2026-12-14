@@ -10,6 +10,7 @@
 
 #include "baysor/processing/data_processing/boundary_estimation.h"
 #include "baysor/reporting/report_image.h"
+#include "baysor/utils/bbox.h"
 
 #include <algorithm>
 #include <cmath>
@@ -18,12 +19,6 @@
 #include <vector>
 
 namespace baysor {
-
-struct BBox {
-    double xmin = 0, ymin = 0, xmax = 0, ymax = 0;
-    double width() const { return xmax - xmin; }
-    double height() const { return ymax - ymin; }
-};
 
 /// Bounding box of the points; all zeros for empty input.
 BBox points_bbox(const std::vector<double>& x, const std::vector<double>& y);

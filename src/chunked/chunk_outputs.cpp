@@ -902,12 +902,13 @@ private:
 void write_cell_stats(const std::string& dir, const ChunkStoreMeta& meta,
                       const ChunkStoreComponent& component, const std::vector<int>& chunk_ids,
                       const std::map<int, long long>& prior_totals,
-                      const ChunkFinalizeOptions& options, int n_cells, QcFlagSummary* qc_out,
+                      const ChunkFinalizeOptions& options, int n_cells,
+                      std::uint64_t stitch_fingerprint, QcFlagSummary* qc_out,
                       std::vector<std::string>* flags_out) {
     const ChunkSegMeta first = read_chunk_seg_meta(chunk_seg_path(dir, chunk_ids.front()));
     const CellStatsColumns columns = cell_stat_columns(first, meta, component.is_3d);
     const std::uint64_t piece_fingerprint =
-        piece_final_fingerprint(stitched_fingerprint(dir, component.id), options);
+        piece_final_fingerprint(stitch_fingerprint, options);
 
     // The QC rule compares a cell's prior labels with the piece's label totals:
     // collect the cells' own sums for the labels the core rows do not cover.
@@ -1052,9 +1053,9 @@ private:
 void write_count_matrices(const std::string& dir, const ChunkStoreComponent& component,
                           const std::vector<ChunkFinalizeChunk>& chunks,
                           const std::vector<std::string>& qc_flags,
-                          const ChunkFinalizeOptions& options, int n_cells) {
+                          const ChunkFinalizeOptions& options, int n_cells,
+                          std::uint64_t stitch_fingerprint) {
     const int n_genes = static_cast<int>(component.gene_names.size());
-    const std::uint64_t stitch_fingerprint = stitched_fingerprint(dir, component.id);
     std::vector<ChunkStreamCellRange> ranges;
     std::int64_t counts_nnz = 0, expected_nnz = 0;
     for (const auto& chunk : chunks) {
@@ -1199,7 +1200,8 @@ void for_each_final_cell(const std::string& dir, int component,
     nlohmann::json marker;
     marker_in >> marker;
     const std::uint64_t piece_fingerprint = marker.value("piece_fingerprint", std::uint64_t{0});
-    ChunkCellRows cells(dir, ids, piece_fingerprint, stitched_cell_count(dir, component),
+    const std::optional<ChunkStitchResult> stitch = read_stitch_record(dir, component);
+    ChunkCellRows cells(dir, ids, piece_fingerprint, stitch ? stitch->n_cells : 0,
                         /*collect_sums=*/false);
     FinalCell cell;
     while (cells.next(&cell)) {
@@ -1304,13 +1306,14 @@ ChunkFinalizeResult finalize_chunks(const std::string& dir, int component,
         if (c.id == component) piece = &c;
     }
     if (!piece) throw std::runtime_error("chunk finalize: no gene table of the piece");
-    const std::uint64_t stitch_fingerprint = stitched_fingerprint(dir, component);
-    if (stitch_fingerprint == 0) {
+    const std::optional<ChunkStitchResult> stitch = read_stitch_record(dir, component);
+    if (!stitch || stitch->fingerprint == 0) {
         throw std::runtime_error("chunk finalize: the chunks of piece " + std::to_string(component) +
                                  " are not stitched yet");
     }
-    const int n_cells = stitched_cell_count(dir, component);
-    const StitchDiagnostics stitch_diag = stitched_diagnostics(dir, component);
+    const std::uint64_t stitch_fingerprint = stitch->fingerprint;
+    const int n_cells = stitch->n_cells;
+    const StitchDiagnostics stitch_diag = stitch->diag;
 
     fs::create_directories(chunk_final_dir(dir));
     const std::uint64_t piece_fingerprint = piece_final_fingerprint(stitch_fingerprint, options);
@@ -1392,7 +1395,8 @@ ChunkFinalizeResult finalize_chunks(const std::string& dir, int component,
     const bool loom_flags =
         options.output_style != OutputStyle::Parquet && options.count_matrix_format != "tsv";
     write_cell_stats(dir, meta, *piece, chunk_ids, prior_totals, options, n_cells,
-                     &result.qc_summary, loom_flags ? &qc_flags : nullptr);
+                     stitch_fingerprint, &result.qc_summary,
+                     loom_flags ? &qc_flags : nullptr);
     stage.emplace("polygons", component, 0, molecules);
     const bool polygons_traced = std::none_of(
         result.chunks.begin(), result.chunks.end(),
@@ -1410,7 +1414,8 @@ ChunkFinalizeResult finalize_chunks(const std::string& dir, int component,
     stage.emplace("count matrices", component, 0, molecules);
     run_control::set_stage("writing the count matrix");
     run_control::test_fail_point("counts");
-    write_count_matrices(dir, *piece, result.chunks, qc_flags, options, n_cells);
+    write_count_matrices(dir, *piece, result.chunks, qc_flags, options, n_cells,
+                         stitch_fingerprint);
     stage.reset();
     result.molecules = molecules;
     result.noise_molecules = noise;

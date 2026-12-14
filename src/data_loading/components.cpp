@@ -18,8 +18,6 @@
 
 namespace baysor {
 
-namespace {
-
 // Base bin indices are clamped to +-2^30, far beyond any slide (2^30 bins of
 // 16 µm are 17 km), so that shifted and packed indices never overflow.
 constexpr std::int64_t kMaxBaseIndex = std::int64_t{1} << 30;
@@ -31,6 +29,8 @@ std::int64_t base_bin_index(double v, double base_bin) {
     if (q > static_cast<double>(kMaxBaseIndex)) return kMaxBaseIndex;
     return static_cast<std::int64_t>(q);
 }
+
+namespace {
 
 // Floor division by 2^level (arithmetic shift).
 std::int64_t shift_down(std::int64_t v, int level) { return v >> level; }
@@ -577,14 +577,6 @@ int ComponentMap::component_of(double x, double y) const {
 namespace {
 
 nlohmann::ordered_json map_json(const ComponentMap& m) {
-    nlohmann::ordered_json rle = nlohmann::ordered_json::array();
-    for (std::size_t k = 0; k < m.labels.size();) {
-        std::size_t e = k;
-        while (e < m.labels.size() && m.labels[e] == m.labels[k]) ++e;
-        rle.push_back(m.labels[k]);
-        rle.push_back(e - k);
-        k = e;
-    }
     return nlohmann::ordered_json{
         {"base_bin", m.base_bin},
         {"level", m.level},
@@ -592,7 +584,7 @@ nlohmann::ordered_json map_json(const ComponentMap& m) {
         {"origin", {m.origin_x, m.origin_y}},
         {"shape", {m.nx, m.ny}},
         {"n_components", m.n_components},
-        {"labels_rle", rle},
+        {"labels_rle", nlohmann::json::parse(labels_rle_json(m.labels))},
     };
 }
 
@@ -633,8 +625,8 @@ struct UnionFind {
 /// Nearest source bin (index, -1 if none) of every bin, by exact Euclidean
 /// distance between bin centres (Felzenszwalb & Huttenlocher's separable
 /// transform, carrying the arg-min). Deterministic: a function of the mask.
-std::vector<std::int32_t> nearest_source(const std::vector<std::uint8_t>& source,
-                                         std::int64_t nx, std::int64_t ny) {
+std::vector<std::int32_t> nearest_source_impl(const std::vector<std::uint8_t>& source,
+                                              std::int64_t nx, std::int64_t ny) {
     const std::size_t n = static_cast<std::size_t>(nx * ny);
     // Pass 1, rows: nearest source column in the same row.
     std::vector<std::int32_t> col(n, -1);
@@ -856,6 +848,47 @@ TissuePieces find_tissue_pieces(const DensityGrid& grid, const ComponentParams& 
 
 } // namespace
 
+std::vector<std::int32_t> nearest_source(const std::vector<std::uint8_t>& source,
+                                         std::int64_t nx, std::int64_t ny) {
+    return nearest_source_impl(source, nx, ny);
+}
+
+std::string labels_rle_json(const std::vector<std::int32_t>& labels) {
+    nlohmann::ordered_json rle = nlohmann::ordered_json::array();
+    for (std::size_t k = 0; k < labels.size();) {
+        std::size_t e = k;
+        while (e < labels.size() && labels[e] == labels[k]) ++e;
+        rle.push_back(labels[k]);
+        rle.push_back(e - k);
+        k = e;
+    }
+    return rle.dump();
+}
+
+std::vector<std::int32_t> labels_from_rle_json(const std::string& rle_json,
+                                               std::int64_t n, std::int32_t max_label,
+                                               const std::string& what) {
+    const nlohmann::json rle = nlohmann::json::parse(rle_json);
+    if (!rle.is_array() || rle.size() % 2 != 0) {
+        throw std::runtime_error(what + ": odd run-length list");
+    }
+    std::vector<std::int32_t> labels;
+    labels.reserve(static_cast<std::size_t>(std::max<std::int64_t>(n, 0)));
+    for (std::size_t k = 0; k < rle.size(); k += 2) {
+        const auto label = rle[k].get<std::int32_t>();
+        const auto run = rle[k + 1].get<std::int64_t>();
+        if (label < 0 || label > max_label || run <= 0 ||
+            static_cast<std::int64_t>(labels.size()) + run > n) {
+            throw std::runtime_error(what + ": invalid run");
+        }
+        labels.insert(labels.end(), static_cast<std::size_t>(run), label);
+    }
+    if (static_cast<std::int64_t>(labels.size()) != n) {
+        throw std::runtime_error(what + ": the runs do not cover the grid");
+    }
+    return labels;
+}
+
 ComponentDetection detect_components(const DensityGrid& grid_all, const FineGrid* fine,
                                      const ComponentParams& params) {
     ComponentDetection det;
@@ -890,8 +923,9 @@ ComponentDetection detect_components(const DensityGrid& grid_all, const FineGrid
         if (det.mask.applied) {
             masked = masked_grid_with(grid_all, *fine, det.mask, &local);
             if (masked.counts.size() == counts.size()) {
-                signal = &masked;
-                det.mask.dropped_molecules = grid_all.n_molecules() - masked.n_molecules();
+                det.masked = std::move(masked);
+                signal = &*det.masked;
+                det.mask.dropped_molecules = grid_all.n_molecules() - signal->n_molecules();
                 det.mask.dropped_fraction = static_cast<double>(det.mask.dropped_molecules) /
                                             static_cast<double>(grid_all.n_molecules());
             } else {
@@ -977,7 +1011,7 @@ ComponentDetection detect_components(const DensityGrid& grid_all, const FineGrid
         det.map.labels.assign(n, 1);
     } else {
         // Every bin goes to the component of its nearest significant tissue bin.
-        nearest = nearest_source(source, nx, ny);
+        nearest = nearest_source_impl(source, nx, ny);
         std::vector<std::int32_t> raw_label(n);
         for (std::size_t b = 0; b < n; ++b) {
             raw_label[b] = piece[static_cast<std::size_t>(nearest[b])];
@@ -1029,12 +1063,10 @@ ComponentDetection detect_components(const DensityGrid& grid_all, const FineGrid
     }
     for (std::size_t k = 0; k < n_comp; ++k) {
         ComponentInfo& c = det.components[k];
-        c.mol_x_min = mol_box[k].x_min; c.mol_x_max = mol_box[k].x_max;
-        c.mol_y_min = mol_box[k].y_min; c.mol_y_max = mol_box[k].y_max;
+        c.mol_box = BBox{mol_box[k].x_min, mol_box[k].y_min, mol_box[k].x_max, mol_box[k].y_max};
         // Without tissue the box of the component is the box of its molecules.
         const Box& box = tissue_box[k].empty() ? mol_box[k] : tissue_box[k];
-        c.x_min = box.x_min; c.x_max = box.x_max;
-        c.y_min = box.y_min; c.y_max = box.y_max;
+        c.box = BBox{box.x_min, box.y_min, box.x_max, box.y_max};
     }
     // Stability: the pieces at a higher density threshold. Several of them in
     // one component are dense tissue joined by sparse tissue, which is not
@@ -1072,8 +1104,8 @@ ComponentDetection detect_components(const DensityGrid& grid_all, const FineGrid
         }
         if (single) {
             ComponentInfo& c = det.components[0];
-            c.label_x = 0.5 * (c.x_min + c.x_max);
-            c.label_y = 0.5 * (c.y_min + c.y_max);
+            c.label_x = 0.5 * (c.box.x_min + c.box.x_max);
+            c.label_y = 0.5 * (c.box.y_min + c.box.y_max);
         }
     }
 
@@ -1168,8 +1200,8 @@ std::vector<std::string> format_component_table(const ComponentDetection& det,
             std::to_string(c.id),
             format_count(c.n_molecules),
             fmt_double("%.1f", 100.0 * static_cast<double>(c.n_molecules) / total),
-            fmt_coord(c.x_min) + ".." + fmt_coord(c.x_max),
-            fmt_coord(c.y_min) + ".." + fmt_coord(c.y_max),
+            fmt_coord(c.box.x_min) + ".." + fmt_coord(c.box.x_max),
+            fmt_coord(c.box.y_min) + ".." + fmt_coord(c.box.y_max),
             fmt_double("%.2f", c.tissue_area / 1e6),
             c.nearest > 0 ? "#" + std::to_string(c.nearest) + " at " + fmt_coord(c.nearest_distance) : "-",
             k < peaks.per_component.size() ? format_bytes(peaks.per_component[k]) : "-",
@@ -1284,8 +1316,8 @@ std::string components_json(const ComponentDetection& det, const ComponentPeaks&
                 ? static_cast<double>(c.n_molecules) / static_cast<double>(det.n_molecules()) : 0.0},
             {"tissue_molecules", c.n_tissue_molecules},
             {"tissue_area", c.tissue_area},
-            {"tissue_bbox", {c.x_min, c.y_min, c.x_max, c.y_max}},
-            {"molecule_bbox", {c.mol_x_min, c.mol_y_min, c.mol_x_max, c.mol_y_max}},
+            {"tissue_bbox", {c.box.x_min, c.box.y_min, c.box.x_max, c.box.y_max}},
+            {"molecule_bbox", {c.mol_box.x_min, c.mol_box.y_min, c.mol_box.x_max, c.mol_box.y_max}},
             {"dense_pieces", c.dense_pieces},
             {"label_position", {c.label_x, c.label_y}},
             {"nearest", c.nearest > 0 ? ojson(c.nearest) : ojson(nullptr)},

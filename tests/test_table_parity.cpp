@@ -168,7 +168,7 @@ MoleculeData store_molecules(const TempDir& dir, const std::string& path, const 
     const DensityGrid density = scan_density_grid(path, mol, cparams, &summary, &fine);
     const ComponentDetection det = detect_components(density, &fine, cparams);
     EXPECT_EQ(det.map.n_components, 1);
-    const ChunkGrid grid = chunk_grid_from_detection(density, fine, det);
+    const ChunkGrid grid = chunk_grid_from_detection(density, det);
     ChunkParams params;
     params.molecule_budget = std::max<std::int64_t>(1, summary.n_molecules / 3);
     params.halo_um = 24.0;

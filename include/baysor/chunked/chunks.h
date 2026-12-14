@@ -63,6 +63,7 @@
 #include "baysor/data_loading/data.h"
 #include "baysor/utils/options.h"
 #include "baysor/utils/scratch_file.h"
+#include "baysor/utils/bbox.h"
 
 namespace baysor {
 
@@ -161,6 +162,9 @@ inline constexpr std::array<ChunkStageModel, 8> kPieceWideStageModels = {{
     // check at 1.20.
     {"report", 0.00 * kChunkModelGiB, 0.30 * kChunkModelGiB, 467.0, 101.0, 0, 0.0,
      0.247 * kChunkModelGiB},
+    // The stitch keeps one .mol stream, one .seg stream (4096 records, 128 KiB)
+    // and one .fin writer per chunk open at once: about 2.6 MiB and three
+    // descriptors per chunk on top of the fixed block and the cell rows.
     {"stitch", 0.80 * kChunkModelGiB, 0.10 * kChunkModelGiB, 2.0, 300.0},
     {"cell stats", 0.75 * kChunkModelGiB, 0.30 * kChunkModelGiB, 2.0, 900.0},
     {"count matrices", 1.50 * kChunkModelGiB, 0.30 * kChunkModelGiB, 2.0, 700.0},
@@ -527,7 +531,7 @@ public:
 /// molecule within `halo_um` of any molecule of the cell is in the halo.
 struct ChunkHaloBox {
     int chunk = 0;
-    double x_min = 0, x_max = 0, y_min = 0, y_max = 0;
+    BBox box;
 };
 
 /// A chunk plan: the grids, the labels, the chunks and the bins whose molecules
@@ -612,9 +616,9 @@ bool chunk_halo_contains(const ChunkPlan& plan, int chunk, double x, double y);
 void predict_chunk_peaks(ChunkPlan& plan, int n_genes, int n_dims, double cells_per_row);
 
 /// Build the 16-unit plan grid from the detection: mass from the 16-unit density
-/// grid of the same pass, signal from the masked fine grid, component from the
-/// detection map.
-ChunkGrid chunk_grid_from_detection(const DensityGrid& density16, const FineGrid& fine,
+/// grid of the same pass, signal from the detection's masked grid (computed
+/// once by detect_components), component from the detection map.
+ChunkGrid chunk_grid_from_detection(const DensityGrid& density16,
                                     const ComponentDetection& detection);
 
 // ============================================================================
@@ -734,7 +738,7 @@ struct ChunkStoreChunk {
     std::int64_t core_rows = 0;
     std::int64_t halo_rows = 0;
     std::int64_t scratch_bytes = 0;
-    double x_min = 0, x_max = 0, y_min = 0, y_max = 0;
+    BBox box;
 };
 
 /// One component of the store and its whole-piece gene table.

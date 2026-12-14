@@ -280,7 +280,7 @@ TEST(ChunkReport, StoreInsetsReadTheChunkBoxesFromDisk) {
             while (rows.next()) {
                 const ChunkStoreRow& row = rows.row();
                 if (!row.core) continue;
-                if (row.x < w.xmin || row.x > w.xmax || row.y < w.ymin || row.y > w.ymax) {
+                if (row.x < w.x_min || row.x > w.x_max || row.y < w.y_min || row.y > w.y_max) {
                     continue;
                 }
                 ++n;
@@ -301,16 +301,16 @@ TEST(ChunkReport, StoreInsetsReadTheChunkBoxesFromDisk) {
             read_inset_molecules(scratch, m, {source}, windows, drawn, options, &rows);
         EXPECT_EQ(rows.x.size(), kept);
         for (std::size_t i = 0; i < rows.x.size(); ++i) {
-            EXPECT_GE(rows.x[i], w.xmin);
-            EXPECT_LE(rows.x[i], w.xmax);
+            EXPECT_GE(rows.x[i], w.x_min);
+            EXPECT_LE(rows.x[i], w.x_max);
         }
         return kept;
     };
     // A window in the middle of the field, far from the origin: a store whose
     // boxes were all (0, 0, 0, 0) skipped every chunk here.
     const ChunkStoreChunk& c = meta.chunks[1];
-    const BBox middle{(c.x_min + c.x_max) / 2 - 10, (c.y_min + c.y_max) / 2 - 10,
-                      (c.x_min + c.x_max) / 2 + 10, (c.y_min + c.y_max) / 2 + 10};
+    const BBox middle{(c.box.x_min + c.box.x_max) / 2 - 10, (c.box.y_min + c.box.y_max) / 2 - 10,
+                      (c.box.x_min + c.box.x_max) / 2 + 10, (c.box.y_min + c.box.y_max) / 2 + 10};
     const std::size_t expected = count_core_in_window(middle);
     ASSERT_GT(expected, 0u);
     EXPECT_EQ(read(meta, middle), expected);
@@ -334,8 +334,8 @@ TEST(ChunkReport, StoreInsetsReadTheChunkBoxesFromDisk) {
         f << j.dump() << "\n";
     }
     const ChunkStore shrunk(scratch);
-    const BBox sliver{x_max - shrink + 1.0, shrunk.meta().chunks.front().y_min + 1.0,
-                      x_max - 1.0, shrunk.meta().chunks.front().y_max - 1.0};
+    const BBox sliver{x_max - shrink + 1.0, shrunk.meta().chunks.front().box.y_min + 1.0,
+                      x_max - 1.0, shrunk.meta().chunks.front().box.y_max - 1.0};
     const std::size_t sliver_expected = count_core_in_window(sliver);
     ASSERT_GT(sliver_expected, 0u);
     EXPECT_EQ(read(shrunk.meta(), sliver), sliver_expected);

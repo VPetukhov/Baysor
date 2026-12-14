@@ -748,10 +748,7 @@ ChunkPhase1Info phase1_one(const std::string& dir, const ChunkStore& store, int 
     {
         const auto [x0, x1] = std::minmax_element(data.x.begin(), data.x.end());
         const auto [y0, y1] = std::minmax_element(data.y.begin(), data.y.end());
-        info.x_min = *x0;
-        info.x_max = *x1;
-        info.y_min = *y0;
-        info.y_max = *y1;
+        info.box = BBox{*x0, *y0, *x1, *y1};
         if (info.has_z) {
             const auto [z0, z1] = std::minmax_element(data.z.begin(), data.z.end());
             info.z_min = *z0;
@@ -2693,30 +2690,15 @@ struct CentreKey {
 /// The piece's processing-order grid: the monolith's spatial_molecule_order()
 /// on the piece (its bounding box is the union of the chunks' boxes, its
 /// molecules the chunks' core rows).
-struct PieceOrderGrid {
-    double x_min = 0.0;
-    double y_min = 0.0;
-    double cell = 0.0;  ///< 0: the input order (no Morton key)
-    bool has_z = false;
-};
-
-PieceOrderGrid piece_order_grid(const std::vector<ChunkPhase1Info>& phase1) {
-    PieceOrderGrid grid;
-    if (phase1.empty()) return grid;
-    double x_max = phase1[0].x_max, y_max = phase1[0].y_max;
-    grid.x_min = phase1[0].x_min;
-    grid.y_min = phase1[0].y_min;
+MoleculeOrderGrid piece_order_grid(const std::vector<ChunkPhase1Info>& phase1) {
+    if (phase1.empty()) return {};
+    BBox bounds = phase1.front().box;
     std::int64_t n = 0;
     for (const auto& c : phase1) {
-        grid.x_min = std::min(grid.x_min, c.x_min);
-        grid.y_min = std::min(grid.y_min, c.y_min);
-        x_max = std::max(x_max, c.x_max);
-        y_max = std::max(y_max, c.y_max);
-        grid.has_z = grid.has_z || c.has_z;
+        bounds.add(c.box);
         n += c.core_rows;
     }
-    grid.cell = molecule_order_cell_size(x_max - grid.x_min, y_max - grid.y_min, n);
-    return grid;
+    return molecule_order_grid(bounds, n);
 }
 
 std::string chunk_centre_keys_path(const std::string& dir, int chunk_id) {
@@ -2727,7 +2709,7 @@ std::string chunk_centre_keys_path(const std::string& dir, int chunk_id) {
 /// least 0.25), sorted by their key, into `chunk-<id>.centre-keys`. Returns
 /// their number.
 std::int64_t write_chunk_centre_keys(const std::string& dir, const ChunkPhase1Info& info,
-                                     const PieceOrderGrid& grid) {
+                                     const MoleculeOrderGrid& grid) {
     const std::vector<double> confidence = [&] {
         const std::string conf_path = chunk_confidence_path(dir, info.chunk_id);
         ScratchReader in(conf_path);
@@ -2749,9 +2731,9 @@ std::int64_t write_chunk_centre_keys(const std::string& dir, const ChunkPhase1In
         if (!r.core || !(conf >= kCentreConfidence)) continue;
         CentreKey key;
         // The monolith sums the molecule's column of the position matrix.
-        key.sum = grid.has_z ? (r.x + r.y) + r.z : r.x + r.y;
+        key.sum = info.has_z ? (r.x + r.y) + r.z : r.x + r.y;
         key.morton = grid.cell > 0.0
-            ? molecule_order_key(r.x, r.y, grid.x_min, grid.y_min, grid.cell) : 0;
+            ? molecule_order_key(r.x, r.y, grid.min_x, grid.min_y, grid.cell) : 0;
         key.input_row = r.input_row;
         keys.push_back(key);
     }
@@ -2833,7 +2815,7 @@ private:
 std::map<int, int> write_piece_centres(const std::string& dir, int component,
                                        const std::vector<ChunkPhase1Info>& phase1,
                                        int n_cells_init, std::int64_t* n_candidates) {
-    const PieceOrderGrid grid = piece_order_grid(phase1);
+    const MoleculeOrderGrid grid = piece_order_grid(phase1);
     std::int64_t hc = 0;
     for (const auto& info : phase1) hc += write_chunk_centre_keys(dir, info, grid);
     if (n_candidates) *n_candidates = hc;
@@ -3167,18 +3149,16 @@ std::vector<ChunkPhase1Info> write_chunk_phase1(const std::string& dir,
 double piece_normalization_factor(const std::vector<ChunkPhase1Info>& chunks) {
     if (chunks.empty()) return 1.0;
     bool has_z = false;
-    double x_min = chunks[0].x_min, x_max = chunks[0].x_max;
-    double y_min = chunks[0].y_min, y_max = chunks[0].y_max;
+    BBox bounds = chunks[0].box;
     double z_min = chunks[0].z_min, z_max = chunks[0].z_max;
     for (const auto& c : chunks) {
         has_z = has_z || c.has_z;
-        x_min = std::min(x_min, c.x_min);
-        x_max = std::max(x_max, c.x_max);
-        y_min = std::min(y_min, c.y_min);
-        y_max = std::max(y_max, c.y_max);
+        bounds.add(c.box);
         z_min = std::min(z_min, c.z_min);
         z_max = std::max(z_max, c.z_max);
     }
+    const double x_min = bounds.x_min, x_max = bounds.x_max;
+    const double y_min = bounds.y_min, y_max = bounds.y_max;
     double mx = std::max(x_max - x_min, y_max - y_min);
     if (has_z) mx = std::max(mx, z_max - z_min);
     return mx > 0.0 ? mx * 1.1 : 1.0;

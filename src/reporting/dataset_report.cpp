@@ -48,7 +48,7 @@ struct Profile {
 Profile density_profile(const Context& c, const TissueMask& m, bool along_x) {
     Profile p;
     const double bin = 2.0;
-    const double lo = along_x ? c.box.xmin : c.box.ymin;
+    const double lo = along_x ? c.box.x_min : c.box.y_min;
     const double len = along_x ? c.box.width() : c.box.height();
     const int nb = std::max(1, static_cast<int>(len / bin) + 1);
     std::vector<double> cnt(nb, 0.0), area(nb, 0.0);
@@ -382,8 +382,8 @@ void dataset_summary_rows(const Context& c, const DatasetStats& st,
     }
     rows.push_back({"Genes", std::to_string(G)});
     rows.push_back({"Extent", fmt("%.0f", c.box.width()) + " × " + fmt("%.0f", c.box.height()) + " µm (x " +
-                                  fmt("%.1f", c.box.xmin) + "…" + fmt("%.1f", c.box.xmax) + ", y " +
-                                  fmt("%.1f", c.box.ymin) + "…" + fmt("%.1f", c.box.ymax) + ")"});
+                                  fmt("%.1f", c.box.x_min) + "…" + fmt("%.1f", c.box.x_max) + ", y " +
+                                  fmt("%.1f", c.box.y_min) + "…" + fmt("%.1f", c.box.y_max) + ")"});
     rows.push_back({"Tissue area (20 µm bins with molecules)", fmt("%.3f", c.tissue_area / 1e6) + " mm²; median density " +
                                                                   fmt("%.2f", c.tissue_density) + " molecules/µm²"});
     if (d.is_3d()) {

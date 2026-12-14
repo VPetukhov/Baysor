@@ -245,7 +245,7 @@ TissueDetection detect_tissue(const std::string& coordinates, const RunOptions& 
         coordinates, opts.molecules, params, &out.summary, params.mask ? &fine : nullptr);
     const ComponentDetection det = detect_components(grid, params.mask ? &fine : nullptr, params);
     out.peaks = component_peaks(det, out.summary, n_threads, ncv_method, plot, opts.segmentation);
-    if (opts.chunks.enabled) out.plan_grid = chunk_grid_from_detection(det.grid, fine, det);
+    if (opts.chunks.enabled) out.plan_grid = chunk_grid_from_detection(det.grid, det);
     out.det = std::move(det);
     return out;
 }

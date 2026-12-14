@@ -237,16 +237,5 @@ ChunkStitchResult stitch_chunks(const std::string& dir, int component,
 /// not been stitched).
 std::optional<ChunkStitchResult> read_stitch_record(const std::string& dir, int component);
 
-/// The global cell count of a stitched piece from `stitch.json` (0 when the
-/// piece has not been stitched).
-int stitched_cell_count(const std::string& dir, int component);
-
-/// The stitch fingerprint of a piece from `stitch.json` (0 when the piece has
-/// not been stitched).
-std::uint64_t stitched_fingerprint(const std::string& dir, int component);
-
-/// The stitch diagnostics of a piece from `stitch.json`.
-StitchDiagnostics stitched_diagnostics(const std::string& dir, int component);
-
 
 }  // namespace baysor

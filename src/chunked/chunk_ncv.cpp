@@ -131,24 +131,15 @@ Candidate candidate(const NcvRows& rows, std::int64_t i) {
 }
 
 struct PieceBox {
-    double x_min = 0.0;
-    double x_max = 0.0;
-    double y_min = 0.0;
-    double y_max = 0.0;
+    BBox bounds;
     std::int64_t n_core = 0;
 };
 
 PieceBox piece_box(const std::vector<ChunkPhase1Info>& chunks) {
     PieceBox box;
-    box.x_min = chunks.front().x_min;
-    box.x_max = chunks.front().x_max;
-    box.y_min = chunks.front().y_min;
-    box.y_max = chunks.front().y_max;
+    box.bounds = chunks.front().box;
     for (const auto& c : chunks) {
-        box.x_min = std::min(box.x_min, c.x_min);
-        box.x_max = std::max(box.x_max, c.x_max);
-        box.y_min = std::min(box.y_min, c.y_min);
-        box.y_max = std::max(box.y_max, c.y_max);
+        box.bounds.add(c.box);
         box.n_core += c.core_rows;
     }
     return box;
@@ -305,12 +296,12 @@ ChunkNcvFitResult fit_chunk_ncv_model(const std::string& dir, int component,
         return result;
     }
 
-    const double cell = molecule_order_cell_size(box.x_max - box.x_min, box.y_max - box.y_min,
+    const double cell = molecule_order_cell_size(box.bounds.x_max - box.bounds.x_min, box.bounds.y_max - box.bounds.y_min,
                                                  n_core);
     auto sort_by_key = [&](std::vector<Candidate>& candidates) {
         std::sort(candidates.begin(), candidates.end(), [&](const Candidate& a, const Candidate& b) {
-            const std::uint64_t ka = molecule_order_key(a.x, a.y, box.x_min, box.y_min, cell);
-            const std::uint64_t kb = molecule_order_key(b.x, b.y, box.x_min, box.y_min, cell);
+            const std::uint64_t ka = molecule_order_key(a.x, a.y, box.bounds.x_min, box.bounds.y_min, cell);
+            const std::uint64_t kb = molecule_order_key(b.x, b.y, box.bounds.x_min, box.bounds.y_min, cell);
             if (ka != kb) return ka < kb;
             if (a.row != b.row) return a.row < b.row;
             if (a.x != b.x) return a.x < b.x;

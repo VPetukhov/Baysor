@@ -202,7 +202,7 @@ std::size_t read_chunk_outlines_in_windows(const std::string& path, const std::v
         }
         bool visible = false;
         for (const auto& w : windows) {
-            if (x1 >= w.xmin && x0 <= w.xmax && y1 >= w.ymin && y0 <= w.ymax) {
+            if (x1 >= w.x_min && x0 <= w.x_max && y1 >= w.y_min && y0 <= w.y_max) {
                 visible = true;
                 break;
             }
@@ -239,9 +239,9 @@ public:
     bool wants(double x, double y) const {
         for (std::size_t wi = 0; wi < windows_.size(); ++wi) {
             const BBox& w = windows_[wi];
-            if (x >= w.xmin && x <= w.xmax && y >= w.ymin && y <= w.ymax) return true;
+            if (x >= w.x_min && x <= w.x_max && y >= w.y_min && y <= w.y_max) return true;
             const BBox& d = drawn_[wi];
-            if (x >= d.xmin && x <= d.xmax && y >= d.ymin && y <= d.ymax) return true;
+            if (x >= d.x_min && x <= d.x_max && y >= d.y_min && y <= d.y_max) return true;
         }
         return false;
     }
@@ -249,10 +249,10 @@ public:
     void add(double x, double y, int gene, int cluster, bool noise, std::uint32_t ncv) {
         for (std::size_t wi = 0; wi < windows_.size(); ++wi) {
             const BBox& w = windows_[wi];
-            const bool exact = x >= w.xmin && x <= w.xmax && y >= w.ymin && y <= w.ymax;
+            const bool exact = x >= w.x_min && x <= w.x_max && y >= w.y_min && y <= w.y_max;
             if (!exact) {
                 const BBox& d = drawn_[wi];
-                if (x < d.xmin || x > d.xmax || y < d.ymin || y > d.ymax) continue;
+                if (x < d.x_min || x > d.x_max || y < d.y_min || y > d.y_max) continue;
             }
             if (exact) {
                 InsetWindowStats& st = out_->windows[wi];
@@ -306,8 +306,8 @@ void init_inset_molecules(const std::vector<BBox>& windows,
 bool chunk_meets_windows(const ChunkStoreChunk& chunk, double pad,
                          const std::vector<BBox>& drawn) {
     for (const auto& w : drawn) {
-        if (chunk.x_max + pad < w.xmin || chunk.x_min - pad > w.xmax ||
-            chunk.y_max + pad < w.ymin || chunk.y_min - pad > w.ymax) {
+        if (chunk.box.x_max + pad < w.x_min || chunk.box.x_min - pad > w.x_max ||
+            chunk.box.y_max + pad < w.y_min || chunk.box.y_min - pad > w.y_max) {
             continue;
         }
         return true;
@@ -437,8 +437,8 @@ std::size_t read_table_insets(const std::string& path, const std::vector<BBox>& 
             continue;
         }
         for (const auto& w : drawn) {
-            if (sx->max() >= w.xmin && sx->min() <= w.xmax && sy->max() >= w.ymin &&
-                sy->min() <= w.ymax) {
+            if (sx->max() >= w.x_min && sx->min() <= w.x_max && sy->max() >= w.y_min &&
+                sy->min() <= w.y_max) {
                 groups.push_back(g);
                 break;
             }
@@ -938,7 +938,9 @@ ChunkedReportOutputs generate_chunked_reports(const ChunkedReportInputs& inputs)
             }
         }
         piece_columns.push_back(columns);
-        total_cells += stitched_cell_count(inputs.scratch_dir, c.component);
+        const std::optional<ChunkStitchResult> stitch =
+            read_stitch_record(inputs.scratch_dir, c.component);
+        total_cells += stitch ? stitch->n_cells : 0;
     }
     Eigen::MatrixXd cell_stats(static_cast<Eigen::Index>(total_cells),
                                static_cast<Eigen::Index>(cell_names.size()));

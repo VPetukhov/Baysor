@@ -1040,21 +1040,6 @@ std::optional<ChunkStitchResult> read_stitch_record(const std::string& dir, int 
     return result_from_json(component, j["pieces"][key]);
 }
 
-int stitched_cell_count(const std::string& dir, int component) {
-    const auto record = read_stitch_record(dir, component);
-    return record ? record->n_cells : 0;
-}
-
-std::uint64_t stitched_fingerprint(const std::string& dir, int component) {
-    const auto record = read_stitch_record(dir, component);
-    return record ? record->fingerprint : 0;
-}
-
-StitchDiagnostics stitched_diagnostics(const std::string& dir, int component) {
-    const auto record = read_stitch_record(dir, component);
-    return record ? record->diag : StitchDiagnostics{};
-}
-
 
 
 }  // namespace baysor

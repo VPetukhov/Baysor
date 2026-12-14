@@ -10,10 +10,12 @@
 // order or the thread count, and its JSON form reproduces it exactly.
 
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <vector>
 
 #include "baysor/data_loading/data.h"
+#include "baysor/utils/bbox.h"
 #include "baysor/reporting/report_image.h"
 #include "baysor/utils/options.h"
 
@@ -195,8 +197,8 @@ struct ComponentInfo {
     std::int64_t n_molecules = 0;        ///< all molecules component_of assigns to it
     std::int64_t n_tissue_molecules = 0; ///< in its own tissue bins
     double tissue_area = 0;              ///< coordinate units^2 (tissue bins)
-    double x_min = 0, x_max = 0, y_min = 0, y_max = 0;  ///< bounding box of its tissue bins
-    double mol_x_min = 0, mol_x_max = 0, mol_y_min = 0, mol_y_max = 0;  ///< of its occupied bins
+    BBox box;                            ///< bounding box of its tissue bins
+    BBox mol_box;                        ///< bounding box of its occupied bins
     int dense_pieces = 0;                ///< significant pieces at the dense threshold inside it
     int nearest = 0;                     ///< nearest other component (0: none)
     double nearest_distance = -1;        ///< centre distance of the closest tissue bins
@@ -216,6 +218,10 @@ struct ComponentDetection {
     std::int64_t debris_molecules = 0;
     std::int64_t background_molecules = 0;  ///< molecules in non-tissue bins
     MaskCut mask;                        ///< the tissue-mask cut (applied or not)
+    /// The masked density grid (`grid` with the ambient-RNA mask applied) when
+    /// the mask was applied; the chunk plan's signal reads it instead of
+    /// computing the mask again.
+    std::optional<DensityGrid> masked;
     int demoted_pieces = 0;              ///< significant pieces without dense tissue
     std::int64_t demoted_molecules = 0;  ///< molecules of those pieces
     /// Pairs of components closer than 2 x gap: (a, b, distance), a < b.
@@ -240,6 +246,25 @@ ComponentDetection detect_components(const DensityGrid& grid, const FineGrid* fi
 DensityGrid scan_density_grid(const std::string& path, const MoleculeInputOptions& opts,
                               const ComponentParams& params, DatasetSummary* summary = nullptr,
                               FineGrid* fine = nullptr);
+
+
+/// Base bin index floor(v / base_bin), clamped to +-2^30 (also maps NaN to
+/// -2^30), so shifted and packed indices never overflow.
+std::int64_t base_bin_index(double v, double base_bin);
+
+/// Nearest source bin (index, -1 if none) of every bin of an nx x ny grid, by
+/// exact Euclidean distance between bin centres (Felzenszwalb & Huttenlocher's
+/// separable transform, carrying the arg-min). Deterministic.
+std::vector<std::int32_t> nearest_source(const std::vector<std::uint8_t>& source,
+                                         std::int64_t nx, std::int64_t ny);
+
+/// JSON array of the run-length encoding [label, run, ...] of a flat label
+/// grid, and the inverse (checking the runs cover `n` bins with labels in
+/// [0, max_label]). `what` prefixes the error messages.
+std::string labels_rle_json(const std::vector<std::int32_t>& labels);
+std::vector<std::int32_t> labels_from_rle_json(const std::string& rle_json,
+                                               std::int64_t n, std::int32_t max_label,
+                                               const std::string& what);
 
 /// Detection parameters from the user options.
 ComponentParams component_params(const ComponentOptions& opts);

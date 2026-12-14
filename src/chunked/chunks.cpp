@@ -40,15 +40,6 @@ namespace {
 /// A grid or vector index as a subscript.
 constexpr std::size_t idx(std::int64_t i) { return static_cast<std::size_t>(i); }
 
-constexpr std::int64_t kMaxBaseIndex = std::int64_t{1} << 30;
-
-std::int64_t base_bin_index(double v, double bin) {
-    const double q = std::floor(v / bin);
-    if (!(q > -static_cast<double>(kMaxBaseIndex))) return -kMaxBaseIndex;
-    if (q > static_cast<double>(kMaxBaseIndex)) return kMaxBaseIndex;
-    return static_cast<std::int64_t>(q);
-}
-
 /// The bin boundary at the cumulative mass closest to `target`, at least
 /// `margin` bins from either end of the extent.
 /// Returns -1 when the extent is too short.
@@ -71,72 +62,6 @@ std::int64_t boundary_at(const std::vector<double>& axis_mass, double target, in
         }
     }
     return best;
-}
-
-/// Exact Euclidean nearest-source transform with the arg-min (Felzenszwalb &
-/// Huttenlocher), deterministic. `source` bins get themselves; every other bin
-/// gets the index of its nearest source bin (-1 when there is none). Used to
-/// fill the empty bins of a component with the chunk of the nearest occupied
-/// bin (the chunk territory).
-std::vector<std::int32_t> nearest_source_bins(const std::vector<std::uint8_t>& source,
-                                              std::int64_t nx, std::int64_t ny) {
-    const std::size_t n = idx(nx * ny);
-    std::vector<std::int32_t> col(n, -1);
-    for (std::int64_t j = 0; j < ny; ++j) {
-        const std::size_t row = idx(j * nx);
-        std::int64_t last = -1;
-        for (std::int64_t i = 0; i < nx; ++i) {
-            if (source[row + idx(i)]) last = i;
-            col[row + idx(i)] = static_cast<std::int32_t>(last);
-        }
-        last = -1;
-        for (std::int64_t i = nx - 1; i >= 0; --i) {
-            if (source[row + idx(i)]) last = i;
-            if (last >= 0 && (col[row + idx(i)] < 0 ||
-                              last - i < i - col[row + idx(i)])) {
-                col[row + idx(i)] = static_cast<std::int32_t>(last);
-            }
-        }
-    }
-    std::vector<std::int32_t> result(n, -1);
-    std::vector<double> f(idx(ny)), z(idx(ny) + 1);
-    std::vector<std::int64_t> v(idx(ny));
-    for (std::int64_t i = 0; i < nx; ++i) {
-        std::int64_t k = -1;
-        for (std::int64_t q = 0; q < ny; ++q) {
-            const std::int32_t c = col[idx(q * nx + i)];
-            if (c < 0) continue;
-            const double d = static_cast<double>(c - i);
-            f[idx(q)] = d * d;
-            while (k >= 0) {
-                const std::int64_t p = v[idx(k)];
-                const double s = ((f[idx(q)] + static_cast<double>(q * q)) -
-                     (f[idx(p)] + static_cast<double>(p * p))) /
-                    (2.0 * static_cast<double>(q - p));
-                if (s <= z[idx(k)]) --k;
-                else break;
-            }
-            ++k;
-            v[idx(k)] = q;
-            z[idx(k)] = k == 0 ? -std::numeric_limits<double>::infinity()
-                       : ((f[idx(q)] + static_cast<double>(q * q)) -
-                          (f[idx(v[idx(k - 1)])] +
-                           static_cast<double>(v[idx(k - 1)] *
-                                               v[idx(k - 1)]))) /
-                             (2.0 * static_cast<double>(q - v[idx(k - 1)]));
-        }
-        if (k < 0) continue;
-        std::int64_t q = 0;
-        for (std::int64_t j = 0; j < ny; ++j) {
-            while (q < k && z[idx(q + 1)] < static_cast<double>(j)) ++q;
-            // The nearest source of (i, j) is in row v[q], at the column the row
-            // scan found for column i.
-            const std::int64_t row = v[idx(q)];
-            const std::int32_t c = col[idx(row * nx + i)];
-            if (c >= 0) result[idx(j * nx + i)] = static_cast<std::int32_t>(row * nx + c);
-        }
-    }
-    return result;
 }
 
 /// One recursive region of the planner, with copies of its mass, signal and
@@ -218,21 +143,13 @@ int ChunkMap::chunk_of(double x, double y) const {
 namespace {
 
 nlohmann::ordered_json chunk_map_json(const ChunkMap& m) {
-    nlohmann::ordered_json rle = nlohmann::ordered_json::array();
-    for (std::size_t k = 0; k < m.labels.size();) {
-        std::size_t e = k;
-        while (e < m.labels.size() && m.labels[e] == m.labels[k]) ++e;
-        rle.push_back(m.labels[k]);
-        rle.push_back(e - k);
-        k = e;
-    }
     return nlohmann::ordered_json{
         {"base_bin", m.base_bin},
         {"bin", m.bin_size()},
         {"origin", {m.origin_x, m.origin_y}},
         {"shape", {m.nx, m.ny}},
         {"n_chunks", m.n_chunks},
-        {"labels_rle", rle},
+        {"labels_rle", nlohmann::json::parse(labels_rle_json(m.labels))},
     };
 }
 
@@ -253,22 +170,8 @@ ChunkMap ChunkMap::from_json(const std::string& text) {
     if (!(m.base_bin > 0) || m.nx < 0 || m.ny < 0) {
         throw std::runtime_error("chunk map: invalid grid geometry");
     }
-    const auto& rle = j.at("labels_rle");
-    if (rle.size() % 2 != 0) throw std::runtime_error("chunk map: odd run-length list");
     const std::int64_t n = m.nx * m.ny;
-    m.labels.reserve(idx(n));
-    for (std::size_t k = 0; k < rle.size(); k += 2) {
-        const auto label = rle[k].get<std::int32_t>();
-        const auto run = rle[k + 1].get<std::int64_t>();
-        if (label < 0 || label > m.n_chunks || run <= 0 ||
-            static_cast<std::int64_t>(m.labels.size()) + run > n) {
-            throw std::runtime_error("chunk map: invalid run");
-        }
-        m.labels.insert(m.labels.end(), idx(run), label);
-    }
-    if (static_cast<std::int64_t>(m.labels.size()) != n) {
-        throw std::runtime_error("chunk map: the runs do not cover the grid");
-    }
+    m.labels = labels_from_rle_json(j.at("labels_rle").dump(), n, m.n_chunks, "chunk map");
     return m;
 }
 
@@ -1154,20 +1057,20 @@ ChunkBoxBins box_bins(const ChunkHaloBox& box, const ChunkGrid& grid) {
     if (grid.nx <= 0 || grid.ny <= 0) return ChunkBoxBins{0, -1, 0, -1};
     ChunkBoxBins out;
     out.i0 = std::clamp<std::int64_t>(
-        base_bin_index(box.x_min, grid.bin_um) - grid.origin_x, 0, grid.nx - 1);
+        base_bin_index(box.box.x_min, grid.bin_um) - grid.origin_x, 0, grid.nx - 1);
     out.i1 = std::clamp<std::int64_t>(
-        base_bin_index(box.x_max, grid.bin_um) - grid.origin_x, 0, grid.nx - 1);
+        base_bin_index(box.box.x_max, grid.bin_um) - grid.origin_x, 0, grid.nx - 1);
     out.j0 = std::clamp<std::int64_t>(
-        base_bin_index(box.y_min, grid.bin_um) - grid.origin_y, 0, grid.ny - 1);
+        base_bin_index(box.box.y_min, grid.bin_um) - grid.origin_y, 0, grid.ny - 1);
     out.j1 = std::clamp<std::int64_t>(
-        base_bin_index(box.y_max, grid.bin_um) - grid.origin_y, 0, grid.ny - 1);
+        base_bin_index(box.box.y_max, grid.bin_um) - grid.origin_y, 0, grid.ny - 1);
     return out;
 }
 
 /// Squared distance from the rectangle [x0, x1] x [y0, y1] to the box.
 double box_distance_sq(const ChunkHaloBox& box, double x0, double y0, double x1, double y1) {
-    const double dx = x1 < box.x_min ? box.x_min - x1 : (x0 > box.x_max ? x0 - box.x_max : 0.0);
-    const double dy = y1 < box.y_min ? box.y_min - y1 : (y0 > box.y_max ? y0 - box.y_max : 0.0);
+    const double dx = x1 < box.box.x_min ? box.box.x_min - x1 : (x0 > box.box.x_max ? x0 - box.box.x_max : 0.0);
+    const double dy = y1 < box.box.y_min ? box.box.y_min - y1 : (y0 > box.box.y_max ? y0 - box.box.y_max : 0.0);
     return dx * dx + dy * dy;
 }
 
@@ -1346,7 +1249,7 @@ void finalize_plan(ChunkPlan& plan, const ChunkGrid& grid, const ChunkParams& pa
                 if (label[local] > 0) source[local] = 1;
             }
         }
-        const std::vector<std::int32_t> nearest = nearest_source_bins(source, w, h);
+        const std::vector<std::int32_t> nearest = nearest_source(source, w, h);
         for (std::int64_t j = 0; j < h; ++j) {
             for (std::int64_t i = 0; i < w; ++i) {
                 const std::size_t local = idx(j * w + i);
@@ -1593,10 +1496,10 @@ void apply_prior_cells(ChunkPlan& plan, const ChunkGrid& grid,
         // bounding box, not the whole bins it occupies.
         ChunkHaloBox box;
         box.chunk = chunk;
-        box.x_min = cell.x_min;
-        box.x_max = cell.x_max;
-        box.y_min = cell.y_min;
-        box.y_max = cell.y_max;
+        box.box.x_min = cell.x_min;
+        box.box.x_max = cell.x_max;
+        box.box.y_min = cell.y_min;
+        box.box.y_max = cell.y_max;
         cell_boxes[idx(chunk)].push_back(box);
     }
 
@@ -2012,7 +1915,7 @@ bool chunk_halo_contains(const ChunkPlan& plan, int chunk, double x, double y) {
 // Detection -> plan grid
 // ============================================================================
 
-ChunkGrid chunk_grid_from_detection(const DensityGrid& density16, const FineGrid& fine,
+ChunkGrid chunk_grid_from_detection(const DensityGrid& density16,
                                     const ComponentDetection& detection) {
     ChunkGrid g;
     g.bin_um = density16.bin_size();
@@ -2021,8 +1924,8 @@ ChunkGrid chunk_grid_from_detection(const DensityGrid& density16, const FineGrid
     g.nx = density16.nx;
     g.ny = density16.ny;
     g.mass.assign(density16.counts.begin(), density16.counts.end());
-    const DensityGrid masked = masked_grid(density16, fine, detection.mask);
-    g.signal.assign(masked.counts.begin(), masked.counts.end());
+    const DensityGrid& signal = detection.masked ? *detection.masked : density16;
+    g.signal.assign(signal.counts.begin(), signal.counts.end());
     g.component.assign(idx(g.n_bins()), 0);
     for (std::int64_t j = 0; j < g.ny; ++j) {
         for (std::int64_t i = 0; i < g.nx; ++i) {
@@ -3097,7 +3000,7 @@ std::string store_fingerprint(const ChunkPlan& plan, const ChunkScanSpec& spec,
     h.update_vector(plan.snapped_chunks);
     for (const ChunkHaloBox& box : plan.snapped_boxes) {
         h.update(&box.chunk, sizeof(box.chunk));
-        hash_doubles(h, {box.x_min, box.x_max, box.y_min, box.y_max});
+        hash_doubles(h, {box.box.x_min, box.box.x_max, box.box.y_min, box.box.y_max});
     }
     for (const ChunkPriorCellResult& r : plan.prior_results) {
         const std::int64_t cell[] = {r.component, r.prior_index, r.chunk};
@@ -3241,8 +3144,7 @@ ChunkStoreMeta write_chunk_store(const ChunkPlan& plan, const ChunkScanSpec& spe
         sc.id = k;
         sc.component = info.component;
         sc.local_id = info.local_id;
-        sc.x_min = info.x_min; sc.x_max = info.x_max;
-        sc.y_min = info.y_min; sc.y_max = info.y_max;
+        sc.box = BBox{info.x_min, info.y_min, info.x_max, info.y_max};
         meta.chunks.push_back(sc);
     }
 
@@ -3448,7 +3350,7 @@ nlohmann::ordered_json store_json(const ChunkStoreMeta& m) {
             {"id", c.id}, {"component", c.component}, {"local_id", c.local_id},
             {"core_rows", c.core_rows}, {"halo_rows", c.halo_rows},
             {"scratch_bytes", c.scratch_bytes},
-            {"box", {c.x_min, c.y_min, c.x_max, c.y_max}},
+            {"box", {c.box.x_min, c.box.y_min, c.box.x_max, c.box.y_max}},
         });
     }
     return nlohmann::ordered_json{
@@ -3508,10 +3410,10 @@ ChunkStoreMeta read_store_json(const nlohmann::json& j) {
         chunk.scratch_bytes = c.value("scratch_bytes", std::int64_t{0});
         if (c.contains("box") && c.at("box").size() == 4) {
             const auto& box = c.at("box");
-            chunk.x_min = box.at(0).get<double>();
-            chunk.y_min = box.at(1).get<double>();
-            chunk.x_max = box.at(2).get<double>();
-            chunk.y_max = box.at(3).get<double>();
+            chunk.box.x_min = box.at(0).get<double>();
+            chunk.box.y_min = box.at(1).get<double>();
+            chunk.box.x_max = box.at(2).get<double>();
+            chunk.box.y_max = box.at(3).get<double>();
         }
         m.chunks.push_back(chunk);
     }

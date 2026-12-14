@@ -751,8 +751,8 @@ TEST(ReportRaster, RenderAveragesOverlapsIndependentlyOfOrder) {
 
 TEST(ReportRaster, WindowsAndGrids) {
     const auto box = baysor::points_bbox({1.0, 11.0, 4.0}, {2.0, 3.0, 22.0});
-    EXPECT_DOUBLE_EQ(box.xmin, 1.0); EXPECT_DOUBLE_EQ(box.xmax, 11.0);
-    EXPECT_DOUBLE_EQ(box.ymin, 2.0); EXPECT_DOUBLE_EQ(box.ymax, 22.0);
+    EXPECT_DOUBLE_EQ(box.x_min, 1.0); EXPECT_DOUBLE_EQ(box.x_max, 11.0);
+    EXPECT_DOUBLE_EQ(box.y_min, 2.0); EXPECT_DOUBLE_EQ(box.y_max, 22.0);
     const auto w = baysor::window_for_bbox(box, 0.5);
     EXPECT_EQ(w.width, 20); EXPECT_EQ(w.height, 40);
     const auto c = baysor::centered_window(10, 20, 30, 60);
@@ -836,7 +836,7 @@ TEST(ReportRaster, PolygonPathsAreOrderedAndClipped) {    baysor::PolygonCollect
     const auto set = baysor::make_polygon_set(polys);
     ASSERT_EQ(set.coords.size(), 2u);
     EXPECT_EQ(set.cell_id, (std::vector<int>{2, 10}));
-    EXPECT_DOUBLE_EQ(set.bbox[1].xmax, 24);
+    EXPECT_DOUBLE_EQ(set.bbox[1].x_max, 24);
 
     baysor::RasterWindow w{0, 0, 0.5, 20, 20};  // covers 0..10 um: only cell_2
     EXPECT_EQ(baysor::polygons_svg_path(set, w), "M0.0 0.0L8.0 0.0L8.0 8.0Z");
@@ -1752,7 +1752,7 @@ TEST(Reports, MonolithInsetCaptionCountsTheWindow) {
     for (int i = 0; i < s.data.n_molecules(); ++i) {
         const double x = s.data.x[static_cast<std::size_t>(i)];
         const double y = s.data.y[static_cast<std::size_t>(i)];
-        if (x >= w.xmin && x <= w.xmax && y >= w.ymin && y <= w.ymax) ++inside;
+        if (x >= w.x_min && x <= w.x_max && y >= w.y_min && y <= w.y_max) ++inside;
     }
     ASSERT_GT(inside, 0);
     EXPECT_NE(detail.find(thousands(inside) + " molecules"),
@@ -1786,7 +1786,7 @@ TEST(Reports, SampledInsetsUseTheCompleteWindowRows) {
             for (int i = 0; i < s.data.n_molecules(); ++i) {
                 const double x = s.data.x[static_cast<std::size_t>(i)];
                 const double y = s.data.y[static_cast<std::size_t>(i)];
-                if (x < w.xmin || x > w.xmax || y < w.ymin || y > w.ymax) continue;
+                if (x < w.x_min || x > w.x_max || y < w.y_min || y > w.y_max) continue;
                 ++st.molecules;
                 ++st.drawn;
                 const int g = s.data.gene[static_cast<std::size_t>(i)];
@@ -1809,10 +1809,10 @@ TEST(Reports, SampledInsetsUseTheCompleteWindowRows) {
     EXPECT_GT(rows_returned, 0u);
     for (std::size_t i = 0; i < exact.size(); ++i) {
         // The drawing window is the window plus a disc radius.
-        EXPECT_LE(padded[i].xmin, exact[i].xmin);
-        EXPECT_GE(padded[i].xmax, exact[i].xmax);
-        EXPECT_LE(padded[i].ymin, exact[i].ymin);
-        EXPECT_GE(padded[i].ymax, exact[i].ymax);
+        EXPECT_LE(padded[i].x_min, exact[i].x_min);
+        EXPECT_GE(padded[i].x_max, exact[i].x_max);
+        EXPECT_LE(padded[i].y_min, exact[i].y_min);
+        EXPECT_GE(padded[i].y_max, exact[i].y_max);
     }
     const std::string ds = report_tab(out, "tab-dataset");
     for (const auto& w : exact) {
@@ -1820,7 +1820,7 @@ TEST(Reports, SampledInsetsUseTheCompleteWindowRows) {
         for (int i = 0; i < s.data.n_molecules(); ++i) {
             const double x = s.data.x[static_cast<std::size_t>(i)];
             const double y = s.data.y[static_cast<std::size_t>(i)];
-            if (x >= w.xmin && x <= w.xmax && y >= w.ymin && y <= w.ymax) ++inside;
+            if (x >= w.x_min && x <= w.x_max && y >= w.y_min && y <= w.y_max) ++inside;
         }
         ASSERT_GT(inside, 0);
         EXPECT_NE(ds.find(thousands(inside) + " molecules"),

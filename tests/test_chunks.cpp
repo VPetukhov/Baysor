@@ -615,7 +615,7 @@ void store_case(const TempDir& dir, const Table& t, bool parquet,
     const DensityGrid density = scan_density_grid(path, mol, cparams, &summary, &fine);
     const ComponentDetection det = detect_components(density, &fine, cparams);
     ASSERT_EQ(det.map.n_components, 1);
-    ChunkGrid grid = chunk_grid_from_detection(density, fine, det);
+    ChunkGrid grid = chunk_grid_from_detection(density, det);
     ChunkParams params;
     params.molecule_budget = 3500;
     params.halo_um = 24.0;
@@ -671,11 +671,11 @@ void store_case(const TempDir& dir, const Table& t, bool parquet,
     ASSERT_EQ(store.meta().chunks.size(), plan.chunks.size());
     for (const auto& c : store.meta().chunks) {
         const ChunkInfo& info = plan.chunks[static_cast<std::size_t>(c.id - 1)];
-        EXPECT_EQ(c.x_min, info.x_min) << c.id;
-        EXPECT_EQ(c.x_max, info.x_max) << c.id;
-        EXPECT_EQ(c.y_min, info.y_min) << c.id;
-        EXPECT_EQ(c.y_max, info.y_max) << c.id;
-        EXPECT_GT(c.x_max, c.x_min) << c.id;
+        EXPECT_EQ(c.box.x_min, info.x_min) << c.id;
+        EXPECT_EQ(c.box.x_max, info.x_max) << c.id;
+        EXPECT_EQ(c.box.y_min, info.y_min) << c.id;
+        EXPECT_EQ(c.box.y_max, info.y_max) << c.id;
+        EXPECT_GT(c.box.x_max, c.box.x_min) << c.id;
     }
     const MoleculeData all = load_molecules(path, mol, prior);
     std::vector<std::uint8_t> core;
@@ -750,7 +750,7 @@ ChunkPlan plan_from_table(const TempDir& dir, const std::string& name, const Tab
     const ComponentParams cparams;
     const DensityGrid density = scan_density_grid(path, mol, cparams, &summary, &fine);
     const ComponentDetection det = detect_components(density, &fine, cparams);
-    const ChunkGrid grid = chunk_grid_from_detection(density, fine, det);
+    const ChunkGrid grid = chunk_grid_from_detection(density, det);
     ChunkParams params;
     params.molecule_budget = 3500;
     params.halo_um = 24.0;
@@ -863,7 +863,7 @@ TEST(ChunksStore, AteraRoundTripEqualsTheMonolithLoader) {
     const ComponentParams cparams;
     const DensityGrid density = scan_density_grid(path, mol, cparams, &summary, &fine);
     const ComponentDetection det = detect_components(density, &fine, cparams);
-    const ChunkGrid grid = chunk_grid_from_detection(density, fine, det);
+    const ChunkGrid grid = chunk_grid_from_detection(density, det);
     ChunkParams params;
     params.molecule_budget = 1;
     params.halo_um = 21.0;
