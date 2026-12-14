@@ -528,12 +528,17 @@ TEST(ChunkReportCli, ResumeKeepsTheChunksOfTheFinishedPieces) {
     const auto resumed = run_cli(tmp, run + " --resume");
     ASSERT_EQ(resumed.exit_code, 0) << resumed.out << resumed.err;
     const std::string log = resumed.out + resumed.err;
-    for (int chunk : {1, 2, 3}) {
-        EXPECT_NE(log.find("Chunk " + std::to_string(chunk) + "/4: finished by an earlier run"),
-                  std::string::npos) << chunk << "\n" << log;
+    // The runner numbers the chunks within their piece, as the finalisation
+    // does: piece 1's two chunks and piece 2's first were finished by run 1 and
+    // are kept, and only the interrupted chunk is segmented again.
+    std::size_t kept = 0;
+    for (std::size_t at = log.find("finished by an earlier run"); at != std::string::npos;
+         at = log.find("finished by an earlier run", at + 1)) {
+        ++kept;
     }
-    EXPECT_NE(log.find("Chunk 4/4"), std::string::npos);
-    EXPECT_EQ(log.find("Chunk 1/4 (piece 1"), std::string::npos) << log;
+    EXPECT_EQ(kept, 3u) << log;
+    EXPECT_NE(log.find("Chunk 2/2 (piece 2"), std::string::npos) << log;
+    EXPECT_EQ(log.find("(piece 1"), std::string::npos) << log;
 }
 
 TEST(ChunkReportCli, AFailedReportKeepsTheScratchAndResumeWritesIt) {

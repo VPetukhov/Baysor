@@ -333,27 +333,18 @@ TEST(ChunkRunner, SingleChunkSegmentationMatchesTheMonolith) {
     EXPECT_EQ(bad_cluster, 0);
     EXPECT_EQ(bad_core, 0);  // the whole piece is core
 
-    // Per cell: today's cell-stats numbers, bit for bit.
+    // Per cell: the five values the stitch and the finalisation read, bit for
+    // bit (the other cell stats are recomputed by the finalisation from the
+    // final labels; the finalisation tests cover the outputs).
     ASSERT_EQ(mono.stats.size(), seg.cells.size());
     for (std::size_t ci = 0; ci < seg.cells.size(); ++ci) {
         const ChunkSegCell& cell = seg.cells[ci];
         const CellStatsRow& row = mono.stats[ci];
         EXPECT_EQ(cell.n_transcripts, row.n_transcripts) << ci;
-        EXPECT_EQ(cell.n_core, row.n_transcripts) << ci;
         EXPECT_EQ(cell.cluster, row.cluster) << ci;
-        EXPECT_EQ(cell.second_cluster_count, row.second_cluster_count) << ci;
+        EXPECT_EQ(cell.lifespan, static_cast<std::int32_t>(row.lifespan)) << ci;
         EXPECT_EQ(std::memcmp(&cell.x, &row.x, sizeof(double)), 0) << ci;
         EXPECT_EQ(std::memcmp(&cell.y, &row.y, sizeof(double)), 0) << ci;
-        EXPECT_EQ(std::memcmp(&cell.area, &row.area, sizeof(double)), 0) << ci;
-        EXPECT_EQ(std::memcmp(&cell.density, &row.density, sizeof(double)), 0) << ci;
-        EXPECT_EQ(std::memcmp(&cell.elongation, &row.elongation, sizeof(double)), 0) << ci;
-        EXPECT_EQ(std::memcmp(&cell.avg_confidence, &row.avg_confidence, sizeof(double)), 0) << ci;
-        EXPECT_EQ(std::memcmp(&cell.avg_assignment_confidence,
-                              &row.avg_assignment_confidence, sizeof(double)), 0) << ci;
-        EXPECT_EQ(std::memcmp(&cell.max_cluster_frac, &row.max_cluster_frac, sizeof(double)), 0)
-            << ci;
-        EXPECT_EQ(std::memcmp(&cell.lifespan, &row.lifespan, sizeof(double)), 0) << ci;
-        EXPECT_EQ(cell.prior_counts.size(), row.prior_counts.size()) << ci;
     }
 
     // Expected counts: the same (cell, gene, weight) entries, bitwise.
@@ -596,4 +587,48 @@ TEST(ChunkRunner, OneChunkPieceReportSummaryIsSampledWithTheRunsStride) {
         std::filesystem::remove(chunk_report_summary_path(fixture.store, 1));
         remove_chunk_final(fixture.store);
     }
+}
+
+// The .seg format version at its boundary: this build reads its own file back
+// and refuses a file of the previous version (the cell table and the record
+// layout changed once, in wave B) instead of reading its bytes as the new
+// layout.
+TEST(ChunkRunner, TheSegFormatVersionIsChecked) {
+    PoolSizeGuard guard(1);
+    TempDir dir("chunk_seg_version");
+    const StoreFixture fixture = build_store(dir, 3, 60.0, /*single_chunk=*/true,
+                                             /*halo_um=*/100.0, /*budget=*/1);
+    const ChunkFitOptions fit_opts = mrf_fit_options();
+    write_chunk_fits_json(fixture.store, {fit_chunk_component(fixture.store, 1, fit_opts)});
+    segment_chunks(fixture.store, seg_options());
+    const std::string path = chunk_seg_path(fixture.store, 1);
+    const std::string bytes = read_file(path);
+
+    // This build reads its own file back whole.
+    const ChunkSegFile seg = read_chunk_seg(path);
+    EXPECT_EQ(seg.version, kChunkSegVersion);
+    EXPECT_EQ(static_cast<std::int64_t>(seg.molecules.size()), seg.n_rows);
+    EXPECT_EQ(static_cast<std::int64_t>(seg.cells.size()), seg.n_cells);
+    EXPECT_EQ(static_cast<std::int64_t>(seg.expected.size()), seg.n_expected);
+    EXPECT_EQ(read_chunk_seg_meta(path).fingerprint, seg.fingerprint);
+
+    // One byte short of the header's size: a truncated file, not a short read.
+    {
+        std::ofstream out(path, std::ios::binary | std::ios::trunc);
+        out.write(bytes.data(), static_cast<std::streamsize>(bytes.size() - 1));
+    }
+    EXPECT_THROW_MSG(read_chunk_seg_meta(path), std::runtime_error,
+                     "is truncated or has a size that does not match its header");
+
+    // The previous format version (2): refused with both version numbers.
+    {
+        std::string old = bytes;
+        const std::int32_t version = 2;
+        std::memcpy(old.data() + offsetof(ChunkSegMeta, version), &version, sizeof(version));
+        std::ofstream out(path, std::ios::binary | std::ios::trunc);
+        out.write(old.data(), static_cast<std::streamsize>(old.size()));
+    }
+    EXPECT_THROW_MSG(read_chunk_seg_meta(path), std::runtime_error,
+                     "has .seg format version 2; this Baysor reads version 3");
+    EXPECT_THROW_MSG(read_chunk_seg(path), std::runtime_error, "has .seg format version 2");
 }
