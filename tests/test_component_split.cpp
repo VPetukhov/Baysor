@@ -427,8 +427,6 @@ TEST(ComponentSplit, RowFilterParquetAndAtera) {
     EXPECT_EQ(part.gene_names, std::vector<std::string>(genes.begin(), genes.end()));
 }
 
-#if !defined(_WIN32) && defined(BAYSOR_CLI_PATH)
-
 using baysor_test::cli::run_cli;
 
 /// Two square pieces 400 µm apart with spatially structured genes.
@@ -794,7 +792,5 @@ TEST(ComponentSplitCli, ParquetStyleTsvAndReport) {
     EXPECT_NE(r.out.find("segments them one at a time"), std::string::npos) << r.out;
     EXPECT_NE(r.out.find("component 1, 6,"), std::string::npos) << r.out;
 }
-
-#endif
 
 }  // namespace

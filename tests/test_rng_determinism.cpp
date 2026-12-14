@@ -137,6 +137,7 @@ TEST(RngDeterminism, EstepStreamsDifferBetweenIterations) {
 }
 
 TEST(RngDeterminism, SingleThreadedEstepStaysReproducible) {
+    baysor_test::GlobalRngGuard rng_guard;  // the test reseeds the global stream
     PoolSizeGuard guard(1);
     constexpr int n = 1500;
     // With 1 thread the E-step draws from the global stream in index order

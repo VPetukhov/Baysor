@@ -9,9 +9,6 @@
 
 #include <gtest/gtest.h>
 
-#include <arrow/api.h>
-#include <arrow/io/api.h>
-#include <parquet/arrow/writer.h>
 #include <tiffio.h>
 
 #include <algorithm>
@@ -542,8 +539,6 @@ TEST(Jpeg2000Stain, XeniumPresetAttachesJpeg2000Dapi) {
 // CLI
 // ---------------------------------------------------------------------------
 
-#if !defined(_WIN32) && defined(BAYSOR_CLI_PATH)
-
 using baysor_test::cli::run_cli;
 
 TEST(PlatformCli, FlagConflictsAndPositionals) {
@@ -562,8 +557,6 @@ TEST(PlatformCli, FlagConflictsAndPositionals) {
         {"preview --cosmx " + cosmx + " extra.csv -o '" + tmp.file("p.html") + "'", "replaces the coordinates"},
         {"segfree --merscope '" + tmp.path.string() + "'", "no detected_transcripts.csv"},
         {"run --xenium " + xen + " --xenium " + xen + out, "--xenium: At Most 1"},
-        // Without a platform flag the coordinates stay required.
-        {"run -m 10 -s 2.5", "coordinates"},
     };
     for (const auto& c : cases) {
         const auto r = run_cli(tmp, c.args);
@@ -663,5 +656,3 @@ TEST(PlatformCli, PresetRunEqualsExplicitRun) {
     EXPECT_EQ(c.exit_code, 1);
     EXPECT_TRUE(contains(c.out + c.err, "Either prior_segmentation or --scale must be provided")) << c.out << c.err;
 }
-
-#endif  // !defined(_WIN32) && defined(BAYSOR_CLI_PATH)

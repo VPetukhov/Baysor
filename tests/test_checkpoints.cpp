@@ -22,25 +22,17 @@
 #include "test_cov_helpers.h"
 
 #include <algorithm>
-#include <chrono>
 #include <cmath>
-#include <cstdio>
 #include <filesystem>
 #include <fstream>
-#include <map>
 #include <random>
-#include <regex>
-#include <sstream>
 #include <string>
-#include <thread>
 #include <vector>
 
-#ifndef _WIN32
 #include <csignal>
 #include <sys/resource.h>
 #include <sys/wait.h>
 #include <unistd.h>
-#endif
 
 namespace {
 
@@ -206,7 +198,6 @@ TEST(CheckpointIo, AtomicWriteKeepsTheOldFileOnFailure) {
     EXPECT_FALSE(fs::exists(tmp.file("dir.txt") + ".tmp"));
 }
 
-#ifndef _WIN32
 // Writes `bytes` bytes through write_text_file_atomically in a child process
 // whose file-size limit is `limit` bytes (SIGXFSZ ignored, so writes past the
 // limit fail like on a full disk). Returns the child's exit status: 0 = the
@@ -241,7 +232,6 @@ TEST(CheckpointIo, FullDiskWriteFailsAndKeepsTheOldFile) {
     EXPECT_EQ(fs::file_size(path), 1000u);
     EXPECT_FALSE(fs::exists(path + ".tmp"));
 }
-#endif
 
 TEST(CheckpointIo, DurationParsing) {
     using baysor::run_control::parse_duration_seconds;

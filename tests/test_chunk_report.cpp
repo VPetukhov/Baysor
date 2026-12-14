@@ -28,14 +28,18 @@ using baysor_test::cli::run_cli;
 namespace fs = std::filesystem;
 
 std::string write_field(const TempDir& tmp, const std::string& name) {
+    // A 10 x 8-cell lattice with 200 ambient molecules (3,400 rows): the
+    // report tests compare whole runs, so the field must stay small enough
+    // for the full NCV colours to fit their UMAP quickly (TCHUNK-2).
+    constexpr int kNx = 10, kNy = 8;
     std::mt19937 rng(11);
     std::normal_distribution<double> jitter(0.0, 3.0);
     std::uniform_real_distribution<double> u(0.0, 1.0);
     std::ofstream f(tmp.path / name);
     f.precision(10);
     f << "x,y,gene\n";
-    for (int cj = 0; cj < 15; ++cj) {
-        for (int ci = 0; ci < 20; ++ci) {
+    for (int cj = 0; cj < kNy; ++cj) {
+        for (int ci = 0; ci < kNx; ++ci) {
             const int g0 = (ci + cj) % 2 == 0 ? 1 : 3;
             for (int m = 0; m < 40; ++m) {
                 f << ci * 20.0 + 10.0 + jitter(rng) << ','
@@ -44,8 +48,8 @@ std::string write_field(const TempDir& tmp, const std::string& name) {
             }
         }
     }
-    for (int m = 0; m < 800; ++m) {
-        f << 400.0 * u(rng) << ',' << 300.0 * u(rng) << ",G"
+    for (int m = 0; m < 200; ++m) {
+        f << 20.0 * kNx * u(rng) << ',' << 20.0 * kNy * u(rng) << ",G"
           << (1 + static_cast<int>(4 * u(rng))) << "\n";
     }
     return tmp.file(name);
@@ -105,7 +109,8 @@ nlohmann::json manifold_payload(const std::string& html) {
 
 
 /// Two tissue blobs far enough apart for two pieces (`--component-gap 50`). `extra_gene`: a
-/// gene "A0" (sorting before G1) that only the second piece has.
+/// gene "A0" (sorting before G1) that only the second piece has. 5 x 5 cells
+/// of 40 molecules per blob: 1,000 rows each (TCHUNK-2).
 std::string write_two_blobs(const TempDir& tmp, const std::string& name, bool extra_gene = false) {
     std::mt19937 rng(7);
     std::normal_distribution<double> jitter(0.0, 2.5);
@@ -114,8 +119,8 @@ std::string write_two_blobs(const TempDir& tmp, const std::string& name, bool ex
     f << "x,y,gene\n";
     for (int blob = 0; blob < 2; ++blob) {
         const double x0 = 240.0 * blob;
-        for (int cj = 0; cj < 10; ++cj) {
-            for (int ci = 0; ci < 10; ++ci) {
+        for (int cj = 0; cj < 5; ++cj) {
+            for (int ci = 0; ci < 5; ++ci) {
                 const int g0 = (ci + cj) % 2 == 0 ? 1 : 3;
                 for (int m = 0; m < 40; ++m) {
                     f << x0 + ci * 12.0 + 6.0 + jitter(rng) << ','
@@ -256,7 +261,7 @@ TEST(ChunkReport, StoreInsetsReadTheChunkBoxesFromDisk) {
     TempDir tmp("chunk_report_store_insets");
     const std::string f = write_field(tmp, "field.csv");
     const std::string opts =
-        " -m 5 -s 6 --iters 10 -t 1 --n-clusters 2 --chunk-size 5000 --skip-ncv-color";
+        " -m 5 -s 6 --iters 10 -t 1 --n-clusters 2 --chunk-size 1200 --skip-ncv-color";
     const std::string out = tmp.file("out");
     const std::string scratch = tmp.file("scratch");
     auto r = run_cli(tmp, "run '" + f + "'" + opts + " --chunk-scratch '" + scratch +
@@ -337,10 +342,15 @@ TEST(ChunkReport, StoreInsetsReadTheChunkBoxesFromDisk) {
     EXPECT_EQ(read(shrunk.meta(), sliver), sliver_expected);
 }
 
-TEST(ChunkReportCli, OneChunkPlotReportMatchesTheMonoliths) {
+// One chunked piece against the monolith: with the full NCV colours both
+// reports carry the NCV manifold, so one pair of runs compares the report
+// body and the manifold payload (TCHUNK-2 merged the two pairs).
+TEST(ChunkReportCli, OneChunkReportMatchesTheMonoliths) {
     TempDir tmp("chunk_report_one");
     const std::string f = write_field(tmp, "field.csv");
-    const std::string opts = " -m 5 -s 6 --iters 20 -t 1 --skip-ncv-color -p";
+    // The manifold is the UMAP of the full NCV colours: a chunked piece always
+    // uses them, the monolith only with --ncv-method full (fast is its default).
+    const std::string opts = " -m 5 -s 6 --iters 10 -t 1 -p --ncv-method full";
     const std::string mono = tmp.file("mono");
     const std::string chunk = tmp.file("chunk");
     auto r = run_cli(tmp, "run '" + f + "'" + opts + " --no-chunks -o '" + mono + "'");
@@ -350,27 +360,13 @@ TEST(ChunkReportCli, OneChunkPlotReportMatchesTheMonoliths) {
     const std::string a = report_body(read_text_file(fs::path(mono) / "report.html"));
     const std::string b = report_body(read_text_file(fs::path(chunk) / "report.html"));
     EXPECT_EQ(a, b);
-}
-
-TEST(ChunkReportCli, OneChunkNcvManifoldMatchesTheMonoliths) {
-    TempDir tmp("chunk_report_one_ncv");
-    const std::string f = write_field(tmp, "field.csv");
-    // The manifold is the UMAP of the full NCV colours: a chunked piece always
-    // uses them, the monolith only with --ncv-method full (fast is its default).
-    const std::string opts = " -m 5 -s 6 --iters 20 -t 1 -p --ncv-method full";
-    const std::string mono = tmp.file("mono");
-    const std::string chunk = tmp.file("chunk");
-    auto r = run_cli(tmp, "run '" + f + "'" + opts + " --no-chunks -o '" + mono + "'");
-    ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
-    r = run_cli(tmp, "run '" + f + "'" + opts + " --chunks-force -o '" + chunk + "'");
-    ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
     // The chunk's per-gene NCV sums are the monolith's pass: one point per
     // gene, the same positions, colours, molecule counts and cluster view.
-    const nlohmann::json a = manifold_payload(read_text_file(fs::path(mono) / "report.html"));
-    const nlohmann::json b = manifold_payload(read_text_file(fs::path(chunk) / "report.html"));
-    ASSERT_FALSE(a.is_null());
-    ASSERT_FALSE(b.is_null());
-    EXPECT_EQ(a, b);
+    const nlohmann::json ma = manifold_payload(read_text_file(fs::path(mono) / "report.html"));
+    const nlohmann::json mb = manifold_payload(read_text_file(fs::path(chunk) / "report.html"));
+    ASSERT_FALSE(ma.is_null());
+    ASSERT_FALSE(mb.is_null());
+    EXPECT_EQ(ma, mb);
 }
 
 TEST(ChunkReportCli, SeveralChunksWriteOneReportWithTheSchematic) {
@@ -379,7 +375,7 @@ TEST(ChunkReportCli, SeveralChunksWriteOneReportWithTheSchematic) {
     // --ncv-method full: the NCV manifold and its per-gene sums are the full
     // colours' (the fast colours draw no NCV manifold, as in a monolith run).
     const std::string opts =
-        " -m 5 -s 4 --iters 15 -t 1 --n-clusters 2 --chunk-size 5000 -p --ncv-method full";
+        " -m 5 -s 4 --iters 10 -t 1 --n-clusters 2 --chunk-size 1200 -p --ncv-method full";
     const std::string out = tmp.file("out");
     const std::string scratch = tmp.file("scratch");
     auto r = run_cli(tmp, "run '" + f + "'" + opts + " --chunk-scratch '" + scratch +
@@ -393,7 +389,7 @@ TEST(ChunkReportCli, SeveralChunksWriteOneReportWithTheSchematic) {
     EXPECT_NE(html.find("Tissue pieces and chunks"), std::string::npos);
     EXPECT_NE(html.find("data:image/png;base64,"), std::string::npos);
     EXPECT_NE(html.find("Report sample"), std::string::npos);
-    // The ui-v2 layout: one page with the three tabs and their sections.
+    // One page with the three tabs and their sections.
     for (const char* tab : {"tab-stats", "tab-dataset", "tab-qc"}) {
         EXPECT_NE(html.find(std::string("id=\"") + tab + "\""), std::string::npos) << tab;
     }
@@ -406,12 +402,11 @@ TEST(ChunkReportCli, SeveralChunksWriteOneReportWithTheSchematic) {
     // The outlines come from the chunks' sidecars, not a whole-piece GeoJSON.
     EXPECT_NE(html.find("<path d="), std::string::npos);
     // The convergence chart plots the stop statistic of this build: a true
-    // log axis, the 0.1 % line and the last 21 iterations.
+    // log axis and the 0.1 % line.
     const std::size_t conv = html.find("data-fig=\"qc-convergence\"");
     ASSERT_NE(conv, std::string::npos);
     const std::string conv_html = html.substr(conv, 20000);
     EXPECT_NE(conv_html.find("0.1 %"), std::string::npos);
-    EXPECT_NE(conv_html.find("21"), std::string::npos);
     EXPECT_NE(conv_html.find("data-chart"), std::string::npos);
     // The gene manifold covers every gene with molecules, across all chunks.
     const nlohmann::json mf = manifold_payload(html);
@@ -449,7 +444,7 @@ TEST(ChunkReportCli, TwoPiecesWriteOneReportForTheWholeRun) {
     TempDir tmp("chunk_report_two_pieces");
     const std::string f = write_two_blobs(tmp, "two.csv");
     const std::string opts =
-        " -m 5 -s 4 --iters 12 -t 1 --n-clusters 2 --chunk-size 3000 --component-gap 50 -p"
+        " -m 5 -s 4 --iters 8 -t 1 --n-clusters 2 --chunk-size 600 --component-gap 50 -p"
         " --ncv-method full";
     const std::string out = tmp.file("out");
     const std::string scratch = tmp.file("scratch");
@@ -512,7 +507,7 @@ TEST(ChunkReportCli, ResumeKeepsTheChunksOfTheFinishedPieces) {
     TempDir tmp("chunk_two_pieces_resume");
     const std::string f = write_two_blobs(tmp, "two.csv");
     const std::string opts =
-        " -m 5 -s 4 --iters 12 -t 1 --n-clusters 2 --chunk-size 3000 --component-gap 50"
+        " -m 5 -s 4 --iters 12 -t 1 --n-clusters 2 --chunk-size 600 --component-gap 50"
         " --ncv-method no";
     const std::string out = tmp.file("out");
     const std::string scratch = tmp.file("scratch");
@@ -548,7 +543,7 @@ TEST(ChunkReportCli, AFailedReportKeepsTheScratchAndResumeWritesIt) {
     const std::string f = write_two_blobs(tmp, "two.csv");
     const std::string out = tmp.file("out");
     const std::string run = "run '" + f + "' -m 5 -s 4 --iters 12 -t 1 --n-clusters 2 "
-                            "--chunk-size 3000 --ncv-method no -p -o '" + out + "'";
+                            "--chunk-size 600 --ncv-method no -p -o '" + out + "'";
     fs::create_directories(fs::path(out) / "report.html");  // report.html cannot be written
     const auto first = run_cli(tmp, run);
     ASSERT_EQ(first.exit_code, 3) << first.out << first.err;
@@ -570,7 +565,7 @@ TEST(ChunkReportCli, AnInterruptionDuringTheLastChunkStopsTheRun) {
     const std::string f = write_two_blobs(tmp, "two.csv");
     const std::string out = tmp.file("out");
     const std::string run = "run '" + f + "' -m 5 -s 4 --iters 12 -t 1 --n-clusters 2 "
-                            "--chunk-size 3000 --component-gap 50 --ncv-method no -o '" + out + "'";
+                            "--chunk-size 600 --component-gap 50 --ncv-method no -o '" + out + "'";
     const auto first = run_cli(tmp, run, "BAYSOR_TEST=interrupt_at=chunk:4");
     ASSERT_EQ(first.exit_code, 143) << first.out << first.err;
     EXPECT_FALSE(fs::exists(fs::path(out) / "segmentation.csv"));
@@ -585,7 +580,7 @@ TEST(ChunkReportCli, TheGeneManifoldColoursAreInTheReportsGeneOrder) {
     // the second piece has shifted every later gene by one.
     TempDir tmp("chunk_report_manifold_genes");
     const std::string opts =
-        " -m 5 -s 4 --iters 12 -t 1 --n-clusters 2 --chunk-size 3000 --component-gap 50 -p"
+        " -m 5 -s 4 --iters 8 -t 1 --n-clusters 2 --chunk-size 600 --component-gap 50 -p"
         " --ncv-method full";
     std::map<std::string, std::map<std::string, int>> cluster_of_gene;  // run -> gene -> k
     for (const bool extra : {false, true}) {

@@ -5,9 +5,6 @@
 
 #include <gtest/gtest.h>
 
-#include <arrow/api.h>
-#include <arrow/io/api.h>
-#include <parquet/arrow/writer.h>
 
 #include <algorithm>
 #include <cmath>
@@ -505,14 +502,6 @@ TEST(EstimateModel, CountsTheExpectedCountAccumulator) {
     EXPECT_DOUBLE_EQ(on.cpu_seconds, off.cpu_seconds);
 }
 
-#if !defined(BAYSOR_CLI_PATH) || defined(_WIN32)
-
-TEST(CliEstimateCrop, SubprocessTestsNeedPosixAndCliPath) {
-    GTEST_SKIP() << "CLI tests need BAYSOR_CLI_PATH and a POSIX shell";
-}
-
-#else
-
 using baysor_test::cli::run_cli;
 
 TEST(CliDryRun, PrintsTheEstimateAndDoesNotWriteOutput) {
@@ -668,7 +657,6 @@ TEST(CliDryRun, DryRunCountsTheExpectedCountAccumulator) {
     }
 }
 
-#endif  // CLI tests
 
 }  // namespace
 

@@ -15,9 +15,7 @@
 #include <stdexcept>
 #include <string>
 
-#if !defined(_WIN32)
 #include <sys/wait.h>
-#endif
 
 namespace {
 
@@ -107,8 +105,6 @@ TEST(ItersAuto, ConfigKeyAndParameterDump) {
     EXPECT_TRUE(back.segmentation.iters_auto);
     EXPECT_EQ(back.segmentation.iters, 650);
 }
-
-#if !defined(_WIN32) && defined(BAYSOR_CLI_PATH)
 
 namespace {
 
@@ -289,5 +285,3 @@ TEST(ItersAutoCli, ReportNamesTheStop) {
     ASSERT_EQ(f.exit_code, 0) << f.all();
     EXPECT_EQ(read_text_file(tmp.path / "fixed" / "report.html").find("--iters auto"), std::string::npos);
 }
-
-#endif

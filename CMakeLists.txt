@@ -276,7 +276,6 @@ add_library(baysor_lib
     src/processing/bmm_algorithm/molecule_clustering_ica.cpp
     src/processing/bmm_algorithm/molecule_clustering_louvain.cpp
     src/processing/bmm_algorithm/tracing.cpp
-    src/processing/bmm_algorithm/history_analysis.cpp
 
     # Processing - utils
     src/processing/utils/utils.cpp
@@ -419,6 +418,14 @@ if(BAYSOR_WITH_TESTS)
     add_test(NAME baysor_cli_tests COMMAND baysor_tests --gtest_filter=${BAYSOR_CLI_TESTS})
     set_tests_properties(baysor_cli_tests PROPERTIES TIMEOUT 900 LABELS cli
         ENVIRONMENT "TMPDIR=${CMAKE_BINARY_DIR}/test-tmp")
+    # E-30 / TRUN-OD-4: the resume matrix and the BMM checkpoint run a second
+    # time with 64-bit molecule indices (the wide instantiations of the
+    # checkpoint code, the test part of D-3). `run_cli` passes the environment
+    # on to the `baysor` child.
+    add_test(NAME baysor_checkpoint_wide
+        COMMAND baysor_tests --gtest_filter=CliCheckpoints.*:BmmCheckpoint.*)
+    set_tests_properties(baysor_checkpoint_wide PROPERTIES TIMEOUT 900
+        ENVIRONMENT "TMPDIR=${CMAKE_BINARY_DIR}/test-tmp;BAYSOR_FORCE_WIDE_INDICES=1")
 endif()
 
 # --- Coverage ---
