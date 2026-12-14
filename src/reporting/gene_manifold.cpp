@@ -22,31 +22,6 @@ namespace baysor::report {
 
 namespace {
 
-std::string json_string(const std::string& s) {
-    std::string o = "\"";
-    for (unsigned char c : s) {
-        switch (c) {
-            case '"': o += "\\\""; break;
-            case '\\': o += "\\\\"; break;
-            case '\n': o += "\\n"; break;
-            case '\r': o += "\\r"; break;
-            case '\t': o += "\\t"; break;
-            case '<': o += "\\u003c"; break;
-            case '>': o += "\\u003e"; break;
-            case '&': o += "\\u0026"; break;
-            default:
-                if (c < 0x20) {
-                    char b[8];
-                    std::snprintf(b, sizeof b, "\\u%04x", c);
-                    o += b;
-                } else {
-                    o += static_cast<char>(c);
-                }
-        }
-    }
-    return o + "\"";
-}
-
 std::string json_number(double v) {
     if (!std::isfinite(v)) return "0";
     char b[40];

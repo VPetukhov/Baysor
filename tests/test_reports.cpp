@@ -1098,8 +1098,9 @@ TEST(SvgCharts, InteractiveLineChart) {
     EXPECT_NE(on.find("&quot;y1&quot;:94.5"), std::string::npos);
     EXPECT_NE(on.find("&quot;px&quot;:[58.0,26.0,"), std::string::npos);
     EXPECT_NE(on.find("&quot;xl&quot;:&quot;iteration&quot;"), std::string::npos);
-    // Series names are JSON-escaped and then HTML-escaped in the attribute.
-    EXPECT_NE(on.find("one \\&quot;x\\&quot; &amp; y"), std::string::npos);
+    // Series names are JSON-escaped (&, <, > as \uXXXX) and then HTML-escaped
+    // in the attribute.
+    EXPECT_NE(on.find("one \\&quot;x\\&quot; \\u0026 y"), std::string::npos);
 
     // Series with different x vectors carry their own x.
     const auto diff = baysor::svg_line_chart({{"a", "#1", {1, 2}, {1, 2}}, {"b", "#2", {1, 3}, {1, 2}}}, o);

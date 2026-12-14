@@ -13,8 +13,6 @@ namespace baysor::report {
 
 namespace {
 
-constexpr double kPi = 3.14159265358979323846;
-
 // Drift sentence of the convergence note. format_cell_drift() in the
 // processing layer gives the CLI a plain-text URL; a report links the
 // documentation instead of printing it.
@@ -39,7 +37,7 @@ ReportSections segmentation_report_sections(Context& c) {
     const auto& a = *c.in.assignment;
     const CellTable& ct = c.cells;
     const double min_n = std::max(1, c.in.min_molecules_per_cell);
-    const double expected_area = c.in.scale > 0 ? kPi * c.in.scale * c.in.scale : NAN;
+    const double expected_area = c.in.scale > 0 ? M_PI * c.in.scale * c.in.scale : NAN;
 
     // ---- QC maps --------------------------------------------------------
     // Each map is built once, as the MapLayer the viewer draws: the state,
@@ -135,7 +133,7 @@ ReportSections segmentation_report_sections(Context& c) {
                     std::move(density), nullptr, false, {NAN, NAN}, true);
             }
             std::string area_cap = "Kernel-weighted mean convex-hull area of the cells, µm².";
-            if (c.in.scale > 0) area_cap += " Expected from the scale: π·scale² = " + fmt("%.0f", kPi * c.in.scale * c.in.scale) + " µm².";
+            if (c.in.scale > 0) area_cap += " Expected from the scale: π·scale² = " + fmt("%.0f", M_PI * c.in.scale * c.in.scale) + " µm².";
             cell_map("area", "Cell area", area_cap, ct.area, false, {NAN, NAN});
         }
         if (maps.ch_agree >= 0) {

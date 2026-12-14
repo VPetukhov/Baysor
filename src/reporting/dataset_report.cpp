@@ -16,8 +16,6 @@ namespace baysor::report {
 
 namespace {
 
-constexpr double kPi = 3.14159265358979323846;
-
 // Tissue mask on 20 um bins (bins with at least 10% of the 90th percentile count).
 struct TissueMask {
     Grid grid;
@@ -191,7 +189,7 @@ std::string noise_model_chart(const Context& c) {
     for (double v : c.d.confidence) n1 += v;
     const double w1 = n1 / std::max<size_t>(1, c.d.confidence.size()), w2 = 1.0 - w1;
     auto pdf = [](double x, double mu, double s) {
-        return s > 0 ? std::exp(-0.5 * (x - mu) * (x - mu) / (s * s)) / (s * std::sqrt(2 * kPi)) : 0.0;
+        return s > 0 ? std::exp(-0.5 * (x - mu) * (x - mu) / (s * s)) / (s * std::sqrt(2 * M_PI)) : 0.0;
     };
     ChartLine sig{"Intracellular", "#59a14f", {}, {}}, noi{"Background", "#e15759", {}, {}};
     for (int i = 0; i <= 200; ++i) {
