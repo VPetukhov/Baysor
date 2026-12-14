@@ -1819,6 +1819,10 @@ std::pair<PolygonCollection, PolygonStack> boundary_polygons_auto(
 
     PolygonCollection poly_joined =
         boundary_polygons<IdxT>(pos_data, assignment, cell_names, 0.01, style);
+    // The per-cell triangulations, hash maps and point copies are gone: hand
+    // their pages back, so the writers and the report that follow do not grow
+    // the peak on top of them.
+    release_free_heap();
 
     // A 2D run (the caller asks for layers only for 3D data) reads the joined
     // collection alone: no stack, and one copy less of the whole collection.
