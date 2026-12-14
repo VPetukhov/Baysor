@@ -432,6 +432,14 @@ bool parse_hex_color(const std::string& hex, Rgb& out) {
     return true;
 }
 
+std::uint32_t packed_hex_color(std::string_view hex, std::uint32_t fallback) {
+    if (hex.size() != 7 || hex[0] != '#') return fallback;
+    const std::string text(hex);
+    Rgb c;
+    if (!parse_hex_color(text, c)) return fallback;
+    return (std::uint32_t(c.r) << 16) | (std::uint32_t(c.g) << 8) | std::uint32_t(c.b);
+}
+
 std::string to_hex(Rgb c) {
     static const char d[] = "0123456789abcdef";
     std::string s = "#000000";

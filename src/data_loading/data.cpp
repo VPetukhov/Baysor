@@ -12,6 +12,7 @@
 #include <arrow/status.h>
 #include <arrow/util/bit_util.h>
 #include <arrow/util/compression.h>
+#include <arrow/util/formatting.h>
 #include <arrow/util/value_parsing.h>
 #include <parquet/arrow/reader.h>
 #include <spdlog/spdlog.h>
@@ -19,6 +20,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstring>
 #include <climits>
 #include <deque>
 #include <limits>
@@ -59,7 +61,6 @@ struct InputFormat {
 
 /// The format of a tabular input from its extension. Throws for anything
 /// but CSV/TSV (plain or compressed) and uncompressed Parquet.
-
 InputFormat input_format(const std::string& path) {
     InputFormat f;
     std::string lower = to_lower(path);
@@ -79,14 +80,12 @@ InputFormat input_format(const std::string& path) {
     return f;
 }
 
-/// Macro-like helper: check Arrow status/result
-#define ARROW_CHECK_OK(expr)                                                   \
-    do {                                                                        \
-        auto _s = (expr);                                                       \
-        if (!_s.ok())                                                           \
-            throw std::runtime_error(std::string("Arrow error: ") +            \
-                                     _s.ToString());                            \
-    } while (0)
+/// An Arrow status that must be OK: throws with Arrow's message otherwise.
+void arrow_unwrap(const arrow::Status& status) {
+    if (!status.ok()) {
+        throw std::runtime_error(std::string("Arrow error: ") + status.ToString());
+    }
+}
 
 template <typename T>
 T arrow_unwrap(arrow::Result<T>&& result) {
@@ -126,7 +125,7 @@ arrow::Result<std::shared_ptr<arrow::csv::StreamingReader>> probe_csv(
     const arrow::csv::ConvertOptions& convert_options) {
     auto input = open_input_stream(path, fmt.compression);
     auto first_block = arrow_unwrap(input->Read(static_cast<int64_t>(read_options.block_size) + 1));
-    ARROW_CHECK_OK(input->Close());
+    arrow_unwrap(input->Close());
     return arrow::csv::StreamingReader::Make(
         arrow::io::default_io_context(), std::make_shared<arrow::io::BufferReader>(first_block),
         read_options, fmt.parse_options(), convert_options);
@@ -137,34 +136,6 @@ arrow::Result<std::shared_ptr<arrow::csv::StreamingReader>> probe_csv(
 void drain(arrow::RecordBatchReader& reader) {
     std::shared_ptr<arrow::RecordBatch> batch;
     while (reader.ReadNext(&batch).ok() && batch) {}
-}
-
-/// Read a CSV file into an Arrow Table
-std::shared_ptr<arrow::Table> read_csv_arrow(const std::string& path, const InputFormat& fmt) {
-    auto input = open_input_stream(path, fmt.compression);
-    // Let Arrow auto-detect types
-    auto reader = arrow_unwrap(
-        arrow::csv::TableReader::Make(arrow::io::default_io_context(), input,
-                                       arrow::csv::ReadOptions::Defaults(), fmt.parse_options(),
-                                       arrow::csv::ConvertOptions::Defaults()));
-    return arrow_unwrap(reader->Read());
-}
-
-/// Read a Parquet file into an Arrow Table
-std::shared_ptr<arrow::Table> read_parquet_arrow(const std::string& path) {
-    auto input = arrow_unwrap(arrow::io::ReadableFile::Open(path));
-    parquet::arrow::FileReaderBuilder builder;
-    ARROW_CHECK_OK(builder.Open(input));
-    auto reader = arrow_unwrap(builder.Build());
-    std::shared_ptr<arrow::Table> table;
-    ARROW_CHECK_OK(reader->ReadTable(&table));
-    return table;
-}
-
-/// Read a tabular file (detect format by extension, transparently gunzip `.gz`)
-std::shared_ptr<arrow::Table> read_table(const std::string& path) {
-    const InputFormat fmt = input_format(path);
-    return fmt.parquet() ? read_parquet_arrow(path) : read_csv_arrow(path, fmt);
 }
 
 int find_column_index(const std::shared_ptr<arrow::Schema>& schema, const std::string& name) {
@@ -183,7 +154,7 @@ bool has_column(const std::shared_ptr<arrow::Schema>& schema, const std::string&
 std::shared_ptr<parquet::arrow::FileReader> open_parquet_reader(const std::string& path) {
     auto input = arrow_unwrap(arrow::io::ReadableFile::Open(path));
     parquet::arrow::FileReaderBuilder builder;
-    ARROW_CHECK_OK(builder.Open(input));
+    arrow_unwrap(builder.Open(input));
     auto reader = arrow_unwrap(builder.Build());
     reader->set_use_threads(true);
     reader->set_batch_size(65536);
@@ -194,7 +165,7 @@ std::shared_ptr<arrow::Schema> get_parquet_schema(
     const std::shared_ptr<parquet::arrow::FileReader>& reader
 ) {
     std::shared_ptr<arrow::Schema> schema;
-    ARROW_CHECK_OK(reader->GetSchema(&schema));
+    arrow_unwrap(reader->GetSchema(&schema));
     return schema;
 }
 
@@ -368,7 +339,21 @@ struct StringArrayView : ArrayView {
                 })) {
             return text;
         }
+        if (type == arrow::Type::DOUBLE) return float_text<arrow::DoubleType>(i);
+        if (type == arrow::Type::FLOAT) return float_text<arrow::FloatType>(i);
         return scalar_text(*arr, i);
+    }
+
+    /// The text Arrow's Scalar::ToString gives a floating-point cell: the same
+    /// formatter, without a scalar per cell (a float-typed label column is
+    /// common: pandas turns integer ids with missing values into float64).
+    template <typename ArrowType>
+    std::string float_text(int64_t i) const {
+        static thread_local arrow::internal::StringFormatter<ArrowType> formatter;
+        std::string text;
+        formatter(static_cast<const arrow::NumericArray<ArrowType>&>(*arr).Value(i),
+                  [&text](std::string_view v) { text.assign(v); return true; });
+        return text;
     }
 
     /// The text of cell `i` without a copy for string, binary and dictionary
@@ -602,23 +587,10 @@ std::vector<std::regex> compile_gene_patterns(const std::vector<std::string>& pa
     for (const auto& pat : patterns) {
         std::string re_str;
         for (char c : pat) {
-            switch (c) {
-                case '*': re_str += ".*"; break;
-                case '?': re_str += "."; break;
-                case '.': re_str += "\\."; break;
-                case '+': re_str += "\\+"; break;
-                case '(': re_str += "\\("; break;
-                case ')': re_str += "\\)"; break;
-                case '[': re_str += "\\["; break;
-                case ']': re_str += "\\]"; break;
-                case '{': re_str += "\\{"; break;
-                case '}': re_str += "\\}"; break;
-                case '^': re_str += "\\^"; break;
-                case '$': re_str += "\\$"; break;
-                case '|': re_str += "\\|"; break;
-                case '\\': re_str += "\\\\"; break;
-                default: re_str += c; break;
-            }
+            if (c == '*') { re_str += ".*"; continue; }   // the wildcards
+            if (c == '?') { re_str += "."; continue; }
+            if (c != '\0' && std::strchr(".+()[]{}^$|\\", c)) re_str += '\\';
+            re_str += c;
         }
         regexes.emplace_back(re_str, std::regex::ECMAScript);
     }
@@ -803,34 +775,6 @@ Eigen::MatrixXd MoleculeData::position_matrix() const {
 }
 
 // ============================================================================
-// Gene encoding
-// ============================================================================
-
-void encode_genes(MoleculeData& data, const std::vector<std::string>& gene_strings) {
-    // Collect unique names and sort alphabetically
-    std::set<std::string> unique_set;
-    for (const auto& g : gene_strings) {
-        if (!g.empty()) unique_set.insert(g);
-    }
-
-    data.gene_names.assign(unique_set.begin(), unique_set.end());
-
-    // Build name -> 1-based ID map
-    std::unordered_map<std::string, int> gene_id_map;
-    gene_id_map.reserve(data.gene_names.size());
-    for (int i = 0; i < static_cast<int>(data.gene_names.size()); ++i) {
-        gene_id_map[data.gene_names[i]] = i + 1; // 1-based
-    }
-
-    // Encode
-    data.gene.resize(gene_strings.size());
-    for (size_t i = 0; i < gene_strings.size(); ++i) {
-        auto it = gene_id_map.find(gene_strings[i]);
-        data.gene[i] = (it != gene_id_map.end()) ? it->second : 0;
-    }
-}
-
-// ============================================================================
 // Gene filtering
 // ============================================================================
 
@@ -839,7 +783,7 @@ namespace {
 /// Keeps the molecules whose `keep(i)` is true, in place: element i moves to
 /// the running write position, so no per-molecule index array is materialised
 /// (that array would be 4-8 bytes per molecule before the run's molecule-ID
-/// type is known).
+/// type is known). Every per-molecule column is compacted alike.
 void compact_molecules(MoleculeData& data,
                                const std::function<bool(std::int64_t)>& keep) {
     const std::int64_t n = data.n_molecules();
@@ -847,46 +791,41 @@ void compact_molecules(MoleculeData& data,
     for (std::int64_t i = 0; i < n; ++i) {
         if (!keep(i)) continue;
         if (kept != i) {
-            data.x[static_cast<std::size_t>(kept)] = data.x[static_cast<std::size_t>(i)];
-            data.y[static_cast<std::size_t>(kept)] = data.y[static_cast<std::size_t>(i)];
-            if (!data.z.empty()) {
-                data.z[static_cast<std::size_t>(kept)] = data.z[static_cast<std::size_t>(i)];
-            }
-            if (!data.confidence.empty()) {
-                data.confidence[static_cast<std::size_t>(kept)] =
-                    data.confidence[static_cast<std::size_t>(i)];
-            }
-            if (!data.cluster.empty()) {
-                data.cluster[static_cast<std::size_t>(kept)] =
-                    data.cluster[static_cast<std::size_t>(i)];
-            }
-            if (!data.prior_segmentation.empty()) {
-                data.prior_segmentation[static_cast<std::size_t>(kept)] =
-                    data.prior_segmentation[static_cast<std::size_t>(i)];
-            }
-            if (!data.source_transcript_id.empty()) {
-                data.source_transcript_id[static_cast<std::size_t>(kept)] =
-                    data.source_transcript_id[static_cast<std::size_t>(i)];
-            }
-            if (!data.input_row.empty()) {
-                data.input_row[static_cast<std::size_t>(kept)] =
-                    data.input_row[static_cast<std::size_t>(i)];
-            }
-            data.gene[static_cast<std::size_t>(kept)] = data.gene[static_cast<std::size_t>(i)];
+            data.for_each_column([&](auto& column) {
+                if (!column.empty()) column[static_cast<std::size_t>(kept)] = column[static_cast<std::size_t>(i)];
+            });
         }
         ++kept;
     }
-    const auto shrink = [kept](auto& vec) {
-        vec.resize(static_cast<std::size_t>(kept));
-    };
-    shrink(data.x); shrink(data.y); shrink(data.z);
-    shrink(data.confidence); shrink(data.cluster); shrink(data.prior_segmentation);
-    shrink(data.source_transcript_id);
-    shrink(data.input_row);
-    shrink(data.gene);
+    data.for_each_column([kept](auto& column) { column.resize(static_cast<std::size_t>(kept)); });
 }
 
 } // namespace
+
+KeptGenes keep_genes(const std::vector<std::int64_t>& counts,
+                     const std::vector<std::string>& names, int min_molecules_per_gene,
+                     const std::function<bool(const std::string&)>& excluded) {
+    const std::int64_t min_molecules = std::max<std::int64_t>(1, min_molecules_per_gene);
+    std::vector<std::size_t> kept;
+    for (std::size_t g = 0; g < counts.size(); ++g) {
+        if (counts[g] < min_molecules) continue;
+        if (excluded && excluded(names[g])) continue;
+        kept.push_back(g);
+    }
+    std::sort(kept.begin(), kept.end(),
+              [&](std::size_t l, std::size_t r) { return names[l] < names[r]; });
+    KeptGenes out;
+    out.names.reserve(kept.size());
+    out.molecules.reserve(kept.size());
+    out.id.assign(counts.size(), 0);
+    for (std::size_t rank = 0; rank < kept.size(); ++rank) {
+        out.names.push_back(names[kept[rank]]);
+        out.molecules.push_back(counts[kept[rank]]);
+        out.id[kept[rank]] = static_cast<int>(rank) + 1;
+        out.total += counts[kept[rank]];
+    }
+    return out;
+}
 
 void filter_genes_by_count(MoleculeData& data, int min_molecules_per_gene) {
     const int n_genes = data.n_genes();
@@ -894,26 +833,14 @@ void filter_genes_by_count(MoleculeData& data, int min_molecules_per_gene) {
     for (int g : data.gene) {
         if (g > 0 && g <= n_genes) ++counts[static_cast<std::size_t>(g - 1)];
     }
-    // The kept genes by name; new_id maps an old id to its rank (0: dropped).
-    std::vector<int> kept;
-    for (int g = 0; g < n_genes; ++g) {
-        if (min_molecules_per_gene <= 1 || counts[static_cast<std::size_t>(g)] >= min_molecules_per_gene) {
-            kept.push_back(g);
-        }
-    }
-    std::sort(kept.begin(), kept.end(), [&](int a, int b) { return data.gene_names[a] < data.gene_names[b]; });
-    std::vector<int> new_id(static_cast<std::size_t>(n_genes) + 1, 0);
-    std::vector<std::string> names;
-    names.reserve(kept.size());
-    for (std::size_t rank = 0; rank < kept.size(); ++rank) {
-        new_id[static_cast<std::size_t>(kept[rank]) + 1] = static_cast<int>(rank) + 1;
-        names.push_back(std::move(data.gene_names[static_cast<std::size_t>(kept[rank])]));
-    }
-    data.gene_names = std::move(names);
-    for (int& g : data.gene) g = g > 0 && g <= n_genes ? new_id[static_cast<std::size_t>(g)] : 0;
+    const KeptGenes kept = keep_genes(counts, data.gene_names, min_molecules_per_gene);
+    data.gene_names = kept.names;
+    for (int& g : data.gene) g = g > 0 && g <= n_genes ? kept.id[static_cast<std::size_t>(g - 1)] : 0;
     // Molecules of dropped genes go, and then those without a gene too.
-    if (static_cast<int>(kept.size()) < n_genes) {
-        compact_molecules(data, [&](std::int64_t i) { return data.gene[static_cast<std::size_t>(i)] != 0; });
+    if (static_cast<int>(kept.names.size()) < n_genes) {
+        compact_molecules(data, [&](std::int64_t i) {
+            return data.gene[static_cast<std::size_t>(i)] != 0;
+        });
     }
 }
 
@@ -924,43 +851,6 @@ bool is_table_path(const std::string& path) {
     } catch (const std::runtime_error&) {
         return false;
     }
-}
-
-// ============================================================================
-// Read a single string column (for prior segmentation column references)
-// ============================================================================
-
-std::vector<std::string> read_string_column(const std::string& path, const std::string& col_name) {
-    auto table = read_table(path);
-    std::vector<std::string> values;
-    values.reserve(static_cast<size_t>(table->num_rows()));
-    for (const auto& chunk : table->column(find_column_index(table->schema(), col_name))->chunks()) {
-        StringArrayView view(chunk);
-        for (int64_t i = 0; i < chunk->length(); ++i) values.push_back(view.value(i));
-    }
-    return values;
-}
-
-/// Null and unparsable values become NaN.
-std::vector<double> read_double_column(const std::string& path, const std::string& col_name) {
-    auto table = read_table(path);
-    std::vector<double> values;
-    values.reserve(static_cast<size_t>(table->num_rows()));
-    for (auto chunk : table->column(find_column_index(table->schema(), col_name))->chunks()) {
-        if (!is_text_type(chunk->type_id()) &&
-                !visit_number_array(chunk->type_id(), *chunk, [](const auto&) {})) {
-            // Dictionaries, booleans, ...: Arrow's cast.
-            auto cast = arrow::compute::Cast(*chunk, arrow::TypeHolder(arrow::float64()));
-            if (!cast.ok()) {
-                throw std::runtime_error("Cannot convert column '" + col_name +
-                                         "' to double: " + cast.status().ToString());
-            }
-            chunk = *cast;
-        }
-        NumericArrayView view(chunk);
-        for (int64_t i = 0; i < chunk->length(); ++i) values.push_back(view.value_or_nan(i));
-    }
-    return values;
 }
 
 namespace {
@@ -978,8 +868,6 @@ ColumnKind column_kind(const std::shared_ptr<arrow::DataType>& type) {
         case arrow::Type::BINARY:
         case arrow::Type::LARGE_BINARY:
             return ColumnKind::String;
-        case arrow::Type::BOOL:
-            return ColumnKind::Bool;
         default:
             return ColumnKind::Other;
     }
@@ -996,6 +884,83 @@ std::shared_ptr<arrow::Schema> csv_header(const std::string& path, const InputFo
 }
 
 }  // namespace
+
+// ============================================================================
+// Read single columns (for prior segmentation column references)
+// ============================================================================
+
+std::vector<std::shared_ptr<arrow::ChunkedArray>> read_table_columns(
+    const std::string& path, const std::vector<std::string>& names) {
+    const InputFormat fmt = input_format(path);
+    std::vector<std::shared_ptr<arrow::ChunkedArray>> columns;
+    columns.reserve(names.size());
+    if (fmt.parquet()) {
+        auto reader = open_parquet_reader(path);
+        const auto schema = get_parquet_schema(reader);
+        std::vector<int> indices;
+        indices.reserve(names.size());
+        for (const auto& name : names) indices.push_back(find_column_index(schema, name));
+        std::shared_ptr<arrow::Table> table;
+        arrow_unwrap(reader->ReadTable(indices, &table));
+        for (std::size_t i = 0; i < names.size(); ++i) {
+            columns.push_back(table->column(static_cast<int>(i)));
+        }
+        return columns;
+    }
+    // The header, for the columns the message can name; then the projection.
+    const auto header = csv_header(path, fmt);
+    for (const auto& name : names) find_column_index(header, name);
+    auto convert = arrow::csv::ConvertOptions::Defaults();
+    convert.include_columns = names;
+    auto reader = arrow_unwrap(arrow::csv::TableReader::Make(
+        arrow::io::default_io_context(), open_input_stream(path, fmt.compression),
+        arrow::csv::ReadOptions::Defaults(), fmt.parse_options(), convert));
+    const auto table = arrow_unwrap(reader->Read());
+    for (const auto& name : names) {
+        columns.push_back(table->column(find_column_index(table->schema(), name)));
+    }
+    return columns;
+}
+
+std::vector<std::string> column_text(const std::shared_ptr<arrow::ChunkedArray>& column) {
+    std::vector<std::string> values;
+    values.reserve(static_cast<std::size_t>(column->length()));
+    for (const auto& chunk : column->chunks()) {
+        StringArrayView view(chunk);
+        for (int64_t i = 0; i < chunk->length(); ++i) values.push_back(view.value(i));
+    }
+    return values;
+}
+
+/// Null and unparsable values become NaN.
+std::vector<double> column_numbers(const std::shared_ptr<arrow::ChunkedArray>& column,
+                                   const std::string& name) {
+    std::vector<double> values;
+    values.reserve(static_cast<std::size_t>(column->length()));
+    for (auto chunk : column->chunks()) {
+        if (!is_text_type(chunk->type_id()) &&
+                !visit_number_array(chunk->type_id(), *chunk, [](const auto&) {})) {
+            // Dictionaries, booleans, lists, ...: Arrow's cast.
+            auto cast = arrow::compute::Cast(*chunk, arrow::TypeHolder(arrow::float64()));
+            if (!cast.ok()) {
+                throw std::runtime_error("Cannot convert column '" + name + "' to double: " +
+                                         cast.status().ToString());
+            }
+            chunk = *cast;
+        }
+        NumericArrayView view(chunk);
+        for (int64_t i = 0; i < chunk->length(); ++i) values.push_back(view.value_or_nan(i));
+    }
+    return values;
+}
+
+std::vector<std::string> read_string_column(const std::string& path, const std::string& col_name) {
+    return column_text(read_table_columns(path, {col_name}).front());
+}
+
+std::vector<double> read_double_column(const std::string& path, const std::string& col_name) {
+    return column_numbers(read_table_columns(path, {col_name}).front(), col_name);
+}
 
 std::vector<TableColumn> peek_table_columns(const std::string& path) {
     const InputFormat fmt = input_format(path);
@@ -1028,7 +993,7 @@ bool column_sample_has_fraction(const std::string& path, const std::string& colu
         stream = arrow_unwrap(probe_csv(path, fmt, read, convert));
     }
     std::shared_ptr<arrow::RecordBatch> batch;
-    ARROW_CHECK_OK(stream->ReadNext(&batch));
+    arrow_unwrap(stream->ReadNext(&batch));
     if (!fmt.parquet()) drain(*stream);
     if (!batch) return false;
     NumericArrayView view(batch->column(0));
@@ -1044,26 +1009,6 @@ bool column_sample_has_fraction(const std::string& path, const std::string& colu
 // ============================================================================
 
 namespace {
-
-/// Strings numbered in first-seen order; a lookup does not copy the string.
-class StringInterner {
-public:
-    int find_or_add(std::string_view s) {
-        const auto it = index_.find(s);
-        if (it != index_.end()) return it->second;
-        store_.emplace_back(s);
-        names_.push_back(store_.back());
-        const int id = static_cast<int>(names_.size()) - 1;
-        index_.emplace(store_.back(), id);
-        return id;
-    }
-    const std::vector<std::string>& names() const { return names_; }
-
-private:
-    std::deque<std::string> store_;  ///< stable storage of the keys
-    std::vector<std::string> names_;
-    std::unordered_map<std::string_view, int> index_;
-};
 
 constexpr std::array<const char*, 3> kOptionalNames = {"transcript_id", "confidence", "cluster"};
 constexpr std::array<Role, 3> kOptionalRoles = {kTranscriptId, kConfidence, kCluster};
@@ -1088,6 +1033,44 @@ std::shared_ptr<arrow::RecordBatchReader> open_csv_stream(const std::string& pat
 }
 
 }  // namespace
+
+OptionalColumns probe_optional_columns(const std::string& path) {
+    OptionalColumns columns;
+    if (is_atera_transcripts(path)) {
+        columns.transcript_id = true;   // the reader's ids are always numbers
+        return columns;
+    }
+    const InputFormat fmt = input_format(path);
+    std::shared_ptr<arrow::Schema> schema;
+    std::shared_ptr<parquet::arrow::FileReader> parquet_reader;
+    if (fmt.parquet()) {
+        parquet_reader = open_parquet_reader(path);
+        schema = get_parquet_schema(parquet_reader);
+    } else {
+        schema = csv_header(path, fmt);
+    }
+    // The present columns, by kOptionalNames order.
+    Projection p;
+    std::vector<std::size_t> present;
+    for (std::size_t c = 0; c < kOptionalNames.size(); ++c) {
+        if (!has_column(schema, kOptionalNames[c])) continue;
+        p.add(kOptionalRoles[c], schema, kOptionalNames[c]);
+        present.push_back(c);
+    }
+    if (present.empty()) return columns;
+    std::shared_ptr<arrow::RecordBatchReader> stream;
+    if (fmt.parquet()) stream = p.read(*parquet_reader, schema);
+    else stream = open_csv_stream(path, fmt, p);
+    std::shared_ptr<arrow::RecordBatch> batch;
+    arrow_unwrap(stream->ReadNext(&batch));
+    if (!fmt.parquet()) drain(*stream);   // no read-ahead outlives the probe
+    if (!batch) return columns;
+    bool* const slots[] = {&columns.transcript_id, &columns.confidence, &columns.cluster};
+    for (const std::size_t c : present) {
+        *slots[c] = column_is_numeric(p.column(*batch, kOptionalRoles[c]));
+    }
+    return columns;
+}
 
 struct MoleculeTable::Impl {
     std::string path;
@@ -1116,7 +1099,7 @@ struct MoleculeTable::Impl {
         const auto& is_gene = atera->is_gene();
         std::int64_t n = 0;
         TableRow row;
-        row.has_prior_id = columns.prior;
+        row.has_prior_id = !columns.prior_column.empty();
         row.has_transcript_id = with_ids;
         atera->scan([&](const AteraRow& r) {
             ++n;
@@ -1134,7 +1117,7 @@ struct MoleculeTable::Impl {
             row.prior_id = r.cell_id;
             row.transcript_id = r.transcript_id;
             callback(row);
-        }, columns.prior, with_ids);
+        }, !columns.prior_column.empty(), with_ids);
         validator.total_rows = n;
     }
 };
@@ -1187,7 +1170,7 @@ void MoleculeTable::for_each_row(const ScanColumns& columns,
         t.scan_atera(columns, callback);
         return;
     }
-    const bool prior = columns.prior && !columns.prior_column.empty();
+    const bool prior = !columns.prior_column.empty();
     Projection p = molecule_projection(t.schema, t.opts, prior ? columns.prior_column : "",
                                        prior ? columns.prior_fov_column : "");
     // The optional columns: decoded while they hold numbers; text-typed ones
@@ -1222,7 +1205,7 @@ void MoleculeTable::for_each_row(const ScanColumns& columns,
     std::string fov_buffer;
     std::shared_ptr<arrow::RecordBatch> batch;
     while (true) {
-        ARROW_CHECK_OK(stream->ReadNext(&batch));
+        arrow_unwrap(stream->ReadNext(&batch));
         if (!batch) break;
         for (std::size_t c = 0; c < checked.size(); ++c) {
             if (!checked[c] || !t.numeric[c]) continue;
@@ -1318,6 +1301,16 @@ bool ZVariation::varies(const std::function<bool(int)>& kept) const {
     return false;
 }
 
+int StringInterner::find_or_add(std::string_view s) {
+    const auto it = index_.find(s);
+    if (it != index_.end()) return it->second;
+    store_.emplace_back(s);
+    names_.push_back(store_.back());
+    const int id = static_cast<int>(names_.size()) - 1;
+    index_.emplace(store_.back(), id);
+    return id;
+}
+
 DatasetSummary summarize_dataset(const std::string& path, const MoleculeInputOptions& opts) {
     DatasetSummary summary;
     MoleculeTable table(path, opts);
@@ -1325,22 +1318,18 @@ DatasetSummary summarize_dataset(const std::string& path, const MoleculeInputOpt
     std::vector<std::int64_t> counts;
     ZVariation z;
     table.for_each_row(ScanColumns{}, [&](const TableRow& row) {
-        if (static_cast<std::size_t>(row.gene) >= counts.size()) counts.resize(static_cast<std::size_t>(row.gene) + 1, 0);
-        ++counts[static_cast<std::size_t>(row.gene)];
+        const auto g = static_cast<std::size_t>(row.gene);
+        if (g >= counts.size()) counts.resize(g + 1, 0);
+        ++counts[g];
         if (has_z) z.add(row.gene, row.z);
     });
     table.check_input(false);
     summary.n_rows = table.n_rows();
-    const auto excluded = gene_exclusion_predicate(opts.exclude_genes);
-    std::vector<char> kept(counts.size(), 0);
-    for (std::size_t g = 0; g < counts.size(); ++g) {
-        if (counts[g] == 0 || counts[g] < opts.min_molecules_per_gene) continue;
-        if (excluded(table.gene_names()[g])) continue;
-        kept[g] = 1;
-        summary.n_genes++;
-        summary.n_molecules += counts[g];
-    }
-    summary.has_z = z.varies([&](int g) { return kept[static_cast<std::size_t>(g)] != 0; });
+    const KeptGenes kept = keep_genes(counts, table.gene_names(), opts.min_molecules_per_gene,
+                                      gene_exclusion_predicate(opts.exclude_genes));
+    summary.n_genes = static_cast<int>(kept.names.size());
+    summary.n_molecules = kept.total;
+    summary.has_z = z.varies([&](int g) { return kept.id[static_cast<std::size_t>(g)] != 0; });
     return summary;
 }
 
@@ -1451,8 +1440,7 @@ MoleculeData load_molecules(
     const bool with_prior = prior_opts.type == PriorInputType::Column && !prior_opts.column_name.empty();
     if (table.is_atera()) check_atera_options(table, opts, prior_opts, with_prior, path);
     ScanColumns columns;
-    columns.prior = with_prior;
-    columns.prior_column = prior_opts.column_name;
+    columns.prior_column = with_prior ? prior_opts.column_name : "";
     columns.prior_fov_column = prior_opts.fov_column;
     columns.prior_unassigned_label = prior_opts.unassigned_label;
     columns.transcript_id = columns.confidence = columns.cluster = true;
@@ -1467,7 +1455,8 @@ MoleculeData load_molecules(
     const bool census = !table.is_csv();
     if (census) {
         ScanColumns census_columns = columns;
-        census_columns.prior = false;
+        census_columns.prior_column.clear();
+        census_columns.prior_fov_column.clear();
         census_columns.census = true;
         std::vector<std::int64_t> counts;
         table.for_each_row(census_columns, [&](const TableRow& r) {
@@ -1475,20 +1464,12 @@ MoleculeData load_molecules(
             ++counts[static_cast<std::size_t>(r.gene)];
         });
         table.check_input(true);
-        const auto& names = table.gene_names();
-        std::int64_t kept = 0;
-        for (std::size_t g = 0; g < counts.size(); ++g) {
-            if (counts[g] == 0 || counts[g] < opts.min_molecules_per_gene || excluded(names[g])) continue;
-            data.gene_names.push_back(names[g]);
-            kept += counts[g];
-        }
-        std::sort(data.gene_names.begin(), data.gene_names.end());
-        gene_ids.assign(counts.size(), 0);
-        for (std::size_t g = 0; g < counts.size(); ++g) {
-            const auto it = std::lower_bound(data.gene_names.begin(), data.gene_names.end(), names[g]);
-            if (it != data.gene_names.end() && *it == names[g]) gene_ids[g] = static_cast<int>(it - data.gene_names.begin()) + 1;
-        }
-        const auto n = static_cast<std::size_t>(kept);
+        // The loader's gene filter, once: the kept genes in name order and the
+        // final id of every gene of the table.
+        KeptGenes kept = keep_genes(counts, table.gene_names(), opts.min_molecules_per_gene, excluded);
+        data.gene_names = std::move(kept.names);
+        gene_ids = std::move(kept.id);
+        const auto n = static_cast<std::size_t>(kept.total);
         data.x.reserve(n);
         data.y.reserve(n);
         data.gene.reserve(n);

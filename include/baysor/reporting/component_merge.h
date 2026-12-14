@@ -16,6 +16,8 @@
 // `cell_<n + cell_offset>`, so that the names are unique over the dataset and
 // stay integers (GeometryCollectionLegacy). Noise (`0`) stays `0`.
 
+#include "baysor/reporting/output.h"
+
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -58,7 +60,7 @@ std::int64_t concat_parquet_tables(const std::vector<std::string>& paths, const 
 /// `stack`: the 3D file, an object of layer name -> collection; a layer gets
 /// the polygons of every component that has it.
 void merge_geojson_polygons(const std::vector<ComponentFile>& inputs, const std::string& out_path,
-                            const std::string& format, bool stack);
+                            PolygonFormat format, bool stack);
 
 /// Loom count matrices (and their /layers): genes are the union gene list, a
 /// gene a component does not have counts 0 in its cells. Column attributes

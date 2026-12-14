@@ -148,9 +148,9 @@ estimates get fallback rectangles.
 ## Parquet output
 
 Use Parquet / GeoParquet tables and the 10x-style HDF5 matrix for downstream
-Python, R or DuckDB analysis. The monolith's Parquet bundle has no transcript
-IDs (a chunked piece's table does write them when the input has ids); use
-legacy output for Xenium Ranger.
+Python, R or DuckDB analysis. The molecule table keeps the transcript IDs when
+the input has them, as the legacy table does; use legacy output for Xenium
+Ranger.
 
 `--polygon-format` and `--count-matrix-format` are legacy-only and ignored for
 Parquet output.

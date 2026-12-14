@@ -151,12 +151,6 @@ public:
     /// existing checkpoint, which the first save replaces.
     void start(const MoleculeData& data, const std::string& params_text, int n_threads);
 
-    /// With --resume, the parameter dump stored in the existing checkpoint
-    /// (read from its header, before start()); empty without --resume, when
-    /// there is no checkpoint or its header cannot be read (start() then
-    /// reports the problem). Used to reuse the window of `--crop auto`.
-    std::string resumable_params() const;
-
     /// The error of a resume that cannot work, naming the checkpoint and
     /// `why`: thrown by start(), and used by the caller for a corrupted
     /// payload found while reading the checkpoint.

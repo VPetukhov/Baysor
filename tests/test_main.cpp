@@ -4,11 +4,11 @@
 #include <arrow/io/api.h>
 #include <parquet/file_reader.h>
 #include <parquet/arrow/reader.h>
+#include "baysor/data_loading/platform.h"
 #include "baysor/data_loading/data.h"
 #include "baysor/data_loading/prior_segmentation.h"
 #include "baysor/utils/general.h"
 #include "baysor/utils/options.h"
-#include "baysor/utils/xenium.h"
 #include "baysor/processing/utils/utils.h"
 #include "baysor/processing/data_processing/triangulation.h"
 #include "baysor/processing/data_processing/boundary_estimation.h"
@@ -498,46 +498,6 @@ static baysor::BmmData<2> make_noise_density_skip_empty_component_data() {
 }
 
 // ============================================================================
-// Gene encoding
-// ============================================================================
-
-TEST(GeneEncoding, BasicEncoding) {
-    baysor::MoleculeData data;
-    std::vector<std::string> genes = {"GeneC", "GeneA", "GeneB", "GeneA", "GeneC"};
-    baysor::encode_genes(data, genes);
-
-    // gene_names should be sorted alphabetically
-    ASSERT_EQ(data.gene_names.size(), 3u);
-    EXPECT_EQ(data.gene_names[0], "GeneA");
-    EXPECT_EQ(data.gene_names[1], "GeneB");
-    EXPECT_EQ(data.gene_names[2], "GeneC");
-
-    // gene IDs should be 1-based
-    ASSERT_EQ(data.gene.size(), 5u);
-    EXPECT_EQ(data.gene[0], 3);  // GeneC -> 3
-    EXPECT_EQ(data.gene[1], 1);  // GeneA -> 1
-    EXPECT_EQ(data.gene[2], 2);  // GeneB -> 2
-    EXPECT_EQ(data.gene[3], 1);  // GeneA -> 1
-    EXPECT_EQ(data.gene[4], 3);  // GeneC -> 3
-}
-
-TEST(GeneEncoding, EmptyGenes) {
-    baysor::MoleculeData data;
-    std::vector<std::string> genes = {"A", "", "B"};
-    baysor::encode_genes(data, genes);
-
-    // Empty string is skipped from gene_names
-    ASSERT_EQ(data.gene_names.size(), 2u);
-    EXPECT_EQ(data.gene_names[0], "A");
-    EXPECT_EQ(data.gene_names[1], "B");
-
-    // Empty string maps to 0
-    EXPECT_EQ(data.gene[0], 1);
-    EXPECT_EQ(data.gene[1], 0);
-    EXPECT_EQ(data.gene[2], 2);
-}
-
-// ============================================================================
 // Gene filtering by count
 // ============================================================================
 
@@ -545,8 +505,8 @@ TEST(GeneFiltering, FilterByCount) {
     baysor::MoleculeData data;
     data.x = {1, 2, 3, 4, 5, 6, 7};
     data.y = {1, 2, 3, 4, 5, 6, 7};
-    std::vector<std::string> genes = {"A", "A", "A", "B", "C", "C", "C"};
-    baysor::encode_genes(data, genes);
+    data.gene_names = {"A", "B", "C"};
+    data.gene = {1, 1, 1, 2, 3, 3, 3};
 
     // A: 3, B: 1, C: 3 — filter with min=2 should remove B
     baysor::filter_genes_by_count(data, 2);
@@ -561,8 +521,8 @@ TEST(GeneFiltering, FilterByCountNoOp) {
     baysor::MoleculeData data;
     data.x = {1, 2, 3};
     data.y = {1, 2, 3};
-    std::vector<std::string> genes = {"A", "B", "A"};
-    baysor::encode_genes(data, genes);
+    data.gene_names = {"A", "B"};
+    data.gene = {1, 2, 1};
 
     // A: 2, B: 1 — min=1 should not filter anything
     baysor::filter_genes_by_count(data, 1);
@@ -575,8 +535,8 @@ TEST(GeneFiltering, FilterByCountCompactsMetadata) {
     data.x = {1, 2, 3, 4};
     data.y = {1, 2, 3, 4};
     data.confidence = {0.9, 0.8, 0.7, 0.6};
-    std::vector<std::string> genes = {"A", "B", "A", "A"};
-    baysor::encode_genes(data, genes);
+    data.gene_names = {"A", "B"};
+    data.gene = {1, 2, 1, 1};
 
     // A: 3, B: 1 — filter min=2 removes molecule 1 (index 1, gene B)
     baysor::filter_genes_by_count(data, 2);
@@ -1835,7 +1795,7 @@ TEST(Output, SavePolygonsGeoJsonKeepsTriangleFeature) {
     polygons["cell_1"] = tri;
 
     const std::string path = write_temp_csv("", ".json");
-    baysor::save_polygons_geojson(polygons, path, "FeatureCollection");
+    baysor::save_polygons_geojson(polygons, path, baysor::PolygonFormat::FeatureCollection);
 
     std::ifstream f(path);
     ASSERT_TRUE(f.good());
@@ -1886,7 +1846,7 @@ TEST(Output, SaveSegmentedDfAddsTranscriptIdForXeniumLikeInput) {
 
     std::vector<int> assignment = {1, 0};
     const std::string path = write_temp_csv("", ".csv");
-    baysor::save_segmented_df(data, assignment, data.gene_names, path);
+    baysor::save_molecule_table(data, assignment, data.gene_names, baysor::OutputStyle::Legacy, path);
 
     std::ifstream f(path);
     ASSERT_TRUE(f.good());
@@ -2072,8 +2032,8 @@ TEST(Output, SaveMatrixToLoomRejectsMismatchedColAttrLength) {
 }
 
 TEST(Xenium, ManifestHelpers) {
-    EXPECT_TRUE(baysor::is_xenium_manifest_path("experiment.xenium"));
-    EXPECT_FALSE(baysor::is_xenium_manifest_path("transcripts.parquet"));
+    EXPECT_TRUE(baysor::is_xenium_manifest("experiment.xenium"));
+    EXPECT_FALSE(baysor::is_xenium_manifest("transcripts.parquet"));
 
     std::string tmpl = temp_template("xenium_manifest");
     const char* created = mkdtemp(tmpl.data());
@@ -2091,10 +2051,8 @@ TEST(Xenium, ManifestHelpers) {
         ASSERT_TRUE(static_cast<bool>(transcripts));
     }
 
-    auto ctx = baysor::load_xenium_manifest_context(manifest_path);
-    EXPECT_EQ(ctx.manifest_path, manifest_path);
-    EXPECT_EQ(ctx.dataset_dir, dataset_dir.string());
-    EXPECT_EQ(ctx.transcripts_path, (dataset_dir / "transcripts.parquet").string());
+    EXPECT_EQ(baysor::xenium_transcripts_beside(manifest_path),
+              (dataset_dir / "transcripts.parquet").string());
 
     std::error_code ec;
     std::filesystem::remove_all(dataset_dir, ec);
