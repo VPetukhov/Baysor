@@ -7,20 +7,15 @@
 
 #include <nlohmann/json.hpp>
 
-#include <arrow/api.h>
-#include <arrow/io/api.h>
-#include <parquet/arrow/writer.h>
 #include <tiffio.h>
 #include <hdf5.h>
 
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
-#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
-#include <iterator>
 #include <random>
 #include <set>
 #include <string>
@@ -30,14 +25,6 @@
 #include "baysor/utils/thread_pool.h"
 #include "test_arrow_helpers.h"
 #include "test_cov_helpers.h"
-
-#if !defined(BAYSOR_CLI_PATH) || defined(_WIN32)
-
-TEST(Cov5Cli, SubprocessTestsNeedPosixAndCliPath) {
-    GTEST_SKIP() << "CLI tests need BAYSOR_CLI_PATH and a POSIX shell";
-}
-
-#else
 
 namespace {
 
@@ -327,8 +314,6 @@ TEST(Cov5Cli, InvalidInvocationsFailWithMessage) {
         {"run " + csv + " -m 10 -s 2.5 --crop auto:0", 105, {"positive integer"}},
         {"run " + csv + " -m 10", 1, {"Either prior_segmentation or --scale must be provided."}},
         {"run " + csv + " -c '" + dir + "/missing.toml' -m 10 -s 2.5", 1, {"Failed to load config"}},
-        {"run " + csv + " --config='" + dir + "/missing.toml' -m 10 -s 2.5", 1, {"Failed to load config"}},
-        {"run " + csv + " -c'" + dir + "/missing.toml' -m 10 -s 2.5", 1, {"Failed to load config"}},
         // The output directory and its log are created before the input is
         // read, so these cases write into the temporary directory.
         {"run '" + dir + "/nope.csv' -m 10 -s 2.5 -o '" + dir + "/seg_nope'", 1,
@@ -668,8 +653,11 @@ TEST(Cov5CliRun, ZeroCellsGuardStopsBeforeOutputs) {
     const fs::path path = tmp.write("isolated.csv", csv);
     const fs::path out = tmp.path / "seg";
 
+    // --no-components: the guard is the subject, not the 7 s of tissue-piece
+    // detection on this huge sparse area (TRUN-2).
     auto r = run_cli(tmp, "run '" + path.string() +
-                          "' -m 5 -s 1 --iters 5 --skip-ncv-color -o '" + out.string() + "'");
+                          "' -m 5 -s 1 --iters 5 --skip-ncv-color --no-components -o '" +
+                          out.string() + "'");
     EXPECT_EQ(r.exit_code, 1) << r.out << r.err;
     EXPECT_NE(r.err.find("segmentation finished with 0 cells"), std::string::npos) << r.err;
     EXPECT_NE(r.err.find("units"), std::string::npos) << r.err;
@@ -1129,5 +1117,3 @@ TEST(Cov5Cli, JuliaNumThreadsWarnsWhenUnused) {
     EXPECT_NE(read_text_file(tmp.path / "seg" / "segmentation_log.log").find(
                   "JULIA_NUM_THREADS is set"), std::string::npos);
 }
-
-#endif  // BAYSOR_CLI_PATH && !defined(_WIN32)

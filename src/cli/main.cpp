@@ -117,7 +117,7 @@ int cmd_preview(
     // structure embedding store molecule IDs.
     std::optional<NoiseFitResult> noise_result;
     GeneStructureEmbedding gene_structure;
-    std::vector<std::string> gene_colors;
+    std::vector<std::uint32_t> gene_colors;  ///< packed 0xRRGGBB
     std::vector<double> edge_lengths;
     auto preview_with_ids = [&](auto idx_tag) {
         using IdxT = typename decltype(idx_tag)::type;
@@ -175,11 +175,9 @@ int cmd_preview(
     ri.command = cli_cmd;
     ri.min_molecules_per_cell = opts.molecules.min_molecules_per_cell;
     ri.stains = stain_specs;
-    const auto reports = generate_reports(ri, /*with_segmentation_report=*/false);
-    spdlog::info("HTML report generated in {:.1f} s (stain images {:.1f} s)",
-                 reports.total_seconds, reports.stain_seconds);
+    const std::string html = generate_report(ri);
 
-    write_text_file_atomically(output, reports.html);
+    write_text_file_atomically(output, html);
     spdlog::info("Preview saved to '{}'", output);
     return 0;
 }
@@ -263,7 +261,10 @@ int cmd_segfree(
     neighb_cm = Eigen::SparseMatrix<float>();
 
     LoomColAttrs col_attrs;
-    col_attrs["ncv_color"]  = std::move(gene_colors);  // vector<string>
+    std::vector<std::string> ncv_hex;
+    ncv_hex.reserve(gene_colors.size());
+    for (std::uint32_t rgb : gene_colors) ncv_hex.push_back(hex_color(rgb));
+    col_attrs["ncv_color"]  = std::move(ncv_hex);
     col_attrs["confidence"] = std::move(data.confidence);
 
     save_matrix_to_loom(ncv_mat, data.gene_names, ncv_names, output, col_attrs);

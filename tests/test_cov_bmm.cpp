@@ -1,9 +1,8 @@
 // Coverage tests for the BMM segmentation core (COV-2):
-//   src/processing/bmm_algorithm/{bmm_algorithm,tracing,history_analysis}.cpp
+//   src/processing/bmm_algorithm/{bmm_algorithm,tracing}.cpp
 #include <gtest/gtest.h>
 
 #include "baysor/processing/bmm_algorithm/bmm_algorithm.h"
-#include "baysor/processing/bmm_algorithm/history_analysis.h"
 #include "baysor/processing/bmm_algorithm/tracing.h"
 
 #include "test_cov_helpers.h"
@@ -423,23 +422,4 @@ TEST(Cov2Trace, EstimateComponentLifespanHandlesUnbrokenAndBrokenStreaks) {
     });
     auto life_broken = broken.lifespans();
     EXPECT_EQ(life_broken, (std::vector<int>{-1, 1, 2}));
-}
-
-// ============================================================================
-// history_analysis (unimplemented stub)
-// ============================================================================
-
-TEST(Cov2Hist, ReassignMoleculesWithHistoryReturnsEmptyForBothInstantiations) {
-    auto data2 = cov2_make_disconnected_data();
-    auto [assign2, conf2] = baysor::reassign_molecules_with_history(
-        data2, /*n_stable_iters=*/5);
-    EXPECT_TRUE(assign2.empty());
-    EXPECT_TRUE(conf2.empty());
-
-    auto data3 = cov2_make_3d_data();
-    auto [assign3, conf3] = baysor::reassign_molecules_with_history(
-        data3, /*n_stable_iters=*/5, /*min_molecules_per_cell=*/3,
-        /*max_iters=*/50, /*outlier_confidence_threshold=*/0.5);
-    EXPECT_TRUE(assign3.empty());
-    EXPECT_TRUE(conf3.empty());
 }

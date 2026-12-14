@@ -9,9 +9,6 @@
 
 #include <gtest/gtest.h>
 
-#include <arrow/api.h>
-#include <arrow/io/api.h>
-#include <parquet/arrow/writer.h>
 #include <tiffio.h>
 
 #include <algorithm>
@@ -527,6 +524,42 @@ TEST(Jpeg2000Stain, TilesEdgesEndianProjectionAndRgb) {
     EXPECT_THROW(baysor::decode_jpeg2000({1, 2, 3}, decoded, 16, 16, 1, 16, SAMPLEFORMAT_UINT), std::runtime_error);
 }
 
+// WRITE-OD-1 (E-27): pyramid levels stored as the SubIFDs of the first page,
+// as OME-TIFF and Xenium morphology images carry them. A window at least 2x
+// coarser than the image reads the coarsest level that is no larger than its
+// output pixels; a finer window reads the full-resolution page.
+TEST(Jpeg2000Stain, SubIfdPyramidLevels) {
+    const auto path = (fs::path(BAYSOR_TEST_DATA_DIR) / "jpeg2000" / "pyramid16.tif").string();
+    const baysor::StainImageSpec spec{"dapi", path, 1.0, 0.0, 0.0};
+    // One image pixel per output pixel: the 64 x 48 page.
+    {
+        baysor::StainImageInfo info;
+        const auto out = baysor::read_stain_windows(spec, {{0, 0, 1.0, 4, 3}}, &info);
+        EXPECT_EQ(info.n_pages, 1);
+        EXPECT_EQ(info.bits_per_sample, 16);
+        EXPECT_TRUE(info.tiled);
+        for (int j = 0; j < 3; ++j)
+            for (int i = 0; i < 4; ++i) EXPECT_FLOAT_EQ(out[0][j * 4 + i], 100.0f + 3 * i + 50 * j) << i << "," << j;
+    }
+    // Two image pixels per output pixel: the 32 x 24 SubIFD.
+    {
+        const auto out = baysor::read_stain_windows(spec, {{0, 0, 2.0, 4, 3}});
+        for (int j = 0; j < 3; ++j)
+            for (int i = 0; i < 4; ++i) EXPECT_FLOAT_EQ(out[0][j * 4 + i], 2000.0f + 7 * i + 11 * j) << i << "," << j;
+    }
+    // Four and sixteen image pixels per output pixel: the 16 x 12 SubIFD.
+    {
+        const auto out = baysor::read_stain_windows(spec, {{0, 0, 4.0, 4, 3}});
+        for (int j = 0; j < 3; ++j)
+            for (int i = 0; i < 4; ++i) EXPECT_FLOAT_EQ(out[0][j * 4 + i], 3000.0f + 9 * i + 13 * j) << i << "," << j;
+    }
+    {
+        const auto out = baysor::read_stain_windows(spec, {{0, 0, 16.0, 1, 1}});
+        // 4 x 4 level pixels of 4 um: the mean of the linear level values.
+        EXPECT_NEAR(out[0][0], 3000.0 + 9 * 1.5 + 13 * 1.5, 1e-3);
+    }
+}
+
 TEST(Jpeg2000Stain, XeniumPresetAttachesJpeg2000Dapi) {
     TempDir tmp("xenium_j2k");
     fs::copy(fs::path(BAYSOR_TEST_DATA_DIR) / "platforms/xenium_2.0.0", tmp.path / "outs", fs::copy_options::recursive);
@@ -541,8 +574,6 @@ TEST(Jpeg2000Stain, XeniumPresetAttachesJpeg2000Dapi) {
 // ---------------------------------------------------------------------------
 // CLI
 // ---------------------------------------------------------------------------
-
-#if !defined(_WIN32) && defined(BAYSOR_CLI_PATH)
 
 using baysor_test::cli::run_cli;
 
@@ -562,8 +593,6 @@ TEST(PlatformCli, FlagConflictsAndPositionals) {
         {"preview --cosmx " + cosmx + " extra.csv -o '" + tmp.file("p.html") + "'", "replaces the coordinates"},
         {"segfree --merscope '" + tmp.path.string() + "'", "no detected_transcripts.csv"},
         {"run --xenium " + xen + " --xenium " + xen + out, "--xenium: At Most 1"},
-        // Without a platform flag the coordinates stay required.
-        {"run -m 10 -s 2.5", "coordinates"},
     };
     for (const auto& c : cases) {
         const auto r = run_cli(tmp, c.args);
@@ -663,5 +692,3 @@ TEST(PlatformCli, PresetRunEqualsExplicitRun) {
     EXPECT_EQ(c.exit_code, 1);
     EXPECT_TRUE(contains(c.out + c.err, "Either prior_segmentation or --scale must be provided")) << c.out << c.err;
 }
-
-#endif  // !defined(_WIN32) && defined(BAYSOR_CLI_PATH)

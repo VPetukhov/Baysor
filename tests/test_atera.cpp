@@ -216,7 +216,6 @@ TEST(Atera, PresetResolvesManifestLogsAndCliCanRunIt) {
         EXPECT_NE(baysor::platform_explicit_args(preset, true, false).find("no CSV-column equivalent"),
                   std::string::npos);
     }
-#if !defined(_WIN32) && defined(BAYSOR_CLI_PATH)
     const auto input = (kData / "none.zip").string();
     auto r = baysor_test::cli::run_cli(tmp, "run --atera '" + input +
                                                 "' --dry-run --min-molecules-per-gene 1 --min-qv 20"
@@ -232,7 +231,6 @@ TEST(Atera, PresetResolvesManifestLogsAndCliCanRunIt) {
         EXPECT_NE(r.exit_code, 0);
         EXPECT_NE((r.out + r.err).find("replaces the coordinates"), std::string::npos);
     }
-#endif
 }
 
 TEST(Atera, MalformedInputsFailClearly) {

@@ -17,6 +17,7 @@
 #include "baysor/processing/global_params.h"
 #include "baysor/processing/models/cell_stats.h"
 #include "baysor/reporting/chunk_report.h"
+#include "baysor/reporting/report_image.h"
 #include "baysor/reporting/color_utils.h"
 #include "baysor/utils/checkpoint_io.h"
 #include "baysor/utils/general.h"
@@ -578,12 +579,13 @@ std::vector<NcvHex> project_full_ncv(const std::string& dir, const ChunkStoreChu
     }
     project_ncv_colors_streaming(
         model, pos, in.data.gene, n_genes, &core_ids,
-        [&](std::int64_t first, const std::vector<std::string>& block) {
+        [&](std::int64_t first, const std::vector<std::uint32_t>& block) {
             for (std::size_t j = 0; j < block.size(); ++j) {
                 const std::int64_t row = core_ids[static_cast<std::size_t>(first) + j];
                 NcvHex& hex = colors[static_cast<std::size_t>(row)];
+                const std::string text = hex_color(block[j]);
                 hex.fill('\0');
-                std::memcpy(hex.data(), block[j].data(), std::min(block[j].size(), hex.size()));
+                std::memcpy(hex.data(), text.data(), std::min(text.size(), hex.size()));
             }
         },
         plot ? NcvVectorSink([&](std::int64_t, const std::vector<std::int64_t>& ids,

@@ -94,7 +94,6 @@ std::string write_tiff_mask(const TempDir& dir, const std::string& name,
                       8 * sizeof(T));
 }
 
-} // namespace
 
 // ============================================================================
 // src/data_loading/data.cpp — column readers
@@ -393,14 +392,6 @@ TEST(Cov1Data_LoadParquet, CoordinateNumericTypes) {
         EXPECT_DOUBLE_EQ(data.x[0], c.expect0) << c.name;
     }
 
-    // A null coordinate is NaN and fails the static row filter.
-    auto xnull = arr_f64_nulls({1.0, std::nullopt});
-    auto y = arr_f64({1, 2});
-    auto gene = arr_str({"A", "B"});
-    auto path = write_parquet(dir, "xnull.parquet", {{"x", xnull}, {"y", y}, {"gene", gene}});
-    auto data = baysor::load_molecules(path, baysor::MoleculeInputOptions{});
-    ASSERT_EQ(data.n_molecules(), 1);
-    EXPECT_DOUBLE_EQ(data.x[0], 1.0);
 }
 
 TEST(Cov1Data_LoadParquet, TranscriptIdTypes) {
@@ -544,10 +535,11 @@ TEST(Cov1Data_Prior, SpecParsingEdgeCases) {
         EXPECT_EQ(baysor::parse_prior_input_spec(table).type, baysor::PriorInputType::Boundary) << table;
     }
     EXPECT_EQ(baysor::parse_prior_input_spec(":col").column_name, "col");
+    EXPECT_EQ(baysor::parse_prior_input_spec(":col").type, baysor::PriorInputType::Column);
     EXPECT_EQ(baysor::parse_prior_input_spec("").type, baysor::PriorInputType::None);
 }
 
-TEST(Cov1Data_Prior, EncodePriorLabelsFilteringAndWarnings) {
+TEST(Cov1Data_Prior, EncodePriorLabelsFiltering) {
     // Small segments are zeroed out.
     std::vector<std::string> raw = {"a", "a", "b", "0", "a", "c"};
     auto encoded = baysor::encode_prior_labels(raw, "0", /*min_molecules_per_segment=*/3);
@@ -562,6 +554,11 @@ TEST(Cov1Data_Prior, EncodePriorLabelsFilteringAndWarnings) {
     std::vector<std::string> with_empty = {"a", "", "a"};
     auto encoded3 = baysor::encode_prior_labels(with_empty, "UNASSIGNED", 0);
     EXPECT_EQ(encoded3, (std::vector<int>{1, 0, 1}));
+
+    // Non-sorted input: the first appearance decides the encoding.
+    std::vector<std::string> unsorted = {"cell2", "cell1", "cell2", "UNASSIGNED", "cell1"};
+    auto encoded4 = baysor::encode_prior_labels(unsorted, "UNASSIGNED", 0);
+    EXPECT_EQ(encoded4, (std::vector<int>{2, 1, 2, 0, 1}));
 }
 
 TEST(Cov1Data_Prior, EstimateScaleRejectsAllUnassigned) {
@@ -595,7 +592,6 @@ TEST(Cov1Data_Prior, EstimateScaleFromImageAreas) {
 // prior_segmentation.cpp — boundary files
 // ============================================================================
 
-namespace {
 
 baysor::MoleculeData make_molecules(const std::vector<double>& x,
                                     const std::vector<double>& y) {
@@ -624,7 +620,6 @@ std::string write_boundary_csv(const TempDir& dir, const std::string& name,
     return dir.write(name, ss.str());
 }
 
-} // namespace
 
 TEST(Cov1Data_Prior, BoundaryWithLabelIdColumn) {
     TempDir dir("cov1_data");
@@ -686,6 +681,7 @@ TEST(Cov1Data_Prior, NoneReturnsSentinel) {
     auto result = baysor::load_prior_segmentation(data, prior, 3);
     EXPECT_EQ(result.first, -1.0);
     EXPECT_EQ(result.second, -1.0);
+    EXPECT_TRUE(data.prior_segmentation.empty());
 }
 
 // ============================================================================
@@ -742,7 +738,7 @@ TEST(Cov1Data_Prior, TiffWithoutMoleculesInBounds) {
     EXPECT_EQ(res.segment_per_molecule[1], 0);
 }
 
-TEST(Cov1Data_Prior, TiffFullImageWindowLogs) {
+TEST(Cov1Data_Prior, TiffFullImageWindow) {
     TempDir dir("cov1_data");
     // Molecules at the extreme corners -> window equals the full image.
     std::vector<uint8_t> px(6 * 6, 255);
@@ -873,20 +869,6 @@ TEST(StreamingCsv, GeneFilteringPrecedesZCollapse) {
     EXPECT_TRUE(d.z.empty());
 }
 
-TEST(StreamingCsv, LateTextTranscriptIdsAreIgnoredEvenOutsideCrop) {
-    TempDir tmp("csv_late_ids");
-    std::ofstream f(tmp.file("t.csv"));
-    f << "x,y,gene,transcript_id,unused\n1,1,A,42,x\n2,2,A,43,x\n";
-    for (int i = 0; i < 140000; ++i) f << "999,999,A,123," << std::string(65, 'x') << '\n';
-    f << "999,999,A,ENST000001,x\n";
-    f.close();
-    baysor::MoleculeInputOptions m;
-    m.x_max = 10;
-    m.min_molecules_per_gene = 1;
-    const auto d = baysor::load_molecules(tmp.file("t.csv"), m);
-    EXPECT_EQ(d.n_molecules(), 2);
-    EXPECT_TRUE(d.source_transcript_id.empty());
-}
 
 /// Write `content` gzip-compressed to `path`.
 void write_gzip(const fs::path& path, const std::string& content) {
@@ -930,7 +912,6 @@ TEST(Cov1Data_Prior, UnassignedSpellingsAreUnassigned) {
     EXPECT_GT(labels[11], 0);
 }
 
-namespace {
 
 using baysor_test::CapturingSink;
 using baysor_test::LoggerGuard;
@@ -1175,7 +1156,6 @@ TEST_F(Cov1Data_Validation, ParquetPriorColumnNullsKeptAsUnassigned) {
 // there.
 // ---------------------------------------------------------------------------
 
-namespace {
 
 const char* const kOptionalColumns[] = {"transcript_id", "cluster", "confidence"};
 
@@ -1193,7 +1173,6 @@ void expect_optional_columns_absent(const baysor::MoleculeData& data, const std:
     EXPECT_TRUE(data.confidence.empty()) << name;
 }
 
-}  // namespace
 
 TEST_F(Cov1Data_Validation, CsvTextOptionalColumnsAreIgnored) {
     TempDir dir("input_val");

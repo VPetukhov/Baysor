@@ -240,7 +240,7 @@ struct MoleculeData;
 /// from `pos` (the global generator's state is kept) and released before the
 /// Lab map.
 template<class IdxT>
-std::vector<std::string> fast_ncv_colors(
+std::vector<std::uint32_t> fast_ncv_colors(
     const MoleculeData& data,
     Eigen::MatrixXd pos,
     int k_neighbors,
@@ -269,10 +269,10 @@ extern template Eigen::MatrixXf average_gene_coordinates<NarrowMoleculeIndex>(
 extern template Eigen::MatrixXf average_gene_coordinates<WideMoleculeIndex>(
     const MoleculeGraph<WideMoleculeIndex>&, const std::vector<int>&,
     const FastNcvGeneCoordinates&, int, FastNcvAverageStats*);
-extern template std::vector<std::string> fast_ncv_colors<NarrowMoleculeIndex>(
+extern template std::vector<std::uint32_t> fast_ncv_colors<NarrowMoleculeIndex>(
     const MoleculeData&, Eigen::MatrixXd, int, const NcvBasisModel*,
     const MoleculeGraph<NarrowMoleculeIndex>*);
-extern template std::vector<std::string> fast_ncv_colors<WideMoleculeIndex>(
+extern template std::vector<std::uint32_t> fast_ncv_colors<WideMoleculeIndex>(
     const MoleculeData&, Eigen::MatrixXd, int, const NcvBasisModel*,
     const MoleculeGraph<WideMoleculeIndex>*);
 

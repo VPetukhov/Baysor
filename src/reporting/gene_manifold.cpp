@@ -22,31 +22,6 @@ namespace baysor::report {
 
 namespace {
 
-std::string json_string(const std::string& s) {
-    std::string o = "\"";
-    for (unsigned char c : s) {
-        switch (c) {
-            case '"': o += "\\\""; break;
-            case '\\': o += "\\\\"; break;
-            case '\n': o += "\\n"; break;
-            case '\r': o += "\\r"; break;
-            case '\t': o += "\\t"; break;
-            case '<': o += "\\u003c"; break;
-            case '>': o += "\\u003e"; break;
-            case '&': o += "\\u0026"; break;
-            default:
-                if (c < 0x20) {
-                    char b[8];
-                    std::snprintf(b, sizeof b, "\\u%04x", c);
-                    o += b;
-                } else {
-                    o += static_cast<char>(c);
-                }
-        }
-    }
-    return o + "\"";
-}
-
 std::string json_number(double v) {
     if (!std::isfinite(v)) return "0";
     char b[40];
@@ -154,7 +129,7 @@ std::string gene_manifold_figure(const Context& c) {
     array("x", [&](int i) { j << json_number(nr->gene_umap_x[static_cast<size_t>(i)]); });
     array("y", [&](int i) { j << json_number(nr->gene_umap_y[static_cast<size_t>(i)]); });
     array("c", [&](int i) {
-        j << packed_hex_color(nr->gene_colors[static_cast<size_t>(i)], 0x4e79a7u);
+        j << nr->gene_colors[static_cast<size_t>(i)];
     });
     array("q", [&](int i) { j << nr->gene_molecules[static_cast<size_t>(i)]; });
     array("k", [&](int i) { j << gene_cluster[static_cast<size_t>(i)]; });

@@ -1,5 +1,6 @@
 #include "baysor/reporting/output.h"
 #include "baysor/data_loading/data.h"
+#include "baysor/reporting/report_image.h"
 #include "baysor/utils/checkpoint_io.h"
 
 #include "output_internal.h"
@@ -251,7 +252,7 @@ void write_geojson_members(std::ostream& out, const PolygonCollection& polygons,
 // Count matrices (rows in cell order)
 // ============================================================================
 //
-// Loom (https://linnarssonlab.org/loompy/format/index.html), as Julia wrote it:
+// Loom (https://linnarssonlab.org/loompy/format/index.html):
 //   /matrix and /layers/<name>  float32 n_genes x n_cells (chunked, shuffle + deflate 3)
 //   /row_attrs/Name, /col_attrs/Name  variable-length UTF-8 strings
 //   /col_attrs/CellID  float64, 1-based; /col_attrs/<key>  float64 or strings
@@ -807,7 +808,7 @@ void MoleculeTableWriter::add(const MoleculeTableRow& row) {
         if (c.z) { t += ','; append_number(t, row.z); }
         if (c.confidence) { t += ','; append_number(t, row.confidence); }
         if (c.cluster) { t += ','; append_integer(t, row.cluster); }
-        if (c.ncv_color) { t += ','; t.append(row.ncv_color); }
+        if (c.ncv_color) { t += ','; t += hex_color(row.ncv_color); }
         if (c.assignment_confidence) { t += ','; append_number(t, row.assignment_confidence); }
         if (c.prior) { t += ','; append_integer(t, row.prior); }
         t += row.cell == 0 ? ",true\n" : ",false\n";
@@ -823,7 +824,7 @@ void MoleculeTableWriter::add(const MoleculeTableRow& row) {
     if (c.z) arrow_check(p.z.Append(row.z), "Append z");
     if (c.confidence) arrow_check(p.confidence.Append(row.confidence), "Append confidence");
     if (c.cluster) arrow_check(p.cluster.Append(row.cluster), "Append cluster");
-    if (c.ncv_color) arrow_check(p.ncv_color.Append(row.ncv_color), "Append ncv_color");
+    if (c.ncv_color) arrow_check(p.ncv_color.Append(hex_color(row.ncv_color)), "Append ncv_color");
     if (c.assignment_confidence) {
         arrow_check(p.assignment_confidence.Append(row.assignment_confidence),
                     "Append assignment_confidence");
@@ -882,7 +883,7 @@ void MoleculeTableWriter::finish() {
 
 void save_molecule_table(const MoleculeData& data, const std::vector<int>& assignment,
                          const std::vector<std::string>& gene_names, OutputStyle style,
-                         const std::string& path, const std::vector<std::string>* ncv_color,
+                         const std::string& path, const std::vector<std::uint32_t>* ncv_color,
                          const std::vector<double>* assignment_confidence,
                          const std::vector<int>* cluster) {
     const std::size_t n = static_cast<std::size_t>(data.n_molecules());

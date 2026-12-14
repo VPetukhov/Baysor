@@ -155,7 +155,8 @@ TEST(Cov1Utils_Options, ClusterMethodNamesAndDefaults) {
     using baysor::ClusterMethod;
     const std::pair<const char*, ClusterMethod> parsed[] = {
         {"none", ClusterMethod::None},       {" MRf ", ClusterMethod::Mrf},
-        {"ica-mrf", ClusterMethod::Mrf},     {"ICA", ClusterMethod::Mrf},
+        {"ica-mrf", ClusterMethod::Mrf},     {"ica_mrf", ClusterMethod::Mrf},
+        {"ICA", ClusterMethod::Mrf},
         {"louvain", ClusterMethod::Louvain}, {"LOUVAIN", ClusterMethod::Louvain},
         {"leiden", ClusterMethod::Leiden},
     };
@@ -213,6 +214,14 @@ TEST(Cov1Utils_Options, FillAndCheckMoleculeInputRejectsNonPositive) {
     opts.min_molecules_per_cell = 0;
     EXPECT_THROW_MSG(baysor::fill_and_check_molecule_input_options(opts),
                      std::runtime_error, "'min_molecules_per_cell' must be positive");
+    EXPECT_THROW_MSG(baysor::fill_and_check_molecule_input_options(opts),
+                     std::runtime_error, "-m");
+
+    // A valid option set gets its derived values (the old Options.FillInputOptions).
+    baysor::MoleculeInputOptions ok;
+    ok.min_molecules_per_cell = 20;
+    baysor::fill_and_check_molecule_input_options(ok);
+    EXPECT_GT(ok.confidence_nn_id, 0);
 }
 
 TEST(Cov1Utils_Options, FillAndCheckPriorInputValidation) {
@@ -361,6 +370,12 @@ TEST(Cov1Utils_Options, LoadConfigDataSectionAndTypedValues) {
     EXPECT_EQ(opts.plotting.max_z_slices, 20);
     EXPECT_EQ(opts.plotting.polygon_style, "strict");
     EXPECT_EQ(opts.plotting.ncv_method, "full");
+
+    // An explicit n_clusters in the config is kept (the CLI only fills the
+    // default of the method).
+    const auto explicit_count = dir.write("count.toml",
+        "[segmentation]\ncluster_method = \"louvain\"\nn_clusters = 6\n");
+    EXPECT_EQ(baysor::load_config(explicit_count).segmentation.n_clusters, 6);
 }
 
 // RUNCTL-6: a '#' inside a quoted value is part of the value; a comment after it is not; a value with an
@@ -682,12 +697,4 @@ TEST(Cov1Utils_Config, UnknownKeyAndSectionAreErrors) {
     }
 }
 
-TEST(Cov1Utils_Config, MinMoleculesMessageNamesFlagAndKey) {
-    baysor::MoleculeInputOptions opts;
-    opts.min_molecules_per_cell = 0;
-    EXPECT_THROW_MSG(baysor::fill_and_check_molecule_input_options(opts),
-                     std::runtime_error, "'min_molecules_per_cell' must be positive");
-    EXPECT_THROW_MSG(baysor::fill_and_check_molecule_input_options(opts),
-                     std::runtime_error, "-m");
-}
 

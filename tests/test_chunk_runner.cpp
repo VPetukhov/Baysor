@@ -34,6 +34,7 @@
 #include "baysor/processing/models/cell_stats.h"
 #include "baysor/processing/models/expected_counts.h"
 #include "baysor/reporting/chunk_report.h"
+#include "baysor/reporting/report_image.h"
 #include "baysor/reporting/output.h"
 #include "baysor/reporting/color_utils.h"
 #include "baysor/processing/global_params.h"
@@ -183,7 +184,6 @@ std::string read_file(const std::string& path) {
 // ---------------------------------------------------------------------------
 
 struct MonolithReference {
-    std::vector<double> order;
     SegmentationResult seg;
     std::vector<int> labels;       // input/store order after the restore
     std::vector<double> confidence;  // input/store order after the restore
@@ -244,7 +244,6 @@ MonolithReference run_monolith(MoleculeData data, int nn_id, double psc, int n_c
         permute_to_input_order(out.seg.assignment_confidence, order);
         permute_to_input_order(clustering.assignment, order);
     }
-    out.order.assign(order.begin(), order.end());
     out.labels = clustering.assignment;
     out.confidence = data.confidence;
     const std::vector<double>* ac = out.seg.assignment_confidence.empty()
@@ -416,7 +415,7 @@ TEST(ChunkRunner, SingleChunkNcvColorsMatchTheMonolith) {
                                       fit_opts.min_molecules_per_cell, -1, data.n_genes());
     NcvFullOptions full_opts;
     full_opts.sample_size = 64;
-    std::vector<std::string> reference = ncv_full_colors(
+    std::vector<std::uint32_t> reference = ncv_full_colors(
         data.position_matrix(), data.gene, data.n_genes(), data.confidence, k, full_opts);
     if (!order.empty()) permute_to_input_order(reference, order);
 
@@ -424,7 +423,7 @@ TEST(ChunkRunner, SingleChunkNcvColorsMatchTheMonolith) {
     std::int64_t different = 0;
     for (std::size_t i = 0; i < reference.size(); ++i) {
         const std::string got(seg.molecules[i].ncv_color.data(), seg.molecules[i].ncv_color.size());
-        if (got != reference[i]) ++different;
+        if (got != baysor::hex_color(reference[i])) ++different;
     }
     EXPECT_EQ(different, 0);
 }
@@ -477,14 +476,11 @@ TEST(ChunkRunner, ResumeKeepsFinishedChunksAndRecomputesIdentically) {
     const ChunkSegOptions fresh = seg_options();
     const std::vector<ChunkSegResult> first = segment_chunks(fixture.store, fresh);
     ASSERT_EQ(first.size(), store.meta().chunks.size());
-    std::vector<std::string> first_bytes;
+    std::map<int, std::string> first_by_id;
     for (const auto& result : first) {
         ASSERT_FALSE(result.skipped);
-        first_bytes.push_back(read_file(chunk_seg_path(fixture.store, result.chunk_id)));
+        first_by_id[result.chunk_id] = read_file(chunk_seg_path(fixture.store, result.chunk_id));
     }
-
-    std::map<int, std::string> first_by_id;
-    for (std::size_t i = 0; i < first.size(); ++i) first_by_id[first[i].chunk_id] = first_bytes[i];
 
     // A second run with --resume keeps every finished chunk untouched.
     ChunkSegOptions resumed = seg_options();

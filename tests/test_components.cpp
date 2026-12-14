@@ -89,7 +89,16 @@ std::map<int, int> piece_components(const ComponentDetection& det, const Points&
 
 constexpr double kDensity = 0.5;  // molecules per µm^2, typical tissue
 
-Points four_pieces(std::uint32_t seed);
+Points four_pieces(std::uint32_t seed) {
+    std::mt19937 rng(seed);
+    Points pts;
+    add_rect(pts, rng, 0, 0, 300, 300, kDensity, 1);
+    add_rect(pts, rng, 500, 0, 800, 200, kDensity, 2);
+    add_rect(pts, rng, 0, 500, 200, 700, kDensity, 3);
+    add_rect(pts, rng, 530, 400, 700, 700, kDensity, 4);
+    add_rect(pts, rng, -300, -300, 1100, 1000, 0.003, 0);
+    return pts;
+}
 
 // ---------------------------------------------------------------------------
 // Blobs and gaps
@@ -387,7 +396,6 @@ TEST(Components, CShapeAroundAnotherPieceGivesTwoComponents) {
     // nearer piece.
     EXPECT_EQ(det.map.component_of(cx + 380, cy - 200), comps.at(1));
     EXPECT_EQ(det.map.component_of(cx, cy), comps.at(2));
-    (void)kPi;
 }
 
 TEST(Components, SparseTissueIsStillTissue) {
@@ -424,17 +432,6 @@ TEST(Components, EmptyAndTinyInputs) {
 // ---------------------------------------------------------------------------
 // Grid: order, coarsening, gene filter
 // ---------------------------------------------------------------------------
-
-Points four_pieces(std::uint32_t seed) {
-    std::mt19937 rng(seed);
-    Points pts;
-    add_rect(pts, rng, 0, 0, 300, 300, kDensity, 1);
-    add_rect(pts, rng, 500, 0, 800, 200, kDensity, 2);
-    add_rect(pts, rng, 0, 500, 200, 700, kDensity, 3);
-    add_rect(pts, rng, 530, 400, 700, 700, kDensity, 4);
-    add_rect(pts, rng, -300, -300, 1100, 1000, 0.003, 0);
-    return pts;
-}
 
 TEST(Components, IndependentOfRowOrder) {
     const Points pts = four_pieces(10);
@@ -639,9 +636,27 @@ TEST(Components, ScanMatchesSummaryAndIsIndependentOf2D3DAndOrder) {
     EXPECT_EQ(d3.map, d3p.map);
     EXPECT_EQ(d3.map.n_components, 4);
 
-    // Loaded molecules all map to the component of their piece.
+    // Loaded molecules all map to the component of their piece: every
+    // molecule inside one of the four rectangles gets its piece's component,
+    // and one piece never maps to two components.
     MoleculeData data = load_molecules(f3, opts);
     ASSERT_EQ(data.n_molecules(), ref.n_molecules);
+    std::map<int, int> comp_of_piece;
+    for (std::int64_t i = 0; i < data.n_molecules(); ++i) {
+        const double x = data.x[i], y = data.y[i];
+        int piece = 0;
+        if (x >= 0 && x <= 300 && y >= 0 && y <= 300) piece = 1;
+        else if (x >= 500 && x <= 800 && y >= 0 && y <= 200) piece = 2;
+        else if (x >= 0 && x <= 200 && y >= 500 && y <= 700) piece = 3;
+        else if (x >= 530 && x <= 700 && y >= 400 && y <= 700) piece = 4;
+        if (piece == 0) continue;  // background
+        const int comp = d3.map.component_of(x, y);
+        ASSERT_GT(comp, 0) << "molecule at " << x << ", " << y << " is in no component";
+        auto [it, inserted] = comp_of_piece.emplace(piece, comp);
+        EXPECT_TRUE(inserted || it->second == comp)
+            << "piece " << piece << " maps to components " << it->second << " and " << comp;
+    }
+    EXPECT_EQ(comp_of_piece.size(), 4u);
 }
 
 TEST(Components, OptionsConfigAndDump) {
@@ -675,7 +690,7 @@ TEST(Components, OptionsConfigAndDump) {
 }
 
 // ---------------------------------------------------------------------------
-// Grid-only tissue mask (REPORT-2 §3)
+// Grid-only tissue mask
 // ---------------------------------------------------------------------------
 
 /// The 16 µm grid and the mask's 2 µm grid of the same molecules, from the same
@@ -1088,8 +1103,6 @@ TEST(ComponentsMask, JsonAndMessages) {
 }
 
 
-#if !defined(_WIN32) && defined(BAYSOR_CLI_PATH)
-
 using baysor_test::cli::run_cli;
 using baysor_test::read_text_file;
 
@@ -1102,10 +1115,8 @@ TEST(ComponentsCli, RunWritesMapAndTableIndependentOfThreads) {
     for (int threads : {1, 6}) {
         const std::string out = tmp.file("out" + std::to_string(threads));
         // Stop right after the detection (the simulated failure of loading).
-        setenv("BAYSOR_TEST", "fail_at=load", 1);
         const auto r = run_cli(tmp, "run '" + f + "' -m 5 -s 5 --threads " + std::to_string(threads) +
-                                    " -o '" + out + "'");
-        unsetenv("BAYSOR_TEST");
+                                    " -o '" + out + "'", "BAYSOR_TEST=fail_at=load");
         EXPECT_NE(r.exit_code, 0);
         json[k] = read_text_file(std::filesystem::path(out) / "components.json");
         ASSERT_FALSE(json[k].empty()) << r.out << r.err;
@@ -1124,11 +1135,10 @@ TEST(ComponentsCli, NoComponentMaskTurnsTheMaskOff) {
     const Points pts = four_pieces(20);
     const std::string f = write_csv(tmp, "m.csv", pts, false);
     const std::string on = tmp.file("on"), off = tmp.file("off");
-    setenv("BAYSOR_TEST", "fail_at=load", 1);
-    auto r = run_cli(tmp, "run '" + f + "' -m 5 -s 5 -o '" + on + "'");
+    auto r = run_cli(tmp, "run '" + f + "' -m 5 -s 5 -o '" + on + "'", "BAYSOR_TEST=fail_at=load");
     EXPECT_NE(r.exit_code, 0);
-    r = run_cli(tmp, "run '" + f + "' -m 5 -s 5 --no-component-mask -o '" + off + "'");
-    unsetenv("BAYSOR_TEST");
+    r = run_cli(tmp, "run '" + f + "' -m 5 -s 5 --no-component-mask -o '" + off + "'",
+                "BAYSOR_TEST=fail_at=load");
     EXPECT_NE(r.exit_code, 0);
     const std::string json_on = read_text_file(std::filesystem::path(on) / "components.json");
     const std::string json_off = read_text_file(std::filesystem::path(off) / "components.json");
@@ -1153,10 +1163,8 @@ TEST(ComponentsCli, ResumeReproducesTheMap) {
     const std::string out = tmp.file("out");
     std::string json[2];
     for (int run = 0; run < 2; ++run) {
-        setenv("BAYSOR_TEST", "fail_at=load", 1);
         const auto r = run_cli(tmp, "run '" + f + "' -m 5 -s 5 -o '" + out + "'" +
-                                    (run == 0 ? "" : " --resume"));
-        unsetenv("BAYSOR_TEST");
+                                    (run == 0 ? "" : " --resume"), "BAYSOR_TEST=fail_at=load");
         EXPECT_NE(r.exit_code, 0);
         json[run] = read_text_file(std::filesystem::path(out) / "components.json");
         ASSERT_FALSE(json[run].empty()) << r.out << r.err;
@@ -1177,9 +1185,8 @@ TEST(ComponentsCli, DryRunPrintsTableAndWritesNothing) {
     // same tissue-mask line (the mask is fitted in the counting pass).
     {
         const std::string run_out = tmp.file("run");
-        setenv("BAYSOR_TEST", "fail_at=load", 1);
-        const auto rr = run_cli(tmp, "run '" + f + "' -m 5 -s 5 -o '" + run_out + "'");
-        unsetenv("BAYSOR_TEST");
+        const auto rr = run_cli(tmp, "run '" + f + "' -m 5 -s 5 -o '" + run_out + "'",
+                                "BAYSOR_TEST=fail_at=load");
         EXPECT_NE(rr.exit_code, 0);
         const std::string log = read_text_file(std::filesystem::path(run_out) / "segmentation_log.log");
         const std::string title = log.substr(log.find("Tissue pieces: "),
@@ -1199,7 +1206,5 @@ TEST(ComponentsCli, DryRunPrintsTableAndWritesNothing) {
     r = run_cli(tmp, "run '" + f + "' -m 5 -s 5 --dry-run --component-gap -1");
     EXPECT_NE(r.exit_code, 0);
 }
-
-#endif
 
 }  // namespace

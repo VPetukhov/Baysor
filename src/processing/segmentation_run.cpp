@@ -226,7 +226,7 @@ struct SegmentationRun {
     ClusteringOptions clustering_opts;
     bool graph_clustering = false;
     SegmentationResult seg;
-    std::vector<std::string> ncv_color;
+    std::vector<std::uint32_t> ncv_color;  ///< packed 0xRRGGBB
     std::optional<NcvReportEmbedding> ncv_report;
     std::optional<OutputStageResult> outputs;
     bool fast_ncv = false;
@@ -591,7 +591,8 @@ struct SegmentationRun {
         ri.assignment = &seg.assignment;
         ri.molecule_clusters = clusters.empty() ? nullptr : &clusters;
         ri.assignment_confidence = &seg.assignment_confidence;
-        ri.polygons = outputs->have_polygons ? &outputs->polygons : nullptr;
+        ri.polygons = outputs->have_polygons && !outputs->polygon_stack.empty()
+                          ? &outputs->polygon_stack.front().second : nullptr;
         ri.cell_stats = &outputs->cell_stats;
         ri.cell_stat_names = &outputs->cell_stat_col_names;
         ri.n_components_trace = &seg.n_components_trace;
@@ -606,15 +607,13 @@ struct SegmentationRun {
         ri.stains = stain_specs;
         // The report is optional: keep the segmentation and checkpoint on an
         // unreadable image or a failed write, and exit with code 3.
-        std::optional<ReportOutputs> reports;
+        std::optional<std::string> report_html;
         optional_stage("report", "the HTML report", "report.html is not written.", [&]() {
-            reports = generate_reports(ri, /*with_segmentation_report=*/true);
-            spdlog::info("HTML report generated in {:.1f} s (stain images {:.1f} s)",
-                         reports->total_seconds, reports->stain_seconds);
+            report_html = generate_report(ri);
         });
-        if (reports) {
+        if (report_html) {
             optional_stage("report:write", "the HTML report", "report.html is not written.", [&]() {
-                write_report_file(out_paths.report, reports->html, "HTML report");
+                write_report_file(out_paths.report, *report_html, "HTML report");
             });
         }
     }

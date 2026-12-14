@@ -6,7 +6,6 @@
 #include "report_internal.h"
 
 #include "baysor/reporting/output.h"
-#include "baysor/utils/strings.h"
 
 namespace baysor {
 
@@ -35,7 +34,7 @@ std::string components_report_html(const ComponentsReportInputs& in) {
     if (!in.input_path.empty()) rows.push_back({"Input", esc(in.input_path)});
     if (!in.command.empty()) rows.push_back({"Command", "<code>" + esc(in.command) + "</code>"});
     rows.push_back({"Components", std::to_string(in.rows.size())});
-    rows.push_back({"Molecules / cells", format_count(n_molecules) + " / " + format_count(n_cells)});
+    rows.push_back({"Molecules / cells", count_text(n_molecules) + " / " + count_text(n_cells)});
     h += "<h2 id=\"pieces-summary\">Summary</h2>";
     h += "<p class=\"note\">The dataset holds several disconnected tissue pieces (components). Each was "
          "segmented on its own, with its own parameters (gene filter, scale, number of initial cells, noise "
@@ -64,8 +63,8 @@ std::string components_report_html(const ComponentsReportInputs& in) {
         const std::string names = r.n_cells > 0
             ? cell_name(r.first_cell) + " &ndash; " + cell_name(r.last_cell)
             : "&ndash;";
-        h += "<tr><td><b>" + std::to_string(r.id) + "</b></td><td>" + format_count(r.n_molecules) +
-             "</td><td>" + std::to_string(r.n_genes) + "</td><td>" + format_count(r.n_cells) + "</td><td>" +
+        h += "<tr><td><b>" + std::to_string(r.id) + "</b></td><td>" + count_text(r.n_molecules) +
+             "</td><td>" + std::to_string(r.n_genes) + "</td><td>" + count_text(r.n_cells) + "</td><td>" +
              names + "</td><td>" + (r.scale > 0 ? fmt("%.2f", r.scale) : "&ndash;") + "</td><td>" +
              (r.n_iters > 0 ? std::to_string(r.n_iters) : "&ndash;") + "</td><td>" +
              (r.seconds > 0 ? fmt("%.0f s", r.seconds) : "&ndash;") + "</td><td>" + esc(r.status) +

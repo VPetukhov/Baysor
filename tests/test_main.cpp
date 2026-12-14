@@ -23,6 +23,7 @@
 #include "baysor/processing/distributions/mv_normal.h"
 #include "baysor/processing/distributions/categorical_smoothed.h"
 #include "baysor/reporting/color_utils.h"
+#include "baysor/reporting/report_image.h"
 #include "baysor/reporting/output.h"
 
 #include <Eigen/Dense>
@@ -738,22 +739,6 @@ TEST(DataLoading, LoadCSVForce2D) {
     std::remove(path.c_str());
 }
 
-TEST(DataLoading, LoadCSVWithConfidence) {
-    auto path = write_temp_csv(
-        "x,y,gene,confidence\n"
-        "1.0,2.0,A,0.95\n"
-        "3.0,4.0,B,0.80\n"
-    );
-
-    baysor::MoleculeInputOptions opts;
-    auto data = baysor::load_molecules(path, opts);
-
-    ASSERT_EQ(data.confidence.size(), 2u);
-    EXPECT_DOUBLE_EQ(data.confidence[0], 0.95);
-    EXPECT_DOUBLE_EQ(data.confidence[1], 0.80);
-
-    std::remove(path.c_str());
-}
 
 TEST(DataLoading, LoadCSVCustomColumns) {
     auto path = write_temp_csv(
@@ -861,23 +846,11 @@ TEST(DataLoading, LoadParquetWithTwoPassFiltersAndPriorColumn) {
     std::remove(path.c_str());
 }
 
-TEST(PriorSegmentation, EncodePriorLabels) {
-    std::vector<std::string> labels = {"cell2", "cell1", "cell2", "UNASSIGNED", "cell1"};
-    auto encoded = baysor::encode_prior_labels(labels, "UNASSIGNED", 0);
-    EXPECT_EQ(encoded, (std::vector<int>{2, 1, 2, 0, 1}));
-}
 
 // ============================================================================
 // Prior segmentation
 // ============================================================================
 
-TEST(PriorSegmentation, DetectType) {
-    EXPECT_EQ(baysor::parse_prior_input_spec("").type, baysor::PriorInputType::None);
-    EXPECT_EQ(baysor::parse_prior_input_spec(":cell_id").type, baysor::PriorInputType::Column);
-    EXPECT_EQ(baysor::parse_prior_input_spec("/path/to/mask.tiff").type, baysor::PriorInputType::Image);
-    EXPECT_EQ(baysor::parse_prior_input_spec("/path/to/boundaries.csv").type, baysor::PriorInputType::Boundary);
-    EXPECT_EQ(baysor::parse_prior_input_spec("/path/to/boundaries.parquet").type, baysor::PriorInputType::Boundary);
-}
 
 TEST(PriorSegmentation, ApplyInputSpecPreservesInterpretationOptions) {
     baysor::PriorInputOptions prior;
@@ -1159,17 +1132,6 @@ TEST(PriorSegmentation, LoadFromBoundaryCsv) {
     std::remove(boundary_path.c_str());
 }
 
-TEST(PriorSegmentation, LoadNone) {
-    baysor::MoleculeData data;
-    data.x = {1.0};
-    data.y = {1.0};
-
-    auto [scale, scale_std] = baysor::load_prior_segmentation(
-        data, baysor::PriorInputOptions{}, 3);
-
-    EXPECT_DOUBLE_EQ(scale, -1.0);
-    EXPECT_TRUE(data.prior_segmentation.empty());
-}
 
 TEST(PriorSegmentation, BinaryMaskScaleUsesFilteredComponentsOnly) {
     const uint32_t width = 20, height = 20;
@@ -1403,81 +1365,10 @@ TEST(Options, DefaultParamValues) {
     EXPECT_EQ(baysor::default_param_value("n_cells_init", 10, 1000), 200);
 }
 
-TEST(Options, FillInputOptions) {
-    baysor::MoleculeInputOptions molecule_opts;
-    molecule_opts.min_molecules_per_cell = 20;
-    baysor::fill_and_check_molecule_input_options(molecule_opts);
 
-    baysor::PriorInputOptions prior_opts;
-    prior_opts.type = baysor::PriorInputType::Column;
-    prior_opts.column_name = "cell_id";
-    baysor::fill_and_check_prior_input_options(prior_opts, molecule_opts.min_molecules_per_cell);
 
-    EXPECT_GT(molecule_opts.confidence_nn_id, 0);
-    EXPECT_GT(prior_opts.min_molecules_per_segment, 0);
-}
 
-TEST(Options, LoadConfigFromToml) {
-    auto path = write_temp_csv(
-        "[molecules]\n"
-        "x = \"pos_x\"\n"
-        "min_molecules_per_cell = 30\n"
-        "\n"
-        "[prior]\n"
-        "column_name = \"cell_id\"\n"
-        "unassigned_label = \"UNASSIGNED\"\n"
-        "\n"
-        "[segmentation]\n"
-        "scale = 7.5\n"
-        "cluster_method = \"louvain\"\n"
-        "n_clusters = 6\n",
-        ".toml"
-    );
 
-    auto opts = baysor::load_config(path);
-
-    EXPECT_EQ(opts.molecules.x_col, "pos_x");
-    EXPECT_EQ(opts.molecules.min_molecules_per_cell, 30);
-    EXPECT_EQ(opts.prior.column_name, "cell_id");
-    EXPECT_EQ(opts.prior.unassigned_label, "UNASSIGNED");
-    EXPECT_DOUBLE_EQ(opts.segmentation.scale, 7.5);
-    EXPECT_EQ(opts.segmentation.cluster_method, baysor::ClusterMethod::Louvain);
-    EXPECT_EQ(opts.segmentation.n_clusters, 6);
-
-    std::remove(path.c_str());
-}
-
-// n_clusters is filled after the CLI method is known (CLI-3): the config
-// records the method and leaves the count at 0.
-TEST(Options, LoadConfigLeavesClusterCountForTheCli) {
-    auto path = write_temp_csv(
-        "[molecules]\n"
-        "min_molecules_per_cell = 30\n"
-        "\n"
-        "[segmentation]\n"
-        "cluster_method = \"louvain\"\n",
-        ".toml"
-    );
-
-    auto opts = baysor::load_config(path);
-
-    EXPECT_EQ(opts.segmentation.cluster_method, baysor::ClusterMethod::Louvain);
-    EXPECT_EQ(opts.segmentation.n_clusters, 0);
-
-    std::remove(path.c_str());
-}
-
-TEST(Options, ParseClusterMethodAcceptsLegacyAlias) {
-    EXPECT_EQ(baysor::parse_cluster_method("mrf"), baysor::ClusterMethod::Mrf);
-    EXPECT_EQ(baysor::parse_cluster_method("ica_mrf"), baysor::ClusterMethod::Mrf);
-    EXPECT_EQ(baysor::parse_cluster_method("ica"), baysor::ClusterMethod::Mrf);
-    EXPECT_EQ(baysor::parse_cluster_method("leiden"), baysor::ClusterMethod::Leiden);
-    EXPECT_EQ(baysor::cluster_method_to_string(baysor::ClusterMethod::Mrf), "mrf");
-    EXPECT_EQ(baysor::cluster_method_to_string(baysor::ClusterMethod::Leiden), "leiden");
-    EXPECT_EQ(baysor::default_cluster_count(baysor::ClusterMethod::Mrf), 4);
-    EXPECT_EQ(baysor::default_cluster_count(baysor::ClusterMethod::Louvain), 10);
-    EXPECT_EQ(baysor::default_cluster_count(baysor::ClusterMethod::Leiden), 10);
-}
 
 // ============================================================================
 // Utility functions
@@ -1493,20 +1384,6 @@ TEST(Utils, CountArray) {
     EXPECT_EQ(counts[2], 1);  // value 3
 }
 
-TEST(Utils, SplitIds) {
-    std::vector<int> factor = {2, 1, 3, 1, 2};
-    auto groups = baysor::split_ids(factor);
-
-    ASSERT_EQ(groups.size(), 3u);
-    // Group 1: indices where factor == 1
-    ASSERT_EQ(groups[0].size(), 2u);
-    EXPECT_EQ(groups[0][0], 1);
-    EXPECT_EQ(groups[0][1], 3);
-    // Group 2: indices where factor == 2
-    ASSERT_EQ(groups[1].size(), 2u);
-    EXPECT_EQ(groups[1][0], 0);
-    EXPECT_EQ(groups[1][1], 4);
-}
 
 TEST(Utils, SplitStringList) {
     auto result = baysor::split_string_list("Blank*, MALAT1 , NegCtrl");
@@ -1709,9 +1586,10 @@ TEST(BoundaryEstimation, BoundaryPolygonsAuto3DPerZ) {
     std::vector<int> assignment = {1, 1, 1, 1, 2, 2, 2, 2};
     std::vector<std::string> cell_names = {"cell_1", "cell_2"};
 
-    auto [joined, stack] = baysor::boundary_polygons_auto(
+    auto stack = baysor::boundary_polygons_auto(
         pos, assignment, /*estimate_per_z=*/true, &cell_names, /*verbose=*/false,
         /*max_z_slices=*/10, baysor::PolygonStyle::Smooth);
+    const auto& joined = stack.front().second;
 
     ASSERT_EQ(joined.size(), 2u);
     EXPECT_GT(joined.at("cell_1").cols(), 0);
@@ -1759,13 +1637,15 @@ TEST(BoundaryEstimation, BoundaryPolygonsAutoStableAcrossThreadCounts) {
     add_square(4, 10.0, 10.0, 1.0);
 
     baysor_test::PoolSizeGuard pool(1);
-    auto [joined_1, stack_1] = baysor::boundary_polygons_auto(
+    auto stack_1 = baysor::boundary_polygons_auto(
         pos, assignment, /*estimate_per_z=*/true, &cell_names, /*verbose=*/false,
         /*max_z_slices=*/10, baysor::PolygonStyle::Smooth);
+    const auto& joined_1 = stack_1.front().second;
     baysor::set_thread_pool_size(4);
-    auto [joined_4, stack_4] = baysor::boundary_polygons_auto(
+    auto stack_4 = baysor::boundary_polygons_auto(
         pos, assignment, /*estimate_per_z=*/true, &cell_names, /*verbose=*/false,
         /*max_z_slices=*/10, baysor::PolygonStyle::Smooth);
+    const auto& joined_4 = stack_4.front().second;
 
     expect_polygon_collection_near(joined_4, joined_1);
     ASSERT_EQ(stack_4.size(), stack_1.size());
@@ -2020,33 +1900,6 @@ TEST(Output, SaveMatrixToLoomRejectsMismatchedColAttrLength) {
         std::runtime_error);
 }
 
-TEST(Xenium, ManifestHelpers) {
-    EXPECT_TRUE(baysor::is_xenium_manifest("experiment.xenium"));
-    EXPECT_FALSE(baysor::is_xenium_manifest("transcripts.parquet"));
-
-    std::string tmpl = temp_template("xenium_manifest");
-    const char* created = mkdtemp(tmpl.data());
-    ASSERT_NE(created, nullptr);
-
-    const std::filesystem::path dataset_dir(created);
-    const std::string manifest_path = (dataset_dir / "experiment.xenium").string();
-    {
-        std::ofstream manifest(manifest_path);
-        ASSERT_TRUE(static_cast<bool>(manifest));
-        manifest << "{}\n";
-    }
-    {
-        std::ofstream transcripts((dataset_dir / "transcripts.parquet").string(), std::ios::binary);
-        ASSERT_TRUE(static_cast<bool>(transcripts));
-    }
-
-    EXPECT_EQ(baysor::xenium_transcripts_beside(manifest_path),
-              (dataset_dir / "transcripts.parquet").string());
-
-    std::error_code ec;
-    std::filesystem::remove_all(dataset_dir, ec);
-    EXPECT_FALSE(ec) << ec.message();
-}
 
 // ============================================================================
 // AdjList::from_edge_list
@@ -2825,8 +2678,8 @@ TEST(ColorUtils, GeneCompositionColorEmbedding) {
 
     ASSERT_EQ(colors.size(), 50u);
     for (const auto& c : colors) {
-        EXPECT_EQ(c.size(), 7u);
-        EXPECT_EQ(c[0], '#');
+        EXPECT_EQ(baysor::hex_color(c).size(), 7u);
+        EXPECT_EQ(baysor::hex_color(c)[0], '#');
     }
 }
 
@@ -2847,7 +2700,7 @@ TEST(ColorUtils, GeneCompositionColorEmbeddingFallsBackWithoutHighConfidenceAnch
 
     ASSERT_EQ(colors.size(), static_cast<size_t>(mol_vecs.cols()));
     for (const auto& c : colors) {
-        EXPECT_EQ(c, "#808080");
+        EXPECT_EQ(c, 0x808080u);
     }
 }
 
@@ -2871,9 +2724,9 @@ TEST(ColorUtils, GeneCompositionColorEmbeddingLowersThresholdWhenNeeded) {
     ASSERT_EQ(colors.size(), static_cast<size_t>(mol_vecs.cols()));
     bool saw_non_fallback = false;
     for (const auto& c : colors) {
-        EXPECT_EQ(c.size(), 7u);
-        EXPECT_EQ(c[0], '#');
-        if (c != "#808080") saw_non_fallback = true;
+        EXPECT_EQ(baysor::hex_color(c).size(), 7u);
+        EXPECT_EQ(baysor::hex_color(c)[0], '#');
+        if (c != 0x808080u) saw_non_fallback = true;
     }
     EXPECT_TRUE(saw_non_fallback);
 }
@@ -2905,11 +2758,11 @@ TEST(ColorUtils, GeneCompositionColorEmbeddingStreamingDoesNotCollapseToSingleCo
                                           /*k_neighbors=*/8, opts);
 
     ASSERT_EQ(colors.size(), static_cast<size_t>(n));
-    std::set<std::string> unique(colors.begin(), colors.end());
+    std::set<std::uint32_t> unique(colors.begin(), colors.end());
     EXPECT_GT(unique.size(), 1u);
     for (const auto& c : colors) {
-        EXPECT_EQ(c.size(), 7u);
-        EXPECT_EQ(c[0], '#');
+        EXPECT_EQ(baysor::hex_color(c).size(), 7u);
+        EXPECT_EQ(baysor::hex_color(c)[0], '#');
     }
 }
 

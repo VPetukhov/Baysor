@@ -245,7 +245,7 @@ struct MonolithRun {
     GraphParams graph;
     std::vector<NarrowMoleculeIndex> order;
     MoleculeData data;
-    /// The filtered graph today's clustering receives.
+    /// The filtered graph the clustering receives.
     MoleculeGraph<NarrowMoleculeIndex> molecule_graph;
     /// The unfiltered graph's edge lengths (the noise model's graph scale is
     /// their 30 % quantile).
@@ -406,10 +406,10 @@ FitOutputs collect_outputs(const std::string& dir, const ChunkStore& store,
 // The block-list noise EM
 // ===========================================================================
 
-TEST(NoiseBlocks, OneBlockEqualsTheHistoricalFitBitwise) {
+TEST(NoiseBlocks, OneBlockEqualsTheMonolithFitBitwise) {
     const BlockData block = make_block(4000, 11u, /*nn_id=*/7);
     for (int threads : {1, 6}) {
-        // The historical fit's class-size sum depends on the thread count; the
+        // The monolith fit's class-size sum depends on the thread count; the
         // block fit must reproduce it at the same count.
         PoolSizeGuard guard(threads);
         const auto reference = fit_noise_probabilities(
@@ -670,9 +670,9 @@ TEST(ChunkFits, NoiseCacheStorageModesAgreeAndReportTheirIo) {
     // core and prior bitmaps, far below the phase-1 file the fit used to
     // re-read. This fixture's graph is all unit weights and its distances are
     // nearly all distinct, so the weight table saves nothing and the three
-    // per-row counts are pure overhead here: the cache is a little above the
-    // 49 B/row a v2 cache of the same image stored, and above the crop's
-    // 28 B/row, where the weight indices pay for themselves 2.5 times over.
+    // per-row counts are pure overhead here: the cache is a little above
+    // 49 B/row and above the crop's 28 B/row, where the weight indices pay
+    // for themselves 2.5 times over.
     ASSERT_GT(rows, 0);
     // The cache stores the graph builder's image, so the test switch that
     // forces the builder's wide record layout (208 B per 16 rows against 64)
@@ -733,7 +733,7 @@ void expect_monolith_initial_cells(double quantum) {
     ASSERT_GT(fit.centres, 1);
 
     // The monolith's selection on the piece: its processing order, the stored
-    // (piece) confidence of every molecule, today's cell_centers_uniformly().
+    // (piece) confidence of every molecule, cell_centers_uniformly().
     ChunkStore store(fixture.store);
     MoleculeData piece;
     std::vector<double> piece_conf;
@@ -975,7 +975,7 @@ TEST(MrfChunks, SeveralChunksDoNotDependOnThreadsOrProbabilityStorage) {
     }
 }
 
-TEST(MrfChunks, GraphStorageModesMatchAndReportTheNewIo) {
+TEST(MrfChunks, GraphStorageModesMatchAndReportTheirIo) {
     TempDir dir("mrf_graph_modes");
     const StoreFixture fixture = build_store(dir, 3, 60.0, /*single_chunk=*/false,
                                              /*halo_um=*/40.0, /*budget=*/300);
@@ -1031,7 +1031,7 @@ TEST(MrfChunks, GraphStorageModesMatchAndReportTheNewIo) {
 }
 
 TEST(MrfChunks, MrfInputStoresTheExactGenesAndConfidences) {
-    TempDir dir("mrf_input_v2");
+    TempDir dir("mrf_input");
     const StoreFixture fixture = build_store(dir, 3, 60.0, /*single_chunk=*/false,
                                              /*halo_um=*/40.0, /*budget=*/300);
     ChunkStore store(fixture.store);
@@ -1386,13 +1386,11 @@ TEST(ChunkIo, PrefetchWarmsThePageCache) {
         std::vector<char> data(bytes, 0x5a);
         out.write(data.data(), static_cast<std::streamsize>(data.size()));
     }
-#if defined(__linux__)
     // tmpfs keeps every page resident (its pages are the page cache), so the
     // drop and the warm-up cannot be observed there.
     struct statfs fs {};
     if (::statfs(dir.path.c_str(), &fs) == 0 && static_cast<long>(fs.f_type) == 0x01021994)
         GTEST_SKIP() << "the temp directory is tmpfs, whose pages cannot be dropped";
-#endif
     // Open for writing so that the file's dirty pages can be flushed before
     // the drop (a read-only descriptor cannot fsync on every platform).
     const int fd = ::open(path.c_str(), O_RDWR);
@@ -1794,7 +1792,6 @@ TEST(ChunkFits, StreamedQuantilesMatchFullSortOverSeeds) {
 TEST(ChunkFits, PreparedAdjacencyMatchesTheFullBuild) {
     for (const bool duplicates : {false, true}) {
         for (const bool three_d : {false, true}) {
-            TempDir dir("chunk_adjacency");
             std::mt19937 rng(duplicates ? 5 : 6);
             std::uniform_real_distribution<double> coord(0.0, 100.0);
             const int dims = three_d ? 3 : 2;
@@ -1969,124 +1966,6 @@ TEST(ChunkFits, MoreThanFourMillionIdenticalValuesAtAWantedRank) {
     // copies of one length.
     expect_ties_above_the_cap(4'000'001, 499'000, /*tie_lengths=*/true,
                               "4,000,001 identical values");
-}
-
-// ===========================================================================
-// The real phase-1 files of a whole-slide run (test-only entry)
-// ===========================================================================
-
-/// Read the header of a `chunk-<id>.nbr` (the layout `write_nbr_quantiles`
-/// writes above) to rebuild a `ChunkPhase1Info` without re-running phase 1.
-struct NbrHeaderView {
-    std::int32_t flags = 0;
-    std::int64_t n_rows = 0, n_core = 0, n_edges = 0, n_counted = 0;
-    double normalization_factor = 1.0;
-    double bbox[6] = {0, 0, 0, 0, 0, 0};
-};
-
-NbrHeaderView read_nbr_header_view(const std::string& path) {
-    std::ifstream in(path, std::ios::binary);
-    EXPECT_TRUE(static_cast<bool>(in)) << "cannot open " << path;
-    std::array<char, 256> bytes{};
-    in.read(bytes.data(), static_cast<std::streamsize>(bytes.size()));
-    EXPECT_TRUE(static_cast<bool>(in)) << "cannot read " << path;
-    const char magic[12] = {'B', 'A', 'Y', 'S', 'O', 'R', 'N', 'B', 'R', '\0', '\0', '\0'};
-    EXPECT_EQ(std::memcmp(bytes.data(), magic, sizeof(magic)), 0) << path << " is not a .nbr";
-    NbrHeaderView h;
-    std::size_t off = sizeof(magic);
-    auto take = [&](void* p, std::size_t n) {
-        std::memcpy(p, bytes.data() + off, n);
-        off += n;
-    };
-    std::int32_t version = 0, chunk_id = 0, component = 0, local_id = 0, nn_id = 0;
-    take(&version, sizeof(version));
-    take(&chunk_id, sizeof(chunk_id));
-    take(&component, sizeof(component));
-    take(&local_id, sizeof(local_id));
-    take(&h.flags, sizeof(h.flags));
-    take(&nn_id, sizeof(nn_id));
-    take(&h.n_rows, sizeof(h.n_rows));
-    take(&h.n_core, sizeof(h.n_core));
-    take(&h.n_edges, sizeof(h.n_edges));
-    take(&h.n_counted, sizeof(h.n_counted));
-    std::int64_t offsets[8];
-    for (std::int64_t& v : offsets) take(&v, sizeof(v));
-    take(&h.normalization_factor, sizeof(h.normalization_factor));
-    take(h.bbox, sizeof(h.bbox));
-    EXPECT_EQ(version, 1) << path;
-    return h;
-}
-
-// The real check: `compute_chunk_quantiles` on the stored phase-1 files of a
-// whole-slide run. Set BAYSOR_TEST_PHASE1_DIR to a store directory holding
-// `chunk-<id>.nbr` files (the run's `chunks/` directory); the chunk infos
-// and the piece factor are rebuilt from the `.nbr` headers, which carry the
-// same per-chunk normalisation factors and bounding boxes the run logged.
-// Skipped when the variable is unset, so the ordinary suite is unaffected.
-TEST(ChunkFitsRealData, QuantilesOnStoredPhase1Files) {
-    const char* dir_env = std::getenv("BAYSOR_TEST_PHASE1_DIR");
-    if (dir_env == nullptr || *dir_env == '\0') {
-        GTEST_SKIP() << "BAYSOR_TEST_PHASE1_DIR is not set";
-    }
-    const std::string dir(dir_env);
-    std::vector<ChunkPhase1Info> infos;
-    std::int64_t expect_distances = 0, expect_edges = 0;
-    for (int id = 1; id <= 10000; ++id) {
-        const std::string path = chunk_nbr_path(dir, id);
-        if (!std::filesystem::exists(path)) break;
-        const NbrHeaderView h = read_nbr_header_view(path);
-        ChunkPhase1Info info;
-        info.chunk_id = id;
-        info.rows = h.n_rows;
-        info.core_rows = h.n_core;
-        info.edges = h.n_edges;
-        info.counted_edges = h.n_counted;
-        info.normalization_factor = h.normalization_factor;
-        info.x_min = h.bbox[0];
-        info.x_max = h.bbox[1];
-        info.y_min = h.bbox[2];
-        info.y_max = h.bbox[3];
-        info.z_min = h.bbox[4];
-        info.z_max = h.bbox[5];
-        info.has_z = (h.flags & 1) != 0;
-        infos.push_back(info);
-        expect_distances += h.n_core;
-        expect_edges += h.n_counted;
-        std::cout << "chunk " << id << ": " << h.n_rows << " rows (" << h.n_core
-                  << " core), " << h.n_edges << " edges (" << h.n_counted
-                  << " counted), factor " << std::setprecision(10)
-                  << h.normalization_factor << std::endl;
-    }
-    ASSERT_GE(infos.size(), 2u) << "no chunk-*.nbr in " << dir;
-    const double piece_factor = piece_normalization_factor(infos);
-    std::cout << "piece factor: " << std::setprecision(10) << piece_factor
-              << ", " << infos.size() << " chunks" << std::endl;
-
-    const auto t0 = std::chrono::steady_clock::now();
-    const ChunkQuantiles q = compute_chunk_quantiles(dir, infos, piece_factor);
-    const double wall = std::chrono::duration<double>(
-        std::chrono::steady_clock::now() - t0).count();
-    std::cout << std::setprecision(17)
-              << "q10=" << q.q10 << "\nq90=" << q.q90
-              << "\nnoise_min_edge_length=" << q.noise_min_edge_length
-              << "\nlong_edge_threshold_log=" << q.long_edge_threshold_log
-              << "\nmin_edge_length=" << q.min_edge_length
-              << "\nn_distances=" << q.n_distances
-              << "\nn_edges=" << q.n_edges
-              << "\nn_kept_edges=" << q.n_kept_edges
-              << "\npasses=" << q.passes
-              << "\nreported seconds=" << q.seconds
-              << "\nwall seconds=" << wall << std::endl;
-
-    EXPECT_EQ(q.n_distances, expect_distances);
-    EXPECT_EQ(q.n_edges, expect_edges);
-    EXPECT_GT(q.n_kept_edges, 0);
-    EXPECT_TRUE(std::isfinite(q.q10) && q.q10 > 0.0);
-    EXPECT_TRUE(std::isfinite(q.q90) && q.q90 > q.q10);
-    EXPECT_TRUE(std::isfinite(q.noise_min_edge_length) && q.noise_min_edge_length > 0.0);
-    EXPECT_TRUE(std::isfinite(q.long_edge_threshold_log));
-    EXPECT_TRUE(std::isfinite(q.min_edge_length) && q.min_edge_length > 0.0);
-    EXPECT_GT(q.passes, 1);
 }
 
 // ===========================================================================

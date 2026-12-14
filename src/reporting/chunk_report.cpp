@@ -980,7 +980,7 @@ ChunkedReportOutputs generate_chunked_reports(const ChunkedReportInputs& inputs)
     data.gene_names = global_genes;
     std::vector<int> assignment, clusters;
     std::vector<double> ac;
-    std::vector<std::string> ncv_color;
+    std::vector<std::uint32_t> ncv_color;
     bool any_ncv = false, any_cluster = false, any_ac = false;
     int n_clusters = 0;
     std::vector<double> edge_lengths;
@@ -1030,9 +1030,7 @@ ChunkedReportOutputs generate_chunked_reports(const ChunkedReportInputs& inputs)
             n_clusters = std::max(n_clusters, m.cluster);
             any_cluster = any_cluster || m.cluster > 0;
             any_ac = any_ac || m.assignment_confidence != 0;
-            char hex[8];
-            std::snprintf(hex, sizeof hex, "#%06x", m.ncv_rgb & 0xffffffu);
-            ncv_color.emplace_back(hex);
+            ncv_color.push_back(m.ncv_rgb & 0xffffffu);
             any_ncv = any_ncv || m.ncv_rgb != 0;
         }
         // The header and the trace stay; the sample does not.
@@ -1402,8 +1400,7 @@ ChunkedReportOutputs generate_chunked_reports(const ChunkedReportInputs& inputs)
         main_fit != nullptr ? main_fit->component : 0,
         main_fit != nullptr ? main_fit->n_molecules : 0);
 
-    const ReportOutputs reports = generate_reports(ri, /*with_segmentation_report=*/true);
-    out.html = reports.html;
+    out.html = generate_report(ri);
     out.seconds = std::chrono::duration<double>(clock::now() - t0).count();
     return out;
 }
