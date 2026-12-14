@@ -1407,8 +1407,7 @@ ChunkedReportOutputs generate_chunked_reports(const ChunkedReportInputs& inputs)
         main_fit != nullptr ? main_fit->component : 0,
         main_fit != nullptr ? main_fit->n_molecules : 0);
 
-    const ReportOutputs reports = generate_reports(ri, /*with_segmentation_report=*/true);
-    out.html = reports.html;
+    out.html = generate_report(ri);
     out.seconds = std::chrono::duration<double>(clock::now() - t0).count();
     return out;
 }

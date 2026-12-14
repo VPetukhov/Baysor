@@ -33,7 +33,6 @@ Context::Context(const ReportInputs& inputs) : in(inputs), d(*inputs.data), st(i
     const std::int64_t n = d.n_molecules();
     molecule_weight = inputs.molecule_weight > 0 ? inputs.molecule_weight : 1.0;
     total_molecules = inputs.total_molecules > 0 ? inputs.total_molecules : n;
-    run = inputs.assignment != nullptr;
     gene_total.assign(d.n_genes(), 0.0);
     for (int gi : d.gene) if (gi >= 1 && gi <= d.n_genes()) gene_total[gi - 1] += 1;
     box = points_bbox(d.x, d.y);
@@ -732,23 +731,23 @@ std::vector<StainImageSpec> stain_specs_from_options(const PlottingOptions& opts
     return out;
 }
 
-ReportOutputs generate_reports(const ReportInputs& inputs, bool with_segmentation_report) {
-    if (!inputs.data) throw std::invalid_argument("generate_reports: molecule data is required");
+std::string generate_report(const ReportInputs& inputs) {
+    if (!inputs.data) throw std::invalid_argument("generate_report: molecule data is required");
     // Zero molecules leave the map channels unset (-1): there is no report to
     // draw, and indexing them would read the last element.
     if (inputs.data->n_molecules() == 0) {
-        throw std::invalid_argument("generate_reports: the molecule data has no molecules");
+        throw std::invalid_argument("generate_report: the molecule data has no molecules");
     }
     using clock = std::chrono::steady_clock;
     const auto t0 = clock::now();
-    ReportOutputs out;
+    double stain_seconds = 0.0;
     report::Context c(inputs);
     const report::MapRaster mr = report::build_map_raster(c);
     c.mr = &mr;
     report::build_molecule_maps(c);
 
     auto insets = report::plan_dataset_insets(c, inputs.settings.n_dataset_insets);
-    const bool qc = with_segmentation_report && c.has_assignment;
+    const bool qc = c.has_assignment;
 
     // The outlines of the magnified windows only: the dataset insets draw
     // them, the overview and maps do not. A chunked run streams the sidecar
@@ -792,7 +791,7 @@ ReportOutputs generate_reports(const ReportInputs& inputs, bool with_segmentatio
         for (auto& in : insets) in.stain_window = c.add_stain_window(in.win);
         const auto ts = clock::now();
         report::load_stains(c);
-        out.stain_seconds = std::chrono::duration<double>(clock::now() - ts).count();
+        stain_seconds = std::chrono::duration<double>(clock::now() - ts).count();
         for (const auto& s : c.stains) {
             spdlog::info("Stain '{}': {}x{} px, {} page(s), {}-bit; covers {:.0f}% of the molecule bounding box",
                          s.spec.name, s.info.width, s.info.height, s.info.n_pages, s.info.bits_per_sample,
@@ -834,12 +833,12 @@ ReportOutputs generate_reports(const ReportInputs& inputs, bool with_segmentatio
     tabs.push_back(std::move(dataset));
     if (!seg.maps.empty()) tabs.push_back({"tab-qc", "QC maps", seg.maps, {{"qc-maps", "QC maps"}}});
 
-    std::string h = report::page_head(c.run ? "Baysor run report" : "Baysor preview");
+    std::string h = report::page_head(c.has_assignment ? "Baysor run report" : "Baysor preview");
     // Both old summary anchors still resolve to the one merged Summary, which sits
     // under the title and the tabs and above the tab content.
     const std::string summary = "<div class=\"summary-wrap\"><span id=\"qc-summary\"></span>" +
         report::folded_summary("ds-summary", report::kv_table(ds.rows), ds.warnings) + "</div>";
-    h += "<header class=\"top\"><b>Baysor " + std::string(c.run ? "run report" : "preview") +
+    h += "<header class=\"top\"><b>Baysor " + std::string(c.has_assignment ? "run report" : "preview") +
          "</b> &middot; <a href=\"#ds-summary\">Summary</a><nav class=\"tabs\" role=\"tablist\" aria-label=\"Report tabs\">";
     for (size_t i = 0; i < tabs.size(); ++i) {
         const auto& t = tabs[i];
@@ -860,9 +859,10 @@ ReportOutputs generate_reports(const ReportInputs& inputs, bool with_segmentatio
              "-link\"" + (i ? " hidden" : "") + ">" + t.content + "</div>";
     }
     h += "</main>" + report::page_tail();
-    out.html = report::share_images(h);
-    out.total_seconds = std::chrono::duration<double>(clock::now() - t0).count();
-    return out;
+    const std::string html = report::share_images(h);
+    spdlog::info("HTML report generated in {:.1f} s (stain images {:.1f} s)",
+                 std::chrono::duration<double>(clock::now() - t0).count(), stain_seconds);
+    return html;
 }
 
 } // namespace baysor

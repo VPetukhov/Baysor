@@ -77,7 +77,6 @@ struct Context {
     const ReportInputs& in;
     const MoleculeData& d;
     const ReportSettings& st;
-    bool run = false;
 
     BBox box;
     SpatialIndex index;
@@ -114,7 +113,7 @@ struct Context {
     int stain_overview_window = -1;
     std::vector<StainRender> stains;
 
-    const MapRaster* mr = nullptr;  ///< smoothed-map raster, set by generate_reports
+    const MapRaster* mr = nullptr;  ///< smoothed-map raster, set by generate_report
 
     explicit Context(const ReportInputs& inputs);
     int add_stain_window(const RasterWindow& w);
@@ -320,7 +319,7 @@ std::vector<std::pair<RasterWindow, std::string>> render_overview_tiles(const Co
 
 // --- dataset_report.cpp / segmentation_report.cpp ---------------------------
 
-/// Rendered sections, assembled into a single page by generate_reports().
+/// Rendered sections, assembled into a single page by generate_report().
 struct ReportSections {
     std::vector<std::pair<std::string, std::string>> rows;
     std::vector<Warning> warnings;

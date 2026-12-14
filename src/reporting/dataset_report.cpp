@@ -612,7 +612,7 @@ std::string artifacts_section(const Context& c, const DatasetStats& st) {
 std::string preview_confidence_section(const Context& c) {
     const MoleculeData& d = c.d;
     std::string h;
-    if (!c.run) {
+    if (!c.has_assignment) {
         const std::string nc = noise_model_chart(c);
         if (!nc.empty()) {
             h += figure_block(

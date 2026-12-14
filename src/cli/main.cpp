@@ -1550,15 +1550,13 @@ static int segment_dataset(
             ri.stains = stain_specs;
             // The report is optional: keep the segmentation and checkpoint on
             // an unreadable image or a failed write, and exit with code 3.
-            std::optional<ReportOutputs> reports;
+            std::optional<std::string> report_html;
             optional_stage("report", "the HTML report", "report.html is not written.", [&]() {
-                reports = generate_reports(ri, /*with_segmentation_report=*/true);
-                spdlog::info("HTML report generated in {:.1f} s (stain images {:.1f} s)",
-                             reports->total_seconds, reports->stain_seconds);
+                report_html = generate_report(ri);
             });
-            if (reports) {
+            if (report_html) {
                 optional_stage("report:write", "the HTML report", "report.html is not written.", [&]() {
-                    write_report_file(out_paths.report, reports->html, "HTML report");
+                    write_report_file(out_paths.report, *report_html, "HTML report");
                 });
             }
         }
@@ -3061,11 +3059,9 @@ int cmd_preview(
     ri.command = cli_cmd;
     ri.min_molecules_per_cell = opts.molecules.min_molecules_per_cell;
     ri.stains = stain_specs;
-    const auto reports = generate_reports(ri, /*with_segmentation_report=*/false);
-    spdlog::info("HTML report generated in {:.1f} s (stain images {:.1f} s)",
-                 reports.total_seconds, reports.stain_seconds);
+    const std::string html = generate_report(ri);
 
-    write_text_file_atomically(output, reports.html);
+    write_text_file_atomically(output, html);
     spdlog::info("Preview saved to '{}'", output);
     return 0;
 }
