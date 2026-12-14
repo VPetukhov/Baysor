@@ -1386,13 +1386,11 @@ TEST(ChunkIo, PrefetchWarmsThePageCache) {
         std::vector<char> data(bytes, 0x5a);
         out.write(data.data(), static_cast<std::streamsize>(data.size()));
     }
-#if defined(__linux__)
     // tmpfs keeps every page resident (its pages are the page cache), so the
     // drop and the warm-up cannot be observed there.
     struct statfs fs {};
     if (::statfs(dir.path.c_str(), &fs) == 0 && static_cast<long>(fs.f_type) == 0x01021994)
         GTEST_SKIP() << "the temp directory is tmpfs, whose pages cannot be dropped";
-#endif
     // Open for writing so that the file's dirty pages can be flushed before
     // the drop (a read-only descriptor cannot fsync on every platform).
     const int fd = ::open(path.c_str(), O_RDWR);
@@ -1794,7 +1792,6 @@ TEST(ChunkFits, StreamedQuantilesMatchFullSortOverSeeds) {
 TEST(ChunkFits, PreparedAdjacencyMatchesTheFullBuild) {
     for (const bool duplicates : {false, true}) {
         for (const bool three_d : {false, true}) {
-            TempDir dir("chunk_adjacency");
             std::mt19937 rng(duplicates ? 5 : 6);
             std::uniform_real_distribution<double> coord(0.0, 100.0);
             const int dims = three_d ? 3 : 2;

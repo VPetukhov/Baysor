@@ -15,7 +15,6 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstdio>
-#include <numeric>
 #include <filesystem>
 #include <fstream>
 #include <map>
@@ -26,7 +25,6 @@
 #include <vector>
 
 #include "baysor/data_loading/chunks.h"
-#include "baysor/data_loading/data.h"
 #include "test_cov_helpers.h"
 
 namespace {

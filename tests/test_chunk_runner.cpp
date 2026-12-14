@@ -183,7 +183,6 @@ std::string read_file(const std::string& path) {
 // ---------------------------------------------------------------------------
 
 struct MonolithReference {
-    std::vector<double> order;
     SegmentationResult seg;
     std::vector<int> labels;       // input/store order after the restore
     std::vector<double> confidence;  // input/store order after the restore
@@ -244,7 +243,6 @@ MonolithReference run_monolith(MoleculeData data, int nn_id, double psc, int n_c
         permute_to_input_order(out.seg.assignment_confidence, order);
         permute_to_input_order(clustering.assignment, order);
     }
-    out.order.assign(order.begin(), order.end());
     out.labels = clustering.assignment;
     out.confidence = data.confidence;
     const std::vector<double>* ac = out.seg.assignment_confidence.empty()
@@ -477,14 +475,11 @@ TEST(ChunkRunner, ResumeKeepsFinishedChunksAndRecomputesIdentically) {
     const ChunkSegOptions fresh = seg_options();
     const std::vector<ChunkSegResult> first = segment_chunks(fixture.store, fresh);
     ASSERT_EQ(first.size(), store.meta().chunks.size());
-    std::vector<std::string> first_bytes;
+    std::map<int, std::string> first_by_id;
     for (const auto& result : first) {
         ASSERT_FALSE(result.skipped);
-        first_bytes.push_back(read_file(chunk_seg_path(fixture.store, result.chunk_id)));
+        first_by_id[result.chunk_id] = read_file(chunk_seg_path(fixture.store, result.chunk_id));
     }
-
-    std::map<int, std::string> first_by_id;
-    for (std::size_t i = 0; i < first.size(); ++i) first_by_id[first[i].chunk_id] = first_bytes[i];
 
     // A second run with --resume keeps every finished chunk untouched.
     ChunkSegOptions resumed = seg_options();

@@ -89,7 +89,16 @@ std::map<int, int> piece_components(const ComponentDetection& det, const Points&
 
 constexpr double kDensity = 0.5;  // molecules per µm^2, typical tissue
 
-Points four_pieces(std::uint32_t seed);
+Points four_pieces(std::uint32_t seed) {
+    std::mt19937 rng(seed);
+    Points pts;
+    add_rect(pts, rng, 0, 0, 300, 300, kDensity, 1);
+    add_rect(pts, rng, 500, 0, 800, 200, kDensity, 2);
+    add_rect(pts, rng, 0, 500, 200, 700, kDensity, 3);
+    add_rect(pts, rng, 530, 400, 700, 700, kDensity, 4);
+    add_rect(pts, rng, -300, -300, 1100, 1000, 0.003, 0);
+    return pts;
+}
 
 // ---------------------------------------------------------------------------
 // Blobs and gaps
@@ -387,7 +396,6 @@ TEST(Components, CShapeAroundAnotherPieceGivesTwoComponents) {
     // nearer piece.
     EXPECT_EQ(det.map.component_of(cx + 380, cy - 200), comps.at(1));
     EXPECT_EQ(det.map.component_of(cx, cy), comps.at(2));
-    (void)kPi;
 }
 
 TEST(Components, SparseTissueIsStillTissue) {
@@ -424,17 +432,6 @@ TEST(Components, EmptyAndTinyInputs) {
 // ---------------------------------------------------------------------------
 // Grid: order, coarsening, gene filter
 // ---------------------------------------------------------------------------
-
-Points four_pieces(std::uint32_t seed) {
-    std::mt19937 rng(seed);
-    Points pts;
-    add_rect(pts, rng, 0, 0, 300, 300, kDensity, 1);
-    add_rect(pts, rng, 500, 0, 800, 200, kDensity, 2);
-    add_rect(pts, rng, 0, 500, 200, 700, kDensity, 3);
-    add_rect(pts, rng, 530, 400, 700, 700, kDensity, 4);
-    add_rect(pts, rng, -300, -300, 1100, 1000, 0.003, 0);
-    return pts;
-}
 
 TEST(Components, IndependentOfRowOrder) {
     const Points pts = four_pieces(10);
@@ -1106,8 +1103,6 @@ TEST(ComponentsMask, JsonAndMessages) {
 }
 
 
-#if !defined(_WIN32) && defined(BAYSOR_CLI_PATH)
-
 using baysor_test::cli::run_cli;
 using baysor_test::read_text_file;
 
@@ -1211,7 +1206,5 @@ TEST(ComponentsCli, DryRunPrintsTableAndWritesNothing) {
     r = run_cli(tmp, "run '" + f + "' -m 5 -s 5 --dry-run --component-gap -1");
     EXPECT_NE(r.exit_code, 0);
 }
-
-#endif
 
 }  // namespace
