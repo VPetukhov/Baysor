@@ -324,10 +324,16 @@ TEST(Cov3Data_Triangulation, NormalizePointsJittersDuplicates) {
 
     baysor::reset_global_xoshiro_rng(5);
     const auto state = baysor::global_xoshiro_rng().state();
-    const Eigen::MatrixXd out = baysor::normalize_points(pts);
+    double normalization_factor = 1.0, mean_nn_distance = 0.0;
+    const Eigen::MatrixXd out =
+        baysor::normalize_points(pts, &normalization_factor, &mean_nn_distance);
     EXPECT_EQ(baysor::global_xoshiro_rng().state(), state);
     ASSERT_EQ(out.rows(), 2);
     ASSERT_EQ(out.cols(), 4);
+    const auto raw_nn = baysor::knn_kth_distances(pts, 2, 1);
+    const double raw_mean =
+        std::accumulate(raw_nn.begin(), raw_nn.end(), 0.0) / static_cast<double>(raw_nn.size());
+    EXPECT_NEAR(mean_nn_distance, raw_mean, 1e-9);
 
     // Without jitter both duplicates would map to exactly the same value;
     // normalize_points perturbs them by < 1e-4 to break KNN self-loops.

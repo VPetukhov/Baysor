@@ -104,7 +104,9 @@ All notable changes to the C++ line of Baysor are documented here.
   library's hash order. The `legacy` style's duplicate-point jitter uses a
   fixed per-call seed instead of the run's random stream, so the polygons
   depend only on the molecule positions and labels and `--resume` in the
-  finalisation writes the same files as an uninterrupted run.
+  finalisation writes the same files as an uninterrupted run. The padding of
+  the one- and two-molecule cells and of the fallback bounding boxes reuses
+  the jitter's nearest-neighbour distances instead of a second k-NN pass.
 - **Stain overviews read the TIFF pyramid.** A report or preview window at
   least 2× coarser than the stain image reads the coarsest reduced level of the
   TIFF's pyramid (OME-TIFF SubIFDs or the reduced pages of the top-level chain)

@@ -460,36 +460,22 @@ PolygonCollection build_polygons_for_cells(
     Eigen::MatrixXd pos2d_copy;
     if (pos_data.rows() != 2) pos2d_copy = pos_data.topRows(2);
     const Eigen::MatrixXd& pos2d = pos_data.rows() == 2 ? pos_data : pos2d_copy;
-    const Eigen::MatrixXd norm_pts = normalize_points(pos2d);
+    double mean_nn_distance = 0.0;
+    const Eigen::MatrixXd norm_pts = normalize_points(pos2d, nullptr, &mean_nn_distance);
 
     auto mids_per_cell = split_ids<IdxT>(labels, n_cells);
     auto bboxes = boundary_boxes_per_cell<IdxT>(pos2d, mids_per_cell);
     auto ids_per_bbox = internal::extract_ids_per_bbox<IdxT>(pos2d, bboxes);
 
     // The padding of the 1- and 2-molecule cells and of the bounding-box
-    // fallback: `offset_rel` times the mean nearest-neighbour distance. It is
-    // computed on this thread, before the pool runs, and only when a cell needs
-    // it: the distance search allocates ~32 MiB per block, and on a worker its
-    // freed pages would stay in that worker's malloc arena.
-    double offset = -1.0;
-    auto cell_offset = [&]() {
-        if (offset < 0.0) offset = mean_nn_offset<IdxT>(pos2d, offset_rel);
-        return offset;
-    };
-    bool any_small_cell = false;
-    for (const auto& ids : mids_per_cell) {
-        if (!ids.empty() && ids.size() < 3) {
-            any_small_cell = true;
-            break;
-        }
-    }
-    if (any_small_cell) cell_offset();
+    // fallback comes from the jitter's kNN above (`offset_rel` times its mean
+    // second-nearest-neighbour distance), with no second kNN pass.
+    const double offset = mean_nn_distance * offset_rel;
 
     // Free-form polygon of one cell; empty if the estimation fails.
     auto cell_polygon = [&](std::int64_t cid) -> Eigen::MatrixXd {
         const auto& cell_ids = mids_per_cell[cid - 1];
         if (cell_ids.size() == 1) {
-            const double offset = cell_offset();
             const Eigen::Vector2d p = pos2d.col(cell_ids[0]);
             Eigen::MatrixXd poly(2, 4);
             poly.col(0) = p + Eigen::Vector2d(offset, 0.0);
@@ -499,7 +485,6 @@ PolygonCollection build_polygons_for_cells(
             return poly;
         }
         if (cell_ids.size() == 2) {
-            const double offset = cell_offset();
             const Eigen::Vector2d p1 = pos2d.col(cell_ids[0]);
             const Eigen::Vector2d p2 = pos2d.col(cell_ids[1]);
             const Eigen::Vector2d center = (p1 + p2) / 2.0;
@@ -559,8 +544,7 @@ PolygonCollection build_polygons_for_cells(
     auto bbox_polygon = [&](std::int64_t cid) {
         const Eigen::MatrixXd pts =
             subset_columns<IdxT>(pos2d, mids_per_cell[static_cast<std::size_t>(cid - 1)]);
-        return padded_bbox_polygon(pts.rowwise().minCoeff(), pts.rowwise().maxCoeff(),
-                                   cell_offset());
+        return padded_bbox_polygon(pts.rowwise().minCoeff(), pts.rowwise().maxCoeff(), offset);
     };
 
     std::vector<Eigen::MatrixXd> polygons_by_cell(static_cast<std::size_t>(n_cells));
@@ -569,8 +553,7 @@ PolygonCollection build_polygons_for_cells(
         polygons_by_cell[static_cast<std::size_t>(cid - 1)] = cell_polygon(cid);
     });
     // The cells whose estimation failed keep the padded bounding box (every
-    // cell with a molecule needs a polygon). Here, not in the pool: the offset
-    // they may need is computed on this thread (see above).
+    // cell with a molecule needs a polygon).
     for (int cid = 1; cid <= n_cells; ++cid) {
         if (mids_per_cell[static_cast<std::size_t>(cid - 1)].empty()) continue;
         if (polygons_by_cell[static_cast<std::size_t>(cid - 1)].cols() >= 3) continue;

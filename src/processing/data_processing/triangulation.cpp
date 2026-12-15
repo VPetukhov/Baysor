@@ -53,6 +53,31 @@ std::vector<std::int64_t> duplicate_points(const Eigen::MatrixXd& points) {
     return duplicates;
 }
 
+/// The polygon stage's duplicate search: the same second-neighbour distances
+/// as `duplicate_points` (streamed, without the neighbour table), also summed
+/// for the 1-/2-molecule cells' and fallback bbox offset.
+AdjacencyPreparation prepare_polygon_adjacency(const Eigen::MatrixXd& normalized_points,
+                                               double* mean_nn_distance) {
+    AdjacencyPreparation out;
+    const std::int64_t n = static_cast<std::int64_t>(normalized_points.cols());
+    if (mean_nn_distance != nullptr) *mean_nn_distance = 0.0;
+    if (n <= 1) return out;
+    double sum = 0.0;
+    out.duplicates = with_molecule_index(n, [&](auto tag) {
+        using IdxT = typename decltype(tag)::type;
+        const std::vector<double> distances = knn_kth_distances<IdxT>(normalized_points, 2, 1);
+        std::vector<std::int64_t> duplicates;
+        for (std::int64_t i = 0; i < n; ++i) {
+            const double distance = distances[static_cast<std::size_t>(i)];
+            sum += distance;
+            if (distance < 1e-6) duplicates.push_back(i);
+        }
+        return duplicates;
+    });
+    if (mean_nn_distance != nullptr) *mean_nn_distance = sum / static_cast<double>(n);
+    return out;
+}
+
 } // namespace
 
 void normalize_points_only(Eigen::MatrixXd& points, double* normalization_factor) {
@@ -88,16 +113,23 @@ void jitter_points(Eigen::MatrixXd& points, const AdjacencyPreparation& preparat
 }
 
 Eigen::MatrixXd& normalize_points_inplace(Eigen::MatrixXd& points,
-                                          double* normalization_factor) {
-    normalize_points_only(points, normalization_factor);
+                                          double* normalization_factor,
+                                          double* mean_nn_distance) {
+    double factor = 1.0;
+    normalize_points_only(points, &factor);
+    if (normalization_factor != nullptr) *normalization_factor = factor;
+    double mean_normalized = 0.0;
+    const AdjacencyPreparation preparation = prepare_polygon_adjacency(points, &mean_normalized);
     Xoshiro256pp rng(kPolygonJitterSeed);
-    jitter_points_with_rng(points, prepare_adjacency(points), rng);
+    jitter_points_with_rng(points, preparation, rng);
+    if (mean_nn_distance != nullptr) *mean_nn_distance = mean_normalized * factor;
     return points;
 }
 
-Eigen::MatrixXd normalize_points(const Eigen::MatrixXd& points, double* normalization_factor) {
+Eigen::MatrixXd normalize_points(const Eigen::MatrixXd& points, double* normalization_factor,
+                                 double* mean_nn_distance) {
     Eigen::MatrixXd out = points;
-    normalize_points_inplace(out, normalization_factor);
+    normalize_points_inplace(out, normalization_factor, mean_nn_distance);
     return out;
 }
 

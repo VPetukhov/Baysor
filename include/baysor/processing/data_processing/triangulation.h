@@ -46,13 +46,18 @@ AdjacencyResult<IdxT> adjacency_list(
 /// jitter its duplicate points with a generator seeded with a fixed local
 /// seed, not the run's global stream: the result is a function of `points`
 /// only. normalization_factor, if given, receives the divisor the coordinates
-/// were divided by (1.0 when they were not scaled).
+/// were divided by (1.0 when they were not scaled). mean_nn_distance, if
+/// given, receives the mean second-nearest-neighbour distance of the duplicate
+/// search in input units (0 for fewer than two points), the polygon offset's
+/// input.
 Eigen::MatrixXd normalize_points(const Eigen::MatrixXd& points,
-                                 double* normalization_factor = nullptr);
+                                 double* normalization_factor = nullptr,
+                                 double* mean_nn_distance = nullptr);
 
 /// normalize_points() in place: no copy of the matrix is made.
 Eigen::MatrixXd& normalize_points_inplace(Eigen::MatrixXd& points,
-                                          double* normalization_factor = nullptr);
+                                          double* normalization_factor = nullptr,
+                                          double* mean_nn_distance = nullptr);
 
 /// The points `adjacency_list` moves before it builds the edges, found once:
 /// the duplicate points (second-neighbour distance < 1e-6 in normalized
