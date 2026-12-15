@@ -405,9 +405,12 @@ How the pieces are found:
   (on the local slides up to 79,000 molecules and 0.13 mm²), while the
   smallest cores of a tissue microarray slide hold 97,000 molecules or
   cover 0.44 mm². Debris and the
-  molecules outside tissue are never dropped: every bin, and so every
-  molecule, belongs to the component of the nearest tissue of a significant
-  piece, and the map shows them in that component's colour;
+  molecules outside tissue are never dropped: a debris piece goes whole to one
+  component, the one holding the significant tissue bin closest to a bin of the
+  debris piece (ties: raster order), so a piece across the border between two
+  components is not cut through; molecules outside tissue belong to the
+  component of their nearest significant tissue bin, and the map shows them in
+  that component's colour;
 - components are numbered 1, 2, ... by decreasing number of molecules; ties go
   to the component whose tissue starts first in row-major order (smaller y,
   then smaller x).
@@ -433,7 +436,8 @@ fills, and it uses nothing else:
   from the data, only from the map;
 - a piece must also hold at least the size rule's area of tissue at the
   dense-check threshold (10 % of the reference); a clump of ambient RNA that
-  passes the size rule is debris and joins the nearest component;
+  passes the size rule is debris and joins the component of its bin closest
+  to a significant tissue bin;
 - if the fit gives a single component (a slide with one density mode), the mask
   is not applied and the partition is the unmasked one; the log says so.
 

@@ -1010,11 +1010,37 @@ ComponentDetection detect_components(const DensityGrid& grid_all, const FineGrid
         det.map.n_components = 1;
         det.map.labels.assign(n, 1);
     } else {
-        // Every bin goes to the component of its nearest significant tissue bin.
+        // Background bins go to the component of their nearest significant
+        // tissue bin; a debris piece goes whole to the component of its bin
+        // closest to a significant tissue bin (ties: raster order).
         nearest = nearest_source_impl(source, nx, ny);
+        const std::size_t n_pieces = piece_molecules.size();
+        std::vector<std::int32_t> debris_source(n_pieces, -1);
+        std::vector<std::int64_t> debris_dist(n_pieces, std::numeric_limits<std::int64_t>::max());
+        for (std::size_t b = 0; b < n; ++b) {
+            const std::int32_t p = piece[b];
+            if (p < 0 || significant[static_cast<std::size_t>(p)]) continue;
+            const std::int32_t s = nearest[b];
+            if (s < 0) continue;
+            const std::int64_t bi = static_cast<std::int64_t>(b % static_cast<std::size_t>(nx));
+            const std::int64_t bj = static_cast<std::int64_t>(b / static_cast<std::size_t>(nx));
+            const std::int64_t dx = bi - s % nx, dy = bj - s / nx;
+            const std::int64_t d2 = dx * dx + dy * dy;
+            if (d2 < debris_dist[static_cast<std::size_t>(p)]) {
+                debris_dist[static_cast<std::size_t>(p)] = d2;
+                debris_source[static_cast<std::size_t>(p)] = s;
+            }
+        }
         std::vector<std::int32_t> raw_label(n);
         for (std::size_t b = 0; b < n; ++b) {
-            raw_label[b] = piece[static_cast<std::size_t>(nearest[b])];
+            const std::int32_t p = piece[b];
+            if (p >= 0 && !significant[static_cast<std::size_t>(p)]) {
+                const std::int32_t s = debris_source[static_cast<std::size_t>(p)];
+                if (s >= 0) nearest[b] = s;
+                raw_label[b] = piece[static_cast<std::size_t>(s >= 0 ? s : nearest[b])];
+            } else {
+                raw_label[b] = piece[static_cast<std::size_t>(nearest[b])];
+            }
         }
         // Number the components by decreasing molecules (ties: raster order).
         std::vector<std::int64_t> assigned(piece_molecules.size(), 0);
