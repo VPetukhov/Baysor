@@ -87,8 +87,8 @@ RSS = 115 MiB
                                    molecules or with BAYSOR_FORCE_WIDE_INDICES=1
                                    (64-bit molecule-ID arrays; the cost follows
                                    the edges per molecule)
-    + 24 B x genes^2              (when genes <= 1000: dense ICA matrices)
-    + 0.012 B x genes^2           (when genes > 1000: sparse truncated solver)
+    + 24 B x genes^2              (when genes <= 3000: dense ICA matrices)
+    + 0.012 B x genes^2           (when genes > 3000: sparse truncated solver)
     + 2.5 B x genes^2             (gene-by-gene tables)
     x 1.09                        (NCV colour embedding, only with --ncv-method full)
     x 1.05                        (-p / --plot)
