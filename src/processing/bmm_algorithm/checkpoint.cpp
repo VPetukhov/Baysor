@@ -596,13 +596,6 @@ void RunCheckpoints::start(const MoleculeData& data, const std::string& params_t
     resume_stage_ = parse_stage(m.value("stage", ""));
     resume_iteration_ = m.value("iteration", 0);
     if (resume_stage_ == CheckpointStage::None) throw refuse("unknown checkpoint stage.");
-    const int ck_threads = m.value("threads", 0);
-    if (resume_stage_ == CheckpointStage::Bmm && (ck_threads == 1) != (n_threads_ == 1)) {
-        spdlog::warn("The checkpoint was written with {} thread(s), this run uses {}. Single-threaded and "
-                     "multi-threaded runs draw different random numbers, so the result will differ from "
-                     "an uninterrupted run with either thread count.", ck_threads, n_threads_);
-    }
-
     {
         std::lock_guard<std::mutex> lock(mutex_);
         checkpoint_desc_ = stage_description(resume_stage_, resume_iteration_, m.value("n_iters", 0));

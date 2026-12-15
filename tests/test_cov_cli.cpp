@@ -1121,3 +1121,38 @@ TEST(Cov5Cli, JuliaNumThreadsWarnsWhenUnused) {
     EXPECT_NE(read_text_file(tmp.path / "seg" / "segmentation_log.log").find(
                   "JULIA_NUM_THREADS is set"), std::string::npos);
 }
+
+// E-21 / SEG-OD-2 and NCV-OD-4: the segmentation (with its prior, MRF
+// clustering, colour values and count outputs) is identical at 1 and 4
+// threads.
+TEST(Cov5CliRun, MrfThreadCountDoesNotChangeTheSegmentation) {
+    TempDir tmp("run_threads_mrf");
+    const fs::path csv = write_2d_csv(tmp, 40, /*wide=*/true);
+    const auto base = "run '" + csv.string() + "' :cell_id --prior-segmentation-confidence 0.5"
+                      " -m 10 -s 2.5 --iters 20 --cluster-method mrf --n-clusters 2 -t ";
+    const fs::path out1 = tmp.path / "t1";
+    const fs::path out4 = tmp.path / "t4";
+    const auto r1 = run_cli(tmp, base + "1 -o '" + out1.string() + "'");
+    ASSERT_TRUE(cli_success(r1)) << r1.out << r1.err;
+    const auto r4 = run_cli(tmp, base + "4 -o '" + out4.string() + "'");
+    ASSERT_TRUE(cli_success(r4)) << r4.out << r4.err;
+    const std::string seg1 = read_text_file(out1 / "segmentation.csv");
+    ASSERT_FALSE(seg1.empty());
+    EXPECT_EQ(seg1, read_text_file(out4 / "segmentation.csv"));
+}
+
+TEST(Cov5CliRun, LeidenThreadCountDoesNotChangeTheSegmentation) {
+    TempDir tmp("run_threads_leiden");
+    const fs::path csv = write_2d_csv(tmp, 40, /*wide=*/true);
+    const auto base = "run '" + csv.string() + "' :cell_id --prior-segmentation-confidence 0.5"
+                      " -m 10 -s 2.5 --iters 12 --cluster-method leiden -t ";
+    const fs::path out1 = tmp.path / "t1";
+    const fs::path out4 = tmp.path / "t4";
+    const auto r1 = run_cli(tmp, base + "1 -o '" + out1.string() + "'");
+    ASSERT_TRUE(cli_success(r1)) << r1.out << r1.err;
+    const auto r4 = run_cli(tmp, base + "4 -o '" + out4.string() + "'");
+    ASSERT_TRUE(cli_success(r4)) << r4.out << r4.err;
+    const std::string seg1 = read_text_file(out1 / "segmentation.csv");
+    ASSERT_FALSE(seg1.empty());
+    EXPECT_EQ(seg1, read_text_file(out4 / "segmentation.csv"));
+}

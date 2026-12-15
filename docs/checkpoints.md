@@ -154,10 +154,8 @@ baysor run -c smooth.toml --resume -o out molecules.parquet   # was: compact.tom
 `--no-expected-counts` / `[segmentation] expected_counts` is **not** in that
 list: the expected counts are summed during the final vote window, where there
 are no checkpoints, so a checkpoint written without them cannot provide them.
-The thread count may change too: multi-threaded runs give the same results for
-any number of threads. A single-threaded run uses another random-number
-stream, so a run should not switch between 1 and several threads during the
-iterations; Baysor warns if it does.
+The thread count may change too: runs give the same results for any number
+of threads.
 
 `--resume` without a checkpoint starts from the beginning, so job scripts
 can always pass it. Without `--resume`, an existing checkpoint is reported

@@ -293,9 +293,9 @@ change between consecutive 3-iteration windows, and the stability summary.
 auto (`0`) uses `OMP_NUM_THREADS`, then the number of physical CPU cores.
 The effective count is logged at startup; some steps remain serial.
 
-Repeated runs are deterministic for the same data, parameters and thread
-count. Multi-threaded outputs agree across multi-threaded counts, but a
-single-threaded run can differ.
+Repeated runs are deterministic for the same data and parameters, and the
+outputs do not depend on the thread count: any number of threads gives the
+same result.
 
 ## Molecule order {#molecule-order}
 

@@ -13,7 +13,6 @@
 #include <functional>
 #include <limits>
 #include <memory>
-#include <optional>
 #include <stdexcept>
 #include <cmath>
 #include <numeric>
@@ -285,9 +284,9 @@ static void adjust_densities_by_prior_segmentation(
 // expect_dirichlet_spatial (E-step)
 // ============================================================================
 
-// Seed for the per-chunk RNG stream of the multi-threaded E-step. Streams are
-// keyed by (iteration, fixed-size chunk index), so the outcome is independent
-// of scheduling and of the thread count, and differs between iterations.
+// Seed for the per-chunk RNG stream of the E-step. Streams are keyed by
+// (iteration, fixed-size chunk index), so the outcome is independent of
+// scheduling and of the thread count, and differs between iterations.
 static std::uint64_t estep_stream_seed(std::uint64_t rng_salt, std::int64_t chunk_idx) {
     auto mix = [](std::uint64_t x) {
         x += 0x9E3779B97F4A7C15ULL;
@@ -299,8 +298,8 @@ static std::uint64_t estep_stream_seed(std::uint64_t rng_salt, std::int64_t chun
 }
 
 // Fixed chunk size of the E-step loop. Chunk boundaries must not depend on
-// the thread count: the multi-threaded RNG stream is keyed by chunk index.
-// 256 balances per-chunk RNG setup against load balance on shared hosts.
+// the thread count: the RNG stream is keyed by chunk index. 256 balances
+// per-chunk RNG setup against load balance on shared hosts.
 static constexpr std::int64_t kEstepChunkSize = 256;
 
 // Add the normalised E-step probabilities of one molecule to the expected
@@ -343,15 +342,9 @@ static void estep_phase(ParallelRegion& region, BmmData<N, IdxT>& data, bool sto
     const double seg_prior_pow = psc * std::exp(3.0 * psc);
     const double sqrt_one_m_psc = std::pow(1.0 - psc, 0.5);
 
-    // For single-thread parity, continue the same RNG stream used by earlier
-    // preprocessing steps such as duplicate-point jitter in normalize_points.
-    const bool single_threaded = (thread_pool_size() <= 1);
-
     region.for_chunks(0, n, kEstepChunkSize, Scheduling::Dynamic,
         [&](std::int64_t chunk_begin, std::int64_t chunk_end, int ti) {
-        std::optional<Xoshiro256pp> chunk_rng;
-        Xoshiro256pp& rng = single_threaded ? global_xoshiro_rng()
-            : chunk_rng.emplace(estep_stream_seed(rng_salt, chunk_begin / kEstepChunkSize));
+        Xoshiro256pp rng(estep_stream_seed(rng_salt, chunk_begin / kEstepChunkSize));
         auto& comp_weights = ws.estep[ti].component_weights;
         auto& adj_classes  = ws.estep[ti].adj_classes;
         auto& adj_weights  = ws.estep[ti].adj_weights;

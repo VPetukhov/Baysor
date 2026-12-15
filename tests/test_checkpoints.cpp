@@ -466,6 +466,7 @@ TEST(BmmCheckpoint, ResumeIsByteIdentical) {
         {2, 8, true, 0.5, 9},
         {1, 1, false, 0.5, 15},
         {1, 1, true, 0.5, 21},
+        {1, 4, true, 0.5, 20},
         {3, 2, true, 1.0, 30},
         {4, 4, false, 0.5, kIters - kDepth},  // last iteration before the history window
     };
@@ -579,10 +580,10 @@ TEST(BmmHistorySummary, MatchesTheHistoryItReleases) {
     }
 }
 
-// Negative control: with 1 thread the E-step draws from the global RNG, so a
-// resume that does not restore it diverges. Shows that the test above can
+// Negative control: a resume that loses a piece of the restored state
+// (here the component positions) diverges. Shows that the test above can
 // detect a missing piece of state.
-TEST(BmmCheckpoint, NegativeControlWithoutRngState) {
+TEST(BmmCheckpoint, NegativeControlWithoutRestoredState) {
     GlobalRngGuard rng_guard;
     PoolSizeGuard pool(1);
     TempDir tmp("bmm_negctl");
@@ -599,7 +600,8 @@ TEST(BmmCheckpoint, NegativeControlWithoutRngState) {
     auto resumed = init_bmm(mols, 0.5);
     baysor::CompressedReader r(path);
     baysor::read_bmm_state(r, resumed);
-    baysor::reset_global_xoshiro_rng(999);  // discard the restored RNG state
+    ASSERT_FALSE(resumed.components.empty());
+    resumed.components[0].position_params.mu(0) += 1000.0;
     baysor::BmmOptions opts2 = bmm_options();
     opts2.start_iter = save_at + 1;
     EXPECT_NE(full.result.assignment,
