@@ -788,7 +788,22 @@ std::vector<std::uint32_t> fast_ncv_colors(
     own_graph = MoleculeGraph<IdxT>();
     release_free_heap();
 
-    const FastNcvColorMap map = fit_fast_ncv_color_map(averaged);
+    // The Lab map is fitted on the same even sample (at most 2,000,000
+    // molecules) as a chunked piece's.
+    Eigen::MatrixXf map_sample;
+    const Eigen::MatrixXf* map_coords = &averaged;
+    const std::int64_t n_averaged = static_cast<std::int64_t>(averaged.cols());
+    if (n_averaged > kFastNcvLabSample) {
+        const std::vector<std::int64_t> sample_ids =
+            even_sample_ids(n_averaged, kFastNcvLabSample);
+        map_sample.resize(3, static_cast<Eigen::Index>(sample_ids.size()));
+        for (std::size_t i = 0; i < sample_ids.size(); ++i) {
+            map_sample.col(static_cast<Eigen::Index>(i)) =
+                averaged.col(static_cast<Eigen::Index>(sample_ids[i]));
+        }
+        map_coords = &map_sample;
+    }
+    const FastNcvColorMap map = fit_fast_ncv_color_map(*map_coords);
     Eigen::MatrixXd lab = apply_fast_ncv_color_map(averaged, map);
     averaged = Eigen::MatrixXf();
     const double outside = fast_ncv_outside_gamut_share(lab);

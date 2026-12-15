@@ -583,22 +583,26 @@ ChunkNcvColorsResult apply_chunk_ncv_colors(const std::string& dir, int componen
         return result;
     }
 
-    // The Lab map is fitted on a deterministic sample of the piece's core rows:
-    // every stride-th core row in chunk order, about kFastNcvLabSample of them
-    // (the monolith fits it on every molecule).
+    // The Lab map is fitted on the same even sample as the monolith: the
+    // even_sample_ids() positions of the piece's core rows in chunk order, at
+    // most kFastNcvLabSample of them.
     const auto t_fit = clock_type::now();
-    const std::int64_t stride = std::max<std::int64_t>(
-        1, (result.core_rows + kFastNcvLabSample - 1) / kFastNcvLabSample);
-    result.sample_rows = (result.core_rows + stride - 1) / stride;
-    Eigen::MatrixXf sample(3, static_cast<Eigen::Index>(result.sample_rows));
+    result.sample_rows = std::min<std::int64_t>(result.core_rows, kFastNcvLabSample);
+    const std::vector<std::int64_t> sample_ids =
+        even_sample_ids(result.core_rows, result.sample_rows);
+    Eigen::MatrixXf sample(3, static_cast<Eigen::Index>(sample_ids.size()));
     std::int64_t n_sample = 0;
     std::int64_t global = 0;
     for (std::size_t ci = 0; ci < chunks.size(); ++ci) {
         const Eigen::MatrixXf averaged =
             read_chunk_ncv_average(dir, chunks[ci].id, segments[ci].n_core);
         for (Eigen::Index i = 0; i < averaged.cols(); ++i, ++global) {
-            if (global % stride != 0) continue;
-            sample.col(static_cast<Eigen::Index>(n_sample++)) = averaged.col(i);
+            if (n_sample >= static_cast<std::int64_t>(sample_ids.size()) ||
+                sample_ids[static_cast<std::size_t>(n_sample)] != global) {
+                continue;
+            }
+            sample.col(static_cast<Eigen::Index>(n_sample)) = averaged.col(i);
+            ++n_sample;
         }
     }
     if (n_sample != result.sample_rows) sample.conservativeResize(3, n_sample);
@@ -612,10 +616,10 @@ ChunkNcvColorsResult apply_chunk_ncv_colors(const std::string& dir, int componen
     sample = Eigen::MatrixXf();
     result.fit_seconds = seconds_since(t_fit);
     if (log) {
-        spdlog::info("Piece {}: fast NCV Lab map from {} of {} core molecules (one in {}): "
+        spdlog::info("Piece {}: fast NCV Lab map from an even sample of {} of {} core molecules: "
                      "rotation {} deg, L sign {:+d}, shared scale {:.6g}, {:.1f}% of the sample "
                      "outside sRGB before clipping (target <= {:g}%); {:.1f} s.",
-                     component, n_sample, result.core_rows, stride, map.angle_degrees,
+                     component, n_sample, result.core_rows, map.angle_degrees,
                      map.light_sign, map.scale, 100.0 * outside_share,
                      100.0 * kFastNcvGamutOutsideShare, result.fit_seconds);
     }

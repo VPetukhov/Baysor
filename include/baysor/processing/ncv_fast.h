@@ -30,6 +30,9 @@ inline constexpr int kFastNcvMinUmapGenes = 100;
 inline constexpr int kFastNcvMaxRounds = 100;
 /// Molecules whose spread is compared during the calibration.
 inline constexpr int kFastNcvCalibrationSample = 20000;
+/// Molecules the fast colours' Lab map is fitted on (an even sample of the
+/// piece's core rows, monolith and chunked alike).
+inline constexpr std::int64_t kFastNcvLabSample = 2000000;
 /// Pair budget of the gene-vector fit: anchors x k_g. At k_g = 400 this is
 /// 25,000 anchors; at k_g = 100, 100,000 anchors.
 inline constexpr std::int64_t kFastNcvBasisPairs = 10000000;

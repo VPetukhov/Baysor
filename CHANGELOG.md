@@ -217,6 +217,10 @@ All notable changes to the C++ line of Baysor are documented here.
   core rows) instead of running 100 rounds on every chunk; T can move by a
   round or two on pieces with more than 8 chunks.
 
+- **The monolith's fast NCV Lab map is fitted on the same even sample as a
+  chunked piece** (at most 2,000,000 molecules, from `even_sample_ids` over
+  the piece's core rows) instead of every molecule.
+
 ### Fixed
 
 - A report without the run's stability statistics (a chunked piece) shows no
