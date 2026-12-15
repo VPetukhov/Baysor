@@ -1991,21 +1991,33 @@ PolygonStack boundary_polygons_auto(
 
     // The layers are independent: each is a function of its own molecules and
     // labels only, so they can be built in parallel (PREP-OD-4).
-    std::vector<std::vector<IdxT>> layer_ids(layer_names.size());
+    const int n_layers = static_cast<int>(layer_names.size());
+    std::vector<std::vector<IdxT>> layer_ids(static_cast<std::size_t>(n_layers));
     for (std::int64_t i = 0; i < n_molecules; ++i) {
         layer_ids[static_cast<std::size_t>(z_bins[static_cast<std::size_t>(i)])].push_back(static_cast<IdxT>(i));
     }
-    for (int layer = 0; layer < static_cast<int>(layer_names.size()); ++layer) {
+    // The layers are independent functions of their molecules and labels, so
+    // they run on the pool: one layer per task (one mesh per layer in memory
+    // at a time). A single layer keeps the pool for the layer itself.
+    std::vector<PolygonCollection> layer_polygons(static_cast<std::size_t>(n_layers));
+    auto build_layer = [&](std::int64_t layer) {
         const auto& ids = layer_ids[static_cast<std::size_t>(layer)];
-        if (ids.empty()) continue;
+        if (ids.empty()) return;
         const Eigen::MatrixXd pos_layer = subset_columns<IdxT>(pos_data, ids);
         std::vector<int> ass_layer(ids.size());
         for (std::int64_t i = 0; i < static_cast<std::int64_t>(ids.size()); ++i) {
-            ass_layer[static_cast<std::size_t>(i)] = assignment[static_cast<std::size_t>(ids[static_cast<std::size_t>(i)])];
+            ass_layer[static_cast<std::size_t>(i)] =
+                assignment[static_cast<std::size_t>(ids[static_cast<std::size_t>(i)])];
         }
-        poly_stack.push_back(
-            {layer_names[static_cast<std::size_t>(layer)],
-             boundary_polygons<IdxT>(pos_layer, ass_layer, 0.01, style)});
+        layer_polygons[static_cast<std::size_t>(layer)] =
+            boundary_polygons<IdxT>(pos_layer, ass_layer, 0.01, style);
+    };
+    if (n_layers == 1) build_layer(0);
+    else parallel_for(0, n_layers, 1, build_layer);
+    for (int layer = 0; layer < n_layers; ++layer) {
+        if (layer_ids[static_cast<std::size_t>(layer)].empty()) continue;
+        poly_stack.push_back({layer_names[static_cast<std::size_t>(layer)],
+                              std::move(layer_polygons[static_cast<std::size_t>(layer)])});
     }
 
     return poly_stack;
