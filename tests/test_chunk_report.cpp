@@ -367,15 +367,15 @@ TEST(ChunkReportCli, SeveralChunksWriteOneReportWithTheSchematic) {
         EXPECT_NE(html.find(std::string("id=\"") + tab + "\""), std::string::npos) << tab;
     }
     for (const char* section : {"ds-summary", "ds-overview", "ds-insets", "ds-artifacts",
-                                "ds-genes", "ds-structure", "qc-maps", "qc-dist", "qc-conv",
+                                "ds-genes", "qc-maps", "qc-dist", "qc-conv",
                                 "qc-manifold"}) {
         EXPECT_NE(html.find(std::string("id=\"") + section + "\""), std::string::npos) << section;
     }
     EXPECT_EQ(html.find("no data"), std::string::npos);
     // The outlines come from the chunks' sidecars, not a whole-piece GeoJSON.
     EXPECT_NE(html.find("<path d="), std::string::npos);
-    // The convergence chart plots the stop statistic of this build: a true
-    // log axis and the 0.1 % line.
+    // The convergence chart plots the stop statistic: a true log axis and the
+    // 0.1 % line.
     const std::size_t conv = html.find("data-fig=\"qc-convergence\"");
     ASSERT_NE(conv, std::string::npos);
     const std::string conv_html = html.substr(conv, 20000);

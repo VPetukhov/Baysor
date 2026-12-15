@@ -66,12 +66,21 @@ struct StainRender {
 
 struct MapRaster;
 
+struct SupportLayer {
+    std::string key, label;
+    Image8 index;  ///< 0..253 = log10(1 + n) / log10(1 + nmax) * 253
+    double nmax = 1.0;
+    std::vector<std::pair<RasterWindow, std::string>> tiles;  ///< encoded tiles on the map raster
+};
+
 struct Context {
     const ReportInputs& in;
     const MoleculeData& d;
     const ReportSettings& st;
 
     BBox box;
+    Grid tissue_grid;                ///< 20 um bins of the tissue mask
+    std::vector<uint8_t> tissue_mask;  ///< 1: bins above 10% of the 90th-percentile count
     SpatialIndex index;
     std::vector<double> gene_total;  ///< molecules per gene over the report's molecules
     MoleculeMaps maps;               ///< the fused molecule map rasters
@@ -107,6 +116,7 @@ struct Context {
     std::vector<StainRender> stains;
 
     const MapRaster* mr = nullptr;  ///< smoothed-map raster, set by generate_report
+    SupportLayer mol_support;       ///< molecule-support layer of the map raster (built once)
 
     explicit Context(const ReportInputs& inputs);
     int add_stain_window(const RasterWindow& w);
@@ -156,14 +166,10 @@ struct MapLayer {
     std::string unit;        ///< appended to read-out values
 };
 
-/// Log-scaled n_eff image for the read-out ("~N molecules in the kernel").
-struct SupportLayer {
-    std::string key, label;
-    Image8 index;  ///< 0..253 = log10(1 + n) / log10(1 + nmax) * 253
-    double nmax = 1.0;
-};
 SupportLayer make_support_layer(const std::string& key, const std::string& label,
                                 const std::vector<float>& n_eff, int width, int height);
+std::vector<std::pair<RasterWindow, std::string>> image_tiles(const Image8& img, const RasterWindow& win, int T,
+                                                              const std::function<std::string(const Image8&)>& enc);
 
 /// Robust colour range of a map: 2nd-98th percentiles of the supported
 /// pixels, widened to include `span` when given.
@@ -287,12 +293,17 @@ std::string overview_viewer(const Context& c, const std::string& id, const Raste
                             const std::vector<OverviewLayer>& layers, const std::vector<Inset>& insets,
                             const std::string& inset_id_prefix, int height_px);
 
+struct OutlineLayer {
+    bool show = false, on = false;
+    std::string uri;
+};
+OutlineLayer build_outline_layer(const PolygonSet* polygons, const RasterWindow& win);
+
 /// Map section: a pan/zoom viewer of the layers (tiled, lazily decoded
 /// palette PNGs; tap or hover reads the value and its support back from the
 /// image), radio chips to switch layers, and a grid of tappable thumbnails.
-/// `polys` (optional) adds the cell outlines as one raster layer.
 std::string map_viewer(const std::string& id, const RasterWindow& win, const std::vector<MapLayer>& layers,
-                       const std::vector<SupportLayer>& supports, int tile_px, const PolygonSet* polys = nullptr);
+                       const std::vector<const SupportLayer*>& supports, int tile_px, const OutlineLayer* outline = nullptr);
 
 /// Read-out helpers shared by the overview and the map viewer.
 std::string map_palettes_script();

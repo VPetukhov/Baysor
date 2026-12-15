@@ -52,7 +52,7 @@ struct SegStats {
 /// local-noise warning reads it): each map is built once, as the MapLayer the
 /// viewer draws - the state, the colour range and the index image.
 double build_qc_layers(const Context& c, std::vector<MapLayer>& qc_layers,
-                       std::vector<SupportLayer>& qc_supports) {
+                       std::vector<const SupportLayer*>& qc_supports, SupportLayer& cell_support) {
     const CellTable& ct = c.cells;
     double noise_area_share = NAN;
     {
@@ -175,10 +175,10 @@ double build_qc_layers(const Context& c, std::vector<MapLayer>& qc_layers,
             L.legend = "<span class=\"legend\">" + cluster_legend(c.n_clusters) + "</span>";
             qc_layers.push_back(std::move(L));
         }
-        qc_supports.push_back(make_support_layer("mol", "molecules in the kernel", mr.mol_n_eff, mr.win.width, mr.win.height));
+        qc_supports.push_back(&c.mol_support);
         if (!cell_n_eff.empty()) {
-            qc_supports.push_back(make_support_layer("cell", "effective cells in the kernel", cell_n_eff,
-                                                     mr.win.width, mr.win.height));
+            cell_support = make_support_layer("cell", "effective cells in the kernel", cell_n_eff, mr.win.width, mr.win.height);
+            qc_supports.push_back(&cell_support);
         }
     }
     return noise_area_share;
@@ -445,11 +445,12 @@ void segmentation_summary_rows(const Context& c, const SegStats& st,
 }
 
 std::string qc_maps_section(const Context& c, const std::vector<MapLayer>& qc_layers,
-                            const std::vector<SupportLayer>& qc_supports) {
+                            const std::vector<const SupportLayer*>& qc_supports) {
     std::string h;
     // Maps.
     {
         const MapRaster& mr = *c.mr;
+        const OutlineLayer outline = build_outline_layer(c.outlines(), mr.win);
         h += section_start("qc-maps", "QC maps");
         std::string maps_note =
              "Smooth Gaussian-kernel estimates (see <a href=\"" + docs_url("reports", "maps") +
@@ -470,7 +471,7 @@ std::string qc_maps_section(const Context& c, const std::vector<MapLayer>& qc_la
             "yellow patches, and the same spot is not bad on several maps at once. Where the maps agree on a yellow "
             "patch, compare the quantities there and check the <a href=\"#ds-overview\">Overview</a> to see why.",
             map_viewer("qc-mapv", mr.win, qc_layers, qc_supports, c.st.map_tile,
-                       c.outlines()),
+                       &outline),
             maps_note,
             "tap or hover for values; chips or thumbnails switch the map; drag to pan, scroll or pinch to zoom.");
     }
@@ -627,13 +628,13 @@ std::string convergence_section(const Context& c, const SegStats& st) {
         ChartLine threshold{"0.1 % threshold", "#d62728", {1.0, static_cast<double>(n)}, {0.1, 0.1}};
         const int window = std::max(1, cr.stop_window);
         int quantile_stop = 0;
-        for (int end = window; end <= n && quantile_stop == 0; ++end) {
-            bool all_below = true;
-            for (int t = end - window; t < end; ++t) {
-                if (fr[static_cast<size_t>(t)] > 0.001) { all_below = false; break; }
+        if (!cr.converged)
+            for (int end = window; end <= n && quantile_stop == 0; ++end) {
+                bool all_below = true;
+                for (int t = end - window; t < end; ++t)
+                    if (fr[static_cast<size_t>(t)] > 0.001) { all_below = false; break; }
+                if (all_below) quantile_stop = end;
             }
-            if (all_below) quantile_stop = end;
-        }
         const int stop_iter = cr.stop_iteration > 0 ? cr.stop_iteration : n;
         const int band_end = std::max(1, std::min(n, stop_iter));
         const int band_start = std::max(1, band_end - window + 1);
@@ -655,20 +656,19 @@ std::string convergence_section(const Context& c, const SegStats& st) {
             cap += "The run stopped after " + std::to_string(stop_iter) + " iterations: in each of the "
                    "last " + std::to_string(window) + " iterations the share of molecules that changed "
                    "by at least the tolerance was at most 0.1 % (the 0.1 % / " + std::to_string(window) +
-                   "-iteration quantile rule of this build). ";
+                   "-iteration quantile rule). ";
         } else if (cr.stopped_at_max_iters) {
             cap += "The run reached its iteration cap after " + std::to_string(stop_iter) + " iterations "
                    "without the stop rule firing. ";
         } else {
             cap += "The run stopped after " + std::to_string(stop_iter) + " iterations. ";
         }
-        if (quantile_stop > 0) {
+        if (!cr.converged && quantile_stop > 0)
             cap += "The quantile criterion (at most 0.1 % changed for " + std::to_string(window) +
                    " consecutive iterations) was first met at iteration " + std::to_string(quantile_stop) + ".";
-        } else {
+        else if (!cr.converged)
             cap += "The quantile criterion (at most 0.1 % changed for " + std::to_string(window) +
                    " consecutive iterations) was not met in this run.";
-        }
         cap += "</p>";
         h += "<div class=\"card\">" + svg_line_chart({share, threshold}, o) + cap + "</div>";
     }
@@ -681,8 +681,9 @@ std::string convergence_section(const Context& c, const SegStats& st) {
 ReportSections segmentation_report_sections(Context& c) {
     ReportSections out;
     std::vector<MapLayer> qc_layers;
-    std::vector<SupportLayer> qc_supports;
-    const double noise_area_share = build_qc_layers(c, qc_layers, qc_supports);
+    std::vector<const SupportLayer*> qc_supports;
+    SupportLayer cell_support;
+    const double noise_area_share = build_qc_layers(c, qc_layers, qc_supports, cell_support);
     SegStats st = segmentation_stats(c);
     st.noise_area_share = noise_area_share;
     out.warnings = segmentation_warnings(c, st);

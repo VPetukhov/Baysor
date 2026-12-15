@@ -111,7 +111,11 @@ figure.inset figcaption b{color:var(--accent)}
 #lightbox{position:fixed;inset:0;background:rgba(0,0,0,.75);z-index:100;display:none;align-items:center;justify-content:center}
 #lightbox .viewer{width:94vw;height:88vh;background:#fff}
 #lightbox .close{position:absolute;right:10px;top:4px;color:#fff;font-size:34px;line-height:1;cursor:pointer;z-index:101;min-width:44px;min-height:44px;text-align:center}
-#tip{position:fixed;z-index:200;background:rgba(20,24,28,.92);color:#fff;font-size:12.5px;padding:4px 8px;border-radius:4px;pointer-events:none;display:none;max-width:80vw}
+#tip{position:fixed;z-index:200;background:rgba(20,24,28,.92);color:#fff;font-size:12.5px;padding:5px 8px;border-radius:4px;pointer-events:none;display:none;max-width:80vw}
+#tip .h{color:#c9d4de;margin-bottom:2px}
+#tip .rows{display:grid;grid-template-columns:auto auto;column-gap:10px}
+#tip .n{white-space:nowrap}
+#tip .v{text-align:right;font-variant-numeric:tabular-nums}
 .cbox{position:relative}
 .cbox .cctl{display:none;gap:4px;align-items:center;justify-content:flex-end;font-size:12px;color:var(--muted);margin:0 0 2px}
 .cbox.ready .cctl{display:flex}
@@ -120,11 +124,6 @@ figure.inset figcaption b{color:var(--accent)}
 .cbox .cctl button:hover{background:#eef3f9}
 .cbox .cctl button:active{background:#e3ecf7}
 .cbox svg.chart.ready{cursor:crosshair;touch-action:pan-y;user-select:none;-webkit-user-select:none}
-#ctip{position:fixed;z-index:201;background:rgba(20,24,28,.92);color:#fff;font-size:12.5px;padding:5px 8px;border-radius:4px;pointer-events:none;display:none;max-width:80vw}
-#ctip .h{color:#c9d4de;margin-bottom:2px}
-#ctip .rows{display:grid;grid-template-columns:auto auto;column-gap:10px}
-#ctip .n{white-space:nowrap}
-#ctip .v{text-align:right;font-variant-numeric:tabular-nums}
 img.plain{max-width:100%;border:1px solid var(--line)}
 .gene-manifold .mf-bar{display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center;justify-content:space-between;margin:2px 0 8px}
 .gene-manifold .mf-tabs{display:flex;flex-wrap:wrap;gap:2px 12px;align-items:center;font-size:13px}
@@ -134,8 +133,6 @@ img.plain{max-width:100%;border:1px solid var(--line)}
 .gene-manifold .mf-wrap{position:relative;width:100%;height:clamp(340px,55vh,560px);border:1px solid var(--line);border-radius:6px;background:#fff;overflow:hidden}
 .gene-manifold .mf-canvas{display:block;width:100%;height:100%;touch-action:none;cursor:grab;user-select:none;-webkit-user-select:none}
 .gene-manifold .mf-canvas:active{cursor:grabbing}
-.gene-manifold .mf-tip{position:absolute;z-index:6;display:none;max-width:80%;background:rgba(20,24,28,.94);color:#fff;font-size:12.5px;line-height:1.35;padding:5px 8px;border-radius:4px;pointer-events:none;white-space:pre-line}
-.gene-manifold .mf-tip.on{display:block}
 .gene-manifold .mf-legend{display:none;flex-wrap:wrap;gap:4px 12px;font-size:12.5px;margin-top:6px;align-items:center}
 .gene-manifold.cluster .mf-legend{display:flex}
 @media (max-width:700px){
@@ -174,7 +171,6 @@ var deepLink=window.__baysorDeepLink||'';
 var userMoved=false;
 function openFolds(el){ for(var d=el.closest&&el.closest('details');d;d=d.parentElement&&d.parentElement.closest('details')) d.open=true; }
 function goTo(id,updateUrl){ if(!id) return; var el=document.getElementById(id); if(!el) return;
-  if(id==='qc-summary') el=document.getElementById('ds-summary');
   var panel=el.closest('.tabpanel'); if(panel) selectTab(panel.id,false);
   openFolds(el); relayout(); el.scrollIntoView({block:'start'});
   if(updateUrl) history.replaceState(null,'',location.pathname+location.search+'#'+encodeURIComponent(id)); }
@@ -212,15 +208,36 @@ function selectTab(id,updateUrl){
   document.querySelectorAll('.tabpanel').forEach(function(p){ p.hidden=p!==panel; });
   document.querySelectorAll('header [data-tab]').forEach(function(n){ n.hidden=n.dataset.tab!==id; });
   document.querySelectorAll('.tab').forEach(function(t){ t.setAttribute('aria-selected',String(t.getAttribute('aria-controls')===id)); });
-  hideTip(); var ct=document.getElementById('ctip'); if(ct) ct.style.display='none';
+  hideTip();
   relayout();
   if(updateUrl) history.replaceState(null,'',location.pathname+location.search+'#'+id);
 }
-// ---- tooltips for SVG <title> elements and read-outs (tap on phones, hover on desktop)
+// ---- tooltips: SVG <title> elements and read-outs (text), maps and charts
+// (a header with rows). One element and one show/hide pair for the whole page.
 var tip;
-function showTip(text,x,y){ if(!tip){tip=document.createElement('div'); tip.id='tip'; document.body.appendChild(tip);} tip.textContent=text; tip.style.display='block';
-  var w=tip.offsetWidth, h=tip.offsetHeight; tip.style.left=Math.max(4,Math.min(innerWidth-w-4,x+10))+'px'; tip.style.top=Math.max(4,Math.min(innerHeight-h-4,y-h-10))+'px'; }
+function tipBox(){ if(!tip){tip=document.createElement('div'); tip.id='tip'; document.body.appendChild(tip);} return tip; }
+function showTip(x,y,head,rows){
+  var t=tipBox(); t.textContent='';
+  if(rows){
+    if(head){ var h=document.createElement('div'); h.className='h'; h.textContent=head; t.appendChild(h); }
+    var g=document.createElement('div'); g.className='rows';
+    for(var i=0;i<rows.length;i++){
+      var a=document.createElement('div'); a.className='n';
+      if(rows[i].c){ var sw=document.createElement('span'); sw.className='sw'; sw.style.background=rows[i].c; a.appendChild(sw); }
+      a.appendChild(document.createTextNode(rows[i].n));
+      var v=document.createElement('div'); v.className='v'; v.textContent=rows[i].v;
+      g.appendChild(a); g.appendChild(v);
+    }
+    t.appendChild(g);
+  } else t.textContent=head;
+  t.style.display='block';
+  var w=t.offsetWidth, hh=t.offsetHeight;
+  var left=Math.max(4,Math.min(innerWidth-w-4,x+12)), top=y-hh-12;
+  if(top<4) top=Math.min(innerHeight-hh-4,y+16);
+  t.style.left=left+'px'; t.style.top=top+'px';
+}
 function hideTip(){ if(tip) tip.style.display='none'; }
+window.__baysorTip={show:showTip,hide:hideTip};
 // ---- palettes for reading map values back from the images
 var PAL=null, INV={};
 function inv(kind){ if(!PAL){ var el=document.querySelector('script.palettes'); PAL=el?JSON.parse(el.textContent):{}; }
@@ -299,7 +316,7 @@ function initViewer(v){
     lastTap=now;
     var a=link||(e.target.closest&&e.target.closest('svg.boxes a'));
     if(a){ location.hash=a.getAttribute('href'); return; }
-    var t=readout(v,(q.x-tx)/s,(q.y-ty)/s); if(e.pointerType!=='mouse'&&t) showTip(t,e.clientX,e.clientY); }
+    var t=readout(v,(q.x-tx)/s,(q.y-ty)/s); if(e.pointerType!=='mouse'&&t) showTip(e.clientX,e.clientY,t); }
   v.addEventListener('pointerup',up); v.addEventListener('pointercancel',up);
   v.addEventListener('dblclick',function(e){ if(e.target.closest('.vctl')) return; var p=rel(e); zoomAt(2,p.x,p.y); });
   v.querySelectorAll('[data-zoom]').forEach(function(b){ b.addEventListener('click',function(e){ e.stopPropagation(); var r=v.getBoundingClientRect(); var z=b.dataset.zoom; if(z==='fit') fit(); else zoomAt(+z,r.width/2,r.height/2); }); });
@@ -343,7 +360,6 @@ function stickies(){
   });
 }
 function openFold(){ var id=decodeURIComponent(location.hash.slice(1));
-  if(id==='qc-summary'){ var d=document.getElementById('ds-summary'); if(d) d.open=true; }
   var el=id&&document.getElementById(id); if(el) openFolds(el); }
 addEventListener('hashchange',function(){ openFold(); goTo(decodeURIComponent(location.hash.slice(1)),false); });
 document.addEventListener('DOMContentLoaded',function(){
@@ -363,24 +379,17 @@ document.addEventListener('DOMContentLoaded',function(){
   if(m){ m.querySelector('.close').addEventListener('click',function(){ m.style.display='none'; });
     document.addEventListener('keydown',function(e){ if(e.key==='Escape') m.style.display='none'; }); }
   document.addEventListener('click',function(e){ var t=e.target.closest&&e.target.closest('svg.chart rect,svg.chart circle,svg.chart polyline');
-    var ti=t&&t.querySelector('title'); if(ti) showTip(ti.textContent,e.clientX,e.clientY); else if(!e.target.closest('.viewer')) hideTip(); });
+    var ti=t&&t.querySelector('title'); if(ti) showTip(e.clientX,e.clientY,ti.textContent); else if(!e.target.closest('.viewer')) hideTip(); });
   document.addEventListener('scroll',hideTip,{passive:true});
   addEventListener('resize',function(){ relayout(); var v=document.querySelector('#lightbox .viewer'); if(v&&visible(v)&&v._fit) v._fit(); });
   document.addEventListener('scroll',stickies,{passive:true});
   stickies();
 });
-})();
-)JS";
-
-const char* kChartScript = R"JS(
-(function(){
-'use strict';
 // Interactive line charts. The C++ renderer writes the plotted series into the
 // chart wrapper as JSON; this adds a crosshair tooltip and an x-axis zoom that
 // rescales the y axis, in place, on the static SVG. Without JavaScript the
 // static SVG stays as drawn by the renderer.
-var NS='http://www.w3.org/2000/svg', UID=0, TIP=null;
-function hideTip(){ if(TIP) TIP.style.display='none'; }
+var NS='http://www.w3.org/2000/svg', UID=0;
 function sig3(v){ return String(+v.toPrecision(3)); }
 // Same rules as format_number() in svg_charts.cpp, so tooltips read like the axes.
 function fnum(v){ if(!isFinite(v)) return 'NA'; var a=Math.abs(v);
@@ -395,24 +404,6 @@ function nice(lo,hi,target){ var t=[]; if(!isFinite(lo)||!isFinite(hi)) return t
   var step=(r<1.5?1:r<3?2:r<7?5:10)*mag;
   for(var v=Math.ceil(lo/step-1e-9)*step; v<=hi+step*1e-9; v+=step) t.push(Math.abs(v)<step*1e-9?0:v);
   return t; }
-function tipBox(){ if(!TIP){ TIP=document.createElement('div'); TIP.id='ctip'; document.body.appendChild(TIP); } return TIP; }
-function showTip(cx,cy,head,rows){
-  var t=tipBox(); t.textContent='';
-  var h=document.createElement('div'); h.className='h'; h.textContent=head; t.appendChild(h);
-  var g=document.createElement('div'); g.className='rows';
-  for(var i=0;i<rows.length;i++){
-    var a=document.createElement('div'); a.className='n';
-    var sw=document.createElement('span'); sw.className='sw'; sw.style.background=rows[i].c; a.appendChild(sw);
-    a.appendChild(document.createTextNode(rows[i].n));
-    var v=document.createElement('div'); v.className='v'; v.textContent=rows[i].v;
-    g.appendChild(a); g.appendChild(v);
-  }
-  t.appendChild(g); t.style.display='block';
-  var w=t.offsetWidth, hh=t.offsetHeight;
-  var left=Math.max(4,Math.min(innerWidth-w-4,cx+12)), top=cy-hh-12;
-  if(top<4) top=Math.min(innerHeight-hh-4,cy+16);
-  t.style.left=left+'px'; t.style.top=top+'px';
-}
 function initChart(box){
   var svg=box.querySelector('svg.chart'); if(!svg) return;
   var D; try{ D=JSON.parse(box.getAttribute('data-chart')||'null'); }catch(e){ return; }
@@ -621,7 +612,6 @@ function initAll(){
   for(var i=0;i<boxes.length;i++) initChart(boxes[i]);
   document.addEventListener('pointerdown',function(e){
     if(!e.target.closest||!(e.target.closest('svg.chart')||e.target.closest('.cctl'))) hideTip(); },{passive:true});
-  addEventListener('scroll',hideTip,{passive:true});
 }
 if(document.readyState==='loading') document.addEventListener('DOMContentLoaded',initAll); else initAll();
 })();
@@ -690,7 +680,8 @@ std::string page_tail() {
          "<div class=\"viewer\"><div class=\"stage\"></div>"
          "<div class=\"vctl\"><button data-zoom=\"1.5\">+</button><button data-zoom=\"0.667\">&minus;</button>"
          "<button data-zoom=\"fit\">fit</button></div><div class=\"coord\"></div></div></div>\n";
-    t += "<script>" + std::string(kScript) + std::string(kChartScript) + "</script>\n</body>\n</html>\n";
+    t += map_palettes_script() + "\n";
+    t += "<script>" + std::string(kScript) + "</script>\n</body>\n</html>\n";
     return t;
 }
 
@@ -800,6 +791,14 @@ std::string zoom_buttons() {
 std::string outline_toggle(bool on) {
     return "<div class=\"grp\"><label><input type=\"checkbox\" data-g=\"poly\"" + std::string(on ? " checked" : "") +
            "> cell outlines</label></div>";
+}
+
+OutlineLayer build_outline_layer(const PolygonSet* polygons, const RasterWindow& win) {
+    OutlineLayer out;
+    if (!polygons || polygons->empty()) return out;
+    if ((out.show = outline_layer_state(*polygons, win, out.on)))
+        out.uri = outline_uri(outline_raster(*polygons, win, /*line_px=*/1, /*min_cell_px=*/2.0));
+    return out;
 }
 
 std::string layer_controls(const Context& c, const std::string& scope, const std::string& prefix,
@@ -931,6 +930,19 @@ std::vector<TileRect> tile_rects(int width, int height, int T) {
     return tiles;
 }
 
+std::vector<std::pair<RasterWindow, std::string>> image_tiles(const Image8& img, const RasterWindow& win, int T,
+                                                              const std::function<std::string(const Image8&)>& enc) {
+    const std::vector<TileRect> rects = tile_rects(img.width, img.height, T);
+    std::vector<std::pair<RasterWindow, std::string>> out(rects.size());
+    parallel_for(0, static_cast<std::int64_t>(rects.size()), 1, [&](std::int64_t k) {
+        const TileRect& r = rects[static_cast<size_t>(k)];
+        const RasterWindow tw{win.x0 + r.x * win.um_per_px, win.y0 + r.y * win.um_per_px, win.um_per_px, r.w, r.h};
+        const bool whole = r.w == img.width && r.h == img.height;
+        out[static_cast<size_t>(k)] = {tw, enc(whole ? img : crop_image(img, r.x, r.y, r.w, r.h))};
+    });
+    return out;
+}
+
 std::vector<std::pair<RasterWindow, std::string>> render_overview_tiles(const Context& c,
                                                                          const std::vector<uint32_t>& rgb,
                                                                          const std::vector<uint8_t>* include,
@@ -999,11 +1011,10 @@ std::string overview_viewer(const Context& c, const std::string& id, const Raste
     // Cell outlines of the whole view: one raster at this resolution, not one
     // SVG path per cell (a slide has up to millions of cells). Hidden layers
     // keep no src until they are switched on.
-    bool outlines_on = false;
-    if (outline_layer_state(c.polys, stage, outlines_on)) {
-        const Image8 ol = outline_raster(c.polys, stage, /*line_px=*/1, /*min_cell_px=*/2.0);
+    const OutlineLayer outline = build_outline_layer(&c.polys, stage);
+    if (outline.show) {
         s += "<img class=\"poly big\" alt=\"\" decoding=\"async\" data-g=\"poly\" data-k=\"on\"" + boxattrs(stage) +
-             " style=\"" + (outlines_on ? "" : "display:none;") + place(stage) + "\" data-src=\"" + outline_uri(ol) + "\">";
+             " style=\"" + (outline.on ? "" : "display:none;") + place(stage) + "\" data-src=\"" + outline.uri + "\">";
     }
     if (!insets.empty()) {
         const double fs = std::max(14.0, std::max(stage.width, stage.height) / 45.0);
@@ -1069,7 +1080,7 @@ std::string map_uri(const MapLayer& L, const Image8& img) {
 }
 
 std::string map_viewer(const std::string& id, const RasterWindow& win, const std::vector<MapLayer>& layers,
-                       const std::vector<SupportLayer>& supports, int tile_px, const PolygonSet* polys) {
+                       const std::vector<const SupportLayer*>& supports, int tile_px, const OutlineLayer* outline) {
     if (layers.empty()) return "";
     const int T = std::max(64, tile_px);
     const std::vector<TileRect> tiles = tile_rects(win.width, win.height, T);
@@ -1084,9 +1095,11 @@ std::string map_viewer(const std::string& id, const RasterWindow& win, const std
             const TileRect& t = tiles[j % nt];
             uris[j] = map_uri(L, nt == 1 ? L.index : crop_image(L.index, t.x, t.y, t.w, t.h));
         } else if (j < nt * (nl + ns)) {
-            const SupportLayer& S = supports[(j - nt * nl) / nt];
-            const TileRect& t = tiles[(j - nt * nl) % nt];
-            uris[j] = png_data_uri(nt == 1 ? S.index : crop_image(S.index, t.x, t.y, t.w, t.h), 9);
+            const SupportLayer& S = *supports[(j - nt * nl) / nt];
+            const size_t k = (j - nt * nl) % nt;
+            const TileRect& t = tiles[k];
+            uris[j] = S.tiles.size() == nt ? S.tiles[k].second
+                : png_data_uri(nt == 1 ? S.index : crop_image(S.index, t.x, t.y, t.w, t.h), 9);
         } else {
             const MapLayer& L = layers[j - nt * (nl + ns)];
             uris[j] = map_uri(L, downscale_index_image(L.index, thumb_factor, L.palette == 'c'));
@@ -1098,16 +1111,15 @@ std::string map_viewer(const std::string& id, const RasterWindow& win, const std
                std::to_string(t.w) + "\" data-h=\"" + std::to_string(t.h) + "\" style=\"left:" + std::to_string(t.x) +
                "px;top:" + std::to_string(t.y) + "px;width:" + std::to_string(t.w) + "px;height:" + std::to_string(t.h) + "px";
     };
-    std::string s = map_palettes_script();
+    std::string s;
     s += "<div class=\"ctl\" data-scope=\"#" + id + ", #" + id + "-leg\"><div class=\"grp\"><span>Map:</span>";
     for (size_t i = 0; i < nl; ++i) {
         s += "<label><input type=\"radio\" name=\"" + id + "-map\" data-g=\"map\" value=\"" + esc(layers[i].key) + "\"" +
              (i == 0 ? " checked" : "") + "> " + esc(layers[i].title) + "</label>";
     }
     s += "</div>";
-    bool outlines_on = false;
-    const bool show_outlines = polys && outline_layer_state(*polys, win, outlines_on);
-    if (show_outlines) s += outline_toggle(outlines_on);
+    const bool show_outlines = outline && outline->show;
+    if (show_outlines) s += outline_toggle(outline->on);
     s += "</div>";
     const int vh = std::clamp(static_cast<int>(1000.0 * win.height / std::max(1, win.width)), 360, 760);
     s += stage_open(id, "viewer mapview", win, "80vh", vh);
@@ -1119,20 +1131,19 @@ std::string map_viewer(const std::string& id, const RasterWindow& win, const std
     }
     for (size_t i = 0; i < ns; ++i) {
         for (size_t k = 0; k < nt; ++k) {
-            s += "<img class=\"sup big\" alt=\"\" decoding=\"async\" data-sup=\"" + esc(supports[i].key) + "\"" +
+            s += "<img class=\"sup big\" alt=\"\" decoding=\"async\" data-sup=\"" + esc(supports[i]->key) + "\"" +
                  tile_attrs(tiles[k]) + ";display:none\" data-src=\"" + uris[nt * nl + i * nt + k] + "\">";
         }
     }
     if (show_outlines) {
-        const Image8 ol = outline_raster(*polys, win, /*line_px=*/1, /*min_cell_px=*/2.0);
         s += "<img class=\"poly big\" alt=\"\" decoding=\"async\" data-g=\"poly\" data-k=\"on\" data-x=\"0\" data-y=\"0\" data-w=\"" +
              std::to_string(win.width) + "\" data-h=\"" + std::to_string(win.height) + "\" style=\"left:0;top:0;width:" +
              std::to_string(win.width) + "px;height:" + std::to_string(win.height) + "px" +
-             (outlines_on ? "" : ";display:none") + "\" data-src=\"" + outline_uri(ol) + "\">";
+             (outline->on ? "" : ";display:none") + "\" data-src=\"" + outline->uri + "\">";
     }
     s += "</div>" + zoom_buttons();
     for (const auto& L : layers) s += map_meta_html(L);
-    for (const auto& S : supports) s += support_meta_html(S);
+    for (const SupportLayer* S : supports) s += support_meta_html(*S);
     s += "</div><div class=\"readout\" id=\"" + id + "-ro\">Tap or hover the map for the value and its support.</div>";
     s += "<div class=\"maplegend\" id=\"" + id + "-leg\">";
     for (size_t i = 0; i < nl; ++i) {

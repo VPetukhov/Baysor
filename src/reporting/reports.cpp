@@ -80,21 +80,23 @@ Context::Context(const ReportInputs& inputs) : in(inputs), d(*inputs.data), st(i
         cells.has_purity = column_index(inputs.cell_stat_names, "max_cluster_frac") >= 0;
     }
 
-    // Tissue density from 20 um bins.
-    const Grid g = make_grid(box, 20.0);
-    std::vector<double> counts(g.size(), 0.0);
+    // Tissue area, density and the 20 um mask: bins with at least 10% of the 90th-percentile count.
+    tissue_grid = make_grid(box, 20.0);
+    std::vector<double> counts(tissue_grid.size(), 0.0);
     for (std::size_t i = 0; i < static_cast<std::size_t>(n); ++i) {
-        const std::int64_t k = g.cell(d.x[i], d.y[i]);
+        const std::int64_t k = tissue_grid.cell(d.x[i], d.y[i]);
         if (k >= 0) counts[k] += molecule_weight;
     }
+    tissue_mask.assign(counts.size(), 0);
     std::vector<double> nonzero;
     for (double v : counts) if (v > 0) nonzero.push_back(v);
     if (!nonzero.empty()) {
-        const double thr = 0.1 * finite_quantile(nonzero, 0.9);
+        const double thr = std::max(1.0, 0.1 * finite_quantile(nonzero, 0.9));
         std::vector<double> tissue;
-        for (double v : nonzero) if (v >= thr) tissue.push_back(v);
-        tissue_area = tissue.size() * g.bin * g.bin;
-        tissue_density = finite_quantile(tissue, 0.5) / (g.bin * g.bin);
+        for (std::size_t k = 0; k < counts.size(); ++k)
+            if (counts[k] >= thr) { tissue_mask[k] = 1; tissue.push_back(counts[k]); }
+        tissue_area = tissue.size() * tissue_grid.bin * tissue_grid.bin;
+        tissue_density = finite_quantile(tissue, 0.5) / (tissue_grid.bin * tissue_grid.bin);
     }
     if (!(tissue_density > 0)) tissue_density = std::max(1e-6, n / area);
     if (!(tissue_area > 0)) tissue_area = area;
@@ -745,6 +747,9 @@ std::string generate_report(const ReportInputs& inputs) {
     const report::MapRaster mr = report::build_map_raster(c);
     c.mr = &mr;
     report::build_molecule_maps(c);
+    c.mol_support = report::make_support_layer("mol", "molecules in the kernel", mr.mol_n_eff, mr.win.width, mr.win.height);
+    c.mol_support.tiles = report::image_tiles(c.mol_support.index, mr.win, std::max(64, c.st.map_tile),
+                                              [](const Image8& im) { return png_data_uri(im, 9); });
 
     auto insets = report::plan_dataset_insets(c, inputs.settings.n_dataset_insets);
     const bool qc = c.has_assignment;
@@ -834,9 +839,7 @@ std::string generate_report(const ReportInputs& inputs) {
     if (!seg.maps.empty()) tabs.push_back({"tab-qc", "QC maps", seg.maps, {{"qc-maps", "QC maps"}}});
 
     std::string h = report::page_head(c.has_assignment ? "Baysor run report" : "Baysor preview");
-    // Both old summary anchors still resolve to the one merged Summary, which sits
-    // under the title and the tabs and above the tab content.
-    const std::string summary = "<div class=\"summary-wrap\"><span id=\"qc-summary\"></span>" +
+    const std::string summary = "<div class=\"summary-wrap\">" +
         report::folded_summary("ds-summary", report::kv_table(ds.rows), ds.warnings) + "</div>";
     h += "<header class=\"top\"><b>Baysor " + std::string(c.has_assignment ? "run report" : "preview") +
          "</b> &middot; <a href=\"#ds-summary\">Summary</a><nav class=\"tabs\" role=\"tablist\" aria-label=\"Report tabs\">";

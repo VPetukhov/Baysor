@@ -1305,10 +1305,7 @@ TEST(Reports, TabInventoryFoldsAndMergedSummary) {
         }
     };
     ordered(stats, {"qc-dist", "qc-cells", "qc-conf", "qc-conv", "ds-artifacts"});
-    ordered(ds, {"ds-overview", "ds-insets", "ds-clusters", "ds-genes", "ds-structure", "qc-manifold"});
-    // The legacy Genes anchor has a real content box: zero-width inline
-    // aliases can scroll to the wrong line on narrow screens.
-    EXPECT_NE(ds.find("<div id=\"ds-structure\">"), std::string::npos);
+    ordered(ds, {"ds-overview", "ds-insets", "ds-clusters", "ds-genes", "qc-manifold"});
     ordered(qc, {"qc-maps"});
     EXPECT_EQ(occurrences(stats, "<details "), 5u);
     EXPECT_EQ(occurrences(ds, "<details "), 5u);
@@ -1359,6 +1356,11 @@ TEST(Reports, GeneManifoldHasOnePointPerGeneAndBothViews) {
     EXPECT_NE(ds.find("\"k\":[1,2,1]"), std::string::npos);
     EXPECT_NE(ds.find("3 of 12 genes have molecules"), std::string::npos);
     EXPECT_NE(ds.find("9 genes without molecules"), std::string::npos);
+    // One tooltip element, one CSS rule and one shared tooltip API (HTML-24).
+    EXPECT_EQ(out.find("mf-tip"), std::string::npos);
+    EXPECT_EQ(out.find("#ctip"), std::string::npos);
+    EXPECT_NE(out.find("window.__baysorTip"), std::string::npos);
+    EXPECT_EQ(occurrences(out, "#tip{"), 1u);
     EXPECT_FALSE(loads_from_network(out));
 }
 
@@ -1419,7 +1421,18 @@ TEST(Reports, ConvergenceChartUsesTheQuantileShareAndStopWindow) {
     EXPECT_NE(stats.find("% molecules (log)"), std::string::npos);
     EXPECT_NE(stats.find("stop window"), std::string::npos);
     EXPECT_NE(stats.find("The run stopped after 9 iterations"), std::string::npos);
-    EXPECT_NE(stats.find("quantile criterion"), std::string::npos);
+    EXPECT_EQ(stats.find("of this build"), std::string::npos);
+    // A run that stopped by the rule does not repeat the fact with the scan.
+    EXPECT_EQ(stats.find("quantile criterion"), std::string::npos);
+    EXPECT_EQ(stats.find("was first met"), std::string::npos);
+    // Without the rule's stop, the caption says whether the criterion was met.
+    clustering.converged = false;
+    clustering.stopped_at_max_iters = true;
+    in.clustering = &clustering;
+    const auto out2 = baysor::generate_report(in);
+    const std::string stats2 = report_tab(out2, "tab-stats");
+    EXPECT_NE(stats2.find("reached its iteration cap after 9 iterations"), std::string::npos);
+    EXPECT_NE(stats2.find("was first met at iteration 9"), std::string::npos);
 }
 
 TEST(Reports, PreviewReportIsOfflineAndHasTheViews) {
@@ -1613,6 +1626,10 @@ TEST(Reports, SummaryStatesBothCellCounts) {
         EXPECT_EQ(occurrences(out, "<td>" + std::string(key) + "</td>"), 1u);
     EXPECT_NE(out.find("Noise (not assigned to cells)"), std::string::npos);
     EXPECT_NE(out.find("Noise (molecule confidence model)"), std::string::npos);
+    // The label states the bin rule the code counts (HTML-13 item 6).
+    EXPECT_NE(out.find("Tissue area (20 µm bins above 10% of the 90th-percentile count)"),
+              std::string::npos);
+    EXPECT_EQ(out.find("Tissue area (20 µm bins with molecules)"), std::string::npos);
 }
 
 // Every figure, or set of figures drawn together, is a <div class="fig">
@@ -1697,9 +1714,12 @@ TEST(Reports, FiguresAreNotDuplicatedBetweenTabs) {
     std::set<std::string> images;
     for (const auto& uri : data_uris(html)) EXPECT_TRUE(images.insert(uri).second);
     EXPECT_NE(html.find("data-image-ref=\""), std::string::npos);
+    // The map palettes are written once for the whole page (HTML-17).
+    EXPECT_EQ(occurrences(html, "class=\"palettes\""), 1u);
 
     // Preview keeps its noise-model charts in Statistics too.
     const std::string& preview_html = cached_preview_html();
+    EXPECT_EQ(occurrences(preview_html, "class=\"palettes\""), 1u);
     EXPECT_EQ(occurrences(preview_html, "data-fig=\"ds-noise-model\""), 1u);
     EXPECT_EQ(occurrences(preview_html, "data-fig=\"ds-mol-conf-hist\""), 1u);
 }
