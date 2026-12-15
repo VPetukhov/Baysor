@@ -238,9 +238,12 @@ per-cell hulls, which can overlap; the partition styles are opt-in.
 | `GeometryCollectionLegacy` | Same collection, but `cell` is an integer (`cell_17` → `17`) for Xenium Ranger 3.x. |
 | `none` | No polygon files written. |
 
-Coordinates use data units and one closed outer ring (counter-clockwise for
-the default styles). Format names are case-insensitive; unknown names are
-rejected.
+Coordinates use data units and one closed outer ring. Polygons are written in
+cell order, each ring starting at its lexicographically smallest vertex and
+following a fixed direction; duplicate-point jitter in the `legacy` style is
+seeded per call, so the files depend only on the molecule positions and cell
+labels (also across `--resume`). Format names are case-insensitive; unknown
+names are rejected.
 
 ### `segmentation_polygons_3d.json`
 

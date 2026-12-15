@@ -67,18 +67,12 @@ std::string polygon_to_wkb(const std::vector<std::array<double, 2>>& vertices) {
     return out;
 }
 
-// Integer cell id for the `GeometryCollectionLegacy` format: Baysor v0.7.1
-// named cells `C<run_id>-<n>` and kept the part after the first dash; the C++
-// line names them `cell_<n>`.
-int legacy_polygon_cell_id(const std::string& cell_name) {
-    // Baysor v0.7.1 named cells `C<run_id>-<n>`; the C++ line names them
-    // `cell_<n>`. Take the id of either.
-    std::string name = cell_name;
-    if (const auto dash = name.find('-'); dash != std::string::npos) name.erase(0, dash + 1);
-    const std::int64_t id = cell_id_from_name(name);
+// Integer cell id for the `GeometryCollectionLegacy` format: the polygon's
+// cell id, which must be positive.
+int legacy_polygon_cell_id(std::int64_t id) {
     if (id <= 0) {
-        throw std::runtime_error("GeometryCollectionLegacy requires integer cell ids, got: " +
-                                 cell_name);
+        throw std::runtime_error("GeometryCollectionLegacy requires positive cell ids, got: " +
+                                 cell_name(id));
     }
     return static_cast<int>(id);
 }
@@ -117,7 +111,7 @@ std::shared_ptr<arrow::KeyValueMetadata> make_geoparquet_metadata(const std::str
 constexpr std::int64_t kGeoParquetPolygonBatch = 65536;
 
 struct GeoPolygonRef {
-    const std::string* cell;
+    std::int64_t cell;
     const std::string* layer;      // null in the 2D file
     const Eigen::MatrixXd* polygon;
 };
@@ -151,7 +145,7 @@ void write_geoparquet_polygons(const std::string& path, const std::string& geome
                 const GeoPolygonRef& r = polygons[static_cast<std::size_t>(k)];
                 auto vertices = polygon_vertices(*r.polygon);
                 if (vertices.size() < 4) continue;
-                cells.push_back(*r.cell);
+                cells.push_back(cell_name(r.cell));
                 if (with_layer) layers.push_back(*r.layer);
                 n_vertices.push_back(static_cast<int>(vertices.size() - 1));
                 wkbs.push_back(polygon_to_wkb(vertices));
@@ -209,8 +203,8 @@ const char* to_string(PolygonFormat format) {
 
 /// One polygon as the GeoJSON member of `format`; nlohmann's keys are sorted,
 /// as the hand-written merge of a split run writes them.
-nlohmann::json polygon_to_geojson_member(const std::string& cell_name,
-                                         const Eigen::MatrixXd& poly, PolygonFormat format) {
+nlohmann::json polygon_to_geojson_member(std::int64_t cell_id, const Eigen::MatrixXd& poly,
+                                         PolygonFormat format) {
     const auto vertices = polygon_vertices(poly);
     const bool is_feature = format == PolygonFormat::FeatureCollection;
     if (is_feature && vertices.size() < 3) return nlohmann::json();
@@ -218,17 +212,18 @@ nlohmann::json polygon_to_geojson_member(const std::string& cell_name,
     nlohmann::json ring = nlohmann::json::array();
     for (const auto& xy : vertices) ring.push_back({xy[0], xy[1]});
 
+    const std::string name = cell_name(cell_id);
     if (is_feature) {
         return nlohmann::json{
             {"type", "Feature"},
-            {"id", cell_name},
+            {"id", name},
             {"geometry", {{"type", "Polygon"}, {"coordinates", nlohmann::json::array({ring})}}},
-            {"properties", {{"cell", cell_name}}}
+            {"properties", {{"cell", name}}}
         };
     }
     const nlohmann::json cell = format == PolygonFormat::GeometryCollectionLegacy
-                                    ? nlohmann::json(legacy_polygon_cell_id(cell_name))
-                                    : nlohmann::json(cell_name);
+                                    ? nlohmann::json(legacy_polygon_cell_id(cell_id))
+                                    : nlohmann::json(name);
     return nlohmann::json{
         {"type", "Polygon"},
         {"coordinates", nlohmann::json::array({ring})},
@@ -239,8 +234,9 @@ nlohmann::json polygon_to_geojson_member(const std::string& cell_name,
 /// Append the members of `polygons` to `out`, separated by commas.
 void write_geojson_members(std::ostream& out, const PolygonCollection& polygons,
                            PolygonFormat format, bool* first) {
-    for (const auto& [name, poly] : polygons) {
-        const nlohmann::json member = polygon_to_geojson_member(name, poly, format);
+    for (const auto& entry : polygons) {
+        const nlohmann::json member =
+            polygon_to_geojson_member(entry.cell, entry.polygon, format);
         if (member.is_null()) continue;
         out << (*first ? "" : ",") << member.dump();
         *first = false;
@@ -1036,7 +1032,7 @@ void save_polygons_geoparquet(const PolygonCollection& polygons,
                               const std::string& geometry_name) {
     std::vector<GeoPolygonRef> rows;
     rows.reserve(polygons.size());
-    for (const auto& entry : polygons) rows.push_back({&entry.first, nullptr, &entry.second});
+    for (const auto& entry : polygons) rows.push_back({entry.cell, nullptr, &entry.polygon});
     write_geoparquet_polygons(path, geometry_name, rows);
 }
 
@@ -1082,7 +1078,9 @@ void save_polygon_stack_geoparquet(const PolygonStack& polygons,
             combined_2d = &layer.second;
             continue;
         }
-        for (const auto& entry : layer.second) rows.push_back({&entry.first, &layer.first, &entry.second});
+        for (const auto& entry : layer.second) {
+            rows.push_back({entry.cell, &layer.first, &entry.polygon});
+        }
     }
 
     if (combined_2d && !combined_2d->empty()) {

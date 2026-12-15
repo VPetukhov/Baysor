@@ -361,6 +361,7 @@ FinalChunkStats finalize_one_chunk(const std::string& dir, const ChunkStoreChunk
             }
         }
     }
+    run_control::test_interrupt_point("finalize:" + std::to_string(chunk.id));
     if (options.log) {
         spdlog::info("Chunk {}/{} of piece {}: finalising {} rows ({} cells)...", chunk.local_id,
                      n_chunks, chunk.component, format_count(seg_meta.n_rows), seg_meta.n_cells);
@@ -546,11 +547,8 @@ FinalChunkStats finalize_one_chunk(const std::string& dir, const ChunkStoreChunk
         // the chunk again.
         const bool polygons_ok = run_optional_output_stage(
             "polygons", "cell polygons", "The polygon files are not written.", [&]() {
-        // An empty name list: the tracer names every label `cell_<n>`, the
-        // same names a list of the piece's cells holds, without building it.
-        const std::vector<std::string> no_names;
         PolygonStack stack = boundary_polygons_auto<NarrowMoleculeIndex>(
-            pos, poly_assign, /*estimate_per_z=*/is_3d, &no_names, /*verbose=*/false,
+            pos, poly_assign, /*estimate_per_z=*/is_3d, /*verbose=*/false,
             options.max_z_slices, options.polygon_style,
             z_breaks.empty() ? nullptr : &z_breaks);
         const PolygonCollection& joined = stack.front().second;

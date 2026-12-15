@@ -148,6 +148,50 @@ TEST(CliCheckpoints, ResumeGivesTheOutputsOfTheUninterruptedRun) {
     }
 }
 
+
+/// Appends exact copies of some cell rows so the polygon stage has duplicates.
+std::string with_duplicate_molecules(const TempDir& tmp, const std::string& csv,
+                                     const std::string& name) {
+    std::ifstream in(csv);
+    std::ofstream out(tmp.path / name);
+    std::string line;
+    EXPECT_TRUE(std::getline(in, line));
+    out << line << "\n";
+    std::vector<std::string> duplicates;
+    while (std::getline(in, line)) {
+        if (line.empty()) continue;
+        out << line << "\n";
+        if (duplicates.size() < 12) {
+            const std::size_t last = line.find_last_of(',');
+            if (last != std::string::npos && line.substr(last + 1) != "0") duplicates.push_back(line);
+        }
+    }
+    for (const auto& row : duplicates) out << row << "\n";
+    return (tmp.path / name).string();
+}
+
+TEST(CliCheckpoints, ResumeInFinalisationGivesTheSamePolygons) {
+    // E-24 / RUNNER-OD-2 (a): the polygon jitter uses a fixed local seed, so a
+    // resume after the segmentation checkpoint writes the same polygons.
+    TempDir tmp("cli_final_polygons");
+    const std::string base_csv = write_cells_csv(tmp, "mols.csv", 3, 3);
+    const std::string csv = with_duplicate_molecules(tmp, base_csv, "mols_dup.csv");
+    const fs::path ref = tmp.path / "ref";
+    const auto reference = run_cli(tmp, resume_run_args(csv, ref, "", 2));
+    ASSERT_EQ(reference.exit_code, 0) << reference.all();
+    const fs::path out = tmp.path / "out";
+    const auto first = run_cli(tmp, resume_run_args(csv, out, "", 2),
+                               "BAYSOR_TEST=interrupt_at=bmm_final");
+    ASSERT_EQ(first.exit_code, 143) << first.all();
+    ASSERT_TRUE(fs::exists(out / "checkpoint" / "checkpoint.bin"));
+    const auto resumed = run_cli(tmp, resume_run_args(csv, out, " --resume", 2));
+    ASSERT_EQ(resumed.exit_code, 0) << resumed.all();
+    EXPECT_NE(resumed.all().find("Segmentation restored from the checkpoint"), std::string::npos)
+        << resumed.all();
+    EXPECT_EQ(read_text_file(ref / "segmentation_polygons_2d.json"),
+              read_text_file(out / "segmentation_polygons_2d.json"));
+}
+
 TEST(CliCheckpoints, ResumeRefusesChangedParametersOrInput) {
     TempDir tmp("cli_ckpt_refuse");
     const auto csv = write_cells_csv(tmp, "mols.csv", 3, 3);

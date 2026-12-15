@@ -493,7 +493,7 @@ TEST_F(Cov4OutputFiles, SaveMatrixToTsvRejectsMismatchedNames) {
 // ============================================================================
 
 TEST_F(Cov4OutputFiles, SavePolygonsGeoJsonGeometryCollection) {
-    auto coll = baysor_test::triangle_polygon("cell_1");
+    auto coll = baysor_test::triangle_polygon(1);
     const std::string out = path("geom.json");
     baysor::save_polygons_geojson(coll, out, baysor::PolygonFormat::GeometryCollection);
 
@@ -513,15 +513,15 @@ TEST_F(Cov4OutputFiles, SavePolygonsGeoJsonSkipsTinyFeaturesAndRingsAreClosed) {
     Eigen::MatrixXd tiny(2, 2);  // only 2 vertices -> skipped in FeatureCollection
     tiny << 0.0, 1.0,
             0.0, 1.0;
-    coll["cell_tiny"] = tiny;
+    coll.push_back(baysor_test::cell_polygon(1, tiny));
     Eigen::MatrixXd open_tri(2, 3);
     open_tri << 0.0, 1.0, 0.0,
                 0.0, 0.0, 1.0;
-    coll["cell_open"] = open_tri;
+    coll.push_back(baysor_test::cell_polygon(2, open_tri));
     Eigen::MatrixXd closed(2, 4);  // last vertex equals first -> not closed again
     closed << 0.0, 1.0, 1.0, 0.0,
               0.0, 0.0, 1.0, 0.0;
-    coll["cell_closed"] = closed;
+    coll.push_back(baysor_test::cell_polygon(3, closed));
 
     const std::string out = path("features.json");
     baysor::save_polygons_geojson(coll, out, baysor::PolygonFormat::FeatureCollection);
@@ -533,10 +533,10 @@ TEST_F(Cov4OutputFiles, SavePolygonsGeoJsonSkipsTinyFeaturesAndRingsAreClosed) {
     for (const auto& feat : json["features"]) {
         const std::string id = feat["id"];
         const auto& ring = feat["geometry"]["coordinates"][0];
-        if (id == "cell_open") {
+        if (id == "cell_2") {
             n_open++;
             EXPECT_EQ(ring.size(), 4u);  // 3 + appended first vertex
-        } else if (id == "cell_closed") {
+        } else if (id == "cell_3") {
             n_closed++;
             EXPECT_EQ(ring.size(), 4u);  // already closed, no duplicate appended
         }
@@ -546,7 +546,7 @@ TEST_F(Cov4OutputFiles, SavePolygonsGeoJsonSkipsTinyFeaturesAndRingsAreClosed) {
 }
 
 TEST_F(Cov4OutputFiles, SavePolygonsGeoJsonNoOpFormatsWriteNothing) {
-    auto coll = baysor_test::triangle_polygon("cell_1");
+    auto coll = baysor_test::triangle_polygon(1);
     for (const char* name : {"none.json", "none_upper.json"}) {
         const std::string none_out = path(name);
         baysor::save_polygons_geojson(coll, none_out, baysor::PolygonFormat::None);
@@ -568,10 +568,10 @@ TEST_F(Cov4OutputFiles, SavePolygonsGeoParquetSkipsDegenerate) {
     Eigen::MatrixXd tri(2, 3);
     tri << 0.0, 1.0, 0.0,
            0.0, 0.0, 1.0;
-    coll["cell_tri"] = tri;
+    coll.push_back(baysor_test::cell_polygon(7, tri));
     Eigen::MatrixXd bad(3, 3);  // not a 2 x n polygon -> dropped
     bad.setZero();
-    coll["cell_bad"] = bad;
+    coll.push_back(baysor_test::cell_polygon(8, bad));
 
     const std::string out = path("boundaries.parquet");
     baysor::save_polygons_geoparquet(coll, out, "geom");
@@ -584,7 +584,7 @@ TEST_F(Cov4OutputFiles, SavePolygonsGeoParquetSkipsDegenerate) {
     auto cells = string_column(*table, "cell");
     auto n_vertices = int32_column(*table, "n_vertices");
     ASSERT_EQ(cells.size(), 1u);
-    EXPECT_EQ(cells[0], "cell_tri");
+    EXPECT_EQ(cells[0], "cell_7");
     EXPECT_EQ(n_vertices[0], 3);
 
     // WKB geometry: little-endian polygon with one ring.
@@ -631,7 +631,10 @@ TEST_F(Cov4OutputFiles, SavePolygonsGeoParquetStreamsRecordBatches) {
     Eigen::MatrixXd tri(2, 3);
     tri << 0.0, 1.0, 0.0,
            0.0, 0.0, 1.0;
-    for (int i = 0; i < k_cells; ++i) coll["cell_" + std::to_string(i + 1)] = tri;
+    coll.reserve(static_cast<std::size_t>(k_cells));
+    for (int i = 0; i < k_cells; ++i) {
+        coll.push_back(baysor_test::cell_polygon(i + 1, tri));
+    }
 
     const std::string out = path("batched.parquet");
     baysor::save_polygons_geoparquet(coll, out, "geom");
@@ -659,7 +662,7 @@ TEST_F(Cov4OutputFiles, SavePolygonsGeoParquetStreamsRecordBatches) {
     baysor::OutputPaths paths;
     paths.polygons_2d = path("batched_2d.parquet");
     paths.polygons_3d = path("batched_3d.parquet");
-    baysor::PolygonStack stack = {{"2d", baysor_test::triangle_polygon("cell_2d")}, {"z0", coll}, {"z1", coll}};
+    baysor::PolygonStack stack = {{"2d", baysor_test::triangle_polygon(2)}, {"z0", coll}, {"z1", coll}};
     baysor::save_polygon_stack_geoparquet(stack, paths, "geom");
     auto t3d = read_parquet(paths.polygons_3d);
     ASSERT_NE(t3d, nullptr);
@@ -673,7 +676,8 @@ TEST_F(Cov4OutputFiles, SavePolygonsGeoParquetStreamsRecordBatches) {
 TEST_F(Cov4OutputFiles, SavePolygonsGeoParquetWritesNothingWithoutValidCells) {
     Eigen::MatrixXd bad(3, 3);
     bad.setZero();
-    baysor::PolygonCollection only_bad = {{"cell_bad", bad}};
+    baysor::PolygonCollection only_bad;
+    only_bad.push_back(baysor_test::cell_polygon(8, bad));
 
     const std::string out = path("nothing.parquet");
     baysor::save_polygons_geoparquet(only_bad, out);
@@ -689,8 +693,8 @@ TEST_F(Cov4OutputFiles, SavePolygonsGeoParquetWritesNothingWithoutValidCells) {
 // ============================================================================
 
 TEST_F(Cov4OutputFiles, SavePolygonStackGeoJsonWrites2dAnd3dOutputs) {
-    auto coll2d = baysor_test::triangle_polygon("cell_2d");
-    auto coll_z = baysor_test::triangle_polygon("cell_z");
+    auto coll2d = baysor_test::triangle_polygon(2);
+    auto coll_z = baysor_test::triangle_polygon(3);
 
     baysor::OutputPaths paths;
     paths.polygons_2d = path("stack_2d.json");
@@ -700,16 +704,16 @@ TEST_F(Cov4OutputFiles, SavePolygonStackGeoJsonWrites2dAnd3dOutputs) {
 
     auto j2d = nlohmann::json::parse(read_text_file(paths.polygons_2d));
     EXPECT_EQ(j2d["type"], "FeatureCollection");
-    EXPECT_EQ(j2d["features"][0]["id"], "cell_2d");
+    EXPECT_EQ(j2d["features"][0]["id"], "cell_2");
 
     auto j3d = nlohmann::json::parse(read_text_file(paths.polygons_3d));
     ASSERT_TRUE(j3d.contains("z0"));
     EXPECT_EQ(j3d["z0"]["type"], "FeatureCollection");
-    EXPECT_EQ(j3d["z0"]["features"][0]["id"], "cell_z");
+    EXPECT_EQ(j3d["z0"]["features"][0]["id"], "cell_3");
 }
 
 TEST_F(Cov4OutputFiles, SavePolygonStackGeoJsonEdgeCases) {
-    auto coll2d = baysor_test::triangle_polygon("cell_2d");
+    auto coll2d = baysor_test::triangle_polygon(2);
 
     // 2D-only stack: 3D file must not be created.
     baysor::OutputPaths only2d;
@@ -733,11 +737,11 @@ TEST_F(Cov4OutputFiles, SavePolygonStackGeoJsonEdgeCases) {
 }
 
 TEST_F(Cov4OutputFiles, SavePolygonStackGeoParquetSplitsLayers) {
-    auto coll2d = baysor_test::triangle_polygon("cell_2d");
-    auto coll_z = baysor_test::triangle_polygon("cell_z");
+    auto coll2d = baysor_test::triangle_polygon(2);
+    auto coll_z = baysor_test::triangle_polygon(3);
     Eigen::MatrixXd bad(3, 3);
     bad.setZero();
-    coll_z["cell_bad"] = bad;
+    coll_z.push_back(baysor_test::cell_polygon(4, bad));
 
     baysor::OutputPaths paths;
     paths.polygons_2d = path("stack_2d.parquet");
@@ -748,7 +752,7 @@ TEST_F(Cov4OutputFiles, SavePolygonStackGeoParquetSplitsLayers) {
     auto t2d = read_parquet(paths.polygons_2d);
     ASSERT_NE(t2d, nullptr);
     EXPECT_EQ(t2d->num_rows(), 1);
-    EXPECT_EQ(string_column(*t2d, "cell"), (std::vector<std::string>{"cell_2d"}));
+    EXPECT_EQ(string_column(*t2d, "cell"), (std::vector<std::string>{"cell_2"}));
     EXPECT_NE(parquet_footer_kv(paths.polygons_2d, "geo")
                   .find("\"primary_column\":\"geom\""),
               std::string::npos);
@@ -758,12 +762,12 @@ TEST_F(Cov4OutputFiles, SavePolygonStackGeoParquetSplitsLayers) {
     EXPECT_EQ(t3d->num_rows(), 1);  // degenerate cell dropped
     EXPECT_EQ(field_names(*t3d),
               (std::vector<std::string>{"cell", "layer", "n_vertices", "geom"}));
-    EXPECT_EQ(string_column(*t3d, "cell"), (std::vector<std::string>{"cell_z"}));
+    EXPECT_EQ(string_column(*t3d, "cell"), (std::vector<std::string>{"cell_3"}));
     EXPECT_EQ(string_column(*t3d, "layer"), (std::vector<std::string>{"z0"}));
 }
 
 TEST_F(Cov4OutputFiles, SavePolygonStackGeoParquetEdgeCases) {
-    auto coll2d = baysor_test::triangle_polygon("cell_2d");
+    auto coll2d = baysor_test::triangle_polygon(2);
 
     // 2D-only stack: no 3D parquet output.
     baysor::OutputPaths only2d;

@@ -311,6 +311,55 @@ TEST(ChunkCli, ThePlanRaisesTheSoftLimitOfOpenFilesForTheStore) {
     EXPECT_NE((r.out + r.err).find("ulimit -n"), std::string::npos) << r.out << r.err;
 }
 
+
+/// Copy a CSV and append exact copies of its first `n_dup` data rows, so the
+/// polygon stage sees duplicate points inside the tissue.
+std::string with_duplicate_rows(const TempDir& tmp, const std::string& csv,
+                                const std::string& name, int n_dup) {
+    std::ifstream in(csv);
+    std::ofstream out(tmp.path / name);
+    std::string line;
+    EXPECT_TRUE(std::getline(in, line));
+    out << line << "\n";
+    std::vector<std::string> rows;
+    while (std::getline(in, line)) {
+        if (line.empty()) continue;
+        out << line << "\n";
+        if (static_cast<int>(rows.size()) < n_dup) rows.push_back(line);
+    }
+    for (const auto& row : rows) out << row << "\n";
+    return (tmp.path / name).string();
+}
+
+TEST(ChunkCli, ResumeInFinalisationGivesTheSamePolygons) {
+    // E-24 / RUNNER-OD-2 (a): a chunk interrupted inside the finalisation
+    // resumes to the polygon files of the uninterrupted run.
+    TempDir tmp("chunk_final_polygons");
+    const std::string field = write_field(tmp, "field.csv", 10, 8, 12, 200);
+    const std::string f = with_duplicate_rows(tmp, field, "field_dup.csv", 200);
+    const std::string opts =
+        " -m 5 -s 4 --iters 12 -t 1 --skip-ncv-color --n-clusters 2 --chunk-size 1000";
+    const std::string ref_out = tmp.file("ref_out");
+    const std::string ref_scratch = tmp.file("ref_scratch");
+    auto r = run_cli(tmp, "run '" + f + "'" + opts + " --chunk-scratch '" + ref_scratch +
+                               "' --keep-scratch -o '" + ref_out + "'");
+    ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
+    const std::string out = tmp.file("out");
+    const std::string scratch = tmp.file("scratch");
+    const std::string run = "run '" + f + "'" + opts + " --chunk-scratch '" + scratch +
+                            "' --keep-scratch -o '" + out + "'";
+    auto first = run_cli(tmp, run, "BAYSOR_TEST=interrupt_at=finalize:2");
+    ASSERT_EQ(first.exit_code, 143) << first.out << first.err;
+    ASSERT_TRUE(fs::exists(fs::path(scratch) / "final" / "final-1.json"));
+    const auto resumed = run_cli(tmp, run + " --resume");
+    ASSERT_EQ(resumed.exit_code, 0) << resumed.out << resumed.err;
+    EXPECT_EQ(read_text_file(fs::path(ref_out) / "segmentation_polygons_2d.json"),
+              read_text_file(fs::path(out) / "segmentation_polygons_2d.json"));
+    // The first chunk was kept by its finalisation marker; the second was redone.
+    const std::string log = resumed.out + resumed.err;
+    EXPECT_NE(log.find("finalised by an earlier run"), std::string::npos) << log;
+}
+
 TEST(ChunkCli, SeveralChunksWriteOneSetOfOutputsAndResume) {
     TempDir tmp("chunk_multi");
     const std::string f = write_field(tmp, "field.csv", 20, 15, 12, 400);

@@ -141,11 +141,11 @@ TEST(ComponentMerge, ParquetTables) {
 // Polygons
 // ---------------------------------------------------------------------------
 
-PolygonCollection square(const std::string& cell, double x0) {
+PolygonCollection square(std::int64_t cell, double x0) {
     Eigen::MatrixXd p(2, 4);
     p << x0, x0 + 1, x0 + 1, x0, 0, 0, 1, 1;
     PolygonCollection c;
-    c.emplace(cell, p);
+    c.push_back(baysor_test::cell_polygon(cell, p));
     return c;
 }
 
@@ -172,8 +172,8 @@ TEST(ComponentMerge, GeoJsonPolygons) {
     using Cells = std::vector<std::pair<std::string, double>>;
     for (const std::string format : {"FeatureCollection", "GeometryCollection", "GeometryCollectionLegacy"}) {
         const baysor::PolygonFormat fmt = baysor::parse_polygon_format(format);
-        save_polygons_geojson(square("cell_1", 0), tmp.file("a.json"), fmt);
-        save_polygons_geojson(square("cell_2", 10), tmp.file("b.json"), fmt);
+        save_polygons_geojson(square(1, 0), tmp.file("a.json"), fmt);
+        save_polygons_geojson(square(2, 10), tmp.file("b.json"), fmt);
         const auto out = tmp.file("m.json");
         merge_geojson_polygons({{tmp.file("a.json"), 1, 0}, {tmp.file("b.json"), 2, 3}}, out, fmt, false);
         const auto merged = nlohmann::json::parse(read_text_file(out));
@@ -192,8 +192,8 @@ TEST(ComponentMerge, GeoJsonPolygons) {
     pa.polygons_3d = tmp.file("a3.json");
     pb.polygons_2d = tmp.file("b2.json");
     pb.polygons_3d = tmp.file("b3.json");
-    PolygonStack a = {{"2d", square("cell_1", 0)}, {"1.5", square("cell_1", 0)}, {"2.5", square("cell_1", 0)}};
-    PolygonStack b = {{"2d", square("cell_1", 5)}, {"2.5", square("cell_1", 5)}, {"3.5", square("cell_1", 5)}};
+    PolygonStack a = {{"2d", square(1, 0)}, {"1.5", square(1, 0)}, {"2.5", square(1, 0)}};
+    PolygonStack b = {{"2d", square(1, 5)}, {"2.5", square(1, 5)}, {"3.5", square(1, 5)}};
     save_polygon_stack_geojson(a, pa, baysor::PolygonFormat::FeatureCollection);
     save_polygon_stack_geojson(b, pb, baysor::PolygonFormat::FeatureCollection);
     merge_geojson_polygons({{pa.polygons_3d, 1, 0}, {pb.polygons_3d, 2, 2}}, tmp.file("m3.json"),

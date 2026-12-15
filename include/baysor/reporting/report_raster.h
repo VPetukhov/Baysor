@@ -175,7 +175,7 @@ std::vector<double> finite_quantiles(const std::vector<double>& values, const st
 
 /// Cell polygons with their bounding boxes, ordered by cell id.
 struct PolygonSet {
-    std::vector<int> cell_id;     ///< numeric id parsed from names like "cell_12" (0 if none)
+    std::vector<int> cell_id;     ///< cell id (1-based)
     std::vector<std::vector<double>> coords;  ///< x0, y0, x1, y1, ... per polygon
     std::vector<BBox> bbox;
     bool empty() const { return coords.empty(); }

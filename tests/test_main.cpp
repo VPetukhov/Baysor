@@ -1322,15 +1322,15 @@ static void expect_polygon_collection_near(
     double tol = 1e-10
 ) {
     ASSERT_EQ(actual.size(), expected.size());
-    for (const auto& [cell, expected_poly] : expected) {
-        auto it = actual.find(cell);
-        ASSERT_NE(it, actual.end()) << cell;
-        auto actual_vertices = canonical_polygon_vertices(it->second);
-        auto expected_vertices = canonical_polygon_vertices(expected_poly);
-        ASSERT_EQ(actual_vertices.size(), expected_vertices.size()) << cell;
+    for (const auto& entry : expected) {
+        const auto* found = baysor_test::find_cell_polygon(actual, entry.cell);
+        ASSERT_NE(found, nullptr) << entry.cell;
+        auto actual_vertices = canonical_polygon_vertices(found->polygon);
+        auto expected_vertices = canonical_polygon_vertices(entry.polygon);
+        ASSERT_EQ(actual_vertices.size(), expected_vertices.size()) << entry.cell;
         for (size_t i = 0; i < expected_vertices.size(); ++i) {
-            EXPECT_NEAR(actual_vertices[i].first, expected_vertices[i].first, tol) << cell;
-            EXPECT_NEAR(actual_vertices[i].second, expected_vertices[i].second, tol) << cell;
+            EXPECT_NEAR(actual_vertices[i].first, expected_vertices[i].first, tol) << entry.cell;
+            EXPECT_NEAR(actual_vertices[i].second, expected_vertices[i].second, tol) << entry.cell;
         }
     }
 }
@@ -1347,16 +1347,17 @@ TEST(BoundaryEstimation, BoundaryPolygonsAuto3DPerZ) {
     pos.col(7) << 10.0, 12.0, 1.0;
 
     std::vector<int> assignment = {1, 1, 1, 1, 2, 2, 2, 2};
-    std::vector<std::string> cell_names = {"cell_1", "cell_2"};
 
     auto stack = baysor::boundary_polygons_auto(
-        pos, assignment, /*estimate_per_z=*/true, &cell_names, /*verbose=*/false,
+        pos, assignment, /*estimate_per_z=*/true, /*verbose=*/false,
         /*max_z_slices=*/10, baysor::PolygonStyle::Smooth);
     const auto& joined = stack.front().second;
 
     ASSERT_EQ(joined.size(), 2u);
-    EXPECT_GT(joined.at("cell_1").cols(), 0);
-    EXPECT_GT(joined.at("cell_2").cols(), 0);
+    ASSERT_EQ(joined[0].cell, 1);
+    ASSERT_EQ(joined[1].cell, 2);
+    EXPECT_GT(joined[0].polygon.cols(), 0);
+    EXPECT_GT(joined[1].polygon.cols(), 0);
 
     ASSERT_GE(stack.size(), 3u);
     EXPECT_EQ(stack[0].first, "2d");
@@ -1367,11 +1368,11 @@ TEST(BoundaryEstimation, BoundaryPolygonsAuto3DPerZ) {
         if (layer == "0") {
             saw_z0 = true;
             ASSERT_EQ(polys.size(), 1u);
-            EXPECT_TRUE(polys.count("cell_1"));
+            EXPECT_EQ(polys[0].cell, 1);
         } else if (layer == "1") {
             saw_z1 = true;
             ASSERT_EQ(polys.size(), 1u);
-            EXPECT_TRUE(polys.count("cell_2"));
+            EXPECT_EQ(polys[0].cell, 2);
         }
     }
     EXPECT_TRUE(saw_z0);
@@ -1383,7 +1384,6 @@ TEST(BoundaryEstimation, BoundaryPolygonsAutoStableAcrossThreadCounts) {
     constexpr int points_per_cell = 4;
     Eigen::MatrixXd pos(3, n_cells * points_per_cell);
     std::vector<int> assignment(n_cells * points_per_cell);
-    std::vector<std::string> cell_names = {"cell_1", "cell_2", "cell_3", "cell_4"};
 
     auto add_square = [&](int cell, double x0, double y0, double z) {
         const int offset = (cell - 1) * points_per_cell;
@@ -1401,12 +1401,12 @@ TEST(BoundaryEstimation, BoundaryPolygonsAutoStableAcrossThreadCounts) {
 
     baysor_test::PoolSizeGuard pool(1);
     auto stack_1 = baysor::boundary_polygons_auto(
-        pos, assignment, /*estimate_per_z=*/true, &cell_names, /*verbose=*/false,
+        pos, assignment, /*estimate_per_z=*/true, /*verbose=*/false,
         /*max_z_slices=*/10, baysor::PolygonStyle::Smooth);
     const auto& joined_1 = stack_1.front().second;
     baysor::set_thread_pool_size(4);
     auto stack_4 = baysor::boundary_polygons_auto(
-        pos, assignment, /*estimate_per_z=*/true, &cell_names, /*verbose=*/false,
+        pos, assignment, /*estimate_per_z=*/true, /*verbose=*/false,
         /*max_z_slices=*/10, baysor::PolygonStyle::Smooth);
     const auto& joined_4 = stack_4.front().second;
 
