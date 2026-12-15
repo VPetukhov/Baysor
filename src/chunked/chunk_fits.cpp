@@ -2053,7 +2053,6 @@ ProfileFitResult fit_profile_chunks(const std::string& dir,
                 chunk->core.data(), probs, &e_step_records);
             total.max_diff = std::max(total.max_diff, stats.max_diff);
             total.changed += stats.changed;
-            total.above_tol += stats.above_tol;
             total.above_tol_counted += stats.above_tol_counted;
             const std::vector<std::uint8_t>* core = &chunk->core;
             accumulate_profile_sums(*input, core, probs, n_clusters, &sums);
@@ -2067,10 +2066,12 @@ ProfileFitResult fit_profile_chunks(const std::string& dir,
         result.max_diffs.push_back(total.max_diff);
         result.change_fracs.push_back(static_cast<double>(total.changed) /
                                       static_cast<double>(std::max<std::int64_t>(1, n_core)));
+        // The stop rule and the reported share count the core rows only (the
+        // monolith's rule on the piece's core molecules).
         const double above_tol_frac = static_cast<double>(total.above_tol_counted) /
                                       static_cast<double>(std::max<std::int64_t>(1, n_core));
         result.above_tol_fracs.push_back(above_tol_frac);
-        above_tol_counts.push_back(total.above_tol);
+        above_tol_counts.push_back(total.above_tol_counted);
         if (options.log) {
             const double iter_seconds = seconds_since(iter_t0);
             spdlog::info("Profile iteration {}: max_diff={:.4f}, share_above_tol={:.2e}, "
@@ -2089,7 +2090,8 @@ ProfileFitResult fit_profile_chunks(const std::string& dir,
                 spdlog::info("Chunk profile fit converged after {} iterations. Max diff: {:.4f}. "
                              "Share changed by >= {}: {:.2e}.", result.iterations, total.max_diff,
                              options.cluster_tolerance,
-                             static_cast<double>(total.above_tol) / static_cast<double>(n_core));
+                             static_cast<double>(total.above_tol_counted) /
+                                 static_cast<double>(n_core));
             break;
         }
     }

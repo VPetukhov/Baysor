@@ -796,6 +796,41 @@ TEST(MrfChunks, SingleChunkMatchesMonolithTrajectoryLabelsAndMatrix) {
                           static_cast<std::size_t>(chunk_matrix.size()) * sizeof(double)), 0);
 }
 
+// FITSB-OD-1: the stop rule of a cut piece counts core rows only, the same
+// count the report plots; a chunk with a whole-piece halo repeats many rows
+// that must not delay the stop.
+TEST(MrfChunks, CutPieceStopRuleCountsCoreRowsOnly) {
+    TempDir dir("mrf_stop_core");
+    const StoreFixture fixture = build_store(dir, 3, 60.0, /*single_chunk=*/false,
+                                             /*halo_um=*/1000.0, /*budget=*/300);
+    ChunkFitOptions opts = mrf_fit_options();
+    opts.cluster_max_iters = 300;
+    const ChunkComponentFit fit = fit_chunk_component(fixture.store, 1, opts);
+    ASSERT_GE(fit.chunks.size(), 2u);
+    ASSERT_FALSE(fit.profile_above_tol_fracs.empty());
+    const std::int64_t n_core = fit.n_molecules;
+    const int window = fit.profile_stop_window;
+    ASSERT_GT(window, 0);
+    const auto& fracs = fit.profile_above_tol_fracs;
+    int core_stop = -1;
+    for (std::size_t t = 0; t < fracs.size() && core_stop < 0; ++t) {
+        if (t + 1 < static_cast<std::size_t>(window)) continue;
+        bool low = true;
+        for (std::size_t u = t + 1 - static_cast<std::size_t>(window); u <= t; ++u) {
+            const std::int64_t count = static_cast<std::int64_t>(
+                std::llround(fracs[u] * static_cast<double>(n_core)));
+            if (count > n_core / 1000) {
+                low = false;
+                break;
+            }
+        }
+        if (low) core_stop = static_cast<int>(t + 1);
+    }
+    EXPECT_EQ(fit.profile_converged, core_stop > 0);
+    if (fit.profile_converged) EXPECT_EQ(fit.profile_iterations, core_stop);
+    else EXPECT_LT(core_stop, 0);
+}
+
 TEST(MrfChunks, SeveralChunksDoNotDependOnThreadsOrProbabilityStorage) {
     TempDir dir("mrf_threads");
     const StoreFixture fixture = build_store(dir, 3, 60.0, /*single_chunk=*/false,
