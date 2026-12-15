@@ -25,11 +25,8 @@
 // arrays back, so the next read neither allocates nor copies them.
 //
 // It also does not depend on the thread count: the class sizes and the
-// M-step sums are accumulated block by block, row by row, in a fixed order.
-// The one exception is the one-block fit that `fit_noise_probabilities()`
-// runs, which sums the class sizes with the historical `parallel_reduce` so
-// that today's in-memory fit keeps its bytes (that sum is the one place where
-// the historical result depends on the thread count).
+// M-step sums are accumulated block by block, row by row, in a fixed order,
+// for the one-block fit and for a streamed piece alike.
 
 #include "baysor/processing/global_params.h"
 #include "baysor/processing/models/molecule_graph.h"
@@ -164,8 +161,7 @@ struct BlockNoiseFitResult {
 /// Run the two-component EM over `blocks`.
 ///
 /// One block whose `core()` is nullptr (what `fit_noise_probabilities()`
-/// builds) reproduces the historical in-memory fit bitwise, at any thread
-/// count.
+/// builds) is the in-memory fit; its result is the same at any thread count.
 BlockNoiseFitResult fit_noise_probabilities_blocks(
     const std::vector<NoiseFitBlock*>& blocks,
     const BlockNoiseFitOptions& options

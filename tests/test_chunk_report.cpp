@@ -185,7 +185,7 @@ TEST(ChunkReport, OutlinesAreReadForTheWindowsOnly) {
         Eigen::MatrixXd m(2, 4);
         m << x0, x0 + 1, x0 + 1, x0,
              y0, y0, y0 + 1, y0 + 1;
-        all["cell_" + std::to_string(cell)] = std::move(m);
+        all.push_back(baysor_test::cell_polygon(cell, std::move(m)));
     };
     add(1, 0, 0);
     add(2, 10, 0);
@@ -197,9 +197,11 @@ TEST(ChunkReport, OutlinesAreReadForTheWindowsOnly) {
     PolygonCollection kept;
     EXPECT_EQ(read_chunk_outlines_in_windows(path, windows, /*cell_offset=*/100, &kept), 2u);
     ASSERT_EQ(kept.size(), 2u);
-    EXPECT_EQ(kept.count("cell_101"), 1u);
-    EXPECT_EQ(kept.count("cell_103"), 1u);
-    EXPECT_EQ(kept.at("cell_101").cols(), 4);
+    const auto* p101 = baysor_test::find_cell_polygon(kept, 101);
+    const auto* p103 = baysor_test::find_cell_polygon(kept, 103);
+    ASSERT_NE(p101, nullptr);
+    ASSERT_NE(p103, nullptr);
+    EXPECT_EQ(p101->polygon.cols(), 4);
     // A window that holds no cell keeps none.
     PolygonCollection none;
     EXPECT_EQ(read_chunk_outlines_in_windows(path, {{500, 500, 600, 600}}, 0, &none), 0u);

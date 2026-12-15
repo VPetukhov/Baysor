@@ -5,12 +5,37 @@
 namespace baysor {
 
 // main_segment_per_cell[ci]: the segment with the highest fraction of its
-// molecules in component ci (0 if none)
+// molecules in component ci (0 if none). The selection is independent of the
+// map's iteration order: an exact tie goes to the smaller segment id.
 template<int N, class IdxT>
 static void update_main_segment(BmmData<N, IdxT>& data, int ci) {
     int   best_seg   = 0;
     double best_frac = 0.0;
     int   best_size  = 0;
+    int   best_nms   = 0;
+
+    auto wins = [&](int si, int nms, int seg_size, double frac) {
+        // Matches Julia: (frac > best_frac + 1e-10) or
+        // (nms == seg_size && seg_size > best_size); the two comparisons below
+        // that the map order used to decide are ties, resolved by the smaller
+        // segment id.
+        if (best_seg == 0) {
+            return frac > best_frac + 1e-10
+                || (nms == seg_size && seg_size > best_size);
+        }
+        if (frac > best_frac + 1e-10) return true;
+        if (frac < best_frac - 1e-10) return false;
+        const bool full = (nms == seg_size);
+        const bool best_full = (best_nms == best_size);
+        if (full && best_full) {
+            if (seg_size != best_size) return seg_size > best_size;
+        } else if (full && seg_size > best_size) {
+            return true;
+        } else if (best_full && best_size > seg_size) {
+            return false;
+        }
+        return si < best_seg;
+    };
 
     for (const auto& [si, nms] : data.components[ci].n_molecules_per_segment) {
         if (si <= 0 || si > static_cast<int>(data.n_molecules_per_segment.size())) continue;
@@ -18,12 +43,11 @@ static void update_main_segment(BmmData<N, IdxT>& data, int ci) {
         if (seg_size <= 0) continue;
         double frac = static_cast<double>(nms) / seg_size;
 
-        // Matches Julia: (frac > best_frac + 1e-10) or (nms == seg_size && seg_size > best_size)
-        if (frac > best_frac + 1e-10
-            || (nms == seg_size && seg_size > best_size)) {
+        if (wins(si, nms, seg_size, frac)) {
             best_frac = frac;
             best_seg  = si;
             best_size = seg_size;
+            best_nms  = nms;
         }
     }
     data.main_segment_per_cell[ci] = best_seg;
@@ -42,27 +66,6 @@ std::vector<int> BmmData<N, IdxT>::cell_of_guid() const {
 
 template<int N, class IdxT>
 void BmmData<N, IdxT>::assign(std::int64_t mol_id, int component_id) {
-    int old_id = assignment[mol_id];
-    if (old_id == component_id) return;
-
-    // Update per-segment bookkeeping (only when prior segmentation is active)
-    if (!segment_per_molecule.empty()) {
-        int seg_id = segment_per_molecule[mol_id];
-        if (seg_id > 0) {
-            if (component_id > 0) {
-                components[component_id - 1].n_molecules_per_segment[seg_id]++;
-            }
-            if (old_id > 0) {
-                auto& seg_map = components[old_id - 1].n_molecules_per_segment;
-                auto it = seg_map.find(seg_id);
-                if (it != seg_map.end()) {
-                    it->second--;
-                    if (it->second <= 0) seg_map.erase(it);
-                }
-            }
-        }
-    }
-
     assignment[mol_id] = component_id;
 }
 

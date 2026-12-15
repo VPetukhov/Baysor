@@ -313,7 +313,8 @@ TEST(Cov3Data_Utils, KnnKthDistancesMatchesFullKnnResult) {
 // ============================================================================
 
 TEST(Cov3Data_Triangulation, NormalizePointsJittersDuplicates) {
-    // Draws from the global RNG to jitter duplicates: restore it afterwards.
+    // The polygon jitter is seeded per call: it neither reads nor advances
+    // the run's global stream.
     baysor_test::GlobalRngGuard rng_guard;
     Eigen::MatrixXd pts(2, 4);
     pts.col(0) << 5.0, 5.0;
@@ -321,9 +322,18 @@ TEST(Cov3Data_Triangulation, NormalizePointsJittersDuplicates) {
     pts.col(2) << 6.0, 5.0;
     pts.col(3) << 5.0, 6.0;
 
-    const Eigen::MatrixXd out = baysor::normalize_points(pts);
+    baysor::reset_global_xoshiro_rng(5);
+    const auto state = baysor::global_xoshiro_rng().state();
+    double normalization_factor = 1.0, mean_nn_distance = 0.0;
+    const Eigen::MatrixXd out =
+        baysor::normalize_points(pts, &normalization_factor, &mean_nn_distance);
+    EXPECT_EQ(baysor::global_xoshiro_rng().state(), state);
     ASSERT_EQ(out.rows(), 2);
     ASSERT_EQ(out.cols(), 4);
+    const auto raw_nn = baysor::knn_kth_distances(pts, 2, 1);
+    const double raw_mean =
+        std::accumulate(raw_nn.begin(), raw_nn.end(), 0.0) / static_cast<double>(raw_nn.size());
+    EXPECT_NEAR(mean_nn_distance, raw_mean, 1e-9);
 
     // Without jitter both duplicates would map to exactly the same value;
     // normalize_points perturbs them by < 1e-4 to break KNN self-loops.
@@ -332,6 +342,11 @@ TEST(Cov3Data_Triangulation, NormalizePointsJittersDuplicates) {
     const double delta = std::sqrt(dx * dx + dy * dy);
     EXPECT_GT(delta, 0.0);
     EXPECT_LT(delta, 1e-4);
+
+    // A second call with a moved global stream gives the same polygon input.
+    baysor::reset_global_xoshiro_rng(99);
+    const Eigen::MatrixXd again = baysor::normalize_points(pts);
+    EXPECT_EQ(again, out);
 
     // Non-duplicate points keep their relative placement inside [1.01, ~1.9].
     EXPECT_GT(out.minCoeff(), 1.0);
@@ -756,23 +771,22 @@ TEST(Cov3Data_Initialization, InitializeBmmDataHandsOverPositionsAndAssignment) 
 // boundary_estimation.cpp
 // ============================================================================
 
-TEST(Cov3Data_Boundary, DirectCall2DUsesDefaultCellNames) {
-    // Two well-separated 2x2 squares, no cell_names pointer (legacy polygons:
-    // the hull of each square).
+TEST(Cov3Data_Boundary, DirectCall2DReturnsCellsInIdOrder) {
+    // Two well-separated 2x2 squares (legacy polygons: the hull of each).
     Eigen::MatrixXd pos(2, 8);
     pos << 0.0, 2.0, 2.0, 0.0, 10.0, 12.0, 12.0, 10.0,
            0.0, 0.0, 2.0, 2.0,  0.0,  0.0,  2.0,  2.0;
     std::vector<int> labels = {1, 1, 1, 1, 2, 2, 2, 2};
 
-    auto polys = baysor::boundary_polygons(pos, labels, nullptr, 0.01, baysor::PolygonStyle::Legacy);
+    auto polys = baysor::boundary_polygons(pos, labels, 0.01, baysor::PolygonStyle::Legacy);
 
     ASSERT_EQ(polys.size(), 2u);
-    ASSERT_EQ(polys.count("1"), 1u);
-    ASSERT_EQ(polys.count("2"), 1u);
-    ASSERT_EQ(polys.at("1").cols(), 4);
-    ASSERT_EQ(polys.at("2").cols(), 4);
-    EXPECT_NEAR(baysor::polygon_area(polys.at("1")), 4.0, 1e-9);
-    EXPECT_NEAR(baysor::polygon_area(polys.at("2")), 4.0, 1e-9);
+    EXPECT_EQ(polys[0].cell, 1);
+    EXPECT_EQ(polys[1].cell, 2);
+    ASSERT_EQ(polys[0].polygon.cols(), 4);
+    ASSERT_EQ(polys[1].polygon.cols(), 4);
+    EXPECT_NEAR(baysor::polygon_area(polys[0].polygon), 4.0, 1e-9);
+    EXPECT_NEAR(baysor::polygon_area(polys[1].polygon), 4.0, 1e-9);
 }
 
 
@@ -826,14 +840,14 @@ TEST(Cov3Data_Boundary, AutoWithoutPerZReturnsSingleLayer) {
     std::vector<int> labels = {1, 1, 1, 1};
 
     auto stack = baysor::boundary_polygons_auto(
-        pos, labels, /*estimate_per_z=*/true, /*cell_names=*/nullptr, /*verbose=*/true,
+        pos, labels, /*estimate_per_z=*/true, /*verbose=*/true,
         /*max_z_slices=*/10, baysor::PolygonStyle::Smooth);
     const auto& joined = stack.front().second;
 
     ASSERT_EQ(stack.size(), 1u);
     EXPECT_EQ(stack[0].first, "2d");
     ASSERT_EQ(joined.size(), 1u);
-    EXPECT_EQ(joined.count("1"), 1u);
+    EXPECT_EQ(joined[0].cell, 1);
 }
 
 TEST(Cov3Data_Boundary, AdmixtureInsideBoundaryTriangleCutsTheBorder) {
@@ -844,7 +858,7 @@ TEST(Cov3Data_Boundary, AdmixtureInsideBoundaryTriangleCutsTheBorder) {
     with_intruder << 0.0, 4.0, 4.0, 0.0, 2.0, 2.0,
                      0.0, 0.0, 4.0, 4.0, 1.8, 0.9;
     std::vector<int> labels_with = {1, 1, 1, 1, 1, 2};
-    auto polys_with = baysor::boundary_polygons(with_intruder, labels_with, nullptr, 0.01,
+    auto polys_with = baysor::boundary_polygons(with_intruder, labels_with, 0.01,
                                                 baysor::PolygonStyle::Legacy);
 
     // Without the intruder the border is the plain 4-gon of the square.
@@ -852,21 +866,24 @@ TEST(Cov3Data_Boundary, AdmixtureInsideBoundaryTriangleCutsTheBorder) {
     clean << 0.0, 4.0, 4.0, 0.0, 2.0,
              0.0, 0.0, 4.0, 4.0, 1.8;
     std::vector<int> labels_clean(5, 1);
-    auto polys_clean = baysor::boundary_polygons(clean, labels_clean, nullptr, 0.01,
+    auto polys_clean = baysor::boundary_polygons(clean, labels_clean, 0.01,
                                                  baysor::PolygonStyle::Legacy);
 
-    ASSERT_EQ(polys_clean.count("1"), 1u);
-    ASSERT_EQ(polys_clean.at("1").cols(), 4);
-    EXPECT_NEAR(baysor::polygon_area(polys_clean.at("1")), 16.0, 1e-9);
+    const auto* clean1 = baysor_test::find_cell_polygon(polys_clean, 1);
+    ASSERT_NE(clean1, nullptr);
+    ASSERT_EQ(clean1->polygon.cols(), 4);
+    EXPECT_NEAR(baysor::polygon_area(clean1->polygon), 16.0, 1e-9);
 
     // With the admixture point the boundary triangle is excluded and the
     // border reroutes through the interior center: a 5-gon of area 12.4.
-    ASSERT_EQ(polys_with.count("1"), 1u);
-    ASSERT_EQ(polys_with.at("1").cols(), 5);
-    EXPECT_NEAR(baysor::polygon_area(polys_with.at("1")), 12.4, 1e-9);
+    const auto* with1 = baysor_test::find_cell_polygon(polys_with, 1);
+    ASSERT_NE(with1, nullptr);
+    ASSERT_EQ(with1->polygon.cols(), 5);
+    EXPECT_NEAR(baysor::polygon_area(with1->polygon), 12.4, 1e-9);
     // The intruder cell keeps its 4-point star polygon.
-    ASSERT_EQ(polys_with.count("2"), 1u);
-    EXPECT_EQ(polys_with.at("2").cols(), 4);
+    const auto* with2 = baysor_test::find_cell_polygon(polys_with, 2);
+    ASSERT_NE(with2, nullptr);
+    EXPECT_EQ(with2->polygon.cols(), 4);
 }
 
 TEST(Cov3Data_Boundary, AdmixtureSkipGuardKeepsConvexPentagonBorder) {
@@ -884,18 +901,20 @@ TEST(Cov3Data_Boundary, AdmixtureSkipGuardKeepsConvexPentagonBorder) {
              0.0, 0.0, 4.0, 6.0, 4.0;
     std::vector<int> labels_clean(5, 1);
 
-    auto polys_with = baysor::boundary_polygons(with_intruder, labels_with, nullptr, 0.01,
+    auto polys_with = baysor::boundary_polygons(with_intruder, labels_with, 0.01,
                                                 baysor::PolygonStyle::Legacy);
-    auto polys_clean = baysor::boundary_polygons(clean, labels_clean, nullptr, 0.01,
+    auto polys_clean = baysor::boundary_polygons(clean, labels_clean, 0.01,
                                                  baysor::PolygonStyle::Legacy);
 
-    ASSERT_EQ(polys_clean.count("1"), 1u);
-    ASSERT_EQ(polys_with.count("1"), 1u);
-    ASSERT_EQ(polys_clean.at("1").cols(), 5);
-    ASSERT_EQ(polys_with.at("1").cols(), 5);
+    const auto* clean1 = baysor_test::find_cell_polygon(polys_clean, 1);
+    const auto* with1 = baysor_test::find_cell_polygon(polys_with, 1);
+    ASSERT_NE(clean1, nullptr);
+    ASSERT_NE(with1, nullptr);
+    ASSERT_EQ(clean1->polygon.cols(), 5);
+    ASSERT_EQ(with1->polygon.cols(), 5);
     // The skip guard keeps the full pentagon boundary: area 20 either way.
-    EXPECT_NEAR(baysor::polygon_area(polys_clean.at("1")), 20.0, 1e-9);
-    EXPECT_NEAR(baysor::polygon_area(polys_with.at("1")), 20.0, 1e-9);
+    EXPECT_NEAR(baysor::polygon_area(clean1->polygon), 20.0, 1e-9);
+    EXPECT_NEAR(baysor::polygon_area(with1->polygon), 20.0, 1e-9);
 }
 
 TEST(Cov3Data_Boundary, AutoBinnedZStackProducesTenLayers) {
@@ -908,14 +927,15 @@ TEST(Cov3Data_Boundary, AutoBinnedZStackProducesTenLayers) {
         }
         std::vector<int> labels(n_mols, 1);
         return baysor::boundary_polygons_auto(
-            pos, labels, /*estimate_per_z=*/true, /*cell_names=*/nullptr, /*verbose=*/true,
+            pos, labels, /*estimate_per_z=*/true, /*verbose=*/true,
             /*max_z_slices=*/10, baysor::PolygonStyle::Smooth);
     };
 
     // 41 molecules: the 2.5% quantile index (0.025 * 40 = 1.0) is integral.
     auto stack41 = run(41);
     const auto& joined41 = stack41.front().second;
-    EXPECT_EQ(joined41.count("1"), 1u);
+    EXPECT_EQ(joined41.size(), 1u);
+    EXPECT_EQ(joined41[0].cell, 1);
     ASSERT_EQ(stack41.size(), 11u);           // "2d" + 10 binned layers
     EXPECT_EQ(stack41[0].first, "2d");
     std::set<std::string> layer_names;
@@ -930,7 +950,8 @@ TEST(Cov3Data_Boundary, AutoBinnedZStackProducesTenLayers) {
     // 42 molecules: both quantile indices are fractional (interpolation path).
     auto stack42 = run(42);
     const auto& joined42 = stack42.front().second;
-    EXPECT_EQ(joined42.count("1"), 1u);
+    EXPECT_EQ(joined42.size(), 1u);
+    EXPECT_EQ(joined42[0].cell, 1);
     ASSERT_EQ(stack42.size(), 11u);
     EXPECT_EQ(stack42[0].first, "2d");
     EXPECT_EQ(stack42[1].first.front(), '[');
@@ -951,22 +972,23 @@ TEST(Cov3Data_Boundary, AutoBinnedZStackHonoursCustomSliceLimit) {
         pos.col(o + 3) << 0.0, 2.0, z;
     }
     std::vector<int> labels(n_z * points_per_z, 1);
-    std::vector<std::string> cell_names = {"cell_1"};
 
     auto sink = std::make_shared<baysor_test::CapturingSink>();
     baysor_test::LoggerGuard logger(sink);
 
     auto count_layers = [&](int max_z_slices) {
         auto stack = baysor::boundary_polygons_auto(
-            pos, labels, /*estimate_per_z=*/true, &cell_names, /*verbose=*/true,
+            pos, labels, /*estimate_per_z=*/true, /*verbose=*/true,
             max_z_slices, baysor::PolygonStyle::Smooth);
         const auto& joined = stack.front().second;
-        EXPECT_EQ(joined.count("cell_1"), 1u);
+        EXPECT_EQ(joined.size(), 1u);
+        EXPECT_EQ(joined[0].cell, 1);
         EXPECT_EQ(stack[0].first, "2d");
         std::set<std::string> names;
         for (size_t i = 1; i < stack.size(); ++i) {
             names.insert(stack[i].first);
-            EXPECT_EQ(stack[i].second.count("cell_1"), 1u);
+            EXPECT_EQ(stack[i].second.size(), 1u);
+            if (!stack[i].second.empty()) EXPECT_EQ(stack[i].second[0].cell, 1);
         }
         EXPECT_EQ(names.size(), stack.size() - 1);  // distinct layer names
         return static_cast<int>(stack.size()) - 1;
@@ -1068,7 +1090,7 @@ TEST(Cov3Data_Neighborhood, DistanceFloorRetriesWhenNearestNeighborsCoincide) {
     pos << 0.0, 0.0, 0.0, 3.0, 10.0,
            0.0, 0.0, 0.0, 4.0,  0.0;
 
-    const double floor = baysor::neighborhood_distance_floor(pos);
+    const double floor = baysor::sampled_distance_floor(pos);
 
     // Closest non-zero distances: {5, 5, 5, 5, 10} -> median 5.
     EXPECT_DOUBLE_EQ(floor, 5.0);

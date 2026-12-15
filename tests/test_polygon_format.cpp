@@ -79,14 +79,13 @@ TEST(Cov165PolygonFormat, LegacyWritesIntegerCellIdsAndKeepsCellSetConsistent) {
     data.gene.assign(data.x.size(), 1);
     data.gene_names = {"G1"};
     const std::vector<int> assignment = {1, 1, 1, 1, 2, 2, 2, 3, 3};
-    const std::vector<std::string> cell_names = {"cell_1", "cell_2", "cell_3"};
 
     const std::string csv_path = tmp.file("segmentation.csv");
     baysor::save_molecule_table(data, assignment, data.gene_names, baysor::OutputStyle::Legacy, csv_path);
     const auto csv_cells = csv_assigned_cells(csv_path);
 
     const auto joined = baysor::boundary_polygons_auto(
-        data.position_matrix(), assignment, /*estimate_per_z=*/false, &cell_names, /*verbose=*/false,
+        data.position_matrix(), assignment, /*estimate_per_z=*/false, /*verbose=*/false,
         /*max_z_slices=*/10, baysor::PolygonStyle::Smooth).front().second;
 
     for (const std::string format : {"FeatureCollection", "GeometryCollection", "GeometryCollectionLegacy"}) {
@@ -105,10 +104,10 @@ TEST(Cov165PolygonFormat, LegacyWritesIntegerCellIdsAndKeepsCellSetConsistent) {
     }
 }
 
-TEST(Cov165PolygonFormat, LegacyRejectsNonIntegerCellIds) {
+TEST(Cov165PolygonFormat, LegacyRejectsNonPositiveCellIds) {
     baysor_test::TempDir tmp("cov165_legacy_bad");
-    EXPECT_THROW_MSG(baysor::save_polygons_geojson(baysor_test::triangle_polygon("not_a_number"), tmp.file("bad.json"),
+    EXPECT_THROW_MSG(baysor::save_polygons_geojson(baysor_test::triangle_polygon(0), tmp.file("bad.json"),
                                                    baysor::PolygonFormat::GeometryCollectionLegacy),
-                     std::runtime_error, "GeometryCollectionLegacy requires integer cell ids, got: not_a_number");
+                     std::runtime_error, "GeometryCollectionLegacy requires positive cell ids, got: 0");
 }
 

@@ -175,7 +175,7 @@ TEST(ChunkNcv, ModelRoundTripsThroughGlobalParams) {
 }
 
 
-// The fast colours' model fields survive the parameters file (format version 1).
+// The fast colours' model fields survive the parameters file (format version 2).
 TEST(ChunkNcv, FastModelRoundTripsThroughGlobalParams) {
     baysor::GlobalParams params;
     params.genes = {"A", "B"};
@@ -191,6 +191,7 @@ TEST(ChunkNcv, FastModelRoundTripsThroughGlobalParams) {
     model.fast_gene_coords << 1.0f, 2.0f,
                               3.0f, 4.0f,
                               5.0f, 6.0f;
+    model.fast_gene_fallback << 0.25f, -0.5f, 0.75f;
     model.fast_gene_used = {1, 0};
     model.fast_gene_used_count = 1;
     model.fast_gene_pca = true;
@@ -216,6 +217,8 @@ TEST(ChunkNcv, FastModelRoundTripsThroughGlobalParams) {
     EXPECT_DOUBLE_EQ(got.fast_graph_spread, 2.5);
     EXPECT_EQ(got.fast_calibration_molecules, 1234);
     EXPECT_EQ(got.fast_gene_used, model.fast_gene_used);
+    EXPECT_EQ(got.fast_gene_fallback, model.fast_gene_fallback);
+    EXPECT_EQ(got.version, baysor::kNcvModelVersion);
     ASSERT_EQ(got.fast_gene_coords.rows(), 3);
     ASSERT_EQ(got.fast_gene_coords.cols(), 2);
     EXPECT_EQ(std::memcmp(got.fast_gene_coords.data(), model.fast_gene_coords.data(),
@@ -281,5 +284,37 @@ TEST(ChunkNcv, ReusableAnchorIndexMatchesKnnParallel) {
                     << "k=" << k << " row " << i << " neighbour " << j;
             }
         }
+    }
+}
+
+// The hash-keyed per-bin anchor sample (NCV-OD-2) is order-free and streams:
+// the same candidates in another order, or in chunks, give the same anchors.
+TEST(ChunkNcv, AnchorSampleIsOrderFreeAndStreaming) {
+    std::mt19937 rng(19);
+    std::uniform_real_distribution<double> coord(0.0, 100.0);
+    std::vector<baysor::NcvAnchorCandidate> candidates;
+    for (std::int64_t i = 0; i < 5000; ++i) {
+        const double x = std::floor(coord(rng) * 2.0) / 2.0;
+        const double y = std::floor(coord(rng) * 2.0) / 2.0;
+        const int gene = 1 + static_cast<int>(i % 7);
+        candidates.push_back(baysor::make_ncv_anchor_candidate(i, x, y, 0.0, gene));
+    }
+    const baysor::NcvAnchorGrid grid(0.0, 100.0, 0.0, 100.0, 200);
+    auto run = [&](const std::vector<baysor::NcvAnchorCandidate>& order) {
+        baysor::NcvAnchorSampler sampler(grid, 200);
+        for (const auto& c : order) sampler.count(c.x, c.y);
+        sampler.finish_counts();
+        for (const auto& c : order) sampler.add(c);
+        return sampler.finish();
+    };
+    const auto a = run(candidates);
+    std::vector<baysor::NcvAnchorCandidate> shuffled = candidates;
+    std::shuffle(shuffled.begin(), shuffled.end(), rng);
+    const auto b = run(shuffled);
+    ASSERT_EQ(a.size(), b.size());
+    ASSERT_EQ(a.size(), 200u);
+    for (std::size_t i = 0; i < a.size(); ++i) {
+        EXPECT_EQ(a[i].key, b[i].key);
+        EXPECT_EQ(a[i].row, b[i].row);
     }
 }

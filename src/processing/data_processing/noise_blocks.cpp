@@ -85,17 +85,6 @@ double core_signal_sum(const NoisePosteriors& posteriors,
     return sum;
 }
 
-/// The signal weight of the one-block fit: the historical `parallel_reduce`
-/// over the whole block, so that `fit_noise_probabilities()` keeps its bytes
-/// at every thread count.
-double whole_block_signal_sum(const NoisePosteriors& posteriors, std::int64_t n) {
-    return parallel_reduce<double>(0, n, /*bucket_size=*/1024, 0.0,
-        [&](std::int64_t b, std::int64_t e, double& acc) {
-            for (std::int64_t i = b; i < e; ++i) acc += posteriors.signal(i);
-        },
-        std::plus<double>());
-}
-
 /// Weighted mean and standard deviation from three sums, the arithmetic of
 /// `wmean_std()` (which the one-block fit must reproduce bitwise).
 std::pair<double, double> mean_std_from_sums(double w, double wx, double wxx) {
@@ -161,11 +150,6 @@ BlockNoiseFitResult fit_noise_probabilities_blocks(
         }
     };
 
-    // The one-block case is today's in-memory fit: its single class-size sum
-    // goes through the historical parallel reduction, so the bytes do not
-    // change. Every other block list sums core molecules in a fixed order.
-    bool historical_sums = false;
-
     // ---------------------------------------------------------------- init
     // The initial assignment probabilities: two unweighted Gaussians from the
     // quantiles, the hard assignment of the outliers to noise, one row
@@ -185,7 +169,6 @@ BlockNoiseFitResult fit_noise_probabilities_blocks(
             throw std::runtime_error("noise fit: the core mask and the distances differ in size");
         }
         n_core += (block.core() == nullptr) ? n : count_core(*block.core(), n);
-        if (bi == 0) historical_sums = blocks.size() == 1 && block.core() == nullptr;
 
         NoisePosteriors* probs = &memory[bi];
         probs->assign(n);
@@ -200,8 +183,7 @@ BlockNoiseFitResult fit_noise_probabilities_blocks(
             const double row_sum = p1 + p2;
             probs->set_signal(i, row_sum > 0.0 ? p1 / row_sum : p1);
         }
-        if (historical_sums) n1 = whole_block_signal_sum(*probs, n);
-        else n1 += core_signal_sum(*probs, block.core(), n);
+        n1 += core_signal_sum(*probs, block.core(), n);
         block.release();
     }
 
@@ -260,11 +242,8 @@ BlockNoiseFitResult fit_noise_probabilities_blocks(
                 wx2 += p2 * d;
                 wxx2 += p2 * d * d;
             }
-            // The class size of the next E-step. The one-block fit keeps the
-            // historical parallel bucketing; several blocks are summed in a
-            // fixed order, so the fit does not depend on the thread count.
-            if (historical_sums) next_n1 = whole_block_signal_sum(*probs, n);
-            else next_n1 += core_signal_sum(*probs, core, n);
+            // The class size of the next E-step, in ascending row order.
+            next_n1 += core_signal_sum(*probs, core, n);
             block.release();
         }
         total_read_bytes += iter_read_bytes;
@@ -321,9 +300,6 @@ BlockNoiseFitResult fit_noise_probabilities_blocks(
         std::swap(mu1, mu2);
         std::swap(sigma1, sigma2);
     }
-    // The one-block fit's class sizes are the historical parallel sum; its
-    // mixture weight is the sequential one over its single resident block.
-    if (historical_sums) signal_count = core_signal_sum(memory[0], nullptr, memory[0].size());
     result.params = NoiseParams{mu1, sigma1, mu2, sigma2, signal_count,
                                 static_cast<double>(n_core), q10, q90};
     return result;

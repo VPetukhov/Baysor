@@ -5,6 +5,7 @@
 
 #include "baysor/data_loading/data.h"
 #include "baysor/processing/data_processing/initialization.h"
+#include "baysor/processing/data_processing/neighborhood_composition.h"
 #include "baysor/processing/models/molecule_graph.h"
 #include "baysor/processing/ncv_fast.h"
 #include "baysor/utils/options.h"
@@ -302,6 +303,23 @@ TEST(NcvFast, RotationSamplePositions) {
 // Calibration
 // ---------------------------------------------------------------------------
 
+TEST(NcvFast, DistanceFloorUsesTheEvenSampleOfAllMolecules) {
+    // More molecules than the 100,000 floor sample: the floor is the median
+    // closest non-zero distance of exactly even_sample_ids(n, 100000).
+    const std::int64_t n = 100'010;
+    Eigen::MatrixXd pos(2, n);
+    for (std::int64_t i = 0; i < n; ++i) {
+        pos(0, static_cast<Eigen::Index>(i)) = static_cast<double>(i) * 0.25 +
+            0.01 * static_cast<double>(i % 7);
+        pos(1, static_cast<Eigen::Index>(i)) = 0.03 * static_cast<double>((i * 5) % 11);
+    }
+    const std::vector<std::int64_t> ids = baysor::even_sample_ids(n, baysor::kNcvFloorSample);
+    EXPECT_EQ(ids.size(), static_cast<std::size_t>(baysor::kNcvFloorSample));
+    const double expected = baysor::median_closest_nonzero_distances(
+        baysor::closest_nonzero_distances(pos, ids));
+    EXPECT_DOUBLE_EQ(baysor::sampled_distance_floor(pos), expected);
+}
+
 TEST(NcvFast, CalibrationPicksTheSmallestRoundCountReachingTheTarget) {
     auto d = lattice(40, 40, 1, [](int, int) { return 1; });
     const Graph graph = segmentation_graph(d);
@@ -418,6 +436,32 @@ TEST(NcvFast, CalibrationIsCappedAtMaxRounds) {
     EXPECT_LT(cal.graph_spread, cal.target_spread);
 }
 
+TEST(NcvFast, LabMapCovarianceAndCoordinatesAreThreadIndependent) {
+    constexpr int n = 6000;
+    Eigen::MatrixXf coords(3, n);
+    std::mt19937 rng(29);
+    std::normal_distribution<double> normal;
+    for (int i = 0; i < n; ++i) {
+        coords.col(i) = Eigen::Vector3f(
+            static_cast<float>(3.0 * normal(rng) + 1.0),
+            static_cast<float>(1.0 * normal(rng) - 2.0),
+            static_cast<float>(0.2 * normal(rng) + 4.0));
+    }
+    baysor_test::PoolSizeGuard one(1);
+    const auto a = baysor::fit_fast_ncv_color_map(coords);
+    baysor_test::PoolSizeGuard four(4);
+    const auto b = baysor::fit_fast_ncv_color_map(coords);
+    EXPECT_TRUE(a.center.isApprox(b.center, 0.0));
+    EXPECT_TRUE(a.axes.isApprox(b.axes, 0.0));
+    EXPECT_TRUE(a.middle.isApprox(b.middle, 0.0));
+    EXPECT_DOUBLE_EQ(a.scale, b.scale);
+    EXPECT_EQ(a.angle_degrees, b.angle_degrees);
+    EXPECT_EQ(a.light_sign, b.light_sign);
+    const Eigen::MatrixXd la = baysor::apply_fast_ncv_color_map(coords, a);
+    const Eigen::MatrixXd lb = baysor::apply_fast_ncv_color_map(coords, b);
+    EXPECT_TRUE(la.cwiseEqual(lb).all());
+}
+
 TEST(NcvFast, CalibrationKeepsItsPrecisionFarFromTheOrigin) {
     // A whole-slide offset (10 m in um) must not change the calibration: the
     // moments are relative to each molecule. In 3D, with z.
@@ -487,6 +531,25 @@ TEST(NcvFast, FewGenesUsePcaManyGenesUseUmap) {
     EXPECT_EQ(umap.n_used, 100);
     const auto umap2 = baysor::fast_ncv_gene_coordinates(many, many_counts, 42);
     EXPECT_TRUE(umap.coords.cwiseEqual(umap2.coords).all());
+}
+
+TEST(NcvFast, FallbackColourIsComputedOnceFromGeneCounts) {
+    // Gene 1 and gene 3 are used; gene 2 has a zero vector and molecules.
+    Eigen::MatrixXf vecs(4, 3);
+    vecs << 1.0f, 0.0f, 0.5f,
+            0.0f, 0.0f, 1.0f,
+            0.0f, 0.0f, 0.0f,
+            1.0f, 0.0f, 0.0f;
+    vecs.col(1).setZero();
+    const std::vector<std::int64_t> counts = {3, 5, 2};
+    const auto gc = baysor::fast_ncv_gene_coordinates(vecs, counts);
+    ASSERT_EQ(gc.n_used, 2);
+    ASSERT_TRUE(gc.used[0]);
+    ASSERT_FALSE(gc.used[1]);
+    ASSERT_TRUE(gc.used[2]);
+    const Eigen::Vector3d expected =
+        (3.0 * gc.coords.col(0).cast<double>() + 2.0 * gc.coords.col(2).cast<double>()) / 5.0;
+    EXPECT_TRUE(gc.fallback.cast<double>().isApprox(expected, 1e-6));
 }
 
 TEST(NcvFast, GeneMoleculeCounts) {
@@ -757,6 +820,19 @@ TEST(NcvFastCli, ChunkedPiecesUseTheFastColours) {
 // A piece cut into several chunks: every chunk averages over its own core +
 // halo, and the colour stage fits one Lab map for the piece; the segmentation
 // is the same as with --ncv-method full, only ncv_color differs.
+TEST(NcvFastCli, OneChunkFastColoursEqualTheMonolith) {
+    baysor_test::TempDir tmp("ncv_fast_cli_onechunk");
+    const std::string csv = write_two_block_csv(tmp);
+    const fs::path mono = tmp.path / "mono";
+    auto r = baysor_test::cli::run_cli(tmp, run_args(csv, mono, ""));
+    ASSERT_EQ(r.exit_code, 0) << r.all();
+    const fs::path one = tmp.path / "one";
+    r = baysor_test::cli::run_cli(tmp, run_args(csv, one, "--chunks-force"));
+    ASSERT_EQ(r.exit_code, 0) << r.all();
+    EXPECT_EQ(baysor_test::csv_column(one / "segmentation.csv", "ncv_color"),
+              baysor_test::csv_column(mono / "segmentation.csv", "ncv_color"));
+}
+
 TEST(NcvFastCli, SeveralChunksShareOneFastPalette) {
     baysor_test::TempDir tmp("ncv_fast_cli_multichunk");
     std::mt19937 rng(17);

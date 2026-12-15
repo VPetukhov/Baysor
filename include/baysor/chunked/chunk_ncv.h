@@ -112,9 +112,6 @@ struct ChunkNcvColorsResult {
     double seconds = 0.0;
 };
 
-/// Molecules the piece-wide Lab map is fitted on.
-inline constexpr std::int64_t kFastNcvLabSample = 2000000;
-
 /// Piece-wide fast colours of `component`: fit the Lab map over the averaged
 /// coordinates of every chunk's core rows (the `.ncvavg` files) and write the
 /// hex colours into each chunk's `.seg` (idempotent; the `.seg` is replaced by

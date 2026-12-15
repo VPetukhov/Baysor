@@ -77,9 +77,8 @@ struct BmmWorkspace {
     /// Per-block histograms of the counting sort, n_blocks x n_components.
     /// The cells first hold counters of one block (at most block_len
     /// molecules), then a write position relative to the group's start (at
-    /// most the group's size, i.e. n for ids_by_comp and n for the
-    /// prior-segmentation operations), so the molecule-ID type is exact: 4
-    /// bytes per cell below 2^31 molecules.
+    /// most the group's size, i.e. n for ids_by_comp), so the molecule-ID type
+    /// is exact: 4 bytes per cell below 2^31 molecules.
     std::vector<IdxT> group_hist;
 
 
@@ -90,16 +89,19 @@ struct BmmWorkspace {
 
     // Applying the E-step result
     std::vector<std::int64_t> block_count;
-    struct alignas(kCacheLine) BlockIds {
-        std::vector<IdxT> ids;
-    };
-    std::vector<BlockIds> changed;           // per block, with prior segments
-    std::vector<std::int64_t> seg_op_offsets;  // per-component segment-map operations
-    std::vector<IdxT> seg_ops;                 // +mol + 1 / -mol - 1, a signed molecule id
     std::int64_t n_changed = 0;
 
-    // M-step: per-worker arenas for the cluster-mode count maps
-    std::vector<std::vector<std::byte>> cluster_mode_arena;
+    // M-step: per-worker dense cluster-id counts for the per-cell mode, with
+    // the id range of cluster_per_molecule (`cluster_mode_ready` is reset by
+    // maximize() so a standalone call sees changed cluster data).
+    struct alignas(kCacheLine) ClusterModeScratch {
+        std::vector<int> counts;
+        std::vector<int> touched;
+    };
+    std::vector<ClusterModeScratch> cluster_mode;
+    int cluster_mode_min = 0;
+    int cluster_mode_span = 0;
+    bool cluster_mode_ready = false;
 
     // drop_unused_components
     std::vector<int> id_map;

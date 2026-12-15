@@ -91,7 +91,7 @@ TEST(CliCheckpoints, ResumeGivesTheOutputsOfTheUninterruptedRun) {
         // from the last checkpoint before the window (iteration 10).
         {"bmm:29", 2, 2, true, " --checkpoint-interval 0.001s", "continuing with iteration 11"},
         // The segmentation of a post-BMM checkpoint is the one of the first
-        // run, so the thread change keeps the multi-threaded random streams.
+        // run; thread counts give the same result at every stage.
         {"ncv", 2, 3, true, "", "Segmentation restored from the checkpoint"},
         // Graph clustering: its NCV model is not stored but fitted again
         {"clustering", 2, 2, true, " --cluster-method louvain", "Fitting the NCV model of the molecule clustering again"},
@@ -110,7 +110,7 @@ TEST(CliCheckpoints, ResumeGivesTheOutputsOfTheUninterruptedRun) {
         SCOPED_TRACE(c.point + " threads " + std::to_string(c.threads_first) + "->" +
                      std::to_string(c.threads_resume) + c.extra);
         const std::string& csv = c.three_d ? csv3d : csv2d;
-        // Reference: the uninterrupted run (the 1-thread E-step draws differ)
+        // Reference: the uninterrupted run with the target thread count.
         const std::string ref_key = std::to_string(c.prior) + c.extra + (c.threads_resume == 1 ? "1" : "n") +
                                     (c.three_d ? "3d" : "2d");
         if (!references.count(ref_key)) {
@@ -146,6 +146,50 @@ TEST(CliCheckpoints, ResumeGivesTheOutputsOfTheUninterruptedRun) {
         EXPECT_NE(log.find("Interrupted by SIGTERM"), std::string::npos);
         EXPECT_NE(log.find("resumed run"), std::string::npos);
     }
+}
+
+
+/// Appends exact copies of some cell rows so the polygon stage has duplicates.
+std::string with_duplicate_molecules(const TempDir& tmp, const std::string& csv,
+                                     const std::string& name) {
+    std::ifstream in(csv);
+    std::ofstream out(tmp.path / name);
+    std::string line;
+    EXPECT_TRUE(std::getline(in, line));
+    out << line << "\n";
+    std::vector<std::string> duplicates;
+    while (std::getline(in, line)) {
+        if (line.empty()) continue;
+        out << line << "\n";
+        if (duplicates.size() < 12) {
+            const std::size_t last = line.find_last_of(',');
+            if (last != std::string::npos && line.substr(last + 1) != "0") duplicates.push_back(line);
+        }
+    }
+    for (const auto& row : duplicates) out << row << "\n";
+    return (tmp.path / name).string();
+}
+
+TEST(CliCheckpoints, ResumeInFinalisationGivesTheSamePolygons) {
+    // E-24 / RUNNER-OD-2 (a): the polygon jitter uses a fixed local seed, so a
+    // resume after the segmentation checkpoint writes the same polygons.
+    TempDir tmp("cli_final_polygons");
+    const std::string base_csv = write_cells_csv(tmp, "mols.csv", 3, 3);
+    const std::string csv = with_duplicate_molecules(tmp, base_csv, "mols_dup.csv");
+    const fs::path ref = tmp.path / "ref";
+    const auto reference = run_cli(tmp, resume_run_args(csv, ref, "", 2));
+    ASSERT_EQ(reference.exit_code, 0) << reference.all();
+    const fs::path out = tmp.path / "out";
+    const auto first = run_cli(tmp, resume_run_args(csv, out, "", 2),
+                               "BAYSOR_TEST=interrupt_at=bmm_final");
+    ASSERT_EQ(first.exit_code, 143) << first.all();
+    ASSERT_TRUE(fs::exists(out / "checkpoint" / "checkpoint.bin"));
+    const auto resumed = run_cli(tmp, resume_run_args(csv, out, " --resume", 2));
+    ASSERT_EQ(resumed.exit_code, 0) << resumed.all();
+    EXPECT_NE(resumed.all().find("Segmentation restored from the checkpoint"), std::string::npos)
+        << resumed.all();
+    EXPECT_EQ(read_text_file(ref / "segmentation_polygons_2d.json"),
+              read_text_file(out / "segmentation_polygons_2d.json"));
 }
 
 TEST(CliCheckpoints, ResumeRefusesChangedParametersOrInput) {

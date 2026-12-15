@@ -186,14 +186,12 @@ void write_cell_stats(const OutputStageInputs& in, const MoleculeData& data,
 /// outputs are still written and the run exits with code 3).
 template<int N, class IdxT>
 bool write_polygons(const OutputStageInputs& in, const MoleculeData& data,
-                    const std::vector<int>& assignment,
-                    const std::vector<std::string>& cell_names,
-                    PolygonStack* poly_stack) {
+                    const std::vector<int>& assignment, PolygonStack* poly_stack) {
     return run_optional_output_stage(
         "polygons", "cell polygons", "The polygon files are not written.", [&]() {
             auto pos = data.position_matrix();
             *poly_stack = boundary_polygons_auto<IdxT>(
-                pos, assignment, /*estimate_per_z=*/(N == 3), &cell_names, /*verbose=*/true,
+                pos, assignment, /*estimate_per_z=*/(N == 3), /*verbose=*/true,
                 in.max_z_slices, in.polygon_style);
             const PolygonCollection& poly_joined = poly_stack->front().second;
 
@@ -298,7 +296,7 @@ OutputStageResult write_output_stage(const OutputStageInputs& in) {
     // `none`, or a report (the report draws the outlines); an optional stage.
     if (in.output_style == OutputStyle::Parquet || in.polygon_format != PolygonFormat::None ||
         in.plot) {
-        result.have_polygons = write_polygons<N, IdxT>(in, data, assignment, cell_names,
+        result.have_polygons = write_polygons<N, IdxT>(in, data, assignment,
                                                        &result.polygon_stack);
         if (!result.have_polygons) {
             result.polygon_stack.clear();

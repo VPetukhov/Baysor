@@ -8,8 +8,10 @@
 #include <cmath>
 #include <cstdint>
 #include <functional>
+#include <limits>
 #include <memory>
 #include <string>
+#include <tuple>
 #include <vector>
 
 namespace baysor {
@@ -174,8 +176,6 @@ std::array<std::int64_t, 8> ncv_ladder_counts(const std::vector<double>& confide
 /// `m` evenly spaced positions round(i (n - 1) / (m - 1)), i < m, of n items.
 std::vector<std::size_t> even_subsample(std::size_t n, std::int64_t m);
 
-/// The grid of the spatial-bin anchor selection: about `target` square-ish
-/// bins over the box [x_min, x_max] x [y_min, y_max].
 struct NcvAnchorGrid {
     double x_min = 0.0, y_min = 0.0, width = 1.0, height = 1.0;
     int nx = 1, ny = 1;
@@ -193,50 +193,50 @@ struct NcvAnchorGrid {
     }
 };
 
-/// Per-bin quota of the spatial-bin selection: `target` over the occupied bins.
 inline int ncv_anchors_per_bin(std::int64_t target, std::int64_t occupied_bins) {
     return std::max(1, static_cast<int>(std::ceil(
         static_cast<double>(target) / std::max<std::int64_t>(1, occupied_bins))));
 }
 
-/// The spatial-bin anchor selection over `n` ordered candidates at
-/// (x(i), y(i)): all of them when n <= target; otherwise the evenly spaced
-/// candidates of each bin up to its quota, in bin order, and an even
-/// down-sample to `target`. Returns positions in the candidate list.
-template<class X, class Y>
-std::vector<std::size_t> select_spatial_bins(std::size_t n, const X& x, const Y& y,
-                                             std::int64_t target) {
-    std::vector<std::size_t> selected;
-    if (static_cast<std::int64_t>(n) <= target) {
-        selected.resize(n);
-        for (std::size_t i = 0; i < n; ++i) selected[i] = i;
-        return selected;
+/// One anchor candidate of the hash-keyed per-bin sample (NCV-OD-2); the key
+/// and order use the molecule fields only, `row` only identifies the result.
+struct NcvAnchorCandidate {
+    std::int64_t row = 0;
+    double x = 0.0, y = 0.0, z = 0.0;
+    int gene = 0;
+    std::uint64_t key = 0;
+    bool operator<(const NcvAnchorCandidate& o) const {
+        return std::tie(key, x, y, z, gene, row) <
+               std::tie(o.key, o.x, o.y, o.z, o.gene, o.row);
     }
-    double x_min = x(0), x_max = x(0), y_min = y(0), y_max = y(0);
-    for (std::size_t i = 0; i < n; ++i) {
-        x_min = std::min(x_min, x(i)); x_max = std::max(x_max, x(i));
-        y_min = std::min(y_min, y(i)); y_max = std::max(y_max, y(i));
-    }
-    const NcvAnchorGrid grid(x_min, x_max, y_min, y_max, target);
-    std::vector<std::vector<std::size_t>> bins(static_cast<std::size_t>(grid.n_bins()));
-    for (std::size_t i = 0; i < n; ++i) bins[static_cast<std::size_t>(grid.bin_of(x(i), y(i)))].push_back(i);
-    std::int64_t occupied = 0;
-    for (const auto& bin : bins) if (!bin.empty()) ++occupied;
-    const int per_bin = ncv_anchors_per_bin(target, occupied);
-    selected.reserve(static_cast<std::size_t>(target + per_bin));
-    for (const auto& bin : bins) {
-        if (static_cast<int>(bin.size()) <= per_bin) {
-            selected.insert(selected.end(), bin.begin(), bin.end());
-        } else {
-            for (std::size_t p : even_subsample(bin.size(), per_bin)) selected.push_back(bin[p]);
-        }
-    }
-    if (static_cast<std::int64_t>(selected.size()) <= target) return selected;
-    std::vector<std::size_t> down;
-    down.reserve(static_cast<std::size_t>(target));
-    for (std::size_t p : even_subsample(selected.size(), target)) down.push_back(selected[p]);
-    return down;
+};
+
+NcvAnchorCandidate make_ncv_anchor_candidate(std::int64_t row, double x, double y, double z,
+                                             int gene);
+inline std::uint64_t ncv_anchor_identity(const NcvAnchorCandidate& c) {
+    return c.key ^ static_cast<std::uint64_t>(c.row);
 }
+
+/// Streaming hash-keyed per-bin anchor sample (NCV-OD-2): count per bin,
+/// stream again keeping the best per_bin candidates per bin, then order them;
+/// O(target) memory.
+class NcvAnchorSampler {
+public:
+    NcvAnchorSampler(const NcvAnchorGrid& grid, std::int64_t target);
+    void count(double x, double y);
+    void finish_counts();
+    void add(const NcvAnchorCandidate& candidate);
+    std::vector<NcvAnchorCandidate> finish();
+
+private:
+    NcvAnchorGrid grid_;
+    std::int64_t target_ = 0, total_ = 0;
+    bool keep_all_ = false;
+    int per_bin_ = 1;
+    std::vector<std::int64_t> bin_counts_;
+    std::vector<NcvAnchorCandidate> all_;
+    std::vector<std::vector<NcvAnchorCandidate>> bins_;
+};
 
 NcvBasisModel fit_ncv_basis_model(
     const Eigen::MatrixXd& pos_data,

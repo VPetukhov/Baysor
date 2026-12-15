@@ -216,6 +216,30 @@ TEST(GlobalParamsIo, ATruncatedNcvModelIsReportedAsATruncatedFile) {
     EXPECT_THROW_MSG(baysor::read_global_params(path), std::runtime_error, "truncated");
 }
 
+TEST(GlobalParamsIo, OlderNcvModelVersionIsRejected) {
+    baysor_test::TempDir tmp("global_params_ncv_version");
+    const std::string path = tmp.file("params.json");
+    baysor::GlobalParams params;
+    params.version = baysor::kGlobalParamsVersion;
+    params.genes = {"ACTB"};
+    baysor::NcvColorModel model;
+    model.spatial_k = 5;
+    model.n_components = 1;
+    params.ncv = model;
+    baysor::write_global_params(path, params);
+    const std::string text = baysor_test::read_text_file(path);
+    const std::string old_ncv = "\"version\": " + std::to_string(baysor::kNcvModelVersion);
+    ASSERT_NE(text.find(old_ncv), std::string::npos);
+    std::string older = text;
+    older.replace(older.find(old_ncv), old_ncv.size(),
+                  "\"version\": " + std::to_string(baysor::kNcvModelVersion - 1));
+    {
+        std::ofstream out(path, std::ios::binary | std::ios::trunc);
+        out << older;
+    }
+    EXPECT_THROW_MSG(baysor::read_global_params(path), std::runtime_error, "NCV model version");
+}
+
 TEST(GlobalParamsIo, NewerVersionIsRejected) {
     baysor_test::TempDir tmp("global_params_version");
     const std::string path = tmp.write("params.json",

@@ -98,6 +98,25 @@ All notable changes to the C++ line of Baysor are documented here.
 
 ### Changed
 
+- **Results no longer depend on the thread count or hash-map history.** The
+  E-step uses the same per-chunk random-number streams at 1 thread as at more
+  threads; the main prior-segment tie, the per-cell cluster mode and the
+  history vote resolve exact ties to the smaller id; the last component is no
+  longer exempt from the cluster penalty; the one-block noise fit sums its
+  class sizes in row order; and `parallel_reduce` uses the same buckets at
+  every thread count (NCV colours and the Louvain/Leiden basis). The
+  deterministic 1-thread benchmark baselines change once.
+- **Cell polygon files are deterministic and in cell order.** Polygons are
+  written in ascending cell order with each ring starting at its smallest
+  vertex and a fixed direction, so the files no longer depend on the standard
+  library's hash order. The `legacy` style's duplicate-point jitter uses a
+  fixed per-call seed instead of the run's random stream, so the polygons
+  depend only on the molecule positions and labels and `--resume` in the
+  finalisation writes the same files as an uninterrupted run. The padding of
+  the one- and two-molecule cells and of the fallback bounding boxes reuses
+  the jitter's nearest-neighbour distances instead of a second k-NN pass.
+  The z layers of a 3D run are built in parallel on the thread pool (one layer
+  at a time per worker).
 - **Stain overviews read the TIFF pyramid.** A report or preview window at
   least 2× coarser than the stain image reads the coarsest reduced level of the
   TIFF's pyramid (OME-TIFF SubIFDs or the reduced pages of the top-level chain)
@@ -108,7 +127,7 @@ All notable changes to the C++ line of Baysor are documented here.
   resolution as before. See
   [Stain images](https://kharchenkolab.github.io/Baysor/latest/reports/#stain-images).
 - **The checkpoint payload and the chunked run's summary files changed format**
-  while unreleased (checkpoint format 8, chunk summary format 3): a run resumes
+  while unreleased (checkpoint format 9, chunk summary format 3): a run resumes
   only a checkpoint of the build that wrote it and a chunked run finalises only
   its own scratch files; both are refused with a clear message. No released
   version wrote either format.
@@ -208,6 +227,36 @@ All notable changes to the C++ line of Baysor are documented here.
 - **A split run's noise model, clustering convergence and gene manifold** are
   the fits of the piece with the most molecules (they were the first piece's);
   the *Split run* section names that piece.
+
+- **The NCV distance floor comes from an even sample of all molecules**
+  (100,000 molecules, or the pooled shares of a chunked piece's chunks) instead
+  of a full 2-neighbour pass over every molecule; the floor feeds the NCV
+  colours, Louvain/Leiden and `segfree` alike.
+
+- **One NCV anchor rule for the monolith and the chunks:** the hash-keyed
+  per-bin sample over the confidence ladder replaces the exact spatial-bin
+  selection (and its 16 M-candidate piece copy); it is order-free, streamed
+  and independent of the chunking, so anchors agree across chunkings and the
+  piece fit keeps no O(candidates) list.
+
+- **A chunked piece calibrates T on at most 8 chunks** spread evenly over the
+  chunk order (the 20,000 calibration molecules are distributed over their
+  core rows) instead of running 100 rounds on every chunk; T can move by a
+  round or two on pieces with more than 8 chunks.
+
+- **The monolith's fast NCV Lab map is fitted on the same even sample as a
+  chunked piece** (at most 2,000,000 molecules, from `even_sample_ids` over
+  the piece's core rows) instead of every molecule.
+
+- **The fast NCV Lab map's covariance and principal coordinates run on the
+  thread pool** in fixed chunks (independent of the thread count); the
+  covariance summation order changes in the last bits.
+
+- **The start colour of genes without a fast NCV coordinate is computed once
+  per piece** in `fast_ncv_gene_coordinates` from the gene molecule counts and
+  stored in the NCV model (chunked pieces share it instead of recomputing it
+  per chunk); the NCV model format is version 2 and a file of another version
+  is refused with a clear message.
 
 ### Fixed
 

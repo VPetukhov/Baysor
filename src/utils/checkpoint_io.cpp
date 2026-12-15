@@ -24,7 +24,7 @@ namespace fs = std::filesystem;
 namespace {
 
 constexpr char kMagic[8] = {'B', 'A', 'Y', 'S', 'C', 'K', 'P', 'T'};
-constexpr std::uint32_t kFormatVersion = 8;
+constexpr std::uint32_t kFormatVersion = 9;
 constexpr std::uint32_t kByteOrderMark = 0x01020304U;
 // The payload is a sequence of blocks of this uncompressed size, each one a
 // c-blosc2 chunk compressed on all the threads of the run. A block header is

@@ -1,7 +1,6 @@
-// The parallel E-step apply with prior segments must leave every
-// component's per-segment map exactly as the serial BmmData::assign() loop
-// does (same contents and same iteration order, which drives the
-// main-segment tie-breaks).
+// The parallel E-step apply only stores the assignments; the per-segment
+// maps are refreshed from the grouping before the next E-step, and the
+// main-segment tie-break is independent of the map iteration order.
 #include <gtest/gtest.h>
 
 #include "baysor/processing/bmm_algorithm/bmm_algorithm.h"
@@ -83,35 +82,42 @@ BmmData<2> noisy_data_with_segments() {
     return data;
 }
 
-std::vector<std::vector<std::pair<int, int>>> maps_in_iteration_order(const BmmData<2>& data) {
+std::vector<std::vector<std::pair<int, int>>> sorted_maps(const BmmData<2>& data) {
     std::vector<std::vector<std::pair<int, int>>> out;
     for (const auto& c : data.components) {
         out.emplace_back(c.n_molecules_per_segment.begin(), c.n_molecules_per_segment.end());
+        std::sort(out.back().begin(), out.back().end());
     }
     return out;
 }
 
 } // namespace
 
-TEST(BmmParallelApply, SegmentMapsMatchSerialAssignLoop) {
+TEST(BmmParallelApply, ApplyStoresAssignmentsWithoutUpdatingSegmentMaps) {
     for (int n_threads : {1, 3, 8}) {
         PoolSizeGuard guard(n_threads);
         for (std::uint64_t salt : {1u, 2u, 3u}) {
             auto data = noisy_data_with_segments();
-            auto reference = data;  // deep copy, maps included
+            const auto initial_maps = sorted_maps(data);
+            const auto before = data.assignment;
 
             auto stats = baysor::expect_dirichlet_spatial(data, /*stochastic=*/true, salt);
 
-            // Replay the result through the serial assign() loop.
             std::int64_t n_changed = 0;
             for (int i = 0; i < data.n_molecules(); ++i) {
-                if (reference.assignment[i] != data.assignment[i]) ++n_changed;
-                reference.assign(i, data.assignment[i]);
+                n_changed += (before[i] != data.assignment[i]);
             }
             ASSERT_GT(n_changed, data.n_molecules() / 50) << "fixture must produce many changes";
             EXPECT_EQ(stats.n_changed, n_changed);
-            EXPECT_EQ(maps_in_iteration_order(data), maps_in_iteration_order(reference))
-                << "threads " << n_threads << " salt " << salt;
+            // No ++/-- replay: the maps still hold the previous grouping.
+            EXPECT_EQ(sorted_maps(data), initial_maps) << "threads " << n_threads << " salt " << salt;
+            // The next refresh rebuilds them from the new assignment.
+            auto expected = noisy_data_with_segments();
+            expected.assignment = data.assignment;
+            expected.update_n_mols_per_segment();
+            data.update_n_mols_per_segment();
+            EXPECT_EQ(sorted_maps(data), sorted_maps(expected));
+            EXPECT_EQ(data.main_segment_per_cell, expected.main_segment_per_cell);
         }
     }
 }
@@ -131,7 +137,7 @@ TEST(BmmParallelApply, PerComponentSegmentUpdateMatchesSerialUpdate) {
         baysor::parallel_for(0, data.n_components(), 1, [&](int ci) {
             data.update_n_mols_per_segment_of(ci, data.workspace.ids_by_comp);
         });
-        EXPECT_EQ(maps_in_iteration_order(data), maps_in_iteration_order(reference));
+        EXPECT_EQ(sorted_maps(data), sorted_maps(reference));
         EXPECT_EQ(data.main_segment_per_cell, reference.main_segment_per_cell);
     }
 }

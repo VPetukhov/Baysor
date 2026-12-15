@@ -440,6 +440,7 @@ void average_fast_colours(const std::string& dir, const ChunkStoreChunk& chunk,
     const std::int64_t n = in.n();
     FastNcvGeneCoordinates gene_coords;
     gene_coords.coords = model.fast_gene_coords;
+    gene_coords.fallback = model.fast_gene_fallback;
     gene_coords.used = model.fast_gene_used;
     gene_coords.n_used = model.fast_gene_used_count;
     gene_coords.pca = model.fast_gene_pca;

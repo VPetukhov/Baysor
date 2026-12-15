@@ -26,7 +26,7 @@ inline float ncv_log_transform(float value) {
 }
 
 /// Format version of the NCV model stored with a piece's parameters.
-inline constexpr int kNcvModelVersion = 1;
+inline constexpr int kNcvModelVersion = 2;
 
 /// The LAB normalisation of `fit_lab_normalization_params` /
 /// `apply_lab_normalization_params`, stored so that a chunk applies the
@@ -35,12 +35,8 @@ struct NcvLabParams {
     double l_min = 10.0;
     double l_max = 90.0;
     double trim_frac = 0.0125;
-    bool log_colors = false;
     std::array<double, 3> row_q_lo{0.0, 0.0, 0.0};
     double max_val = 1.0;
-    double q05 = 1e-3;
-    std::array<double, 3> log_row_min{0.0, 0.0, 0.0};
-    std::array<double, 3> log_row_scale{1.0, 1.0, 1.0};
 };
 
 /// Everything a run needs to turn neighbourhood composition vectors into the
@@ -101,6 +97,7 @@ struct NcvColorModel {
     /// the fast gene vectors (k_g = spatial_k).
     bool fast = false;
     Eigen::MatrixXf fast_gene_coords;
+    Eigen::Vector3f fast_gene_fallback = Eigen::Vector3f::Zero();
     std::vector<char> fast_gene_used;
     int fast_gene_used_count = 0;
     bool fast_gene_pca = false;

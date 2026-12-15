@@ -85,7 +85,8 @@ struct BmmData {
     /// GUIDs are 1..n_cells_init).
     std::vector<int> cell_of_guid() const;
 
-    /// Assign molecule to component, updating segment bookkeeping
+    /// Assign molecule to component (a plain store; the per-segment maps are
+    /// refreshed from the grouping by update_n_mols_per_segment*()).
     void assign(std::int64_t mol_id, int component_id);
 
     /// Update n_molecules_per_segment and main_segment_per_cell
@@ -93,9 +94,9 @@ struct BmmData {
 
     /// update_n_mols_per_segment() for component ci (0-based) only, from
     /// `ids_by_comp`, the grouping of the current assignment. Gives the same
-    /// map (contents and iteration order) as the serial molecule loop.
-    /// main_segment_per_cell must already have n_components() entries;
-    /// different components may be updated concurrently.
+    /// map contents as the serial molecule loop. main_segment_per_cell must
+    /// already have n_components() entries; different components may be
+    /// updated concurrently.
     void update_n_mols_per_segment_of(int ci, const IdsByComponent<IdxT>& ids_by_comp);
 };
 

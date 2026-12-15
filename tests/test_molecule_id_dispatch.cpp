@@ -143,9 +143,9 @@ TEST(MoleculeIdDispatch, ForceSwitchSelectsWide) {
 // ============================================================================
 
 TEST(MoleculeIdDispatch, BmmMatchesNarrow) {
-    // With one thread the E-step draws from the global stream, and the wide
-    // run would continue where the narrow one stopped: pin the pool at two.
-    baysor_test::PoolSizeGuard pool(2);
+    // The per-chunk streams make the loop independent of the thread count,
+    // including at one thread.
+    baysor_test::PoolSizeGuard pool(1);
     auto narrow = make_blob_data<NarrowMoleculeIndex>();
     auto wide = make_blob_data<WideMoleculeIndex>();
 
@@ -349,14 +349,14 @@ TEST(MoleculeIdDispatch, WideNcvMatchesNarrow) {
     baysor_test::ScopedEnv narrow_default("BAYSOR_FORCE_WIDE_INDICES", nullptr);
     const auto narrow_cm = baysor::neighborhood_count_matrix_subset(
         pts, genes, std::vector<std::int64_t>{0, 5, 130}, 6, 5);
-    const auto narrow_floor = baysor::neighborhood_distance_floor(pts);
+    const auto narrow_floor = baysor::sampled_distance_floor(pts);
     const auto narrow_vecs = baysor::project_neighborhood_vectors(
         pts, genes, 6, Eigen::MatrixXf::Constant(3, 5, 0.5f), 5, nullptr, narrow_floor);
 
     baysor_test::ScopedEnv guard("BAYSOR_FORCE_WIDE_INDICES", "1");   // restores narrow_default's state first
     const auto wide_cm = baysor::neighborhood_count_matrix_subset(
         pts, genes, std::vector<std::int64_t>{0, 5, 130}, 6, 5);
-    const auto wide_floor = baysor::neighborhood_distance_floor(pts);
+    const auto wide_floor = baysor::sampled_distance_floor(pts);
     const auto wide_vecs = baysor::project_neighborhood_vectors(
         pts, genes, 6, Eigen::MatrixXf::Constant(3, 5, 0.5f), 5, nullptr, wide_floor);
 
