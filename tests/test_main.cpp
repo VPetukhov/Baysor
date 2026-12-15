@@ -2368,19 +2368,22 @@ TEST(BmmLoop, ClusterPenaltyCanFlipWinner) {
     EXPECT_EQ(with_penalty.assignment[0], 1);
 }
 
-TEST(BmmLoop, ClusterPenaltySkipsLastComponentLikeJulia) {
+TEST(BmmLoop, ClusterPenaltyAppliesToTheLastComponentToo) {
     auto baseline = make_last_component_competition_data();
-    auto julia_like = make_last_component_competition_data();
+    auto with_penalty = make_last_component_competition_data();
 
-    julia_like.cluster_per_cell = {1, 2, 3};
-    julia_like.cluster_per_molecule = {1, 1, 1, 1, 3, 2};
-    julia_like.cluster_penalty_mult = 0.25;
+    with_penalty.cluster_per_cell = {1, 2, 3};
+    with_penalty.cluster_per_molecule = {1, 1, 1, 1, 3, 2};
+    with_penalty.cluster_penalty_mult = 0.25;
 
     baysor::expect_dirichlet_spatial(baseline, /*stochastic=*/false);
-    baysor::expect_dirichlet_spatial(julia_like, /*stochastic=*/false);
+    baysor::expect_dirichlet_spatial(with_penalty, /*stochastic=*/false);
 
+    // Without clusters the nearest component (the last one) wins; with the
+    // cluster penalty the last component is penalised like every other, so
+    // component 1 wins.
     EXPECT_EQ(baseline.assignment[0], 3);
-    EXPECT_EQ(julia_like.assignment[0], 3);
+    EXPECT_EQ(with_penalty.assignment[0], 1);
 }
 
 TEST(BmmLoop, NoiseDensityCompetesWithComponents) {

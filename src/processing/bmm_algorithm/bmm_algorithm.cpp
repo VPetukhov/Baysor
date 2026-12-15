@@ -437,14 +437,9 @@ static void estep_phase(ParallelRegion& region, BmmData<N, IdxT>& data, bool sto
                 if (gene >= 0) comp_p *= comp.composition_params.pdf(gene, data.use_gene_smoothing);
                 double c_dens = conf * comp_p;
 
-                // TODO(parity): Julia currently uses `< length(cluster_per_cell)`
-                // here, which skips the last component from this penalty path.
-                // That looks like an indexing quirk rather than intended model
-                // behavior, but we keep it for parity for now.
-                // Cluster penalty
+                // Cluster penalty (every component, including the last one)
                 if (has_clusters
                     && c_adj > 0
-                    && c_adj < static_cast<int>(data.cluster_per_cell.size())
                     && data.cluster_per_cell[c_idx] != mol_cluster) {
                     c_dens *= data.cluster_penalty_mult;
                 }
