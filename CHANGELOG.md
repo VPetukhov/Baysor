@@ -232,8 +232,11 @@ All notable changes to the C++ line of Baysor are documented here.
   is refused with a clear message.
 
 - **The dense ICA whitening's covariance and `W0' * Xc` run on the thread
-  pool** in fixed tiles/chunks instead of Eigen's GEMM; the ICA start changes
-  in the last bits, MRF clusters within noise.
+  pool** in fixed tiles/chunks instead of Eigen's GEMM, and the dense path is
+  used up to 1,000 genes instead of 3,000: the 2,000-gene panel's ICA stage
+  stays ~11.5 s (pool not faster on this host) while the truncated sparse path
+  takes 0.05 s on a 3,001-gene panel; the ICA start changes in the last bits,
+  MRF clusters within noise.
 
 ### Fixed
 

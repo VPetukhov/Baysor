@@ -224,7 +224,7 @@ ClusteringResult cluster_molecules_on_mrf(
 /// top-k eigenpairs of a truncated SVD (irlba). Both give the same eigenpairs
 /// up to the eigenvector signs, which are arbitrary in the dense solver and
 /// change the FastICA start point.
-constexpr int ica_dense_whitening_max_genes = 3000;
+constexpr int ica_dense_whitening_max_genes = 1000;
 
 /// ICA-initialized molecule clustering (matches Julia's DataFrame wrapper).
 /// Computes pairwise gene spatial co-occurrence → FastICA → initializes EM.
