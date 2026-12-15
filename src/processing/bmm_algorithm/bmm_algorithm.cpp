@@ -13,7 +13,6 @@
 #include <functional>
 #include <limits>
 #include <memory>
-#include <memory_resource>
 #include <optional>
 #include <stdexcept>
 #include <cmath>
@@ -65,8 +64,17 @@ static void prepare_workspace(BmmData<N, IdxT>& data, bool estep_and_split = tru
         ws.split_scratch.resize(n_threads);
     }
 
-    if (static_cast<int>(ws.cluster_mode_arena.size()) != n_threads) {
-        ws.cluster_mode_arena.assign(n_threads, std::vector<std::byte>(16384));
+    if (!data.cluster_per_molecule.empty() &&
+        (!ws.cluster_mode_ready || static_cast<int>(ws.cluster_mode.size()) != n_threads)) {
+        const auto [lo, hi] = std::minmax_element(data.cluster_per_molecule.begin(),
+                                                  data.cluster_per_molecule.end());
+        ws.cluster_mode_min = *lo;
+        ws.cluster_mode_span = *hi - *lo + 1;
+        ws.cluster_mode.resize(static_cast<std::size_t>(n_threads));
+        for (auto& sc : ws.cluster_mode) {
+            sc.counts.assign(static_cast<std::size_t>(ws.cluster_mode_span), 0);
+        }
+        ws.cluster_mode_ready = true;
     }
 
     // O(n) loops run over fixed molecule blocks claimed dynamically (a
@@ -183,21 +191,29 @@ static void maximize_phase(ParallelRegion& region, BmmData<N, IdxT>& data) {
         data.components[ci].maximize_indexed(data.position_data, data.composition_data, mol_ids, np);
 
         // cluster_per_cell: mode of cluster_per_molecule for this component
-        // (0 for an empty one)
+        // (0 for an empty one), dense counts over the cluster-id range and
+        // the lowest id on a tie.
         if (!data.cluster_per_molecule.empty()) {
-            // Ties go to the first maximum in the map's iteration order, so
-            // the map type fixes the result. The per-worker arena does not
-            // change it: libstdc++'s hashing, bucket policy and iteration
-            // order do not depend on the allocator.
-            auto& arena = ws.cluster_mode_arena[w];
-            std::pmr::monotonic_buffer_resource res(arena.data(), arena.size());
-            std::pmr::unordered_map<int, int> cnt(&res);
+            auto& sc = ws.cluster_mode[static_cast<std::size_t>(w)];
+            auto& counts = sc.counts;
+            auto& touched = sc.touched;
+            touched.clear();
+            const int min_cluster = ws.cluster_mode_min;
             for (std::int64_t k = 0; k < np; ++k) {
-                cnt[data.cluster_per_molecule[mol_ids[k]]]++;
+                const int cl = data.cluster_per_molecule[mol_ids[k]];
+                const std::size_t idx = static_cast<std::size_t>(cl - min_cluster);
+                if (counts[idx] == 0) touched.push_back(cl);
+                ++counts[idx];
             }
-            int best = 0, best_cnt = 0;
-            for (auto& [cl, c] : cnt) {
-                if (c > best_cnt) { best_cnt = c; best = cl; }
+            int best = 0, best_cnt = -1;
+            for (int cl : touched) {
+                const std::size_t idx = static_cast<std::size_t>(cl - min_cluster);
+                const int c = counts[idx];
+                if (c > best_cnt || (c == best_cnt && cl < best)) {
+                    best_cnt = c;
+                    best = cl;
+                }
+                counts[idx] = 0;
             }
             data.cluster_per_cell[ci] = best;
         }
@@ -206,6 +222,7 @@ static void maximize_phase(ParallelRegion& region, BmmData<N, IdxT>& data) {
 
 template<int N, class IdxT>
 void maximize(BmmData<N, IdxT>& data) {
+    data.workspace.cluster_mode_ready = false;
     prepare_workspace(data, /*estep_and_split=*/false);
     if (!data.cluster_per_molecule.empty()) {
         data.cluster_per_cell.resize(data.n_components());
@@ -778,40 +795,63 @@ estimate_assignment_by_history(const AssignmentVoteTable& votes, const std::vect
         return g > 0 && g < static_cast<int>(cell_of_guid.size()) ? cell_of_guid[static_cast<std::size_t>(g)] : 0;
     };
 
+    // Current component ids are contiguous 1..n_cells; keep each component's
+    // GUID for the lowest-GUID tie-break of the dense vote counts.
+    int n_cells = 0;
+    for (int c : cell_of_guid) n_cells = std::max(n_cells, c);
+    std::vector<int> guid_of_cell(static_cast<std::size_t>(n_cells) + 1, 0);
+    for (std::size_t g = 1; g < cell_of_guid.size(); ++g) {
+        const int c = cell_of_guid[g];
+        if (c > 0) guid_of_cell[static_cast<std::size_t>(c)] = static_cast<int>(g);
+    }
+
     std::vector<int> reassignment(static_cast<std::size_t>(n), 0);
     std::vector<double> match_frac(static_cast<std::size_t>(n), 0.0);
 
-    // Parallel over fixed blocks of molecules. The vote counts go into a hash
-    // map that receives each valid GUID once, in the order in which the
-    // history first showed it, with its final count; ties go to the first
-    // maximum in the map's iteration order, which therefore fixes the result.
-    // The map lives on a per-block arena (libstdc++'s iteration order does
-    // not depend on the allocator).
+    // Parallel over fixed blocks of molecules. The vote counts go into a
+    // per-worker dense count array over the current components (index 0 is
+    // noise), cleared through the touched list; an exact tie goes to the
+    // smallest GUID.
     constexpr std::int64_t kBlock = 4096;
-    parallel_for(0, (n + kBlock - 1) / kBlock, 1, [&](std::int64_t blk) {
+    const int n_workers = thread_pool_size();
+    std::vector<std::vector<int>> worker_counts(static_cast<std::size_t>(n_workers));
+    std::vector<std::vector<int>> worker_touched(static_cast<std::size_t>(n_workers));
+    parallel_for(0, (n + kBlock - 1) / kBlock, 1, [&](std::int64_t blk, int worker) {
+        auto& counts = worker_counts[static_cast<std::size_t>(worker)];
+        if (counts.empty()) counts.assign(static_cast<std::size_t>(n_cells) + 1, 0);
+        auto& touched = worker_touched[static_cast<std::size_t>(worker)];
         const std::int64_t b = blk * kBlock;
         const std::int64_t e = std::min<std::int64_t>(n, b + kBlock);
-        std::vector<std::byte> arena(4096);
 
         for (std::int64_t i = b; i < e; ++i) {
             // Count frequency of each GUID across history (restricted to the
             // current components and noise)
-            std::pmr::monotonic_buffer_resource res(arena.data(), arena.size());
-            std::pmr::unordered_map<int, int> freq(&res);
             int valid = 0;
+            touched.clear();
             votes.for_each_value(i, [&](int g, int count) {
-                if (g == 0 || cell(g) > 0) {
-                    freq[g] = count;
+                const int c = (g == 0) ? 0 : cell(g);
+                if (g == 0 || c > 0) {
+                    if (counts[static_cast<std::size_t>(c)] == 0) touched.push_back(c);
+                    counts[static_cast<std::size_t>(c)] += count;
                     valid += count;
                 }
             });
 
-            int best_guid = 0, best_cnt = 0;
-            for (auto& [g, c] : freq) {
-                if (c > best_cnt) { best_cnt = c; best_guid = g; }
+            int best_cell = 0, best_guid = 0, best_cnt = 0;
+            bool any = false;
+            for (int c : touched) {
+                const int cnt = counts[static_cast<std::size_t>(c)];
+                const int guid = (c == 0) ? 0 : guid_of_cell[static_cast<std::size_t>(c)];
+                if (!any || cnt > best_cnt || (cnt == best_cnt && guid < best_guid)) {
+                    any = true;
+                    best_cnt = cnt;
+                    best_guid = guid;
+                    best_cell = c;
+                }
+                counts[static_cast<std::size_t>(c)] = 0;
             }
 
-            reassignment[static_cast<std::size_t>(i)] = cell(best_guid);
+            reassignment[static_cast<std::size_t>(i)] = best_cell;
             match_frac[static_cast<std::size_t>(i)] =
                 (valid > 0) ? static_cast<double>(best_cnt) / valid : 0.0;
         }

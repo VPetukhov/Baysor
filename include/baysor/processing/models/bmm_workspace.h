@@ -91,8 +91,17 @@ struct BmmWorkspace {
     std::vector<std::int64_t> block_count;
     std::int64_t n_changed = 0;
 
-    // M-step: per-worker arenas for the cluster-mode count maps
-    std::vector<std::vector<std::byte>> cluster_mode_arena;
+    // M-step: per-worker dense cluster-id counts for the per-cell mode, with
+    // the id range of cluster_per_molecule (`cluster_mode_ready` is reset by
+    // maximize() so a standalone call sees changed cluster data).
+    struct alignas(kCacheLine) ClusterModeScratch {
+        std::vector<int> counts;
+        std::vector<int> touched;
+    };
+    std::vector<ClusterModeScratch> cluster_mode;
+    int cluster_mode_min = 0;
+    int cluster_mode_span = 0;
+    bool cluster_mode_ready = false;
 
     // drop_unused_components
     std::vector<int> id_map;

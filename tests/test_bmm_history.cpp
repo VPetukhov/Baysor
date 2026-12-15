@@ -61,8 +61,13 @@ std::pair<std::vector<int>, std::vector<double>> reference_vote(
             }
         }
         int best_guid = 0, best_cnt = 0;
+        bool any = false;
         for (auto& [g, c] : freq) {
-            if (c > best_cnt) { best_cnt = c; best_guid = g; }
+            if (!any || c > best_cnt || (c == best_cnt && g < best_guid)) {
+                any = true;
+                best_cnt = c;
+                best_guid = g;
+            }
         }
         reassignment[i] = guid_map.count(best_guid) ? guid_map[best_guid] : 0;
         match_frac[i] = (valid > 0) ? static_cast<double>(best_cnt) / valid : 0.0;
@@ -283,6 +288,25 @@ void check_vote_without_assignment_and_workspace() {
             EXPECT_EQ(frac, ref_frac);
         }
     }
+}
+
+TEST(AssignmentVoteTable, HistoryVoteTieGoesToLowestGuid) {
+    // Component order differs from GUID order; equal vote counts resolve to
+    // the smaller GUID (2 beats 7, and noise GUID 0 beats a cell GUID).
+    const std::vector<int> guids = {7, 2};
+    auto data = data_with_components<>(2, guids);
+    data.assignment_history = baysor_test::vote_table({
+        {7, 0},
+        {2, 2},
+    });
+    const auto [reassign, frac] = baysor::estimate_assignment_by_history(
+        data.assignment_history, data.cell_of_guid());
+    ASSERT_EQ(reassign.size(), 2u);
+    EXPECT_EQ(data.cell_of_guid()[2], 2);
+    EXPECT_EQ(reassign[0], 2);
+    EXPECT_EQ(reassign[1], 0);
+    EXPECT_NEAR(frac[0], 0.5, 1e-12);
+    EXPECT_NEAR(frac[1], 0.5, 1e-12);
 }
 
 TEST(AssignmentVoteTable, HistoryVoteIgnoresAssignmentAndWorkspace) {
