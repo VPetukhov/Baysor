@@ -54,7 +54,7 @@ struct BmmStageParams {
 ///   back (the monolith's deferral switch and its BMM test hook).
 template <int N, class IdxT = NarrowMoleculeIndex>
 SegmentationResult run_bmm_stage(
-    MoleculeData& data, MoleculeGraph<IdxT>&& graph, const BmmStageParams& params,
+    MoleculeData& data, MoleculeGraph&& graph, const BmmStageParams& params,
     const std::vector<IdxT>* initial_centres = nullptr,
     std::vector<int>* borrowed_clusters = nullptr,
     const std::function<void(BmmOptions&, BmmData<N, IdxT>&)>& configure = {},
@@ -74,7 +74,7 @@ void restore_segmentation_order(MoleculeData& data, SegmentationResult& seg,
 
 #define BAYSOR_DECLARE_BMM_STAGE(N, IDXT)                                                 \
     extern template SegmentationResult run_bmm_stage<N, IDXT>(                            \
-        MoleculeData&, MoleculeGraph<IDXT>&&, const BmmStageParams&,                      \
+        MoleculeData&, MoleculeGraph&&, const BmmStageParams&,                      \
         const std::vector<IDXT>*, std::vector<int>*,                                      \
         const std::function<void(BmmOptions&, BmmData<N, IDXT>&)>&,                       \
         const std::function<void(const BmmOptions&)>&, const std::function<void()>&);

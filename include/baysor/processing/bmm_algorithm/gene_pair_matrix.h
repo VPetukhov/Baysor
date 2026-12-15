@@ -23,11 +23,10 @@ namespace detail {
 /// molecules of gene g2 (confidence >= `confidence_threshold`) to their
 /// neighbours of gene g1. With `core` only core source molecules are used;
 /// neighbours are always used when confident.
-template<class IdxT = NarrowMoleculeIndex>
 Eigen::MatrixXd dense_gene_pair_weights(
     const std::vector<int>& genes,
     const std::vector<double>& confidence,
-    const MoleculeGraph<IdxT>& adj_list,
+    const MoleculeGraph& adj_list,
     const std::vector<std::uint8_t>* core = nullptr,
     double confidence_threshold = 0.95,
     int n_genes = 0
@@ -37,11 +36,10 @@ Eigen::MatrixXd dense_gene_pair_weights(
 void normalize_gene_pair_weights(Eigen::MatrixXd* matrix);
 
 /// Raw sparse gene-pair weights (only touched pairs stored).
-template<class IdxT = NarrowMoleculeIndex>
 Eigen::SparseMatrix<double> sparse_gene_pair_weights(
     const std::vector<int>& genes,
     const std::vector<double>& confidence,
-    const MoleculeGraph<IdxT>& adj_list,
+    const MoleculeGraph& adj_list,
     const std::vector<std::uint8_t>* core = nullptr,
     double confidence_threshold = 0.95,
     int n_genes = 0
@@ -54,19 +52,6 @@ std::vector<double> sparse_gene_pair_sum_weight(const Eigen::SparseMatrix<double
 /// Normalisation of a raw sparse gene-pair matrix, in place.
 void normalize_gene_pair_weights(Eigen::SparseMatrix<double>* matrix,
                                  const std::vector<double>& sum_weight);
-
-extern template Eigen::MatrixXd dense_gene_pair_weights<NarrowMoleculeIndex>(
-    const std::vector<int>&, const std::vector<double>&,
-    const MoleculeGraph<NarrowMoleculeIndex>&, const std::vector<std::uint8_t>*, double, int);
-extern template Eigen::MatrixXd dense_gene_pair_weights<WideMoleculeIndex>(
-    const std::vector<int>&, const std::vector<double>&,
-    const MoleculeGraph<WideMoleculeIndex>&, const std::vector<std::uint8_t>*, double, int);
-extern template Eigen::SparseMatrix<double> sparse_gene_pair_weights<NarrowMoleculeIndex>(
-    const std::vector<int>&, const std::vector<double>&,
-    const MoleculeGraph<NarrowMoleculeIndex>&, const std::vector<std::uint8_t>*, double, int);
-extern template Eigen::SparseMatrix<double> sparse_gene_pair_weights<WideMoleculeIndex>(
-    const std::vector<int>&, const std::vector<double>&,
-    const MoleculeGraph<WideMoleculeIndex>&, const std::vector<std::uint8_t>*, double, int);
 
 } // namespace detail
 } // namespace baysor

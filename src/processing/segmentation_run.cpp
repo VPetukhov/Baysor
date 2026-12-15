@@ -311,8 +311,8 @@ struct SegmentationRun {
 
     /// The molecule adjacency graph (MRF), from the Delaunay edges of the
     /// confidence step. Not needed when the segmentation is restored.
-    MoleculeGraph<IdxT> graph_stage() {
-        MoleculeGraph<IdxT> adj_list;
+    MoleculeGraph graph_stage() {
+        MoleculeGraph adj_list;
         if (resume_stage == CheckpointStage::BmmFinal) {
             // Nobody reads the confidence stage's unfiltered edges any more:
             // they would live through the colours, the outputs and the report.
@@ -334,7 +334,7 @@ struct SegmentationRun {
     /// assignment): a coarse compatibility prior for the segmentation. The
     /// default ICA/MRF path matches Julia; Louvain and Leiden plug into the same
     /// dispatcher and downstream contract.
-    void clustering_stage(const MoleculeGraph<IdxT>& adj_list) {
+    void clustering_stage(const MoleculeGraph& adj_list) {
         if (resume_stage != CheckpointStage::None) {
             clustering_result = read_clustering_section(checkpoints.reader(), data.n_molecules());
             if (clustering_result && !clustering_result->assignment.empty()) {
@@ -359,7 +359,7 @@ struct SegmentationRun {
                          clustering_opts.graph_k);
         }
 
-        clustering_result = cluster_molecules(
+        clustering_result = cluster_molecules<IdxT>(
             graph_clustering ? data.position_matrix() : Eigen::MatrixXd(),
             data.gene, adj_list, data.confidence,
             clustering_opts, /*verbose=*/true
@@ -377,7 +377,7 @@ struct SegmentationRun {
 
     /// The segmentation iterations, from the checkpoint when they are restored
     /// and with the run's checkpoint schedule during the loop.
-    void segmentation_stage(MoleculeGraph<IdxT>&& adj_list) {
+    void segmentation_stage(MoleculeGraph&& adj_list) {
         if (resume_stage == CheckpointStage::BmmFinal) {
             seg = read_segmentation_result(checkpoints.reader(), data.n_molecules());
             checkpoints.finish_reading();
@@ -654,7 +654,7 @@ struct SegmentationRun {
         order_molecules();
         graph_rng_state = global_xoshiro_rng().state();
         confidence_stage();
-        MoleculeGraph<IdxT> adj_list = graph_stage();
+        MoleculeGraph adj_list = graph_stage();
 
         clustering_opts.method = opts.segmentation.cluster_method;
         clustering_opts.n_clusters = opts.segmentation.n_clusters;

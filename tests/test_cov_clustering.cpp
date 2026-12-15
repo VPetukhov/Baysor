@@ -728,7 +728,7 @@ TEST(IcaTruncatedWhitening, SparseCoOccurrenceMatchesDenseBuilder) {
     std::uniform_real_distribution<double> unif(0.0, 1.0);
     for (double& c : in.confidence) c = unif(rng) < 0.2 ? 0.5 : 0.97;  // threshold 0.95
     const Eigen::MatrixXd dense = baysor::pairwise_gene_spatial_cor(
-        in.genes, in.confidence, baysor::MoleculeGraph<>(in.adj));
+        in.genes, in.confidence, baysor_test::as_graph(in.adj));
     for (int threads : {1, 4}) {
         PoolSizeGuard pool(threads);
         const Eigen::SparseMatrix<double> sparse =
@@ -804,7 +804,7 @@ TEST(Cov2Clust, LouvainBackendLogsAnchorDiagnostics) {
     options.basis_sample_size = 100000;
 
     auto result = baysor::cluster_molecules(
-        data.pos, data.genes, baysor::MoleculeGraph<baysor::NarrowMoleculeIndex>(),
+        data.pos, data.genes, baysor::MoleculeGraph(),
         data.confidence, options, /*verbose=*/true);
 
     ASSERT_EQ(result.assignment.size(), static_cast<size_t>(data.n));
@@ -831,7 +831,7 @@ TEST(Cov2Clust, LeidenBackendWithZeroGraphKWarnsAboutIsolatedAnchors) {
     // graph_k = 0 makes build_knn_similarity_graph return an edgeless graph,
     // so every anchor is isolated and the backend logs its warning.
     auto result = baysor::cluster_molecules(
-        data.pos, data.genes, baysor::MoleculeGraph<baysor::NarrowMoleculeIndex>(),
+        data.pos, data.genes, baysor::MoleculeGraph(),
         data.confidence, options, /*verbose=*/true);
 
     ASSERT_EQ(result.assignment.size(), static_cast<size_t>(data.n));

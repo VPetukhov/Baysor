@@ -11,11 +11,10 @@
 
 namespace baysor {
 
-template<class IdxT>
 Eigen::MatrixXd detail::dense_gene_pair_weights(
     const std::vector<int>& genes,
     const std::vector<double>& confidence,
-    const MoleculeGraph<IdxT>& adj_list,
+    const MoleculeGraph& adj_list,
     const std::vector<std::uint8_t>* core,
     double confidence_threshold,
     int n_genes_arg
@@ -34,13 +33,13 @@ Eigen::MatrixXd detail::dense_gene_pair_weights(
         if (g >= 0 && g < n_genes) counts_per_gene[g]++;
     }
 
-    std::vector<std::vector<IdxT>> mols_by_gene(n_genes);
+    std::vector<std::vector<std::int64_t>> mols_by_gene(n_genes);
     for (int g = 0; g < n_genes; ++g) mols_by_gene[g].reserve(counts_per_gene[g]);
     for (std::int64_t gi = 0; gi < n; ++gi) {
         if (confidence[static_cast<std::size_t>(gi)] < confidence_threshold) continue;
         if (core != nullptr && !(*core)[static_cast<std::size_t>(gi)]) continue;
         const int g = genes[static_cast<std::size_t>(gi)] - 1;
-        if (g >= 0 && g < n_genes) mols_by_gene[g].push_back(static_cast<IdxT>(gi));
+        if (g >= 0 && g < n_genes) mols_by_gene[g].push_back(gi);
     }
 
     // Build the correlation matrix row-by-row. This avoids keeping one dense
@@ -49,7 +48,7 @@ Eigen::MatrixXd detail::dense_gene_pair_weights(
     parallel_for(0, n_genes, 1, [&](int g2, int ti) {
         auto& row = row_buf[ti];
         row.setZero();
-        for (IdxT gi : mols_by_gene[g2]) {
+        for (std::int64_t gi : mols_by_gene[g2]) {
             auto on_neighbor = [&](std::int64_t nbi, double w) {
                 const std::size_t nb = static_cast<std::size_t>(nbi);
                 if (confidence[nb] < confidence_threshold) return;
@@ -84,11 +83,10 @@ namespace detail {
 
 using SpMat = Eigen::SparseMatrix<double>;
 
-template<class IdxT>
 Eigen::SparseMatrix<double> sparse_gene_pair_weights(
     const std::vector<int>& genes,
     const std::vector<double>& confidence,
-    const MoleculeGraph<IdxT>& adj_list,
+    const MoleculeGraph& adj_list,
     const std::vector<std::uint8_t>* core,
     double confidence_threshold,
     int n_genes_arg
@@ -107,7 +105,7 @@ Eigen::SparseMatrix<double> sparse_gene_pair_weights(
         return skipped(i) || (core != nullptr && !(*core)[static_cast<std::size_t>(i)]);
     };
     std::vector<std::int64_t> gene_offsets;
-    const std::vector<IdxT> mols_by_gene = detail::molecules_by_gene<IdxT>(
+    const std::vector<std::int64_t> mols_by_gene = detail::molecules_by_gene<std::int64_t>(
         genes, n_genes, gene_offsets,
         [&](std::size_t gi) { return !source_skipped(static_cast<std::int64_t>(gi)); });
 
@@ -192,19 +190,5 @@ void normalize_gene_pair_weights(Eigen::SparseMatrix<double>* matrix,
     });
 }
 } // namespace detail
-
-template Eigen::MatrixXd detail::dense_gene_pair_weights<NarrowMoleculeIndex>(
-    const std::vector<int>&, const std::vector<double>&,
-    const MoleculeGraph<NarrowMoleculeIndex>&, const std::vector<std::uint8_t>*, double, int);
-template Eigen::MatrixXd detail::dense_gene_pair_weights<WideMoleculeIndex>(
-    const std::vector<int>&, const std::vector<double>&,
-    const MoleculeGraph<WideMoleculeIndex>&, const std::vector<std::uint8_t>*, double, int);
-
-template Eigen::SparseMatrix<double> detail::sparse_gene_pair_weights<NarrowMoleculeIndex>(
-    const std::vector<int>&, const std::vector<double>&, const MoleculeGraph<NarrowMoleculeIndex>&,
-    const std::vector<std::uint8_t>*, double, int);
-template Eigen::SparseMatrix<double> detail::sparse_gene_pair_weights<WideMoleculeIndex>(
-    const std::vector<int>&, const std::vector<double>&, const MoleculeGraph<WideMoleculeIndex>&,
-    const std::vector<std::uint8_t>*, double, int);
 
 } // namespace baysor

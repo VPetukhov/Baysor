@@ -33,7 +33,7 @@ struct BmmData {
     std::vector<int> segment_per_molecule;           // prior segmentation labels (empty if unused)
 
     // --- MRF graph ---
-    MoleculeGraph<IdxT> adj_list;
+    MoleculeGraph adj_list;
 
     // --- Components (cells) ---
     std::vector<Component<N>> components;

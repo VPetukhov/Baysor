@@ -90,9 +90,8 @@ void mrf_init_probs(const int* genes, std::int64_t n, const Eigen::MatrixXd& exp
     });
 }
 
-template<class IdxT>
 MrfStepStats mrf_e_step(const int* genes, const double* confidence, std::int64_t n,
-                        const MoleculeGraph<IdxT>& graph, const Eigen::MatrixXd& exprs,
+                        const MoleculeGraph& graph, const Eigen::MatrixXd& exprs,
                         double mrf_weight, double tolerance, const std::uint8_t* counted,
                         float* probs, std::vector<std::uint16_t>* nbr_recs_buffer) {
     MrfStepStats stats;
@@ -126,26 +125,29 @@ MrfStepStats mrf_e_step(const int* genes, const double* confidence, std::int64_t
     const std::size_t workers = static_cast<std::size_t>(thread_pool_size());
     std::vector<std::vector<double>> new_probs(workers, std::vector<double>(k_n));
     // Per worker, one molecule's neighbours: edge weight x neighbour
-    // confidence, and the neighbour ids.
+    // confidence, and the address of the neighbour's first level in the
+    // record, so the cluster loop reads one level per (cluster, neighbour)
+    // instead of re-deriving the address from the neighbour id.
     const std::size_t max_degree = static_cast<std::size_t>(graph.max_degree());
     std::vector<std::vector<double>> nb_weights(workers, std::vector<double>(max_degree));
-    std::vector<std::vector<IdxT>> nb_ids_scratch(workers, std::vector<IdxT>(max_degree));
+    std::vector<std::vector<const std::uint16_t*>> nb_levels(
+        workers, std::vector<const std::uint16_t*>(max_degree));
 
     run_parallel_chunks(0, n, mol_chunk, Scheduling::Dynamic,
                         [&](std::int64_t begin, std::int64_t end, int worker) {
         MrfStepStats local;
         double* p_new = new_probs[static_cast<std::size_t>(worker)].data();
         double* nb_wt = nb_weights[static_cast<std::size_t>(worker)].data();
-        IdxT* nb_ids = nb_ids_scratch[static_cast<std::size_t>(worker)].data();
-        typename MoleculeGraph<IdxT>::Cursor cursor = graph.cursor(begin);
+        const std::uint16_t** nb_lv = nb_levels[static_cast<std::size_t>(worker)].data();
+        MoleculeGraph::Cursor cursor = graph.cursor(begin);
         for (std::int64_t i = begin; i < end; ++i) {
             const int g0 = genes[i] - 1;  // < 0: no gene
             std::int64_t n_nb = 0;
-            graph.for_each_neighbor(i, cursor, [&](IdxT nb, double w) {
+            graph.for_each_neighbor(i, cursor, [&](std::int64_t nb, double w) {
                 double nb_conf;
                 std::memcpy(&nb_conf, nbr_recs.data() + static_cast<std::size_t>(nb) * rec_len,
                             sizeof(double));
-                nb_ids[n_nb] = nb;
+                nb_lv[n_nb] = nbr_recs.data() + static_cast<std::size_t>(nb) * rec_len + conf_slots;
                 nb_wt[n_nb] = w * nb_conf;
                 ++n_nb;
             });
@@ -158,9 +160,7 @@ MrfStepStats mrf_e_step(const int* genes, const double* confidence, std::int64_t
                 // 1e-5 cut-off of the double values.
                 double c_d = 0.0;
                 for (std::int64_t j = 0; j < n_nb; ++j) {
-                    const std::uint16_t level = nbr_recs[
-                        static_cast<std::size_t>(nb_ids[j]) * rec_len + conf_slots +
-                        static_cast<std::size_t>(k)];
+                    const std::uint16_t level = nb_lv[j][k];
                     c_d += nb_wt[j] * level;
                 }
                 const double mrf_prior = std::exp(mrf_weight * (c_d / copy_levels));
@@ -204,15 +204,6 @@ MrfStepStats mrf_e_step(const int* genes, const double* confidence, std::int64_t
     return stats;
 }
 
-template MrfStepStats mrf_e_step<NarrowMoleculeIndex>(
-    const int*, const double*, std::int64_t, const MoleculeGraph<NarrowMoleculeIndex>&,
-    const Eigen::MatrixXd&, double, double, const std::uint8_t*, float*,
-    std::vector<std::uint16_t>*);
-template MrfStepStats mrf_e_step<WideMoleculeIndex>(
-    const int*, const double*, std::int64_t, const MoleculeGraph<WideMoleculeIndex>&,
-    const Eigen::MatrixXd&, double, double, const std::uint8_t*, float*,
-    std::vector<std::uint16_t>*);
-
 void mrf_normalise_profiles(Eigen::MatrixXd* exprs, bool pseudocount) {
     for (Eigen::Index k = 0; k < exprs->rows(); ++k) {
         const double row_sum = exprs->row(k).sum();
@@ -243,7 +234,7 @@ void mrf_normalise_profiles(Eigen::MatrixXd* exprs, bool pseudocount) {
 template<class IdxT>
 ClusteringResult cluster_molecules_on_mrf(
     const std::vector<int>& genes,   // 1-based gene IDs
-    const MoleculeGraph<IdxT>& adj_list,
+    const MoleculeGraph& adj_list,
     const std::vector<double>& confidence,
     int n_clusters,
     double tolerance,
@@ -338,7 +329,7 @@ ClusteringResult cluster_molecules_on_mrf(
         n_iters_done = iter + 1;
         if (recorded_trajectory != nullptr)
             recorded_trajectory->push_back(exprs);
-        const detail::MrfStepStats stats = detail::mrf_e_step<IdxT>(
+        const detail::MrfStepStats stats = detail::mrf_e_step(
             genes.data(), confidence.data(), n_mols, adj_list, exprs, mrf_weight, tolerance,
             /*counted=*/nullptr, probs.data(), &nbr_recs);
 
@@ -424,11 +415,11 @@ ClusteringResult cluster_molecules_on_mrf(
 }
 
 template ClusteringResult cluster_molecules_on_mrf<NarrowMoleculeIndex>(
-    const std::vector<int>&, const MoleculeGraph<NarrowMoleculeIndex>&,
+    const std::vector<int>&, const MoleculeGraph&,
     const std::vector<double>&, int, double, double, int, bool, const Eigen::MatrixXd*,
     std::vector<Eigen::MatrixXd>*);
 template ClusteringResult cluster_molecules_on_mrf<WideMoleculeIndex>(
-    const std::vector<int>&, const MoleculeGraph<WideMoleculeIndex>&,
+    const std::vector<int>&, const MoleculeGraph&,
     const std::vector<double>&, int, double, double, int, bool, const Eigen::MatrixXd*,
     std::vector<Eigen::MatrixXd>*);
 

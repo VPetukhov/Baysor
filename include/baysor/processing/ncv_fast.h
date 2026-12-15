@@ -125,9 +125,8 @@ FastNcvCalibration fast_ncv_calibration_target(
 /// molecule's own frame (avg_T(p) - p_i and avg_T(|p - p_i|^2)), which is
 /// exact and keeps the precision on whole slides; positions are read from
 /// x, y and z (z empty in 2D). Deterministic at any thread count.
-template<class IdxT>
 void calibrate_fast_ncv_rounds(
-    const MoleculeGraph<IdxT>& graph,
+    const MoleculeGraph& graph,
     const std::vector<double>& x,
     const std::vector<double>& y,
     const std::vector<double>& z,
@@ -140,9 +139,8 @@ void calibrate_fast_ncv_rounds(
 /// share of the piece's sample) are added to `curve`. The `curve`'s target and
 /// sample size must already hold the other chunks' contributions; the caller
 /// adds this chunk's target with fast_ncv_target_spread_sum().
-template<class IdxT>
 void accumulate_fast_ncv_calibration(
-    const MoleculeGraph<IdxT>& graph,
+    const MoleculeGraph& graph,
     const std::vector<double>& x,
     const std::vector<double>& y,
     const std::vector<double>& z,
@@ -164,9 +162,8 @@ FastNcvCalibration fast_ncv_calibration_from_curve(
 /// `gene_coords.fallback` (computed once in fast_ncv_gene_coordinates).
 /// Returns 3 x n. Deterministic at any thread count. `stats` (optional)
 /// receives the variance kept by the averaging.
-template<class IdxT>
 Eigen::MatrixXf average_gene_coordinates(
-    const MoleculeGraph<IdxT>& graph,
+    const MoleculeGraph& graph,
     const std::vector<int>& genes,
     const FastNcvGeneCoordinates& gene_coords,
     int rounds,
@@ -251,35 +248,17 @@ std::vector<std::uint32_t> fast_ncv_colors(
     Eigen::MatrixXd pos,
     int k_neighbors,
     const NcvBasisModel* shared_basis,
-    const MoleculeGraph<IdxT>* graph
+    const MoleculeGraph* graph
 );
 
 /// Number of molecules per gene (index g - 1 for gene g).
 std::vector<std::int64_t> gene_molecule_counts(const std::vector<int>& genes, int n_genes);
 
-extern template void calibrate_fast_ncv_rounds<NarrowMoleculeIndex>(
-    const MoleculeGraph<NarrowMoleculeIndex>&, const std::vector<double>&, const std::vector<double>&,
-    const std::vector<double>&, FastNcvCalibration&, int);
-extern template void calibrate_fast_ncv_rounds<WideMoleculeIndex>(
-    const MoleculeGraph<WideMoleculeIndex>&, const std::vector<double>&, const std::vector<double>&,
-    const std::vector<double>&, FastNcvCalibration&, int);
-extern template void accumulate_fast_ncv_calibration<NarrowMoleculeIndex>(
-    const MoleculeGraph<NarrowMoleculeIndex>&, const std::vector<double>&, const std::vector<double>&,
-    const std::vector<double>&, const std::vector<std::int64_t>&, FastNcvCalibrationCurve&, int);
-extern template void accumulate_fast_ncv_calibration<WideMoleculeIndex>(
-    const MoleculeGraph<WideMoleculeIndex>&, const std::vector<double>&, const std::vector<double>&,
-    const std::vector<double>&, const std::vector<std::int64_t>&, FastNcvCalibrationCurve&, int);
-extern template Eigen::MatrixXf average_gene_coordinates<NarrowMoleculeIndex>(
-    const MoleculeGraph<NarrowMoleculeIndex>&, const std::vector<int>&,
-    const FastNcvGeneCoordinates&, int, FastNcvAverageStats*);
-extern template Eigen::MatrixXf average_gene_coordinates<WideMoleculeIndex>(
-    const MoleculeGraph<WideMoleculeIndex>&, const std::vector<int>&,
-    const FastNcvGeneCoordinates&, int, FastNcvAverageStats*);
 extern template std::vector<std::uint32_t> fast_ncv_colors<NarrowMoleculeIndex>(
     const MoleculeData&, Eigen::MatrixXd, int, const NcvBasisModel*,
-    const MoleculeGraph<NarrowMoleculeIndex>*);
+    const MoleculeGraph*);
 extern template std::vector<std::uint32_t> fast_ncv_colors<WideMoleculeIndex>(
     const MoleculeData&, Eigen::MatrixXd, int, const NcvBasisModel*,
-    const MoleculeGraph<WideMoleculeIndex>*);
+    const MoleculeGraph*);
 
 } // namespace baysor

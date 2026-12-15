@@ -38,7 +38,7 @@ BmmData<2> cov2_make_disconnected_data() {
     const int edge_src[] = {0, 1, 3, 4, 6};
     const int edge_dst[] = {1, 2, 4, 5, 7};
     const double edge_wt[] = {1.0, 1.0, 1.0, 1.0, 1.0};
-    data.adj_list = AdjList::from_edge_list(edge_src, edge_dst, edge_wt, 5, 8);
+    data.adj_list = baysor_test::as_graph(AdjList::from_edge_list(edge_src, edge_dst, edge_wt, 5, 8));
 
     ShapePrior<2> prior;
     prior.std_values << 0.25, 0.25;
@@ -85,7 +85,7 @@ BmmData<2> cov2_make_undersegmentation_data(bool with_prior_segmentation) {
     const int edge_src[] = {0, 0};
     const int edge_dst[] = {1, 2};
     const double edge_wt[] = {1.0, 1.0};
-    data.adj_list = AdjList::from_edge_list(edge_src, edge_dst, edge_wt, 2, 3);
+    data.adj_list = baysor_test::as_graph(AdjList::from_edge_list(edge_src, edge_dst, edge_wt, 2, 3));
 
     // Component 1 is far from molecule 0, component 2 sits right on it:
     // without the prior adjustment molecule 0 clearly prefers component 2.
@@ -143,9 +143,9 @@ BmmData<3> cov2_make_3d_data() {
         dst.push_back(i + 1);
         wts.push_back(1.0);
     }
-    data.adj_list = AdjList::from_edge_list(
+    data.adj_list = baysor_test::as_graph(AdjList::from_edge_list(
         src.data(), dst.data(), wts.data(),
-        static_cast<int>(src.size()), n);
+        static_cast<int>(src.size()), n));
 
     ShapePrior<3> prior;
     prior.std_values << 0.3, 0.3, 0.3;

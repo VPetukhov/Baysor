@@ -58,10 +58,9 @@ std::vector<double> noise_posterior(
 // fit_noise_probabilities
 // ============================================================================
 
-template<class IdxT>
 NoiseFitResult fit_noise_probabilities(
     const std::vector<double>& edge_lengths,
-    const MoleculeGraph<IdxT>& adj_list,
+    const MoleculeGraph& adj_list,
     const std::vector<double>* min_confidence,
     int max_iters,
     double tolerance,
@@ -73,8 +72,8 @@ NoiseFitResult fit_noise_probabilities(
     // The fit itself is the one-block case of the block-list EM
     // (noise_blocks.h): the in-place sweep and M-step, with the
     // probabilities in memory.
-    InMemoryNoiseBlock<IdxT> block(edge_lengths, adj_list, min_confidence);
-    std::vector<NoiseFitBlock<IdxT>*> blocks{&block};
+    InMemoryNoiseBlock block(edge_lengths, adj_list, min_confidence);
+    std::vector<NoiseFitBlock*> blocks{&block};
     BlockNoiseFitOptions options;
     options.max_iters = max_iters;
     options.tolerance = tolerance;
@@ -82,7 +81,7 @@ NoiseFitResult fit_noise_probabilities(
     options.q10 = q10;
     options.q90 = q90;
     BlockNoiseFitResult block_fit =
-        fit_noise_probabilities_blocks<IdxT>(blocks, options);
+        fit_noise_probabilities_blocks(blocks, options);
 
     // Final posterior computation. The mixture weights are the fitted signal
     // count and the molecule count, exactly what a GlobalParams file stores.
@@ -175,9 +174,6 @@ void append_confidence(MoleculeData& data, int nn_id, double prior_confidence) {
 }
 
 #define BAYSOR_INSTANTIATE_NOISE(IDXT)                                                  \
-    template NoiseFitResult fit_noise_probabilities<IDXT>(                              \
-        const std::vector<double>&, const MoleculeGraph<IDXT>&,                          \
-        const std::vector<double>*, int, double, bool);                                  \
     template ConfidenceEstimationDetails<IDXT> estimate_confidence_details<IDXT>(        \
         const MoleculeData&, int, double, const NoiseParams*);                           \
     template void append_confidence<IDXT>(MoleculeData&, int, double);

@@ -326,7 +326,7 @@ struct ChunkInputs {
     std::vector<std::uint8_t> core;
     std::vector<IdxT> order;
     std::vector<IdxT> centre_ids;
-    MoleculeGraph<IdxT> graph;
+    MoleculeGraph graph;
     bool has_labels = false;
 
     std::int64_t n() const { return data.n_molecules(); }
@@ -445,7 +445,7 @@ void average_fast_colours(const std::string& dir, const ChunkStoreChunk& chunk,
     gene_coords.n_used = model.fast_gene_used_count;
     gene_coords.pca = model.fast_gene_pca;
     FastNcvAverageStats average_stats;
-    const Eigen::MatrixXf averaged = average_gene_coordinates<IdxT>(
+    const Eigen::MatrixXf averaged = average_gene_coordinates(
         in.graph, in.data.gene, gene_coords, model.fast_rounds, &average_stats);
     // The core rows in the store's row order: `core` is in the processing
     // order and order[j] is the store row of processing row j.

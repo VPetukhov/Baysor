@@ -323,8 +323,8 @@ GraphImage build_graph_image(std::int64_t n_rows, const std::int32_t* src,
     out.table.finish();
     if (n_rows > 0) {
         auto weight_of = [weights](std::int64_t e) { return weights[e]; };
-        out.arrays = MoleculeGraph<NarrowMoleculeIndex>::from_sorted_edges(
-                         src, dst, weight_of, n_edges, n_rows, /*force_compact=*/true)
+        out.arrays = MoleculeGraph::from_sorted_edges(
+                         src, dst, weight_of, n_edges, n_rows)
                          .take_arrays();
     }
     return out;
@@ -407,7 +407,7 @@ void write_graph_image_body(ScratchWriter& out, std::int64_t rows,
 void read_graph_image(std::ifstream& in, const std::string& path, const EncodedGraphHeader& h,
                       std::vector<std::uint8_t>* core, GraphArrays* arrays,
                       std::vector<std::uint8_t>* bytes, std::vector<double>* table) {
-    using Graph = MoleculeGraph<NarrowMoleculeIndex>;
+    using Graph = MoleculeGraph;
     auto fail = [&](const char* what) { throw std::runtime_error(std::string("chunk fits: ") + what +
                                                                  " in '" + path + "'"); };
     const std::size_t rows = static_cast<std::size_t>(h.n_rows);
@@ -992,7 +992,7 @@ NoiseFitCacheHeader read_noise_fit_cache_into(const std::string& dir, int chunk_
 // The chunk's noise-fit block: one chunk loaded per E-step
 // ============================================================================
 
-class ChunkNoiseBlock : public NoiseFitBlock<Idx> {
+class ChunkNoiseBlock : public NoiseFitBlock {
 public:
     /// A `resident` block reads its cache once and keeps it across the fit's
     /// iterations; a streamed one reads it into the fit's load buffers on every
@@ -1028,20 +1028,22 @@ public:
         // The graph adopts the arrays and release() hands them back, so neither
         // mode copies the image or allocates per iteration.
         graph_ = with_graph && data_->has_compact_graph()
-            ? MoleculeGraph<Idx>::from_arrays(std::move(data_->graph))
-            : MoleculeGraph<Idx>();
+            ? MoleculeGraph::from_arrays(std::move(data_->graph))
+            : MoleculeGraph();
     }
 
     void release() override {
-        if (graph_.is_compact()) data_->graph = graph_.take_arrays();
-        graph_ = MoleculeGraph<Idx>();
+        // Hand the adopted arrays back; a load that did not adopt them (the
+        // graph-less init of a resident block) must keep the ones it holds.
+        if (graph_.n_molecules() > 0) data_->graph = graph_.take_arrays();
+        graph_ = MoleculeGraph();
     }
 
     std::int64_t load_bytes() const override { return resident_ ? 0 : file_bytes_; }
     bool resident() const override { return resident_; }
 
     const std::vector<double>& distances() const override { return data_->distances; }
-    const MoleculeGraph<Idx>& graph() const override { return graph_; }
+    const MoleculeGraph& graph() const override { return graph_; }
     const std::vector<double>* min_confidence() const override {
         return has_prior_ ? &data_->min_confidence : nullptr;
     }
@@ -1072,7 +1074,7 @@ private:
     NoiseLoadBuffers* data_ = nullptr;   ///< the arrays in use: own_ or the fit's buffers
     bool all_core_ = true;
     std::int64_t file_bytes_ = 0;
-    MoleculeGraph<Idx> graph_;
+    MoleculeGraph graph_;
 };
 // ============================================================================
 // The final confidence of a chunk (`chunk-<id>.conf`, store row order)
@@ -1456,7 +1458,7 @@ struct MrfChunkGraph {
     std::int64_t n_rows = 0;
     std::int64_t n_edges = 0;
     std::vector<std::uint8_t> core;
-    MoleculeGraph<Idx> graph;
+    MoleculeGraph graph;
     /// The image's arrays, which the graph adopts and the next read of a
     /// streamed chunk takes back.
     GraphArrays image;
@@ -1651,7 +1653,7 @@ void read_mrf_fit_graph_into(const std::string& dir, const ChunkPhase1Info& info
     out->image = out->graph.take_arrays();
     read_graph_image(in, path, header.graph, &out->core, &out->image, &out->read_bytes,
                      &out->read_table);
-    if (out->image.n > 0) out->graph = MoleculeGraph<Idx>::from_arrays(std::move(out->image));
+    if (out->image.n > 0) out->graph = MoleculeGraph::from_arrays(std::move(out->image));
 }
 
 /// The fit graph of one chunk (a convenience for the single-chunk callers).
@@ -1927,12 +1929,12 @@ ProfileFitResult fit_profile_chunks(const std::string& dir,
             }
         }
         if (dense) {
-            Eigen::MatrixXd part = detail::dense_gene_pair_weights<Idx>(
+            Eigen::MatrixXd part = detail::dense_gene_pair_weights(
                 input->genes, input->confidence, chunk->graph, core, 0.95, n_genes);
             if (dense_matrix.size() == 0) dense_matrix = std::move(part);
             else dense_matrix += part;
         } else {
-            Eigen::SparseMatrix<double> part = detail::sparse_gene_pair_weights<Idx>(
+            Eigen::SparseMatrix<double> part = detail::sparse_gene_pair_weights(
                 input->genes, input->confidence, chunk->graph, core, 0.95, n_genes);
             if (sparse_matrix.size() == 0) sparse_matrix = std::move(part);
             else sparse_matrix += part;
@@ -2047,7 +2049,7 @@ ProfileFitResult fit_profile_chunks(const std::string& dir,
             // the sums, and whatever is still in flight meets the next chunk's
             // read.
             prefetch_next(c);
-            const detail::MrfStepStats stats = detail::mrf_e_step<Idx>(
+            const detail::MrfStepStats stats = detail::mrf_e_step(
                 input->genes.data(), input->confidence.data(), input->n_rows, chunk->graph,
                 exprs, options.cluster_mrf_weight, options.cluster_tolerance,
                 chunk->core.data(), probs, &e_step_records);
@@ -2160,7 +2162,7 @@ Eigen::MatrixXd chunk_gene_pair_matrix_dense_impl(
     for (const auto& info : chunks) {
         MrfInput input = read_mrf_input(dir, info.chunk_id, info.rows);
         MrfChunkGraph chunk = load_mrf_graph(dir, info, quantiles);
-        Eigen::MatrixXd part = detail::dense_gene_pair_weights<Idx>(
+        Eigen::MatrixXd part = detail::dense_gene_pair_weights(
             input.genes, input.confidence, chunk.graph, &chunk.core, 0.95, n_genes);
         if (matrix.size() == 0) matrix = std::move(part);
         else matrix += part;
@@ -2182,7 +2184,7 @@ Eigen::SparseMatrix<double> chunk_gene_pair_matrix_sparse_impl(
     for (const auto& info : chunks) {
         MrfInput input = read_mrf_input(dir, info.chunk_id, info.rows);
         MrfChunkGraph chunk = load_mrf_graph(dir, info, quantiles);
-        Eigen::SparseMatrix<double> part = detail::sparse_gene_pair_weights<Idx>(
+        Eigen::SparseMatrix<double> part = detail::sparse_gene_pair_weights(
             input.genes, input.confidence, chunk.graph, &chunk.core, 0.95, n_genes);
         if (matrix.size() == 0) matrix = std::move(part);
         else matrix += part;
@@ -2242,7 +2244,7 @@ BlockNoiseFitResult fit_shared_blocks(const std::string& dir,
     // The graph-and-distance caches: held resident for the whole fit (the fill
     // rule's resident chunks) or read per chunk per E-step.
     std::vector<std::unique_ptr<ChunkNoiseBlock>> storage;
-    std::vector<NoiseFitBlock<Idx>*> blocks;
+    std::vector<NoiseFitBlock*> blocks;
     storage.reserve(phase1.size());
     blocks.reserve(phase1.size());
     for (std::size_t i = 0; i < phase1.size(); ++i) {
@@ -2262,7 +2264,7 @@ BlockNoiseFitResult fit_shared_blocks(const std::string& dir,
     fit_options.log = options.log;
     fit_options.q10 = quantiles.q10;
     fit_options.q90 = quantiles.q90;
-    BlockNoiseFitResult result = fit_noise_probabilities_blocks<Idx>(blocks, fit_options);
+    BlockNoiseFitResult result = fit_noise_probabilities_blocks(blocks, fit_options);
     for (auto& chunk : *chunks) chunk.iterations = result.n_iters;
     return result;
 }

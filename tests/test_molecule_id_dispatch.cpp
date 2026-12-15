@@ -81,8 +81,8 @@ baysor::BmmData<2, IdxT> make_blob_data() {
             wt.push_back(0.5);
         }
     }
-    data.adj_list = baysor::AdjList<IdxT>::from_edge_list(
-        src.data(), dst.data(), wt.data(), static_cast<std::int64_t>(src.size()), n);
+    data.adj_list = baysor_test::as_graph(baysor::AdjList<IdxT>::from_edge_list(
+        src.data(), dst.data(), wt.data(), static_cast<std::int64_t>(src.size()), n));
     data.assignment.assign(n, 1);
     data.noise_position_density = 1e-6;
     data.noise_density = 1e-6;

@@ -27,8 +27,10 @@
 // Small graphs (or graphs whose rows do not fit the byte counts) use 32-bit
 // counts in a 208-byte record instead of the 64-byte one.
 //
-// AdjList is the plain form and the reference: MoleculeGraph owns one when it
-// is not compact.
+// The class is not a template: the compact form stores no molecule ID, the
+// neighbour ids of the readers are 64-bit, and the edge buffers' ID type is a
+// parameter of the builders. AdjList is the reference the tests compare the
+// rows with (to_adj_list()).
 
 #include "baysor/processing/models/adj_list.h"
 #include "baysor/processing/models/molecule_index.h"
@@ -128,12 +130,8 @@ struct GraphArrays {
     std::vector<double> weights;
 };
 
-template<class IdxT = NarrowMoleculeIndex>
 class MoleculeGraph {
 public:
-    static_assert(std::is_integral<IdxT>::value && std::is_signed<IdxT>::value,
-                  "IdxT must be a signed integer type");
-
     struct Cursor {
         std::uint64_t word = 0;
         std::uint64_t slot = 0;
@@ -141,22 +139,19 @@ public:
 
     MoleculeGraph() = default;
 
-    /// Plain form, owning the list.
-    MoleculeGraph(AdjList<IdxT> list) : plain_(std::move(list)) {}
-
     /// Build from an undirected edge list (src < dst, sorted by (src, dst),
     /// no duplicates). `weight_of(i)` is the weight of edge i; it is called
-    /// once per pass and must be pure. Falls back to the plain form when the
-    /// compact form would not be smaller, unless `force_compact` (the fit
-    /// caches, which store only the compact form).
-    template<class WeightOf>
+    /// once per pass and must be pure. `IdxT` is the molecule-ID type of the
+    /// edge buffers; a graph with no vertices is empty.
+    template<class IdxT, class WeightOf>
     static MoleculeGraph from_sorted_edges(const IdxT* src, const IdxT* dst,
                                            const WeightOf& weight_of,
-                                           std::int64_t n_edges, std::int64_t n_verts,
-                                           bool force_compact = false) {
+                                           std::int64_t n_edges, std::int64_t n_verts) {
+        static_assert(std::is_integral<IdxT>::value && std::is_signed<IdxT>::value,
+                      "IdxT must be a signed integer type");
         check_edge_list<IdxT>(src, dst, &weight_of, n_edges, n_verts,
                               "MoleculeGraph::from_sorted_edges");
-        if (n_verts == 0) return plain_from_edges(src, dst, weight_of, n_edges, n_verts);
+        if (n_verts == 0) return MoleculeGraph();
 
         detail::RowCounter up(n_verts), low(n_verts), slots(n_verts);
         detail::RowCounter far(n_verts), far_src(n_verts);
@@ -275,21 +270,9 @@ public:
             total_words = checked_add_i64(total_words, static_cast<std::int64_t>(words.get(i)),
                                           "words");
 
-        // Plain size of the same graph, so that a graph that is not smaller
-        // (molecules not in spatial order, a handful of huge rows) stays the
-        // reference layout.
+        // The graph's own size: the records, twice the words (16-bit) and
+        // one double per slot plus slot 0.
         const std::int64_t nnz = csr_directed_edges(n_edges);
-        const std::int64_t plain_bytes =
-            checked_mul_i64(static_cast<std::int64_t>(sizeof(std::int64_t)),
-                            n_verts + 1, "plain offsets") +
-            checked_mul_i64(static_cast<std::int64_t>(sizeof(IdxT) + sizeof(double)),
-                            nnz, "plain entries");
-        const std::int64_t compact_bytes =
-            checked_mul_i64(record_size, n_blocks, "records") +
-            checked_mul_i64(static_cast<std::int64_t>(2), total_words + 8, "words") +
-            checked_mul_i64(static_cast<std::int64_t>(sizeof(double)), total_slots + 2, "weights");
-        if (compact_bytes >= plain_bytes && !force_compact)
-            return plain_from_edges(src, dst, weight_of, n_edges, n_verts);
 
         g.n_ = n_verts;
         g.nnz_ = nnz;
@@ -396,9 +379,12 @@ public:
         return g;
     }
 
+    template<class IdxT>
     static MoleculeGraph from_sorted_edges_with_distances(
         const IdxT* src, const IdxT* dst, const double* edge_dists,
         double min_edge_length, std::int64_t n_edges, std::int64_t n_verts) {
+        static_assert(std::is_integral<IdxT>::value && std::is_signed<IdxT>::value,
+                      "IdxT must be a signed integer type");
         check_edge_list<IdxT>(src, dst, edge_dists, n_edges, n_verts,
                               "MoleculeGraph::from_sorted_edges");
         auto weight_of = [edge_dists, min_edge_length](std::int64_t i) {
@@ -407,31 +393,15 @@ public:
         return from_sorted_edges(src, dst, weight_of, n_edges, n_verts);
     }
 
-    bool is_compact() const { return compact(); }
-
-    /// The plain list of a plain-form graph (the tests and the fallback).
-    const AdjList<IdxT>& plain_list() const {
-        if (compact()) throw std::logic_error("MoleculeGraph::plain_list: the graph is compact");
-        return plain_;
-    }
-
-    std::int64_t n_molecules() const {
-        return compact() ? n_ : plain_.n_molecules();
-    }
-    std::int64_t nnz() const {
-        return compact() ? nnz_ : plain_.nnz();
-    }
-    std::int64_t max_degree() const {
-        return compact() ? max_degree_ : max_plain_degree();
-    }
+    std::int64_t n_molecules() const { return n_; }
+    std::int64_t nnz() const { return nnz_; }
+    std::int64_t max_degree() const { return max_degree_; }
     std::int64_t neighbor_count(std::int64_t i) const {
-        if (!compact()) return plain_.neighbor_count(i);
         return static_cast<std::int64_t>(entry_count_raw(i));
     }
 
     Cursor cursor(std::int64_t i) const {
         Cursor c;
-        if (!compact()) return c;
         const std::int64_t block = i >> kBlockShift;
         const std::uint8_t* rec = record(block);
         c.word = load_u64(rec, 0);
@@ -448,20 +418,12 @@ public:
     }
 
     void advance(Cursor& c, std::int64_t i) const {
-        if (!compact()) return;
         c.word += count_at(i, 0);
         c.slot += count_at(i, 2);
     }
 
     template<class F>
     void for_each_neighbor(std::int64_t i, const Cursor& c, F&& f) const {
-        if (!compact()) {
-            const std::int64_t n = plain_.neighbor_count(i);
-            const IdxT* ids = plain_.neighbor_ids(i);
-            const double* w = plain_.neighbor_weights(i);
-            for (std::int64_t k = 0; k < n; ++k) f(ids[k], w[k]);
-            return;
-        }
         const std::uint64_t raw = entry_count_raw(i);
         if (row_is_long(i)) {
             for_each_neighbor_slow(i, c, f);
@@ -483,18 +445,12 @@ public:
                 (((c.slot - q) & lower) | (slot & ~lower)) & (0 - has_slot);
             q_index += has_slot & lower;
             slot += has_slot & ~lower;
-            f(static_cast<IdxT>(i + d), wall[idx]);
+            f(i + d, wall[idx]);
         }
     }
 
     template<class F>
     void for_each_neighbor_id(std::int64_t i, const Cursor& c, F&& f) const {
-        if (!compact()) {
-            const std::int64_t n = plain_.neighbor_count(i);
-            const IdxT* ids = plain_.neighbor_ids(i);
-            for (std::int64_t k = 0; k < n; ++k) f(ids[k]);
-            return;
-        }
         if (row_is_long(i)) {
             for_each_neighbor_id_slow(i, c, f);
             return;
@@ -502,12 +458,16 @@ public:
         const unsigned n = static_cast<unsigned>(entry_count_raw(i));
         const std::uint16_t* p = words_.data() + c.word;
         for (unsigned k = 0; k < n; ++k) {
-            f(static_cast<IdxT>(i + (static_cast<std::int16_t>(p[k]) >> 1)));
+            f(i + (static_cast<std::int16_t>(p[k]) >> 1));
         }
     }
 
+    /// The rows of the graph as a CSR list (tests). `IdxT` is the neighbour-ID
+    /// type of the list, the pipeline's molecule-ID type.
+    template<class IdxT>
     AdjList<IdxT> to_adj_list() const {
-        if (!compact()) return plain_;
+        static_assert(std::is_integral<IdxT>::value && std::is_signed<IdxT>::value,
+                      "IdxT must be a signed integer type");
         AdjList<IdxT> out;
         out.indptr.resize(static_cast<std::size_t>(n_ + 1));
         out.indices.reserve(static_cast<std::size_t>(nnz()));
@@ -515,8 +475,8 @@ public:
         Cursor c = n_ > 0 ? cursor(0) : Cursor{};
         for (std::int64_t i = 0; i < n_; ++i) {
             out.indptr[static_cast<std::size_t>(i)] = static_cast<std::int64_t>(out.indices.size());
-            for_each_neighbor(i, c, [&](IdxT nb, double w) {
-                out.indices.push_back(nb);
+            for_each_neighbor(i, c, [&](std::int64_t nb, double w) {
+                out.indices.push_back(static_cast<IdxT>(nb));
                 out.weights.push_back(w);
             });
             advance(c, i);
@@ -526,18 +486,12 @@ public:
     }
 
     std::size_t memory_bytes() const {
-        if (!compact()) {
-            const AdjList<IdxT>& a = plain_;
-            return a.indptr.capacity() * sizeof(typename AdjList<IdxT>::Offset) +
-                   a.indices.capacity() * sizeof(IdxT) +
-                   a.weights.capacity() * sizeof(double);
-        }
         return records_.capacity() + words_.capacity() * sizeof(std::uint16_t) +
                weights_.capacity() * sizeof(double);
     }
 
     /// True when the builder chose the 32-bit count record (tests and logs).
-    bool wide_counts() const { return compact() && wide_counts_; }
+    bool wide_counts() const { return wide_counts_; }
 
     /// The graph of a compact form's arrays, which it takes without copying.
     /// The counts and the record width are checked against the arrays' sizes.
@@ -565,10 +519,8 @@ public:
     }
 
     /// The compact form's arrays, moved out for a cache reader to fill again.
-    /// Empty when the graph is of the plain form.
     GraphArrays take_arrays() {
         GraphArrays arrays;
-        if (!compact()) return arrays;
         arrays.n = n_;
         arrays.nnz = nnz_;
         arrays.max_degree = max_degree_;
@@ -663,8 +615,6 @@ private:
     static constexpr std::int64_t kBlockRows = 1 << kBlockShift;
     static constexpr std::int64_t kBlockMask = kBlockRows - 1;
 
-    AdjList<IdxT> plain_;
-
     std::vector<std::uint8_t> records_;
     std::vector<std::uint16_t> words_;
     std::vector<double> weights_;
@@ -672,23 +622,6 @@ private:
     std::int64_t nnz_ = 0;
     std::int64_t max_degree_ = 0;
     bool wide_counts_ = false;
-
-    bool compact() const { return !records_.empty(); }
-    std::int64_t max_plain_degree() const {
-        const AdjList<IdxT>& a = plain_;
-        std::int64_t m = 0;
-        for (std::int64_t i = 0; i < a.n_molecules(); ++i)
-            m = std::max(m, a.neighbor_count(i));
-        return m;
-    }
-
-    template<class WeightOf>
-    static MoleculeGraph plain_from_edges(const IdxT* src, const IdxT* dst,
-                                          const WeightOf& weight_of,
-                                          std::int64_t n_edges, std::int64_t n_verts) {
-        return MoleculeGraph(
-            AdjList<IdxT>::from_edge_list_weighted(src, dst, weight_of, n_edges, n_verts));
-    }
 
     static void store_u64(std::uint8_t* p, std::size_t off, std::uint64_t v) {
         std::memcpy(p + off, &v, sizeof(v));
@@ -777,7 +710,7 @@ private:
                     w = weights_[static_cast<std::size_t>(slot++)];
                 }
             }
-            f(static_cast<IdxT>(i + d), w);
+            f(i + d, w);
         }
     }
 
@@ -796,12 +729,9 @@ private:
                 std::uint64_t q = 0;
                 p += decode_back_offset(p, q);
             }
-            f(static_cast<IdxT>(i + d));
+            f(i + d);
         }
     }
 };
-
-extern template class MoleculeGraph<NarrowMoleculeIndex>;
-extern template class MoleculeGraph<WideMoleculeIndex>;
 
 } // namespace baysor

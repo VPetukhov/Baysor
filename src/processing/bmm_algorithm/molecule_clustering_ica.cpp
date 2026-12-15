@@ -234,14 +234,13 @@ IcaWhitening ica_whitening_truncated(const SpMat& X, int k) {
     return out;
 }
 
-template<class IdxT>
 SpMat sparse_gene_spatial_cor(
     const std::vector<int>& genes,
     const std::vector<double>& confidence,
-    const MoleculeGraph<IdxT>& adj_list,
+    const MoleculeGraph& adj_list,
     double confidence_threshold
 ) {
-    SpMat x = detail::sparse_gene_pair_weights<IdxT>(
+    SpMat x = detail::sparse_gene_pair_weights(
         genes, confidence, adj_list, nullptr, confidence_threshold);
     const std::vector<double> sum_weight = detail::sparse_gene_pair_sum_weight(x);
     detail::normalize_gene_pair_weights(&x, sum_weight);
@@ -334,7 +333,7 @@ Eigen::MatrixXd ica_initial_profiles(const SpMat& cor_mat, int n_genes,
 template<class IdxT>
 ClusteringResult cluster_molecules_ica(
     const std::vector<int>& genes,
-    const MoleculeGraph<IdxT>& adj_list,
+    const MoleculeGraph& adj_list,
     const std::vector<double>& confidence,
     int n_clusters,
     double tolerance,
@@ -358,12 +357,12 @@ ClusteringResult cluster_molecules_ica(
     Eigen::MatrixXd cor_mat;
     SpMat sparse_cor_mat;
     if (truncated) {
-        sparse_cor_mat = detail::sparse_gene_spatial_cor<IdxT>(genes, confidence, adj_list);
+        sparse_cor_mat = detail::sparse_gene_spatial_cor(genes, confidence, adj_list);
         if (verbose)
             spdlog::info("ICA whitening: truncated eigen-decomposition ({} genes > {}, {} non-zero co-occurrences).",
                          n_genes, dense_whitening_max_genes, sparse_cor_mat.nonZeros());
     } else {
-        cor_mat = pairwise_gene_spatial_cor<IdxT>(genes, confidence, adj_list);
+        cor_mat = pairwise_gene_spatial_cor(genes, confidence, adj_list);
     }
 
     Eigen::MatrixXd initial = truncated
@@ -380,28 +379,19 @@ ClusteringResult cluster_molecules_ica(
     release_free_heap();
 
     // Core EM with ICA init (or nullptr → hash fallback)
-    return cluster_molecules_on_mrf(
+    return cluster_molecules_on_mrf<IdxT>(
         genes, adj_list, confidence,
         n_clusters, tolerance, mrf_weight, max_iters, verbose,
         exprs_init_ptr.get(), recorded_trajectory
     );
 }
 
-namespace detail {
-template SpMat sparse_gene_spatial_cor<NarrowMoleculeIndex>(
-    const std::vector<int>&, const std::vector<double>&, const MoleculeGraph<NarrowMoleculeIndex>&,
-    double);
-template SpMat sparse_gene_spatial_cor<WideMoleculeIndex>(
-    const std::vector<int>&, const std::vector<double>&, const MoleculeGraph<WideMoleculeIndex>&,
-    double);
-} // namespace detail
-
 template ClusteringResult cluster_molecules_ica<NarrowMoleculeIndex>(
-    const std::vector<int>&, const MoleculeGraph<NarrowMoleculeIndex>&,
+    const std::vector<int>&, const MoleculeGraph&,
     const std::vector<double>&, int, double, double, int, bool, int,
     std::vector<Eigen::MatrixXd>*);
 template ClusteringResult cluster_molecules_ica<WideMoleculeIndex>(
-    const std::vector<int>&, const MoleculeGraph<WideMoleculeIndex>&,
+    const std::vector<int>&, const MoleculeGraph&,
     const std::vector<double>&, int, double, double, int, bool, int,
     std::vector<Eigen::MatrixXd>*);
 

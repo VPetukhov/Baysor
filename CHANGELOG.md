@@ -155,10 +155,13 @@ All notable changes to the C++ line of Baysor are documented here.
   boundaries) instead of per-cell hulls. The default stays `legacy`, so
   existing outputs do not change. See
   [How the polygons are drawn](https://kharchenkolab.github.io/Baysor/latest/output_files/#how-the-polygons-are-drawn).
-- **`run` always processes molecules in spatial order** (all per-molecule
-  outputs stay in input row order). Results change from cpp-0.9.0 as a
-  reordering of the input rows would; CPU time roughly halves on
-  Atera-ordered slides.
+- **`run`, `preview` and `segfree` always process molecules in spatial order**
+  (all per-molecule outputs stay in input row order). Results change from
+  cpp-0.9.0 as a reordering of the input rows would; CPU time roughly halves
+  on Atera-ordered slides. `preview` now fits the noise model with `run`'s
+  10,000 EM iterations (it used 100), so `preview.html` and the `segfree`
+  loom differ from earlier builds within the noise of the fit and the
+  RNG-dependent colours.
 - **One adjacency for the segmentation graph.** The graph stage uses the
   confidence stage's edges, so near-duplicate coordinates are jittered once
   per run in both the monolith and chunked runs; a one-chunk piece writes the

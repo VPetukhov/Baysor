@@ -133,13 +133,13 @@ double graph_min_edge_length(const AdjacencyResult<IdxT>& edges,
 }  // namespace
 
 template<class IdxT>
-MoleculeGraph<IdxT> build_molecule_graph_compact_from_edges(
+MoleculeGraph build_molecule_graph_compact_from_edges(
     const AdjacencyResult<IdxT>& adj_result, std::int64_t n,
     const GraphParams* fixed, GraphParams* recorded
 ) {
     const std::int64_t n_edges = static_cast<std::int64_t>(adj_result.edge_src.size());
     const double min_edge_length = graph_min_edge_length(adj_result, fixed, recorded);
-    return MoleculeGraph<IdxT>::from_sorted_edges_with_distances(
+    return MoleculeGraph::from_sorted_edges_with_distances(
         adj_result.edge_src.data(),
         adj_result.edge_dst.data(),
         adj_result.edge_dists.data(),
@@ -150,7 +150,7 @@ MoleculeGraph<IdxT> build_molecule_graph_compact_from_edges(
 }
 
 template<class IdxT>
-MoleculeGraph<IdxT> build_molecule_graph_compact(
+MoleculeGraph build_molecule_graph_compact(
     const MoleculeData& data,
     bool filter,
     std::optional<AdjacencyResult<IdxT>> precomputed_edges,
@@ -240,7 +240,7 @@ InitialParams<N> cell_centers_uniformly(
 template<int N, class IdxT>
 BmmData<N, IdxT> initialize_bmm_data(
     const MoleculeData& mol_data,
-    MoleculeGraph<IdxT> adj_list,
+    MoleculeGraph adj_list,
     int n_cells_init,
     double scale,
     const std::string& scale_std_str,
@@ -365,16 +365,16 @@ template InitialParams<3> cell_centers_uniformly<3, WideMoleculeIndex>(
     const std::vector<WideMoleculeIndex>*);
 
 #define BAYSOR_INSTANTIATE_GRAPH(IDXT)                                                    \
-    template MoleculeGraph<IDXT> build_molecule_graph_compact_from_edges<IDXT>(            \
+    template MoleculeGraph build_molecule_graph_compact_from_edges<IDXT>(            \
         const AdjacencyResult<IDXT>&, std::int64_t, const GraphParams*, GraphParams*);     \
-    template MoleculeGraph<IDXT> build_molecule_graph_compact<IDXT>(                       \
+    template MoleculeGraph build_molecule_graph_compact<IDXT>(                       \
         const MoleculeData&, bool, std::optional<AdjacencyResult<IDXT>>,                   \
         const GraphParams*, GraphParams*);                                                 \
     template BmmData<2, IDXT> initialize_bmm_data<2, IDXT>(                                \
-        const MoleculeData&, MoleculeGraph<IDXT>, int, double, const std::string&, double,  \
+        const MoleculeData&, MoleculeGraph, int, double, const std::string&, double,  \
         int, bool, const std::vector<IDXT>*);                                              \
     template BmmData<3, IDXT> initialize_bmm_data<3, IDXT>(                                \
-        const MoleculeData&, MoleculeGraph<IDXT>, int, double, const std::string&, double,  \
+        const MoleculeData&, MoleculeGraph, int, double, const std::string&, double,  \
         int, bool, const std::vector<IDXT>*);
 
 BAYSOR_INSTANTIATE_GRAPH(NarrowMoleculeIndex)

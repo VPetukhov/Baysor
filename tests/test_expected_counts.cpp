@@ -77,8 +77,8 @@ baysor::BmmData<2> make_overlapping_blobs(int n_per_blob) {
         data.components.push_back(c);
     }
     const std::vector<double> wt(src.size(), 1.0);
-    data.adj_list = baysor::AdjList<>::from_edge_list(src.data(), dst.data(), wt.data(),
-                                                    static_cast<int>(src.size()), n);
+    data.adj_list = baysor_test::as_graph(baysor::AdjList<>::from_edge_list(src.data(), dst.data(), wt.data(),
+                                                    static_cast<int>(src.size()), n));
     data.noise_density = 1e-3;
     return data;
 }

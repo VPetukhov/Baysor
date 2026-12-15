@@ -32,7 +32,7 @@ void log_stability(const BmmStabilityStats& stability) {
 
 template <int N, class IdxT>
 SegmentationResult run_bmm_stage(
-    MoleculeData& data, MoleculeGraph<IdxT>&& graph, const BmmStageParams& params,
+    MoleculeData& data, MoleculeGraph&& graph, const BmmStageParams& params,
     const std::vector<IdxT>* initial_centres, std::vector<int>* borrowed_clusters,
     const std::function<void(BmmOptions&, BmmData<N, IdxT>&)>& configure,
     const std::function<void(const BmmOptions&)>& before_loop,
@@ -158,7 +158,7 @@ SegmentationResult run_bmm_stage(
 
 #define BAYSOR_INSTANTIATE_BMM_STAGE(N, IDXT)                                             \
     template SegmentationResult run_bmm_stage<N, IDXT>(                                   \
-        MoleculeData&, MoleculeGraph<IDXT>&&, const BmmStageParams&,                      \
+        MoleculeData&, MoleculeGraph&&, const BmmStageParams&,                      \
         const std::vector<IDXT>*, std::vector<int>*,                                      \
         const std::function<void(BmmOptions&, BmmData<N, IDXT>&)>&,                       \
         const std::function<void(const BmmOptions&)>&, const std::function<void()>&);
