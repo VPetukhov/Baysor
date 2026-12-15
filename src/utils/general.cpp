@@ -1,4 +1,5 @@
 #include "baysor/utils/general.h"
+#include "baysor/utils/run_control.h"
 
 #if defined(__GLIBC__)
 #include <malloc.h>
@@ -20,7 +21,7 @@ void release_free_heap() {
 
 namespace {
 Xoshiro256pp& global_rng_storage() {
-    static Xoshiro256pp rng(1);
+    static Xoshiro256pp rng(1 + test_seed_offset());
     return rng;
 }
 
@@ -152,7 +153,15 @@ Xoshiro256pp& global_xoshiro_rng() {
 }
 
 void reset_global_xoshiro_rng(std::uint64_t seed) {
-    global_rng_storage().seed(seed);
+    global_rng_storage().seed(seed + test_seed_offset());
+}
+
+std::uint64_t test_seed_offset() {
+    static const std::uint64_t offset = [] {
+        const std::optional<std::string> v = run_control::test_option("seed");
+        return v ? static_cast<std::uint64_t>(std::stoull(*v)) : std::uint64_t{0};
+    }();
+    return offset;
 }
 
 // --- String utilities ---
