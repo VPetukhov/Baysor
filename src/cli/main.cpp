@@ -106,12 +106,10 @@ int cmd_preview(
 
     fill_and_check_plotting_options(opts.plotting, opts.molecules.min_molecules_per_cell, data.n_genes());
 
-    // Confidence estimation — done once; reuse knn, adj_list, and noise_result
-    // everywhere below instead of recomputing them.
+    // Confidence estimation — done once; the graph, the colours and the gene
+    // structure below reuse its edges and posterior.
     spdlog::info("Estimating noise level...");
     const int nn_id = opts.molecules.confidence_nn_id;
-
-    auto pos = data.position_matrix();
 
     // Same molecule-ID dispatch as `baysor run`: the graph and the gene
     // structure embedding store molecule IDs.
@@ -121,14 +119,38 @@ int cmd_preview(
     std::vector<double> edge_lengths;
     auto preview_with_ids = [&](auto idx_tag) {
         using IdxT = typename decltype(idx_tag)::type;
-        edge_lengths = knn_kth_distances<IdxT>(pos, nn_id + 1, nn_id);
 
-        auto adj_list    = build_molecule_graph_compact<IdxT>(data, false);
-        noise_result = fit_noise_probabilities<IdxT>(edge_lengths, adj_list, nullptr, 100, 0.005, true);
+        // D-4: the molecules are processed in the spatial order `run` uses.
+        // Every per-molecule output goes back to the input row order after
+        // its last reader; the report writes it in that order (preview draws
+        // no polygons, so nothing else is built before the restore).
+        MoleculeOrderGrid order_grid;
+        const std::vector<IdxT> order = spatial_molecule_order<IdxT>(data, &order_grid);
+        if (!order.empty()) {
+            permute_molecules(data, order);
+            spdlog::info("Processing molecules in spatial (Morton) order: cells of {:.4g} "
+                         "coordinate units, about {} molecules per cell.",
+                         order_grid.cell, static_cast<std::int64_t>(kMoleculesPerMortonCell));
+        } else {
+            spdlog::info("Processing molecules in input order (fewer than 2 molecules, or all "
+                         "at one point).");
+        }
 
+        // MAIN-27: the run's confidence estimation (one noise-fit setting,
+        // run's 10,000 EM iterations); its edges build the graph the colours
+        // and the gene structure read, so the triangulation runs once.
+        auto details = estimate_confidence_details<IdxT>(data, nn_id);
+        edge_lengths = std::move(details.edge_lengths);
+        noise_result = std::move(details.fit_result);
         data.confidence = std::move(noise_result->signal_probs);
-
         spdlog::info("Done. Noise estimation complete.");
+
+        auto adj_list = build_molecule_graph_compact_from_edges<IdxT>(
+            details.adjacency, data.n_molecules());
+        // The edges are read: release them before the colours (the run's
+        // graph stage hands them to the build the same way).
+        details.adjacency = {};
+        Eigen::MatrixXd pos = data.position_matrix();
 
         // Gene composition colors
         int ncv_spatial_k = opts.plotting.gene_composition_neighborhood;
@@ -155,6 +177,14 @@ int cmd_preview(
         } else {
             spdlog::info("Skipping the gene-structure scatter: {} genes is above the {} genes "
                          "the scatter can label.", data.n_genes(), kGeneStructureScatterMaxGenes);
+        }
+
+        // D-4: restore the input row order of everything the report reads per
+        // molecule (data columns, colours, neighbour distances).
+        if (!order.empty()) {
+            restore_molecule_order(data, order);
+            permute_to_input_order(gene_colors, order);
+            permute_to_input_order(edge_lengths, order);
         }
     };
     with_molecule_index(data.n_molecules(), [&](auto tag) { preview_with_ids(tag); });
@@ -220,6 +250,23 @@ int cmd_segfree(
 
     // Neighborhood count matrix: n_genes × n_mols sparse
     spdlog::info("Estimating neighborhoods...");
+
+    // D-4: the molecules are processed in the spatial order `run` uses; the
+    // loom rows and every per-molecule column go back to the input row order
+    // before the write (segfree draws no polygons).
+    MoleculeOrderGrid order_grid;
+    const std::vector<NarrowMoleculeIndex> order =
+        spatial_molecule_order<NarrowMoleculeIndex>(data, &order_grid);
+    if (!order.empty()) {
+        permute_molecules(data, order);
+        spdlog::info("Processing molecules in spatial (Morton) order: cells of {:.4g} "
+                     "coordinate units, about {} molecules per cell.",
+                     order_grid.cell, static_cast<std::int64_t>(kMoleculesPerMortonCell));
+    } else {
+        spdlog::info("Processing molecules in input order (fewer than 2 molecules, or all "
+                     "at one point).");
+    }
+
     auto pos = data.position_matrix();
     auto neighb_cm = neighborhood_count_matrix(pos, data.gene, k_neighbors, data.n_genes());
 
@@ -255,6 +302,30 @@ int cmd_segfree(
     Eigen::SparseMatrix<float> ncv_mat = neighb_cm.transpose();
     // The counts are in the transposed copy now; the write streams `ncv_mat`.
     neighb_cm = Eigen::SparseMatrix<float>();
+
+    // D-4: every per-molecule output back to the input row order the loom
+    // writes (v[order[j]] = v[j]): the data columns, the colours and the
+    // matrix rows (remapped in place, one column's entries at a time).
+    if (!order.empty()) {
+        restore_molecule_order(data, order);
+        permute_to_input_order(gene_colors, order);
+        std::vector<std::pair<int, float>> column;
+        for (int c = 0; c < ncv_mat.cols(); ++c) {
+            const int begin = ncv_mat.outerIndexPtr()[c];
+            const int end = ncv_mat.outerIndexPtr()[c + 1];
+            column.resize(static_cast<std::size_t>(end - begin));
+            for (int k = begin; k < end; ++k) {
+                column[static_cast<std::size_t>(k - begin)] = {
+                    order[static_cast<std::size_t>(ncv_mat.innerIndexPtr()[k])],
+                    ncv_mat.valuePtr()[k]};
+            }
+            std::sort(column.begin(), column.end());
+            for (int k = begin; k < end; ++k) {
+                ncv_mat.innerIndexPtr()[k] = column[static_cast<std::size_t>(k - begin)].first;
+                ncv_mat.valuePtr()[k] = column[static_cast<std::size_t>(k - begin)].second;
+            }
+        }
+    }
 
     LoomColAttrs col_attrs;
     std::vector<std::string> ncv_hex;
