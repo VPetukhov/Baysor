@@ -1,5 +1,6 @@
 #include "baysor/processing/data_processing/boundary_estimation.h"
 #include "baysor/processing/data_processing/boundary_estimation_internal.h"
+#include "baysor/reporting/output.h"
 
 #include "baysor/processing/data_processing/triangulation.h"
 #include "baysor/processing/utils/stats.h"
@@ -71,12 +72,12 @@ inline Edge canonical_edge(int a, int b) {
     return {std::min(a, b), std::max(a, b)};
 }
 
-/// A cell's polygon name: the run's own name for the label, the molecule
-/// CSV's `cell_<label>` beyond the names.
-std::string cell_name(int cid, const std::vector<std::string>* cell_names) {
+/// A cell's polygon name: the run's own name for the label, the shared
+/// `cell_<label>` beyond the names.
+std::string polygon_cell_name(int cid, const std::vector<std::string>* cell_names) {
     if (cell_names == nullptr) return std::to_string(cid);
     return cid <= static_cast<int>(cell_names->size()) ? (*cell_names)[cid - 1]
-                                                       : "cell_" + std::to_string(cid);
+                                                       : cell_name(cid);
 }
 
 /// The polygon of a cell that has no free-form one: its bounding box, padded
@@ -494,7 +495,7 @@ PolygonCollection build_polygons_for_cells(
     polygons.reserve(max_label);
     for (int cid = 1; cid <= max_label; ++cid) {
         if (polygons_by_cell[cid - 1].cols() == 0) continue;
-        polygons[cell_name(cid, cell_names)] = std::move(polygons_by_cell[cid - 1]);
+        polygons[polygon_cell_name(cid, cell_names)] = std::move(polygons_by_cell[cid - 1]);
     }
 
     return polygons;
@@ -1785,7 +1786,7 @@ PolygonCollection build_partition_polygons(
             poly = padded_bbox_polygon(pts.rowwise().minCoeff(), pts.rowwise().maxCoeff(),
                                        offset);
         }
-        polygons[cell_name(cid, cell_names)] = std::move(poly);
+        polygons[polygon_cell_name(cid, cell_names)] = std::move(poly);
     }
     return polygons;
 }
