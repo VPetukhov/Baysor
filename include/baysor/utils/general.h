@@ -73,6 +73,10 @@ int fsample(const double* weights, int n, std::mt19937& rng);
 int fsample(const double* weights, int n, Xoshiro256pp& rng);
 Xoshiro256pp& global_xoshiro_rng();
 void reset_global_xoshiro_rng(std::uint64_t seed = 1);
+/// Test hook `BAYSOR_TEST=seed=<n>` (benchmark replicates): n is added to every
+/// seed of the run's random streams (global stream, E-step streams, ICA start).
+/// 0 without the hook, so a run without it is unchanged.
+std::uint64_t test_seed_offset();
 
 /// Sample from arr[weights], returns arr[sampled_index]
 inline int fsample(const int* arr, const double* weights, int n, std::mt19937& rng) {

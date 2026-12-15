@@ -280,7 +280,7 @@ static std::uint64_t estep_stream_seed(std::uint64_t rng_salt, std::int64_t chun
         x = (x ^ (x >> 27)) * 0x94D049BB133111EBULL;
         return x ^ (x >> 31);
     };
-    return mix(mix(rng_salt + 1) ^ mix(static_cast<std::uint64_t>(chunk_idx) + 0x100000001B3ULL));
+    return mix(mix(rng_salt + 1 + test_seed_offset()) ^ mix(static_cast<std::uint64_t>(chunk_idx) + 0x100000001B3ULL));
 }
 
 // Fixed chunk size of the E-step loop. Chunk boundaries must not depend on
