@@ -312,8 +312,10 @@ the colours are computed; the segmentation does not depend on it.
   (`gene_composition_neighborhood`); the log reports it as
   `NCV colours (fast): T=…`. The gene vectors are fitted on k_g = k
   neighbours (the NCV neighbourhood itself) on a constant budget of about 10
-  million anchor × neighbour pairs; the log reports k_g, the anchors and the
-  pairs. The averaged coordinates are then mapped rigidly to Lab: the origin
+  million anchor × neighbour pairs; the anchors are drawn by the same
+  hash-keyed per-bin sample in a monolith and in every chunking (order-free
+  and streamed over the confidence ladder). The log reports k_g, the anchors
+  and the pairs. The averaged coordinates are then mapped rigidly to Lab: the origin
   is the middle of the cloud (the midpoint of the 2 % and 98 % quantiles on
   each principal axis), the a–b plane is rotated in 15° steps to fit sRGB,
   and one shared scale is used, the largest at which at most 3 % of the

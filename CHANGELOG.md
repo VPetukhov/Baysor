@@ -206,6 +206,12 @@ All notable changes to the C++ line of Baysor are documented here.
   of a full 2-neighbour pass over every molecule; the floor feeds the NCV
   colours, Louvain/Leiden and `segfree` alike.
 
+- **One NCV anchor rule for the monolith and the chunks:** the hash-keyed
+  per-bin sample over the confidence ladder replaces the exact spatial-bin
+  selection (and its 16 M-candidate piece copy); it is order-free, streamed
+  and independent of the chunking, so anchors agree across chunkings and the
+  piece fit keeps no O(candidates) list.
+
 ### Fixed
 
 - A report without the run's stability statistics (a chunked piece) shows no

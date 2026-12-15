@@ -283,3 +283,37 @@ TEST(ChunkNcv, ReusableAnchorIndexMatchesKnnParallel) {
         }
     }
 }
+
+// The hash-keyed per-bin anchor sample (NCV-OD-2) is order-free and streams:
+// the same candidates in another order, or in chunks, give the same anchors.
+TEST(ChunkNcv, AnchorSampleIsOrderFreeAndStreaming) {
+    std::mt19937 rng(19);
+    std::uniform_real_distribution<double> coord(0.0, 100.0);
+    std::uniform_real_distribution<double> conf(0.5, 1.0);
+    std::vector<baysor::NcvAnchorCandidate> candidates;
+    for (std::int64_t i = 0; i < 5000; ++i) {
+        const double x = std::floor(coord(rng) * 2.0) / 2.0;
+        const double y = std::floor(coord(rng) * 2.0) / 2.0;
+        const int gene = 1 + static_cast<int>(i % 7);
+        const double c = conf(rng);
+        candidates.push_back(baysor::make_ncv_anchor_candidate(i, x, y, 0.0, gene, c));
+    }
+    const baysor::NcvAnchorGrid grid(0.0, 100.0, 0.0, 100.0, 200);
+    auto run = [&](const std::vector<baysor::NcvAnchorCandidate>& order) {
+        baysor::NcvAnchorSampler sampler(grid, 200);
+        for (const auto& c : order) sampler.count(c.x, c.y);
+        sampler.finish_counts();
+        for (const auto& c : order) sampler.add(c);
+        return sampler.finish();
+    };
+    const auto a = run(candidates);
+    std::vector<baysor::NcvAnchorCandidate> shuffled = candidates;
+    std::shuffle(shuffled.begin(), shuffled.end(), rng);
+    const auto b = run(shuffled);
+    ASSERT_EQ(a.size(), b.size());
+    ASSERT_EQ(a.size(), 200u);
+    for (std::size_t i = 0; i < a.size(); ++i) {
+        EXPECT_EQ(a[i].key, b[i].key);
+        EXPECT_EQ(a[i].row, b[i].row);
+    }
+}
