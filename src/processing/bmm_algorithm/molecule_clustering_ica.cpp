@@ -109,7 +109,7 @@ Eigen::MatrixXd fast_ica_rotation(const Eigen::MatrixXd& Z) {
     constexpr double tolerance = 1e-5;
     const int n_components = static_cast<int>(Z.rows());
     const int n_samples = static_cast<int>(Z.cols());
-    std::mt19937 rng(42);
+    std::mt19937 rng(static_cast<std::mt19937::result_type>(42 + test_seed_offset()));
     std::normal_distribution<double> ndist(0.0, 1.0);
     Eigen::MatrixXd W(n_components, n_components);
     for (int c = 0; c < n_components; ++c) {
@@ -216,7 +216,7 @@ IcaWhitening ica_whitening_truncated(const SpMat& X, int k) {
     irlba::Options opt;
     opt.convergence_tolerance = 1e-10;
     opt.max_iterations = 10000;
-    opt.seed = 42;
+    opt.seed = static_cast<int>(42 + test_seed_offset());
     Eigen::MatrixXd U, V;
     Eigen::VectorXd D;
     const auto stats = irlba::compute(centered, k, U, V, D, opt);

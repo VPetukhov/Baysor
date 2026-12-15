@@ -82,7 +82,9 @@ benchmarks. They are not a supported interface; they can change at any time:
   out-of-memory error). The points are the `run_control::test_*_point()` calls
   in the code, e.g. `bmm:<iteration>`, `chunk:<id>`, `clustering`, `load`,
   `ncv`, `polygons`, `counts`. Example: `BAYSOR_TEST=interrupt_at=bmm:5` or
-  `BAYSOR_TEST=interrupt_at=chunk:2,fail_at=ncv`.
+  `BAYSOR_TEST=interrupt_at=chunk:2,fail_at=ncv`. `seed=<n>` adds n to every
+  seed of the run's random streams (the global stream, the E-step streams, the
+  ICA start): replicates of a benchmark run with one binary.
 - `BAYSOR_FORCE_WIDE_INDICES=1` runs with 64-bit molecule IDs below the size
   that switches to them (see [Resources](resources.md#molecule-and-edge-limits)).
 - `BAYSOR_CHUNK_MEM_TRACE=1` prints the per-stage memory trace of a chunked
