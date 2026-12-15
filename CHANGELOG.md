@@ -231,6 +231,10 @@ All notable changes to the C++ line of Baysor are documented here.
   per chunk); the NCV model format is version 2 and a file of another version
   is refused with a clear message.
 
+- **The dense ICA whitening's covariance and `W0' * Xc` run on the thread
+  pool** in fixed tiles/chunks instead of Eigen's GEMM; the ICA start changes
+  in the last bits, MRF clusters within noise.
+
 ### Fixed
 
 - A report without the run's stability statistics (a chunked piece) shows no

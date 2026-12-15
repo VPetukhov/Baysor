@@ -846,6 +846,19 @@ TEST(NcvFastCli, ChunkedPiecesUseTheFastColours) {
 // A piece cut into several chunks: every chunk averages over its own core +
 // halo, and the colour stage fits one Lab map for the piece; the segmentation
 // is the same as with --ncv-method full, only ncv_color differs.
+TEST(NcvFastCli, OneChunkFastColoursEqualTheMonolith) {
+    baysor_test::TempDir tmp("ncv_fast_cli_onechunk");
+    const std::string csv = write_two_block_csv(tmp);
+    const fs::path mono = tmp.path / "mono";
+    auto r = baysor_test::cli::run_cli(tmp, run_args(csv, mono, ""));
+    ASSERT_EQ(r.exit_code, 0) << r.all();
+    const fs::path one = tmp.path / "one";
+    r = baysor_test::cli::run_cli(tmp, run_args(csv, one, "--chunks-force"));
+    ASSERT_EQ(r.exit_code, 0) << r.all();
+    EXPECT_EQ(baysor_test::csv_column(one / "segmentation.csv", "ncv_color"),
+              baysor_test::csv_column(mono / "segmentation.csv", "ncv_color"));
+}
+
 TEST(NcvFastCli, SeveralChunksShareOneFastPalette) {
     baysor_test::TempDir tmp("ncv_fast_cli_multichunk");
     std::mt19937 rng(17);
