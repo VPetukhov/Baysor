@@ -90,6 +90,7 @@ struct StitchDiagnostics {
     std::int64_t groups = 0;
     std::int64_t matched_versions = 0;   ///< versions in a group of 2 or more
     std::int64_t matched_pairs = 0;      ///< unions of two versions
+    std::int64_t groups_with_two_cells_of_one_chunk = 0;  ///< matched groups holding two versions of one chunk
     std::int64_t kept_cells = 0;
     std::int64_t noise_molecules = 0;    ///< final label 0
     std::int64_t translated_molecules = 0;  ///< assigned, but not to their own version

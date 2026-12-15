@@ -102,6 +102,43 @@ TEST(ChunksPlanner, TargetAtTheCapKeepsEveryChunkWithinTheBudget) {
 }
 
 
+// PLAN-7: an over-full region (one a parent cut left with more mass than its
+// planned chunks hold) gets ceil(mass / target) chunks, not ceil(mass / cap):
+// its chunks keep the soft target's slack and no cut reports a crossed cap
+// window. The kidney grid at target 0.7 (11.2 M for a 16 M cap) used to leave
+// cores at the cap and cap windows with lo > hi.
+TEST(ChunksPlanner, SoftTargetKeepsEveryChunkWithinTheCap) {
+    const GridFixture f = read_fixture("atera_kidney.bin");
+    const ChunkGrid grid = grid_of(f);
+    std::int64_t mass = 0;
+    for (std::int32_t m : f.mass) mass += m;
+    ChunkParams params;
+    params.molecule_budget = 16'000'000;
+    params.target_molecules = 11'200'000;  // 0.7 of the cap
+    params.halo_um = 21.0;
+    const ChunkPlan plan = plan_chunks(grid, params, -1.0);
+    ASSERT_GT(plan.chunks.size(), 1u);
+    const std::int64_t wanted = (mass + params.target_molecules - 1) / params.target_molecules;
+    EXPECT_GE(static_cast<std::int64_t>(plan.chunks.size()), wanted);
+    std::int64_t sum = 0;
+    for (const auto& c : plan.chunks) {
+        sum += c.core_molecules;
+        EXPECT_LE(c.core_molecules, params.molecule_budget) << "chunk " << c.id;
+        EXPECT_LE(c.core_molecules, params.target_molecules * 3 / 2) << "chunk " << c.id;
+    }
+    EXPECT_EQ(sum, mass);
+    for (const auto& note : plan.notes) {
+        const std::size_t at = note.find("outside the cap window [");
+        if (at == std::string::npos) continue;
+        const std::size_t lo_at = note.find('[', at) + 1;
+        const std::size_t comma = note.find(',', lo_at);
+        ASSERT_NE(comma, std::string::npos) << note;
+        const double lo = std::stod(note.substr(lo_at, comma - lo_at));
+        const double hi = std::stod(note.substr(comma + 1, note.find(']', comma) - comma - 1));
+        EXPECT_LE(lo, hi) << note;
+    }
+}
+
 // The exact halo rule: a bin is a candidate of chunk k iff its rectangle comes
 // within h of k's territory, and the molecule test accepts a point iff its
 // Euclidean distance to the territory is at most h. Points inside h are never

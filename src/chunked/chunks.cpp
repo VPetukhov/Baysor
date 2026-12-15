@@ -978,12 +978,19 @@ void emit_leaves(std::int64_t grid_nx, PlanItem root, std::int64_t leaves,
         std::int64_t here = std::max<std::int64_t>(1, stack.back().leaves);
         stack.pop_back();
         const std::int64_t w = it.i1 - it.i0, h = it.j1 - it.j0;
-        // The parent's cut may have left this region with more mass than its
-        // planned chunks can hold (only when a cut had no feasible window):
-        // give it the chunks the cap requires.
+        // A region whose planned chunks are over-full (above the cap, or with
+        // an average mass more than halfway from the soft target to the cap,
+        // so its cuts have no room for the seams) gets the chunks the soft
+        // target asks for. An ordinary soft-target region, including a leaf
+        // above the target but below the cap and a region with a seam's slack,
+        // keeps the leaf counts its parent gave it.
         const std::int64_t total = std::accumulate(it.mass.begin(), it.mass.end(),
                                                    std::int64_t{0});
-        here = std::max(here, std::max<std::int64_t>(1, (total + opts.budget - 1) / opts.budget));
+        if (total > here * opts.budget ||
+            (here > 1 && 2 * total > here * (opts.budget + opts.target))) {
+            here = std::max(here, std::max<std::int64_t>(
+                1, (total + opts.target - 1) / opts.target));
+        }
         RegionCuts cuts;
         if (here > 1 && !single_chunk) cuts = plan_region_cuts(it, here, opts, cut_notes);
         // Every occupied bin's strip: the number of boundaries at or before it

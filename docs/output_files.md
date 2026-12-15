@@ -367,7 +367,7 @@ whose local count (over `window` × `window` cells of `bin` units) reaches it,
 equivalent neighbour distance of the fitted signal component (the cut is at
 `factor` times it), `dropped_fraction` the share of molecules it removes from
 the tissue map, and `demoted_pieces` / `demoted_molecules` the pieces that
-passed the size rule but held no dense tissue and joined the nearest component.
+passed the size rule but held no dense tissue and joined the component of their closest bin to significant tissue.
 `applied` is false when the fit found a single density mode; the partition is
 then the unmasked one.
 

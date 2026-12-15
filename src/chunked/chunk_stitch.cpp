@@ -327,6 +327,7 @@ nlohmann::json stitch_record_json(const ChunkStitchResult& r) {
         {"diagnostics", {{"versions", d.versions}, {"groups", d.groups},
                          {"matched_versions", d.matched_versions},
                          {"matched_pairs", d.matched_pairs},
+                         {"groups_with_two_cells_of_one_chunk", d.groups_with_two_cells_of_one_chunk},
                          {"kept_cells", d.kept_cells},
                          {"unmatched_versions", d.unmatched_versions},
                          {"noise_molecules", d.noise_molecules},
@@ -351,6 +352,8 @@ ChunkStitchResult result_from_json(int component, const nlohmann::json& j) {
         r.diag.groups = d.value("groups", std::int64_t{0});
         r.diag.matched_versions = d.value("matched_versions", std::int64_t{0});
         r.diag.matched_pairs = d.value("matched_pairs", std::int64_t{0});
+        r.diag.groups_with_two_cells_of_one_chunk =
+            d.value("groups_with_two_cells_of_one_chunk", std::int64_t{0});
         r.diag.kept_cells = d.value("kept_cells", std::int64_t{0});
         r.diag.unmatched_versions = d.value("unmatched_versions", std::int64_t{0});
         r.diag.noise_molecules = d.value("noise_molecules", std::int64_t{0});
@@ -576,6 +579,7 @@ StitchLabeling stitch_labeling(
     struct GroupTally {
         std::int64_t unmatched = 0;
         std::int64_t matched = 0;
+        std::int64_t repeat_chunk = 0;
     };
     const GroupTally tally = parallel_reduce<GroupTally>(0, n_groups, 4096, GroupTally{},
         [&](std::int64_t begin_g, std::int64_t end_g, GroupTally& acc) {
@@ -594,6 +598,17 @@ StitchLabeling stitch_labeling(
                     }
                 } else {
                     acc.matched += n;
+                    // Members are in ascending version index (chunk-major), so
+                    // two cells of one chunk are adjacent.
+                    bool repeat_chunk = false;
+                    for (std::int64_t i = begin; i + 1 < end; ++i) {
+                        if (chunk_of_version[static_cast<std::size_t>(members[static_cast<std::size_t>(i)])] ==
+                            chunk_of_version[static_cast<std::size_t>(members[static_cast<std::size_t>(i + 1)])]) {
+                            repeat_chunk = true;
+                            break;
+                        }
+                    }
+                    if (repeat_chunk) ++acc.repeat_chunk;
                     double mx = 0, my = 0;
                     for (std::int64_t i = begin; i < end; ++i) {
                         const std::int64_t m = members[static_cast<std::size_t>(i)];
@@ -631,10 +646,12 @@ StitchLabeling stitch_labeling(
         [](GroupTally a, const GroupTally& b) {
             a.unmatched += b.unmatched;
             a.matched += b.matched;
+            a.repeat_chunk += b.repeat_chunk;
             return a;
         });
     out.diag.unmatched_versions = tally.unmatched;
     out.diag.matched_versions = tally.matched;
+    out.diag.groups_with_two_cells_of_one_chunk = tally.repeat_chunk;
     out.diag.groups = n_groups;
 
     // Ids: chunk order, then local order (the version index is chunk-major).
@@ -953,6 +970,10 @@ ChunkStitchResult stitch_chunks(const std::string& dir, int component,
     }
     result.n_cells = labeling.n_cells;
     result.diag = labeling.diag;
+    if (options.verbose) {
+        spdlog::info("Chunks of piece {}: {} matched group(s) hold two cells of one chunk.",
+                     component, labeling.diag.groups_with_two_cells_of_one_chunk);
+    }
     if (options.verbose && labeling.diag.empty_cells > 0) {
         spdlog::info("Chunks of piece {}: {} kept cell(s) hold no molecule of their chunk after the "
                      "stitch and get no number.", component, labeling.diag.empty_cells);

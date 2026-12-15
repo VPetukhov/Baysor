@@ -544,6 +544,36 @@ TEST(ChunkStitch, AKeptVersionWithoutMoleculesGetsNoNumber) {
     EXPECT_EQ(used.size(), static_cast<std::size_t>(l.n_cells));
 }
 
+// RUNNER-OD-3: at a corner of three chunks, transitively closed mutual best
+// pairs can put two versions of one chunk in one group. The count reports that
+// without changing the result.
+TEST(ChunkStitch, MatchedGroupWithTwoCellsOfOneChunkIsCounted) {
+    Problem p;
+    p.n_chunks = 3;
+    p.cells_per_chunk = {2, 1, 1};
+    p.centroids[{0, 1}] = {10.0, 10.0};
+    p.centroids[{0, 2}] = {90.0, 90.0};
+    p.centroids[{1, 1}] = {60.0, 10.0};
+    p.centroids[{2, 1}] = {60.0, 60.0};
+    // a1-b1, b1-c1 and c1-a2 each share only molecules of their two chunks:
+    // every pair is a mutual best with Jaccard 1, and the unions close the
+    // group {a1, a2, b1, c1} (two cells of chunk 0).
+    for (int i = 0; i < 100; ++i) add_molecule(p, 0, {{0, 1}, {1, 1}});
+    for (int i = 0; i < 100; ++i) add_molecule(p, 1, {{1, 1}, {2, 1}});
+    for (int i = 0; i < 100; ++i) add_molecule(p, 2, {{2, 1}, {0, 2}});
+    const auto chunk_of = [](double x, double y) {
+        if (y >= 50.0) return 2;
+        return x < 50.0 ? 0 : 1;
+    };
+    const StitchLabeling l = run_stitch(p, chunk_of);
+    EXPECT_EQ(l.diag.matched_pairs, 3);
+    EXPECT_EQ(l.diag.matched_versions, 4);
+    EXPECT_EQ(l.diag.groups_with_two_cells_of_one_chunk, 1);
+    // The same count is zero when every group holds one version per chunk.
+    const StitchLabeling plain = run_stitch(two_chunk_problem(), chunk_of_x);
+    EXPECT_EQ(plain.diag.groups_with_two_cells_of_one_chunk, 0);
+}
+
 // RUNNER-2: a centroid that the plan puts in no chunk (a hole in the tissue, a bin of another
 // piece) stopped the whole run after every chunk had been segmented.
 int chunk_of_left_half(double x, double) { return x < 100.0 ? (x < 50.0 ? 0 : 1) : -1; }

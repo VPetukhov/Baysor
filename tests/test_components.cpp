@@ -260,6 +260,36 @@ TEST(Components, DebrisIsAttachedToTheNearestComponent) {
     EXPECT_NE(comps.at(1), comps.at(2));
 }
 
+TEST(Components, DebrisAcrossTheBorderGoesWholeToOneComponent) {
+    // The reviewer's synthetic case: two pieces of 30,000 and 28,800 molecules
+    // 1,000 units apart and a blob of 600 molecules (56 x 56 units) on the
+    // midline. The blob is debris (0.31 mm^2 < 10 % of the pieces' area) and
+    // sits across the border; its bins used to split between the pieces, now
+    // the whole piece takes the component of the bin closest to tissue.
+    std::mt19937 rng(26);
+    Points pts;
+    add_rect(pts, rng, 0, 0, 300, 200, kDensity, 1);        // 30,000 molecules
+    add_rect(pts, rng, 1300, 0, 1588, 200, kDensity, 2);    // 28,800 molecules
+    add_rect(pts, rng, 772, 72, 828, 128, 600.0 / (56.0 * 56.0), 3);  // 600
+    const auto det = detect(pts);
+    ASSERT_EQ(det.map.n_components, 2);
+    ASSERT_EQ(det.n_debris, 1);
+    EXPECT_GT(det.debris_molecules, 550);
+    EXPECT_LE(det.debris_molecules, 600);
+    const auto comps = piece_components(det, pts);
+    ASSERT_EQ(comps.size(), 3u);
+    EXPECT_NE(comps.at(1), comps.at(2));
+    EXPECT_TRUE(comps.at(3) == comps.at(1) || comps.at(3) == comps.at(2));
+    // The blob did cross both sides of the old bin border (x = 800).
+    bool left = false, right = false;
+    for (std::size_t k = 0; k < pts.x.size(); ++k) {
+        if (pts.piece[k] != 3) continue;
+        if (pts.x[k] < 800.0) left = true;
+        if (pts.x[k] > 800.0) right = true;
+    }
+    EXPECT_TRUE(left && right);
+}
+
 TEST(Components, DebrisIsDecidedByTissueArea) {
     // Next to a 1 mm^2 piece, a 330 x 330 µm piece (0.109 mm^2, 5 % of the
     // molecules) is a component of its own and a 200 x 200 µm piece
