@@ -1,6 +1,7 @@
 #include "baysor/processing/data_processing/neighborhood_composition.h"
 #include "baysor/processing/data_processing/heap_knn_result_set.h"
 #include "baysor/processing/ncv_model.h"
+#include "baysor/processing/ncv_fast.h"
 #include "baysor/processing/utils/kdtree.h"
 #include "baysor/processing/utils/utils.h"
 #include "baysor/utils/thread_pool.h"
@@ -46,17 +47,6 @@ QueryIds<IndexT> make_query_view(const std::vector<std::int64_t>* query_ids,
         basis[i] = static_cast<IndexT>((*query_ids)[i]);
     }
     return {&basis, static_cast<std::int64_t>(basis.size())};
-}
-
-/// Median of the closest non-zero neighbour distances; the 1e-15 sentinel of
-/// `exact_closest_nonzero_distances` marks a query without one. Takes the
-/// vector by value, so a moved-in vector is reduced where it is.
-double median_positive(std::vector<double> values) {
-    values.erase(std::remove_if(values.begin(), values.end(),
-                                [](double d) { return d <= 1e-15; }),
-                 values.end());
-    if (values.empty()) return 1e-15;
-    return upper_median(std::move(values));
 }
 
 /// nanoflann KD-tree over all molecules; IndexT follows the run's molecule-ID
@@ -529,7 +519,7 @@ Eigen::SparseMatrix<float> neighborhood_count_matrix(
             std::to_string(n) + " molecules. Use --crop to run on a window.");
     }
     return neighborhood_count_matrix_impl(pos_data, genes, nullptr, k, n_genes,
-                                          neighborhood_distance_floor(pos_data));
+                                          sampled_distance_floor(pos_data));
 }
 
 Eigen::SparseMatrix<float> neighborhood_count_matrix_subset(
@@ -544,22 +534,94 @@ Eigen::SparseMatrix<float> neighborhood_count_matrix_subset(
 }
 
 
+std::vector<double> closest_nonzero_distances(
+    const Eigen::MatrixXd& pos_data,
+    const std::vector<std::int64_t>& query_ids
+) {
+    const std::int64_t n = static_cast<std::int64_t>(pos_data.cols());
+    if (n == 0 || query_ids.empty()) return {};
+    constexpr int block_size = 32768;
+    return with_molecule_index(n, [&](auto tag) {
+        using IndexT = typename decltype(tag)::type;
+        KnnBlockSearcher<IndexT> searcher(pos_data);
+        std::vector<IndexT> basis;
+        return exact_closest_nonzero_distances<IndexT>(
+            searcher, pos_data,
+            make_query_view<IndexT>(&query_ids, basis, n), block_size);
+    });
+}
+
+double median_closest_nonzero_distances(std::vector<double> distances) {
+    distances.erase(std::remove_if(distances.begin(), distances.end(),
+                                   [](double d) { return d <= 1e-15; }),
+                    distances.end());
+    if (distances.empty()) return 1e-15;
+    return upper_median(std::move(distances));
+}
+
+double sampled_distance_floor(const Eigen::MatrixXd& pos_data) {
+    const std::int64_t n = static_cast<std::int64_t>(pos_data.cols());
+    if (n == 0) return 1e-15;
+    return median_closest_nonzero_distances(
+        closest_nonzero_distances(pos_data, even_sample_ids(n, kNcvFloorSample)));
+}
+
+NcvSampleDistances sample_floor_and_target_distances(
+    const Eigen::MatrixXd& pos_data,
+    const std::vector<std::int64_t>& floor_ids,
+    const std::vector<std::int64_t>& target_ids,
+    int k_neighbors
+) {
+    NcvSampleDistances out;
+    const std::int64_t n = static_cast<std::int64_t>(pos_data.cols());
+    if (n == 0 || (floor_ids.empty() && target_ids.empty())) return out;
+    if (!target_ids.empty()) {
+        out.target_k = static_cast<int>(std::min<std::int64_t>(
+            std::max(k_neighbors, 1), n));
+    }
+    with_molecule_index(n, [&](auto tag) {
+        using IndexT = typename decltype(tag)::type;
+        KnnBlockSearcher<IndexT> searcher(pos_data);
+        if (!floor_ids.empty()) {
+            constexpr int block_size = 32768;
+            std::vector<IndexT> basis;
+            out.floor_distances = exact_closest_nonzero_distances<IndexT>(
+                searcher, pos_data,
+                make_query_view<IndexT>(&floor_ids, basis, n), block_size);
+        }
+        if (!target_ids.empty() && out.target_k > 0) {
+            const int k = out.target_k;
+            out.target_distances.resize(
+                static_cast<std::size_t>(target_ids.size()) * static_cast<std::size_t>(k));
+            std::vector<IndexT> basis;
+            const QueryIds<IndexT> view =
+                make_query_view<IndexT>(&target_ids, basis, n);
+            searcher.for_each_index_block(
+                pos_data, view, k, knn_block_size(k),
+                [&](std::int64_t block_start, int block_n, int block_k,
+                    const std::vector<IndexT>&, const std::vector<double>& distances) {
+                    for (int i = 0; i < block_n; ++i) {
+                        const double* src =
+                            distances.data() + static_cast<std::size_t>(i) * block_k;
+                        double* dst = out.target_distances.data() +
+                                      static_cast<std::size_t>(block_start + i) * k;
+                        std::copy(src, src + block_k, dst);
+                    }
+                });
+        }
+    });
+    return out;
+}
+
 double neighborhood_distance_floor(
     const Eigen::MatrixXd& pos_data,
     const std::vector<std::int64_t>* query_ids
 ) {
     const std::int64_t n = static_cast<std::int64_t>(pos_data.cols());
     if (n == 0) return 1e-15;
-    constexpr int block_size = 32768;
-    std::vector<double> closest_nonzero;
-    with_molecule_index(n, [&](auto tag) {
-        using IndexT = typename decltype(tag)::type;
-        KnnBlockSearcher<IndexT> searcher(pos_data);
-        std::vector<IndexT> basis;
-        closest_nonzero = exact_closest_nonzero_distances<IndexT>(
-            searcher, pos_data, make_query_view<IndexT>(query_ids, basis, n), block_size);
-    });
-    return median_positive(std::move(closest_nonzero));
+    if (query_ids == nullptr) return sampled_distance_floor(pos_data);
+    return median_closest_nonzero_distances(
+        closest_nonzero_distances(pos_data, *query_ids));
 }
 
 // ============================================================================

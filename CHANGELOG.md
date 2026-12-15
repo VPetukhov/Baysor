@@ -201,6 +201,11 @@ All notable changes to the C++ line of Baysor are documented here.
   the fits of the piece with the most molecules (they were the first piece's);
   the *Split run* section names that piece.
 
+- **The NCV distance floor comes from an even sample of all molecules**
+  (100,000 molecules, or the pooled shares of a chunked piece's chunks) instead
+  of a full 2-neighbour pass over every molecule; the floor feeds the NCV
+  colours, Louvain/Leiden and `segfree` alike.
+
 ### Fixed
 
 - A report without the run's stability statistics (a chunked piece) shows no

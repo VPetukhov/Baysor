@@ -5,6 +5,7 @@
 
 #include "baysor/data_loading/data.h"
 #include "baysor/processing/data_processing/initialization.h"
+#include "baysor/processing/data_processing/neighborhood_composition.h"
 #include "baysor/processing/models/molecule_graph.h"
 #include "baysor/processing/ncv_fast.h"
 #include "baysor/utils/options.h"
@@ -301,6 +302,49 @@ TEST(NcvFast, RotationSamplePositions) {
 // ---------------------------------------------------------------------------
 // Calibration
 // ---------------------------------------------------------------------------
+
+TEST(NcvFast, DistanceFloorUsesTheEvenSampleOfAllMolecules) {
+    // More molecules than the 100,000 floor sample: the floor is the median
+    // closest non-zero distance of exactly even_sample_ids(n, 100000).
+    const std::int64_t n = 100'010;
+    Eigen::MatrixXd pos(2, n);
+    for (std::int64_t i = 0; i < n; ++i) {
+        pos(0, static_cast<Eigen::Index>(i)) = static_cast<double>(i) * 0.25 +
+            0.01 * static_cast<double>(i % 7);
+        pos(1, static_cast<Eigen::Index>(i)) = 0.03 * static_cast<double>((i * 5) % 11);
+    }
+    const std::vector<std::int64_t> ids = baysor::even_sample_ids(n, baysor::kNcvFloorSample);
+    EXPECT_EQ(ids.size(), static_cast<std::size_t>(baysor::kNcvFloorSample));
+    const double expected = baysor::median_closest_nonzero_distances(
+        baysor::closest_nonzero_distances(pos, ids));
+    EXPECT_DOUBLE_EQ(baysor::sampled_distance_floor(pos), expected);
+    EXPECT_DOUBLE_EQ(baysor::neighborhood_distance_floor(pos), expected);
+    // An explicit query list keeps its exact meaning.
+    const std::vector<std::int64_t> queries = {0, 1, 2, 3, 4};
+    EXPECT_DOUBLE_EQ(baysor::neighborhood_distance_floor(pos, &queries),
+                     baysor::median_closest_nonzero_distances(
+                         baysor::closest_nonzero_distances(pos, queries)));
+}
+
+TEST(NcvFast, FloorAndCalibrationSamplesShareOneKnnPass) {
+    const auto d = lattice(30, 30, 2, [](int c, int r) { return 1 + ((c + r) % 2); });
+    const Eigen::MatrixXd pos = d.position_matrix();
+    const std::int64_t n = static_cast<std::int64_t>(pos.cols());
+    const std::vector<std::int64_t> floor_ids = baysor::even_sample_ids(n, 100);
+    const std::vector<std::int64_t> target_ids = baysor::even_sample_ids(n, 40);
+    const int k = 8;
+    const double floor = 0.7;
+    const baysor::NcvSampleDistances sampled =
+        baysor::sample_floor_and_target_distances(pos, floor_ids, target_ids, k);
+    ASSERT_EQ(sampled.floor_distances.size(), floor_ids.size());
+    ASSERT_EQ(sampled.target_k, k);
+    ASSERT_EQ(sampled.target_distances.size(), target_ids.size() * static_cast<std::size_t>(k));
+    EXPECT_EQ(sampled.floor_distances,
+              baysor::closest_nonzero_distances(pos, floor_ids));
+    EXPECT_DOUBLE_EQ(
+        baysor::fast_ncv_target_spread_sum_from_distances(sampled.target_distances, k, floor),
+        baysor::fast_ncv_target_spread_sum(pos, target_ids, k, floor));
+}
 
 TEST(NcvFast, CalibrationPicksTheSmallestRoundCountReachingTheTarget) {
     auto d = lattice(40, 40, 1, [](int, int) { return 1; });

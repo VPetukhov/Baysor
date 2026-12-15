@@ -248,7 +248,10 @@ NcvBasisModel fit_ncv_basis_model(
     int n_components = 20,
     /// Also project the basis anchors (basis_vecs); the fast colours only
     /// read the gene vectors.
-    bool project_basis = true
+    bool project_basis = true,
+    /// A floor already computed by the same sampled rule (fast colours share
+    /// the floor and calibration sample's kNN pass); <= 0 computes it here.
+    double known_distance_floor = -1.0
 );
 
 NcvProjectedModel fit_ncv_projected_model(

@@ -319,7 +319,10 @@ the colours are computed; the segmentation does not depend on it.
   and one shared scale is used, the largest at which at most 3 % of the
   molecules fall outside the sRGB gamut. The log reports the chosen rotation,
   the L sign, the scale and the out-of-gamut share. No per-molecule neighbour
-  search and no molecule UMAP are needed.
+  search and no molecule UMAP are needed. The distance floor of the NCV
+  weights is the median closest non-zero distance of an even sample of 100,000
+  molecules; a chunked piece takes each chunk's evenly spaced share of that
+  sample and the median of the pooled distances.
 - `full`: the neighbourhood composition vector (NCV) of every molecule (its k
   nearest neighbours, weighted by inverse distance, log-transformed and
   projected on 20-D gene vectors), mapped to colours by a 3-D UMAP of 20,000

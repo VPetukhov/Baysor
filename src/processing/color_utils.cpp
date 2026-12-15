@@ -614,7 +614,8 @@ NcvBasisModel fit_ncv_basis_model(
     int k_neighbors,
     int basis_sample_size,
     int n_components,
-    bool project_basis
+    bool project_basis,
+    double known_distance_floor
 ) {
     NcvBasisModel model;
     model.spatial_k = k_neighbors;
@@ -627,7 +628,8 @@ NcvBasisModel fit_ncv_basis_model(
     if (static_cast<std::int64_t>(model.basis_ids.size()) <= 1) return model;
 
     spdlog::info("NCV basis anchors: selected {} molecules for basis learning.", model.basis_ids.size());
-    model.distance_floor = neighborhood_distance_floor(pos_data);
+    model.distance_floor = known_distance_floor > 0.0 ? known_distance_floor
+                                                      : sampled_distance_floor(pos_data);
     auto anchor_cm = neighborhood_count_matrix_subset(
         pos_data, genes, model.basis_ids, k_neighbors, n_genes, model.distance_floor
     );

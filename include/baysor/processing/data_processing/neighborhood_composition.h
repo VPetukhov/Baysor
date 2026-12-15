@@ -30,9 +30,42 @@ Eigen::SparseMatrix<float> neighborhood_count_matrix_subset(
     double distance_floor = -1.0
 );
 
+/// The NCV distance floor (NCV-OD-3): the median closest non-zero distance of
+/// `even_sample_ids(n, kNcvFloorSample)` molecules. The raw closest non-zero
+/// distances of the query molecules `query_ids` (1e-15 marks a query without
+/// one) and their median are the shared pieces of the rule; a chunked piece
+/// pools its chunks' sampled distances and takes one median.
+inline constexpr std::int64_t kNcvFloorSample = 100000;
+
+std::vector<double> closest_nonzero_distances(
+    const Eigen::MatrixXd& pos_data,
+    const std::vector<std::int64_t>& query_ids
+);
+
+double median_closest_nonzero_distances(std::vector<double> distances);
+
+double sampled_distance_floor(const Eigen::MatrixXd& pos_data);
+
+/// One kNN pass over `pos_data` for two samples: the closest non-zero
+/// distances of the floor sample and the k nearest distances of the
+/// calibration sample (used for its weighted target spread once the floor is
+/// known). The tree is built once for both.
+struct NcvSampleDistances {
+    std::vector<double> floor_distances;   ///< per floor id, 1e-15 when none
+    std::vector<double> target_distances;  ///< target_ids.size() * target_k, sorted
+    int target_k = 0;
+};
+
+NcvSampleDistances sample_floor_and_target_distances(
+    const Eigen::MatrixXd& pos_data,
+    const std::vector<std::int64_t>& floor_ids,
+    const std::vector<std::int64_t>& target_ids,
+    int k_neighbors
+);
+
 double neighborhood_distance_floor(
     const Eigen::MatrixXd& pos_data,
-    /// Query molecules (molecule IDs, 64-bit); nullptr = all molecules.
+    /// Query molecules (molecule IDs, 64-bit); nullptr = the floor sample.
     const std::vector<std::int64_t>* query_ids = nullptr
 );
 

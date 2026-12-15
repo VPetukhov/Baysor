@@ -145,23 +145,6 @@ PieceBox piece_box(const std::vector<ChunkPhase1Info>& chunks) {
     return box;
 }
 
-/// The weighted median of the chunks' own core-distance medians. A piece that
-/// fits one chunk gets exactly the monolith's neighborhood_distance_floor();
-/// for a cut piece the weights are the chunks' core counts.
-double global_distance_floor(const std::vector<std::pair<double, std::int64_t>>& floors,
-                             std::int64_t n_core) {
-    if (floors.empty()) return 1e-15;
-    std::vector<std::pair<double, std::int64_t>> sorted = floors;
-    std::sort(sorted.begin(), sorted.end());
-    const std::int64_t half = std::max<std::int64_t>(1, (n_core + 1) / 2);
-    std::int64_t seen = 0;
-    for (const auto& [value, weight] : sorted) {
-        seen += weight;
-        if (seen >= half) return value;
-    }
-    return sorted.back().first;
-}
-
 /// The graph the chunk's segmentation builds: the phase-1 unfiltered edges,
 /// filtered with the piece's thresholds in the chunk's normalised units.
 MoleculeGraph<NarrowMoleculeIndex> chunk_filtered_graph(const std::string& dir, int chunk_id,
@@ -238,19 +221,37 @@ ChunkNcvFitResult fit_chunk_ncv_model(const std::string& dir, int component,
                                -std::numeric_limits<double>::infinity(),
                                std::numeric_limits<double>::infinity(),
                                -std::numeric_limits<double>::infinity()};
-    std::vector<std::pair<double, std::int64_t>> chunk_floors;
-    chunk_floors.reserve(phase1.size());
+    std::vector<double> pooled_floor_distances;
     std::vector<std::int64_t> gene_counts(static_cast<std::size_t>(n_genes), 0);
     FastNcvCalibrationCurve curve;
     std::int64_t calibration_chunks = 0;
     double calibration_seconds = 0.0;
+    static const std::vector<std::int64_t> kNoIds;
 
     const auto t_anchor = clock_type::now();
     for (const auto& info : phase1) {
-        NcvRows rows = load_rows(store, dir, info.chunk_id, /*processing_order=*/options.fast);
+        NcvRows rows = load_rows(store, dir, info.chunk_id, /*processing_order=*/true);
         const std::vector<std::int64_t> ids = core_ids(rows);
-        chunk_floors.emplace_back(
-            neighborhood_distance_floor(rows.data.position_matrix(), &ids), info.core_rows);
+        // The floor sample (NCV-OD-3): this chunk's share of the piece's
+        // 100,000 evenly spaced core rows.
+        const std::int64_t floor_want = std::max<std::int64_t>(
+            0, static_cast<std::int64_t>(std::llround(
+                   static_cast<double>(kNcvFloorSample) * static_cast<double>(ids.size()) /
+                   static_cast<double>(n_core))));
+        std::vector<std::int64_t> floor_sample;
+        if (floor_want > 0) {
+            for (std::int64_t p : even_sample_ids(static_cast<std::int64_t>(ids.size()), floor_want)) {
+                floor_sample.push_back(ids[static_cast<std::size_t>(p)]);
+            }
+        }
+        const std::vector<std::int64_t> cal_sample =
+            options.fast && !ids.empty() ? calibration_sample(ids, n_core) : kNoIds;
+        if (!floor_sample.empty()) {
+            const Eigen::MatrixXd pos = rows.data.position_matrix();
+            for (double d : closest_nonzero_distances(pos, floor_sample)) {
+                pooled_floor_distances.push_back(d);
+            }
+        }
         for (std::int64_t i : ids) {
             const int gene = rows.data.gene[static_cast<std::size_t>(i)];
             if (gene >= 1 && gene <= n_genes) ++gene_counts[static_cast<std::size_t>(gene - 1)];
@@ -273,7 +274,7 @@ ChunkNcvFitResult fit_chunk_ncv_model(const std::string& dir, int component,
             static const std::vector<double> kNoZ;
             accumulate_fast_ncv_calibration<NarrowMoleculeIndex>(
                 graph, rows.data.x, rows.data.y, rows.data.is_3d() ? rows.data.z : kNoZ,
-                calibration_sample(ids, n_core), curve);
+                cal_sample, curve);
             ++calibration_chunks;
             calibration_seconds += seconds_since(t_cal);
             // The graph and the rounds' moment buffers of this chunk are gone:
@@ -281,7 +282,8 @@ ChunkNcvFitResult fit_chunk_ncv_model(const std::string& dir, int component,
             release_free_heap();
         }
     }
-    const double distance_floor = global_distance_floor(chunk_floors, n_core);
+    const double distance_floor =
+        median_closest_nonzero_distances(std::move(pooled_floor_distances));
 
     // The ladder of the monolith: the first threshold with at least
     // min(basis_sample_size, molecules) candidates; 0.50 when none reaches it.
@@ -426,8 +428,8 @@ ChunkNcvFitResult fit_chunk_ncv_model(const std::string& dir, int component,
         if (options.fast && !ids.empty()) {
             // The calibration's target: the k-neighbourhood spread of the
             // chunk's sample molecules (core + halo neighbours).
-            curve.target_sum += fast_ncv_target_spread_sum(pos, calibration_sample(ids, n_core),
-                                                           spatial_k, distance_floor);
+            curve.target_sum += fast_ncv_target_spread_sum(
+                pos, calibration_sample(ids, n_core), spatial_k, distance_floor);
         }
         std::vector<std::int64_t> local_ids;
         std::vector<std::size_t> global_ids;

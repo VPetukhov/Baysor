@@ -1,6 +1,7 @@
 #include "baysor/processing/ncv_fast.h"
 #include "baysor/data_loading/data.h"
 #include "baysor/processing/data_processing/initialization.h"
+#include "baysor/processing/data_processing/neighborhood_composition.h"
 #include "baysor/processing/data_processing/triangulation.h"
 #include "baysor/processing/data_processing/umap_wrappers.h"
 #include "baysor/processing/utils/utils.h"
@@ -251,6 +252,29 @@ FastNcvGeneCoordinates fast_ncv_gene_coordinates(
     return result;
 }
 
+double fast_ncv_target_spread_sum_from_distances(
+    const std::vector<double>& distances,
+    int k,
+    double dist_floor
+) {
+    if (k <= 0) return 0.0;
+    const std::int64_t n_sample = static_cast<std::int64_t>(distances.size()) /
+                                  static_cast<std::int64_t>(k);
+    const double floor = dist_floor > 0 ? dist_floor : 1e-15;
+    double target = 0.0;
+    for (std::int64_t s = 0; s < n_sample; ++s) {
+        const double* dist = distances.data() + static_cast<std::size_t>(s) * k;
+        double w_sum = 0.0, wd2 = 0.0;
+        for (int j = 0; j < k; ++j) {
+            const double w = 1.0 / std::max(dist[j], floor);
+            w_sum += w;
+            wd2 += w * dist[j] * dist[j];
+        }
+        if (w_sum > 0) target += wd2 / w_sum;
+    }
+    return target;
+}
+
 double fast_ncv_target_spread_sum(
     const Eigen::MatrixXd& pos,
     const std::vector<std::int64_t>& sample,
@@ -271,19 +295,7 @@ double fast_ncv_target_spread_sum(
         using IdxT = typename decltype(tag)::type;
         return knn_parallel<IdxT>(pos, sample_pos, k).distances;
     });
-    const double floor = dist_floor > 0 ? dist_floor : 1e-15;
-    double target = 0.0;
-    for (std::int64_t s = 0; s < n_sample; ++s) {
-        const double* dist = knn.data() + static_cast<std::size_t>(s) * static_cast<std::size_t>(k);
-        double w_sum = 0.0, wd2 = 0.0;
-        for (int j = 0; j < k; ++j) {
-            const double w = 1.0 / std::max(dist[j], floor);
-            w_sum += w;
-            wd2 += w * dist[j] * dist[j];
-        }
-        if (w_sum > 0) target += wd2 / w_sum;
-    }
-    return target;
+    return fast_ncv_target_spread_sum_from_distances(knn, k, dist_floor);
 }
 
 FastNcvCalibration fast_ncv_calibration_target(
@@ -668,6 +680,8 @@ std::vector<std::uint32_t> fast_ncv_colors(
     const int gene_k = std::max(k_neighbors, 1);
     double dist_floor = -1.0;
     Eigen::MatrixXf gene_vecs;
+    bool have_calibration_target = false;
+    FastNcvCalibration cal;
     if (shared_basis && shared_basis->spatial_k == gene_k && shared_basis->gene_emb_t.cols() > 0) {
         // The basis of graph clustering.
         spdlog::info("NCV colours (fast): using the gene vectors of the molecule clustering.");
@@ -683,8 +697,27 @@ std::vector<std::uint32_t> fast_ncv_colors(
                      "{} basis anchors x {} = {:.3g}M pairs.",
                      gene_k, k_neighbors, anchors, gene_k,
                      static_cast<double>(anchors) * gene_k / 1e6);
-        NcvBasisModel basis = fit_ncv_basis_model(pos, data.gene, data.n_genes(), data.confidence,
-                                                  gene_k, anchors, 20, /*project_basis=*/false);
+        // The floor sample and the calibration sample share one kNN pass over
+        // all molecules (the fast colours' basis fit has no shared floor).
+        const std::int64_t n = data.n_molecules();
+        const std::vector<std::int64_t> floor_ids = even_sample_ids(n, kNcvFloorSample);
+        const std::vector<std::int64_t> target_ids =
+            even_sample_ids(n, kFastNcvCalibrationSample);
+        NcvSampleDistances distances =
+            sample_floor_and_target_distances(pos, floor_ids, target_ids, gene_k);
+        dist_floor = median_closest_nonzero_distances(std::move(distances.floor_distances));
+        const std::int64_t n_target = distances.target_k > 0
+            ? static_cast<std::int64_t>(distances.target_distances.size()) / distances.target_k
+            : 0;
+        const double target_sum = fast_ncv_target_spread_sum_from_distances(
+            distances.target_distances, distances.target_k, dist_floor);
+        distances = NcvSampleDistances();
+        cal.sample_size = n_target;
+        cal.target_spread = n_target > 0 ? target_sum / static_cast<double>(n_target) : 0.0;
+        have_calibration_target = true;
+        NcvBasisModel basis = fit_ncv_basis_model(
+            pos, data.gene, data.n_genes(), data.confidence, gene_k, anchors, 20,
+            /*project_basis=*/false, dist_floor);
         dist_floor = basis.distance_floor;
         gene_vecs = std::move(basis.gene_emb_t);
     }
@@ -707,7 +740,9 @@ std::vector<std::uint32_t> fast_ncv_colors(
     // The target of the calibration is the last reader of the position
     // matrix: the graph is built from it below (or it is released), and the
     // calibration rounds read the molecule coordinates.
-    FastNcvCalibration cal = fast_ncv_calibration_target(pos, k_neighbors, dist_floor);
+    if (!have_calibration_target) {
+        cal = fast_ncv_calibration_target(pos, k_neighbors, dist_floor);
+    }
     MoleculeGraph<IdxT> own_graph;
     if (graph == nullptr) {
         spdlog::info("NCV colours (fast): building the molecule graph...");
