@@ -2334,6 +2334,7 @@ std::int64_t exact_far_distances(const std::string& dir, const std::vector<Chunk
     struct Far {
         std::int64_t input_row;
         double x, y, z;
+        double radius;  ///< the phase-1 distance: an upper bound of the exact one
     };
     std::vector<Far> far;
     ChunkStore store(dir);
@@ -2346,23 +2347,21 @@ std::int64_t exact_far_distances(const std::string& dir, const std::vector<Chunk
         file.read(h.distance_offset, 0, h.n_rows, &distances);
         file.read(h.core_offset, 0, h.n_rows, &core);
         file.read(h.row_offset, 0, h.n_rows, &store_row);
-        std::vector<std::int32_t> wanted;
-        for (std::int64_t i = 0; i < h.n_rows; ++i) {
-            if (core[static_cast<std::size_t>(i)] && distances[static_cast<std::size_t>(i)] > halo)
-                wanted.push_back(store_row[static_cast<std::size_t>(i)]);
-        }
+        std::vector<std::pair<std::int32_t, double>> wanted;
+        for (std::int64_t i = 0; i < h.n_rows; ++i)
+            if (core[static_cast<std::size_t>(i)] &&
+                distances[static_cast<std::size_t>(i)] > halo)
+                wanted.emplace_back(store_row[static_cast<std::size_t>(i)],
+                                    distances[static_cast<std::size_t>(i)]);
         if (wanted.empty()) continue;
         std::sort(wanted.begin(), wanted.end());
         ChunkRowStream rows(store, info.chunk_id);
-        std::int32_t row = 0;
-        std::size_t w = 0;
-        while (w < wanted.size() && rows.next()) {
-            if (row == wanted[w]) {
-                const ChunkStoreRow& r = rows.row();
-                far.push_back({r.input_row, r.x, r.y, r.z});
-                ++w;
-            }
-            ++row;
+        for (std::int32_t row = 0, w = 0;
+             w < static_cast<std::int32_t>(wanted.size()) && rows.next(); ++row) {
+            if (row != wanted[static_cast<std::size_t>(w)].first) continue;
+            const ChunkStoreRow& r = rows.row();
+            far.push_back({r.input_row, r.x, r.y, r.z,
+                           wanted[static_cast<std::size_t>(w++)].second});
         }
     }
     if (far.empty()) return 0;
@@ -2370,86 +2369,118 @@ std::int64_t exact_far_distances(const std::string& dir, const std::vector<Chunk
               [](const Far& a, const Far& b) { return a.input_row < b.input_row; });
     const bool has_z = std::any_of(phase1.begin(), phase1.end(),
                                    [](const ChunkPhase1Info& c) { return c.has_z; });
-    const int dims = has_z ? 3 : 2;
-    Eigen::MatrixXd queries(dims, static_cast<Eigen::Index>(far.size()));
+
+    // Index the queries by grid cells of the halo width: a molecule is listed
+    // in every cell its ball of radius `radius` touches, so every core row
+    // within `radius` of it finds it in its own cell.
+    struct Cell {
+        std::int64_t x = 0, y = 0;
+        bool operator==(const Cell& o) const { return x == o.x && y == o.y; }
+    };
+    struct CellHash {
+        std::size_t operator()(const Cell& c) const {
+            const std::uint64_t h = static_cast<std::uint64_t>(c.x);
+            return static_cast<std::size_t>(
+                h ^ (static_cast<std::uint64_t>(c.y) * 0x9e3779b97f4a7c15ULL +
+                     (h << 6) + (h >> 2)));
+        }
+    };
+    auto cell_of = [halo](double x, double y) {
+        return Cell{static_cast<std::int64_t>(std::floor(x / halo)),
+                    static_cast<std::int64_t>(std::floor(y / halo))};
+    };
+    std::unordered_map<Cell, std::vector<int>, CellHash> grid;
+    std::unordered_map<std::int64_t, int> far_by_row;
     for (std::size_t u = 0; u < far.size(); ++u) {
-        queries(0, static_cast<Eigen::Index>(u)) = far[u].x;
-        queries(1, static_cast<Eigen::Index>(u)) = far[u].y;
-        if (has_z) queries(2, static_cast<Eigen::Index>(u)) = far[u].z;
+        const Far& f = far[u];
+        far_by_row[f.input_row] = static_cast<int>(u);
+        const std::int64_t ix0 =
+            static_cast<std::int64_t>(std::floor((f.x - f.radius) / halo)) - 1;
+        const std::int64_t ix1 =
+            static_cast<std::int64_t>(std::floor((f.x + f.radius) / halo)) + 1;
+        const std::int64_t iy0 =
+            static_cast<std::int64_t>(std::floor((f.y - f.radius) / halo)) - 1;
+        const std::int64_t iy1 =
+            static_cast<std::int64_t>(std::floor((f.y + f.radius) / halo)) + 1;
+        for (std::int64_t ix = ix0; ix <= ix1; ++ix)
+            for (std::int64_t iy = iy0; iy <= iy1; ++iy)
+                grid[Cell{ix, iy}].push_back(static_cast<int>(u));
     }
 
-    // The k smallest distances of every far molecule over all chunks' cores
-    // (the molecule itself, at 0, is neighbour 0, as in the monolith).
+    // Stream every chunk's rows once: update the k smallest distances of the
+    // far molecules listed in the row's cell and record the far molecules'
+    // copies (processing row per chunk). No chunk is loaded and no tree is
+    // built.
     const int k = nn_id + 1;
     std::vector<std::vector<double>> best(far.size());
-    std::vector<std::vector<std::pair<int, std::int32_t>>> copies(far.size());  // (chunk index, row)
+    std::vector<std::vector<std::pair<std::int32_t, int>>> copies(phase1.size());
+    std::vector<std::int64_t> distance_offsets(phase1.size());
     for (std::size_t c = 0; c < phase1.size(); ++c) {
         const ChunkPhase1Info& info = phase1[c];
-        std::vector<std::uint8_t> core;
-        MoleculeData data = store.load_chunk(info.chunk_id, &core);
-        // Where the far molecules sit in this chunk (core or halo), in its
-        // processing order.
+        std::vector<std::int32_t> row_offset;
         {
-            NbrFile file(chunk_nbr_path(dir, info.chunk_id));
-            std::vector<std::int32_t> store_row;
-            file.read(file.header().row_offset, 0, file.header().n_rows, &store_row);
-            for (std::size_t i = 0; i < store_row.size(); ++i) {
-                const std::int64_t input_row =
-                    data.input_row[static_cast<std::size_t>(store_row[i])];
-                const auto it = std::lower_bound(
-                    far.begin(), far.end(), input_row,
-                    [](const Far& f, std::int64_t r) { return f.input_row < r; });
-                if (it != far.end() && it->input_row == input_row) {
-                    copies[static_cast<std::size_t>(it - far.begin())].emplace_back(
-                        static_cast<int>(c), static_cast<std::int32_t>(i));
+            NbrFile nbr(chunk_nbr_path(dir, info.chunk_id));
+            distance_offsets[c] = nbr.header().distance_offset;
+            nbr.read(nbr.header().row_offset, 0, info.rows, &row_offset);
+        }
+        std::vector<std::int32_t> processing_of_store(static_cast<std::size_t>(info.rows));
+        for (std::int64_t i = 0; i < info.rows; ++i)
+            processing_of_store[static_cast<std::size_t>(
+                row_offset[static_cast<std::size_t>(i)])] = static_cast<std::int32_t>(i);
+        ChunkRowStream rows(store, info.chunk_id);
+        for (std::int32_t row = 0; rows.next(); ++row) {
+            const ChunkStoreRow& r = rows.row();
+            const auto it = grid.find(cell_of(r.x, r.y));
+            if (it == grid.end()) continue;
+            if (r.core) {
+                for (int u : it->second) {
+                    const Far& f = far[static_cast<std::size_t>(u)];
+                    const double dx = f.x - r.x;
+                    const double dy = f.y - r.y;
+                    double squared = dx * dx + dy * dy;
+                    if (has_z) {
+                        const double dz = f.z - r.z;
+                        squared += dz * dz;
+                    }
+                    const double d = std::sqrt(squared);
+                    auto& heap = best[static_cast<std::size_t>(u)];
+                    if (static_cast<int>(heap.size()) < k) {
+                        heap.push_back(d);
+                        std::push_heap(heap.begin(), heap.end());
+                    } else if (d < heap.front()) {
+                        std::pop_heap(heap.begin(), heap.end());
+                        heap.back() = d;
+                        std::push_heap(heap.begin(), heap.end());
+                    }
                 }
             }
-        }
-        const std::int64_t n_core = count_ones(core);
-        if (n_core == 0) continue;
-        Eigen::MatrixXd tree(dims, static_cast<Eigen::Index>(n_core));
-        std::int64_t col = 0;
-        for (std::int64_t i = 0; i < data.n_molecules(); ++i) {
-            if (!core[static_cast<std::size_t>(i)]) continue;
-            tree(0, static_cast<Eigen::Index>(col)) = data.x[static_cast<std::size_t>(i)];
-            tree(1, static_cast<Eigen::Index>(col)) = data.y[static_cast<std::size_t>(i)];
-            if (has_z) tree(2, static_cast<Eigen::Index>(col)) = data.z[static_cast<std::size_t>(i)];
-            ++col;
-        }
-        data = MoleculeData();
-        const KnnResult<NarrowMoleculeIndex> knn =
-            knn_parallel<NarrowMoleculeIndex>(tree, queries, k);
-        for (std::size_t u = 0; u < far.size(); ++u) {
-            const double* d = knn.dist_row(static_cast<std::int64_t>(u));
-            std::vector<double> merged;
-            merged.reserve(best[u].size() + static_cast<std::size_t>(knn.k));
-            std::merge(best[u].begin(), best[u].end(), d, d + knn.k, std::back_inserter(merged));
-            if (merged.size() > static_cast<std::size_t>(k)) merged.resize(static_cast<std::size_t>(k));
-            best[u] = std::move(merged);
+            const auto match = far_by_row.find(r.input_row);
+            if (match != far_by_row.end()) {
+                copies[c].emplace_back(
+                    processing_of_store[static_cast<std::size_t>(row)], match->second);
+            }
         }
     }
 
-    // Replace the distance in every chunk that holds the molecule.
-    std::vector<std::vector<std::pair<std::int32_t, double>>> patches(phase1.size());
+    std::vector<double> kth(far.size());
     for (std::size_t u = 0; u < far.size(); ++u) {
         if (best[u].empty()) continue;
-        const std::size_t kth = std::min(static_cast<std::size_t>(nn_id), best[u].size() - 1);
-        for (const auto& [c, row] : copies[u]) {
-            patches[static_cast<std::size_t>(c)].emplace_back(row, best[u][kth]);
-        }
+        std::sort(best[u].begin(), best[u].end());
+        kth[u] = best[u][std::min<std::size_t>(static_cast<std::size_t>(nn_id),
+                                               best[u].size() - 1)];
     }
+    std::vector<std::vector<double>>().swap(best);
+
+    // Replace the distance in every chunk that holds the molecule.
     for (std::size_t c = 0; c < phase1.size(); ++c) {
-        if (patches[c].empty()) continue;
+        if (copies[c].empty()) continue;
         const std::string path = chunk_nbr_path(dir, phase1[c].chunk_id);
-        std::int64_t offset = 0;
-        {
-            NbrFile file(path);
-            offset = file.header().distance_offset;
-        }
         std::fstream f(path, std::ios::binary | std::ios::in | std::ios::out);
         if (!f) throw std::runtime_error("chunk fits: cannot update '" + path + "'");
-        for (const auto& [row, d] : patches[c]) {
-            f.seekp(offset + static_cast<std::int64_t>(row) * static_cast<std::int64_t>(sizeof(double)));
+        for (const auto& [row, u] : copies[c]) {
+            const double d = kth[static_cast<std::size_t>(u)];
+            f.seekp(distance_offsets[c] +
+                    static_cast<std::int64_t>(row) * static_cast<std::int64_t>(sizeof(double)));
             f.write(reinterpret_cast<const char*>(&d), sizeof(d));
         }
         f.flush();
