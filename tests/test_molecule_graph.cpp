@@ -589,14 +589,11 @@ void check_real_builder(int dims, bool duplicates, bool filter, bool force_wide)
     expect_same_adj(plain, compact.to_adj_list());
     ASSERT_EQ(compact.n_molecules(), n);
 
-    // A direct build gives the same graph (without duplicate coordinates the
-    // triangulation draws no RNG, so its edges equal the one computed above).
-    if (!duplicates) {
-        baysor::reset_global_xoshiro_rng();
-        const auto direct = baysor::build_molecule_graph_compact<IdxT>(
-            data, filter);
-        expect_same_adj(direct.to_adj_list(), compact.to_adj_list());
-    }
+    // A direct build gives the same graph: one triangulation and one jitter.
+    baysor::reset_global_xoshiro_rng();
+    const auto direct = baysor::build_molecule_graph_compact<IdxT>(
+        data, filter);
+    expect_same_adj(direct.to_adj_list(), compact.to_adj_list());
 }
 
 } // namespace

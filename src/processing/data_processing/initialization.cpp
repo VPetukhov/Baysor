@@ -157,19 +157,10 @@ MoleculeGraph<IdxT> build_molecule_graph_compact(
     const GraphParams* fixed_graph,
     GraphParams* recorded_graph
 ) {
-    // The confidence stage's edges are the segmentation graph's when nothing
-    // was jittered; otherwise the same duplicate points are moved again with
-    // the next draws, so only the duplicate search is not repeated.
+    // The confidence stage's edges are the segmentation graph's: one
+    // triangulation and one duplicate-point jitter.
     if (!precomputed_edges.has_value()) {
         precomputed_edges = adjacency_list<IdxT>(data.position_matrix(), /*filter=*/false);
-    } else if (!precomputed_edges->duplicates.empty()) {
-        AdjacencyPreparation preparation;
-        preparation.duplicates = std::move(precomputed_edges->duplicates);
-        Eigen::MatrixXd points = data.position_matrix();
-        double normalization_factor = 1.0;
-        normalize_points_only(points, &normalization_factor);
-        precomputed_edges = adjacency_list_normalized<IdxT>(
-            std::move(points), preparation, /*filter=*/false, normalization_factor);
     }
     if (filter) {
         filter_long_edges(*precomputed_edges, /*n_mads=*/2.0, fixed_graph,

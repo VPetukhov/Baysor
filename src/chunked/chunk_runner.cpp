@@ -126,11 +126,17 @@ void check_expected_entries(const std::string& path, const ChunkSegMeta& h,
 // The run's inputs
 // ============================================================================
 
-/// The `n_cells_init` of every chunk, from fits.json (chunk id -> count). A
+/// The per-chunk fields of fits.json: `n_cells_init` and the duplicate points
+/// the confidence stage's jitter moved (the BMM loop consumes their draws). A
 /// chunk of several chunks starts from the piece's centres and its own count
-/// replaces this one (see segment_one); a piece of one chunk selects its cells
-/// itself, exactly as the monolith does, and this is its count.
-std::map<int, int> read_chunk_cells_init(const std::string& dir) {
+/// replaces `n_cells_init` (see segment_one); a piece of one chunk selects its
+/// cells itself, exactly as the monolith does, and this is its count.
+struct ChunkFitsFields {
+    int n_cells_init = 0;
+    int jittered_points = 0;
+};
+
+std::map<int, ChunkFitsFields> read_chunk_fits_fields(const std::string& dir) {
     const std::string path = (fs::path(dir) / "fits.json").string();
     std::ifstream in(path, std::ios::binary);
     if (!in) {
@@ -144,14 +150,15 @@ std::map<int, int> read_chunk_cells_init(const std::string& dir) {
     } catch (const std::exception& e) {
         throw std::runtime_error("chunk runner: cannot read '" + path + "': " + e.what());
     }
-    std::map<int, int> out;
+    std::map<int, ChunkFitsFields> out;
     if (!j.contains("pieces") || !j["pieces"].is_array()) {
         throw std::runtime_error("chunk runner: '" + path + "' has no pieces");
     }
     for (const auto& piece : j["pieces"]) {
         if (!piece.contains("chunks") || !piece["chunks"].is_array()) continue;
         for (const auto& chunk : piece["chunks"]) {
-            out[chunk.value("id", 0)] = chunk.value("n_cells_init", 0);
+            out[chunk.value("id", 0)] = {chunk.value("n_cells_init", 0),
+                                          chunk.value("jittered_points", 0)};
         }
     }
     return out;
@@ -265,7 +272,6 @@ std::uint64_t chunk_seg_fingerprint(const std::string& dir, const ChunkStoreMeta
     hash_file_contents(h, chunk_nbr_path(dir, chunk.id));
     hash_file_contents(h, chunk_confidence_path(dir, chunk.id));
     hash_file_contents(h, chunk_labels_path(dir, chunk.id));
-    hash_file_contents(h, chunk_mrf_graph_path(dir, chunk.id));
     // The piece's files, digested once when the piece's inputs were loaded.
     h.update(&piece_files_digest, sizeof(piece_files_digest));
 
@@ -322,7 +328,6 @@ struct ChunkInputs {
     std::vector<IdxT> centre_ids;
     MoleculeGraph<IdxT> graph;
     bool has_labels = false;
-    bool replay_jitter = false;  ///< the graph is the second (jittered) adjacency
 
     std::int64_t n() const { return data.n_molecules(); }
 };
@@ -359,7 +364,6 @@ ChunkInputs load_chunk_inputs(const std::string& dir, const ChunkStore& store,
         throw std::runtime_error("chunk runner: the .nbr file of chunk " +
                                  std::to_string(chunk.id) + " does not match the store");
     }
-    in.replay_jitter = edge_file.second_graph;
     in.core = std::move(edge_file.core);
     result->core_rows = static_cast<std::int64_t>(std::count_if(
         in.core.begin(), in.core.end(), [](std::uint8_t c) { return c != 0; }));
@@ -609,7 +613,8 @@ template <int N>
 ChunkSegResult segment_one(const std::string& dir, const ChunkStore& store,
                            const ChunkStoreChunk& chunk, const ChunkParamsInput& params,
                            const std::vector<PieceCentre>& centres, bool is_3d,
-                           const ChunkSegOptions& options, std::uint64_t fingerprint) {
+                           int jittered_points, const ChunkSegOptions& options,
+                           std::uint64_t fingerprint) {
     ChunkSegResult result;
     result.chunk_id = chunk.id;
     result.component = chunk.component;
@@ -648,8 +653,8 @@ ChunkSegResult segment_one(const std::string& dir, const ChunkStore& store,
     // graph stage; the parameters the piece fitted replace the estimates. The
     // chunk's random stream starts where a separate run's does, so a .seg does
     // not depend on the chunks before it: reset it after the state is built
-    // and replay the duplicate-point jitter passes the monolith's confidence
-    // and graph stages made before its loop.
+    // and consume the duplicate-point jitter draws the monolith's confidence
+    // stage made before its loop.
     BmmStageParams stage_params;
     // The chunk's initial cells: the piece's centres among its rows (their
     // count is the chunk's `n_cells_init`), or the piece's own count for a
@@ -666,15 +671,15 @@ ChunkSegResult segment_one(const std::string& dir, const ChunkStore& store,
     stage_params.verbose = options.verbose;
     // The stage's own lines are the monolith's; the runner logs per chunk.
     stage_params.log = false;
-    const bool replay_jitter = in.replay_jitter;
     SegmentationResult seg = run_bmm_stage<N, IdxT>(
         in.data, std::move(in.graph), stage_params,
         in.centre_ids.empty() ? nullptr : &in.centre_ids, &in.data.cluster,
-        [&](BmmOptions& bmm_options, BmmData<N, IdxT>& bm_data) {
+        [&](BmmOptions& bmm_options, BmmData<N, IdxT>&) {
             reset_global_xoshiro_rng();
-            // The confidence stage's jitter and the graph stage's: one duplicate
-            // search, then both passes' draws.
-            if (replay_jitter) replay_confidence_jitter_rng(bm_data.position_data, /*passes=*/2);
+            // The confidence stage's jitter: `dims` draws per moved duplicate.
+            const std::int64_t draws =
+                static_cast<std::int64_t>(N) * static_cast<std::int64_t>(jittered_points);
+            for (std::int64_t i = 0; i < draws; ++i) global_xoshiro_rng().rand_float64();
             bmm_options.after_iteration = [&](int, bool) { run_control::throw_if_stopped(); };
         });
     result.n_cells = seg.n_cells;
@@ -892,7 +897,7 @@ std::vector<ChunkSegResult> segment_chunks(const std::string& dir,
                                            const ChunkSegOptions& options) {
     ChunkStore store(dir);
     const ChunkStoreMeta& meta = store.meta();
-    const std::map<int, int> chunk_cells_init = read_chunk_cells_init(dir);
+    const std::map<int, ChunkFitsFields> chunk_fits_fields = read_chunk_fits_fields(dir);
     PieceInputs piece;
     // The chunks this call segments (one piece) and their local numbering: the
     // finalisation numbers a piece's chunks the same way.
@@ -935,13 +940,13 @@ std::vector<ChunkSegResult> segment_chunks(const std::string& dir,
         run_control::throw_if_stopped();
         // The piece's own files are read and digested once per piece, not
         // once per chunk (the set-up used to grow with the piece's size).
+        const auto fields = chunk_fits_fields.find(chunk.id);
+        if (fields == chunk_fits_fields.end()) {
+            throw std::runtime_error("chunk runner: fits.json has no n_cells_init for "
+                                     "chunk " + std::to_string(chunk.id));
+        }
         if (!piece.loaded(chunk.component)) {
-            const auto cells = chunk_cells_init.find(chunk.id);
-            if (cells == chunk_cells_init.end()) {
-                throw std::runtime_error("chunk runner: fits.json has no n_cells_init for "
-                                         "chunk " + std::to_string(chunk.id));
-            }
-            piece.load(dir, meta, chunk.component, cells->second, options);
+            piece.load(dir, meta, chunk.component, fields->second.n_cells_init, options);
         }
         const ChunkParamsInput& params = piece.chunk_params();
         if (options.ncv && (!params.params.ncv || !params.params.ncv->usable()) &&
@@ -1019,10 +1024,12 @@ std::vector<ChunkSegResult> segment_chunks(const std::string& dir,
         ChunkSegResult result;
         if (piece.is_3d()) {
             result = segment_one<3>(dir, store, chunk, params, piece.piece_centres(),
-                                    piece.is_3d(), options, fingerprint);
+                                    piece.is_3d(), fields->second.jittered_points, options,
+                                    fingerprint);
         } else {
             result = segment_one<2>(dir, store, chunk, params, piece.piece_centres(),
-                                    piece.is_3d(), options, fingerprint);
+                                    piece.is_3d(), fields->second.jittered_points, options,
+                                    fingerprint);
         }
         if (options.log) {
             const std::int64_t peak = process_peak_rss_bytes();

@@ -20,7 +20,6 @@ const ScratchKindInfo kKinds[] = {
     {".nbr", "chunk-", "BAYSORNBR", kScratchFits, true, false, "phase-1 neighbour file"},
     {".nzg", "chunk-", "BAYSORNZGRF", kScratchFits, true, false, "noise graph cache"},
     {".mrf", "chunk-", "BAYSORMRF", kScratchFits, true, false, "MRF input file"},
-    {".mgraph", "chunk-", "BAYSORMGRAPH", kScratchFits, true, false, "second adjacency file"},
     {".mrfg", "chunk-", "BAYSORMRFGRF", kScratchFits, true, false, "MRF fit graph cache"},
     {".conf", "chunk-", "BAYSORCONF", kScratchFits, true, false, "chunk confidence file"},
     {".mrfprobs", "chunk-", "BAYSORMRFP", kScratchFits, true, false, "MRF probabilities file"},

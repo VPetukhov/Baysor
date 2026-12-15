@@ -596,8 +596,9 @@ chunks.
 - **Approximation at the seams.** A molecule near a seam sees its chunk's
   halo, not the whole piece, so its NCV neighbourhood is truncated at `h`; the
   measured colour profile across a chunk border shows no step, and a piece of
-  one chunk reproduces the monolith's colours, labels, cell statistics and
-  expected counts bit for bit. A cell cut by a seam is joined back: two
+  one chunk reproduces the monolith's colours, labels, cell statistics,
+  polygons and expected counts bit for bit, including inputs with
+  near-duplicate coordinates. A cell cut by a seam is joined back: two
   versions of neighbouring chunks match when each is the other's best partner
   by the Jaccard index on the molecules both processed (at least 0.5), matches
   close transitively, and the version from the home chunk of the group's mean

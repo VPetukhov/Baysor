@@ -2832,8 +2832,8 @@ std::int64_t estimated_scratch_bytes(const ChunkPlan& plan, std::int64_t record_
     const std::int64_t half_edges = 2 * edges;
     // Every file a chunked run leaves in the scratch directory at its peak
     // (the finalisation runs before the fit files and the store are removed):
-    // the store, the phase-1 distance/edge files, the two adjacency files, the
-    // fits' caches (the noise graph and the filtered MRF graph), the per-row
+    // the store, the phase-1 distance/edge file, the fits' caches (the noise
+    // graph and the filtered MRF graph), the per-row
     // intermediates of the fits and of the segmentation, and the streams the
     // finalisation writes (the stitch labels and the cells/polygon fragments;
     // the count matrices are written straight into the piece's output, not
@@ -2843,7 +2843,6 @@ std::int64_t estimated_scratch_bytes(const ChunkPlan& plan, std::int64_t record_
     // file and header, so the estimate (a quoted output) stays as it was.
     std::int64_t bytes = rows * (record_bytes + 4);
     bytes += (rows + edges) * 17;                     // .nbr: 17 B per row and per edge
-    bytes += edges * 16;                              // .mgraph: the graph stage's adjacency
     // The half lists of the two caches (.nzg, .mrfg): a 4 B id per half-edge,
     // one unit-weight bit per 64 of them and a double for the quarter of the
     // edges that do not weigh exactly 1.0 (the measured whole-slide Atera

@@ -130,7 +130,7 @@ ConfidenceEstimationDetails<IdxT> estimate_confidence_details(
 
     if (fixed_noise) {
         // Injected model: the closed-form posterior of the stored distances.
-        // No adjacency and no EM; the graph stage builds its own edges.
+        // No adjacency and no EM; the graph stage builds the edges.
         NoiseFitResult result;
         result.signal_probs = noise_posterior(mean_dists, *fixed_noise, min_conf_ptr);
         result.params = *fixed_noise;
@@ -151,14 +151,6 @@ ConfidenceEstimationDetails<IdxT> estimate_confidence_details(
     // matrix above, which is not read again.
     auto adj_edges = adjacency_list<IdxT>(std::move(pos), /*filter=*/false);
     auto adj_list = build_molecule_graph_compact_from_edges<IdxT>(adj_edges, n);
-    // With jittered duplicates the segmentation graph recomputes its edges
-    // (build_molecule_graph_compact() looks at the duplicate list only), so the
-    // edge list is dead from here on: release it before the noise-model fit.
-    if (!adj_edges.duplicates.empty()) {
-        std::vector<IdxT>().swap(adj_edges.edge_src);
-        std::vector<IdxT>().swap(adj_edges.edge_dst);
-        std::vector<double>().swap(adj_edges.edge_dists);
-    }
 
     // Fit noise model
     auto result = fit_noise_probabilities(mean_dists, adj_list, min_conf_ptr,

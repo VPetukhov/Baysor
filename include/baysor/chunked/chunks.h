@@ -873,9 +873,9 @@ void ensure_scratch_space(const std::string& dir, std::int64_t need_bytes,
 
 /// Bytes a chunked run writes under `--chunk-scratch`: the `.mol` store
 /// (`rows` x `record_bytes`), the phase-1 `.nbr` files (17 B per row and per
-/// edge), the `.mgraph` clustering adjacencies (16 B per edge), the per-row
-/// intermediates of the fits and the segmentation (confidence, MRF input,
-/// probabilities, labels: 40 B per row) and the finalisation fragments
+/// edge), the per-row intermediates of the fits and the segmentation
+/// (confidence, MRF input, probabilities, labels: 40 B per row) and the
+/// finalisation fragments
 /// (expected counts, counts, cells: 20 B per row with the expected counts
 /// on, a few bytes without). The rows are every core and halo row of the
 /// plan's conservative grid halo, so the free-space check before the store,

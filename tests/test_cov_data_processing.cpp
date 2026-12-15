@@ -1081,9 +1081,7 @@ TEST(Cov3Data_Neighborhood, DistanceFloorRetriesWhenNearestNeighborsCoincide) {
 
 namespace {
 
-// Regular grid, no duplicate coordinates: direct and reused builds must agree
-// bit-for-bit (with duplicates the two normalized point sets differ by
-// design — see the RNG-parity test below).
+// Regular grid: direct and reused builds must agree bit-for-bit.
 baysor::MoleculeData make_reuse_grid() {
     baysor::MoleculeData data;
     for (int i = 0; i < 6; ++i) {
@@ -1134,43 +1132,41 @@ TEST(Cov3Data_GraphReuse, PrecomputedEdgesMatchDirectBuild) {
     baysor_test::expect_same_adj(reused_unfiltered.to_adj_list(), direct_unfiltered.to_adj_list());
 }
 
-TEST(Cov3Data_GraphReuse, PrecomputedEdgesPreserveGlobalRngStream) {
-    // With duplicate coordinates the two normalize_points() runs consume
-    // different jitter batches, so build_molecule_graph falls back to
-    // recomputing: the segmentation graph and the global RNG stream must be
-    // that of two separate builds (confidence build, then segmentation build).
+TEST(Cov3Data_GraphReuse, PrecomputedEdgesAreReusedWithDuplicatesWithoutDrawingAgain) {
+    // One adjacency, one duplicate jitter: the segmentation graph is built
+    // from the confidence stage's edges even when they jittered duplicates,
+    // and the build draws nothing from the RNG.
     baysor_test::GlobalRngGuard rng_guard;
     const auto data = make_reuse_duplicates();
     const std::int64_t n = data.n_molecules();
 
-    // Direct flow: two recomputes (confidence build, then segmentation build).
-    baysor::reset_global_xoshiro_rng();
-    (void)baysor::build_molecule_graph_compact(data, /*filter=*/false);
-    const auto direct_segmentation = baysor::build_molecule_graph_compact(data, /*filter=*/true);
-    const double after_direct = baysor::global_xoshiro_rng().rand_float64();
-
-    // Reuse flow: one compute, then the segmentation build from its edges —
-    // which detects the duplicates and recomputes instead of reusing.
     baysor::reset_global_xoshiro_rng();
     auto edges = baysor::adjacency_list<>(data.position_matrix(), /*filter=*/false);
     ASSERT_FALSE(edges.duplicates.empty());  // the duplicates really jittered
-    (void)baysor::build_molecule_graph_compact_from_edges(edges, n);
-    const auto reused_segmentation = baysor::build_molecule_graph_compact<baysor::NarrowMoleculeIndex>(
-        data, /*filter=*/true, std::move(edges));
+    const double after_confidence = baysor::global_xoshiro_rng().rand_float64();
+
+    baysor::reset_global_xoshiro_rng();
+    auto reused_edges = baysor::adjacency_list<>(data.position_matrix(), /*filter=*/false);
+    ASSERT_FALSE(reused_edges.duplicates.empty());
+    auto filtered = reused_edges;
+    baysor::filter_long_edges(filtered, /*n_mads=*/2.0, nullptr,
+                              filtered.normalization_factor, nullptr);
+    const auto expected = baysor::build_molecule_graph_compact_from_edges(
+        filtered, n);
+    const auto reused = baysor::build_molecule_graph_compact<baysor::NarrowMoleculeIndex>(
+        data, /*filter=*/true, std::move(reused_edges));
     const double after_reuse = baysor::global_xoshiro_rng().rand_float64();
 
-    ASSERT_EQ(after_direct, after_reuse);
-    // The fallback graph is the directly built one, bit for bit.
-    ASSERT_GT(direct_segmentation.nnz(), 0);
-    baysor_test::expect_same_adj(reused_segmentation.to_adj_list(), direct_segmentation.to_adj_list());
+    ASSERT_EQ(after_confidence, after_reuse);
+    ASSERT_GT(expected.nnz(), 0);
+    baysor_test::expect_same_adj(reused.to_adj_list(), expected.to_adj_list());
 }
 
 // estimate_confidence_details hands its position matrix to the graph build
-// and, when the duplicates were jittered (the segmentation graph then
-// recomputes its edges), releases the edge list before the noise fit. The
-// confidence, the kNN distances, the draw count and the global RNG stream
-// must be those of the step-by-step computation it replaces; the returned
-// edges are empty with duplicates and complete without (narrow and wide).
+// and returns the edge list for the segmentation graph (also when duplicates
+// were jittered: one adjacency). The confidence, the kNN distances, the draw
+// count and the global RNG stream must be those of the step-by-step
+// computation it replaces (narrow and wide).
 template<class IdxT>
 void check_confidence_details_against_steps(const baysor::MoleculeData& data, bool with_prior) {
     baysor_test::GlobalRngGuard rng_guard;
@@ -1203,15 +1199,9 @@ void check_confidence_details_against_steps(const baysor::MoleculeData& data, bo
     }
     EXPECT_EQ(details.fit_result.params.signal_mu, ref_fit.params.signal_mu);
     EXPECT_EQ(details.fit_result.params.noise_mu, ref_fit.params.noise_mu);
-    if (!ref_edges.duplicates.empty()) {
-        EXPECT_TRUE(details.adjacency.edge_src.empty());
-        EXPECT_TRUE(details.adjacency.edge_dst.empty());
-        EXPECT_TRUE(details.adjacency.edge_dists.empty());
-    } else {
-        EXPECT_EQ(details.adjacency.edge_src, ref_edges.edge_src);
-        EXPECT_EQ(details.adjacency.edge_dst, ref_edges.edge_dst);
-        EXPECT_EQ(details.adjacency.edge_dists, ref_edges.edge_dists);
-    }
+    EXPECT_EQ(details.adjacency.edge_src, ref_edges.edge_src);
+    EXPECT_EQ(details.adjacency.edge_dst, ref_edges.edge_dst);
+    EXPECT_EQ(details.adjacency.edge_dists, ref_edges.edge_dists);
 }
 
 TEST(Cov3Data_GraphReuse, ConfidenceDetailsMatchTheStepByStepComputation) {
