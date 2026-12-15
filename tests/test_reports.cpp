@@ -384,7 +384,7 @@ Synthetic make_synthetic(bool with_z = true, unsigned seed = 7, double W = 200, 
         Eigen::MatrixXd sq(2, 4);
         sq << cx[c] - 4, cx[c] + 4, cx[c] + 4, cx[c] - 4,
               cy[c] - 4, cy[c] - 4, cy[c] + 4, cy[c] + 4;
-        s.polygons["cell_" + std::to_string(c + 1)] = sq;
+        s.polygons.push_back(baysor_test::cell_polygon(c + 1, sq));
     }
     for (int it = 0; it < 30; ++it) s.trace.counts.insert(s.trace.counts.end(), {300 - it, cell + (30 - it) / 3});
     s.prior.type = baysor::PriorInputType::Column;
@@ -883,9 +883,9 @@ TEST(ReportRaster, PolygonPathsAreOrderedAndClipped) {
          0, 0, 4;
     b << 20, 24, 24,
          20, 20, 24;
-    polys["cell_10"] = b;
-    polys["cell_2"] = a;
-    polys["cell_bad"] = bad;
+    polys.push_back(baysor_test::cell_polygon(10, b));
+    polys.push_back(baysor_test::cell_polygon(2, a));
+    polys.push_back(baysor_test::cell_polygon(99, bad));
     const auto set = baysor::make_polygon_set(polys);
     ASSERT_EQ(set.coords.size(), 2u);
     EXPECT_EQ(set.cell_id, (std::vector<int>{2, 10}));
@@ -2309,7 +2309,10 @@ baysor::PolygonCollection cell_polygons() {
              15, 15, 25, 25;
         return p;
     };
-    return {{"cell_1", square(20.0)}, {"cell_2", square(50.0)}};
+    baysor::PolygonCollection polygons;
+    polygons.push_back(baysor_test::cell_polygon(1, square(20.0)));
+    polygons.push_back(baysor_test::cell_polygon(2, square(50.0)));
+    return polygons;
 }
 
 } // namespace

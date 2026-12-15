@@ -191,13 +191,30 @@ inline void expect_valid_hex_colors(const std::vector<std::string>& colors, std:
     }
 }
 
-/// A one-cell collection with the unit triangle of cells named `cell_name`.
-inline baysor::PolygonCollection triangle_polygon(const std::string& cell_name) {
+/// One (cell id, polygon) entry of a collection.
+inline baysor::CellPolygon cell_polygon(std::int64_t cell, Eigen::MatrixXd polygon) {
+    baysor::CellPolygon entry;
+    entry.cell = cell;
+    entry.polygon = std::move(polygon);
+    return entry;
+}
+
+/// The polygon of `cell` in a collection, or null when absent.
+inline const baysor::CellPolygon* find_cell_polygon(const baysor::PolygonCollection& polygons,
+                                                    std::int64_t cell) {
+    for (const auto& entry : polygons) {
+        if (entry.cell == cell) return &entry;
+    }
+    return nullptr;
+}
+
+/// A one-cell collection with the unit triangle of cell `cell`.
+inline baysor::PolygonCollection triangle_polygon(std::int64_t cell = 1) {
     Eigen::MatrixXd tri(2, 3);
     tri << 0.0, 1.0, 0.0,
            0.0, 0.0, 1.0;
     baysor::PolygonCollection coll;
-    coll[cell_name] = tri;
+    coll.push_back(cell_polygon(cell, tri));
     return coll;
 }
 

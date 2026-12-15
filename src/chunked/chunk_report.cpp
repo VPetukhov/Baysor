@@ -148,8 +148,9 @@ void write_chunk_outlines(const std::string& path, const PolygonCollection& poly
     ScratchWriter out(path, std::size_t{1} << 20);
     out.prefix(ScratchKind::ChunkOutline);
     out.put<std::int32_t>(static_cast<std::int32_t>(polygons.size()));
-    for (const auto& [name, poly] : polygons) {
-        const int cell = cell_id_from_name(name);
+    for (const auto& entry : polygons) {
+        const Eigen::MatrixXd& poly = entry.polygon;
+        const int cell = static_cast<int>(entry.cell);
         if (cell <= 0 || poly.size() == 0) {
             out.put<std::int32_t>(0);
             out.put<std::int32_t>(0);
@@ -213,9 +214,15 @@ std::size_t read_chunk_outlines_in_windows(const std::string& path, const std::v
             m(0, k) = xy[static_cast<std::size_t>(2 * k)];
             m(1, k) = xy[static_cast<std::size_t>(2 * k) + 1];
         }
-        (*out)[cell_name(static_cast<std::int64_t>(cell) + cell_offset)] = std::move(m);
+        CellPolygon entry;
+        entry.cell = static_cast<std::int64_t>(cell) + cell_offset;
+        entry.polygon = std::move(m);
+        out->push_back(std::move(entry));
         ++kept;
     }
+    std::sort(out->begin(), out->end(), [](const CellPolygon& a, const CellPolygon& b) {
+        return a.cell < b.cell;
+    });
     return kept;
 }
 

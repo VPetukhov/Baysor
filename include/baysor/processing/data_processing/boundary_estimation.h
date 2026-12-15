@@ -4,14 +4,20 @@
 
 #include <cstdint>
 #include <vector>
-#include <unordered_map>
 #include <string>
 #include <Eigen/Dense>
 
 namespace baysor {
 
-/// Polygon collection: cell name/ID -> Nx2 matrix of boundary vertices
-using PolygonCollection = std::unordered_map<std::string, Eigen::MatrixXd>;
+/// One cell polygon: the 1-based cell id and its 2 x n boundary vertices,
+/// starting at the lexicographically smallest vertex in a fixed direction.
+struct CellPolygon {
+    std::int64_t cell = 0;
+    Eigen::MatrixXd polygon;
+};
+
+/// Polygon collection: (cell id, polygon) entries in ascending cell order.
+using PolygonCollection = std::vector<CellPolygon>;
 using PolygonStack = std::vector<std::pair<std::string, PolygonCollection>>;
 
 /// How cell polygons are drawn from the molecules of a 2D slice.
@@ -55,7 +61,6 @@ template<class IdxT = NarrowMoleculeIndex>
 PolygonCollection boundary_polygons(
     const Eigen::MatrixXd& pos_data,       // dims x n_molecules
     const std::vector<int>& cell_labels,
-    const std::vector<std::string>* cell_names = nullptr,
     double offset_rel = 0.01,
     /// The style is the caller's: the output stages and the reports pass the
     /// parsed `[plotting] polygon_style`; the default is the option's own.
@@ -75,7 +80,6 @@ PolygonStack boundary_polygons_auto(
     const Eigen::MatrixXd& pos_data,
     const std::vector<int>& assignment,
     bool estimate_per_z = false,
-    const std::vector<std::string>* cell_names = nullptr,
     bool verbose = true,
     int max_z_slices = 10,
     PolygonStyle style = PolygonStyle::Legacy,

@@ -42,9 +42,11 @@ AdjacencyResult<IdxT> adjacency_list(
     bool filter = true
 );
 
-/// Normalize points to [1+eps, 2-eps] range for Delaunay tessellation.
-/// normalization_factor, if given, receives the divisor the coordinates were
-/// divided by (1.0 when they were not scaled).
+/// Normalize points to [1+eps, 2-eps] range for Delaunay tessellation and
+/// jitter its duplicate points with a generator seeded with a fixed local
+/// seed, not the run's global stream: the result is a function of `points`
+/// only. normalization_factor, if given, receives the divisor the coordinates
+/// were divided by (1.0 when they were not scaled).
 Eigen::MatrixXd normalize_points(const Eigen::MatrixXd& points,
                                  double* normalization_factor = nullptr);
 

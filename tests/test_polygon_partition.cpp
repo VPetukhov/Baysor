@@ -76,7 +76,11 @@ std::set<std::pair<int, int>> cells_sharing_positions(const Layout& d) {
     return out;
 }
 
-int cell_id(const std::string& name) { return std::stoi(name); }
+const Eigen::MatrixXd& polygon_of(const PolygonCollection& polys, int cell) {
+    const auto* entry = baysor_test::find_cell_polygon(polys, cell);
+    EXPECT_NE(entry, nullptr) << "missing cell " << cell;
+    return entry->polygon;
+}
 
 // Exact checks of one polygon collection: every cell with molecules has a
 // simple polygon of at least three vertices, and the regularised intersection
@@ -89,12 +93,13 @@ void expect_valid_partition(const Layout& d, const PolygonCollection& polys,
     const auto sharing = cells_sharing_positions(d);
 
     std::vector<std::pair<int, ExactPolygon>> exact;
-    for (const auto& [name, poly] : polys) {
-        ASSERT_EQ(poly.rows(), 2) << name;
-        ASSERT_GE(poly.cols(), 3) << name;
+    for (const auto& entry : polys) {
+        const Eigen::MatrixXd& poly = entry.polygon;
+        ASSERT_EQ(poly.rows(), 2) << entry.cell;
+        ASSERT_GE(poly.cols(), 3) << entry.cell;
         ExactPolygon p = to_exact(poly);
-        ASSERT_TRUE(p.is_simple()) << name;
-        exact.emplace_back(cell_id(name), std::move(p));
+        ASSERT_TRUE(p.is_simple()) << entry.cell;
+        exact.emplace_back(static_cast<int>(entry.cell), std::move(p));
     }
     int n_pairs = 0;
     for (size_t i = 0; i < exact.size(); ++i) {
@@ -185,10 +190,9 @@ Layout ring_around_cell() {
 
 bool same_polygons(const PolygonCollection& a, const PolygonCollection& b) {
     if (a.size() != b.size()) return false;
-    for (const auto& [name, poly] : a) {
-        const auto it = b.find(name);
-        if (it == b.end() || it->second.cols() != poly.cols()) return false;
-        if ((it->second - poly).cwiseAbs().maxCoeff() != 0.0) return false;
+    for (std::size_t i = 0; i < a.size(); ++i) {
+        if (a[i].cell != b[i].cell || a[i].polygon.cols() != b[i].polygon.cols()) return false;
+        if ((a[i].polygon - b[i].polygon).cwiseAbs().maxCoeff() != 0.0) return false;
     }
     return true;
 }
@@ -200,7 +204,7 @@ TEST(PolygonPartition, InterleavedBlobsNeverOverlap) {
         SCOPED_TRACE(seed);
         const Layout d = interleaved_blobs(seed);
         for (PolygonStyle style : {PolygonStyle::Smooth, PolygonStyle::Compact, PolygonStyle::Strict}) {
-            expect_valid_partition(d, baysor::boundary_polygons(d.pos, d.labels, nullptr, 0.01, style));
+            expect_valid_partition(d, baysor::boundary_polygons(d.pos, d.labels, 0.01, style));
         }
     }
 }
@@ -210,7 +214,7 @@ TEST(PolygonPartition, DegenerateLatticeNeverOverlaps) {
         SCOPED_TRACE(seed);
         const Layout d = degenerate_lattice(seed);
         for (PolygonStyle style : {PolygonStyle::Smooth, PolygonStyle::Compact, PolygonStyle::Strict}) {
-            expect_valid_partition(d, baysor::boundary_polygons(d.pos, d.labels, nullptr, 0.01, style));
+            expect_valid_partition(d, baysor::boundary_polygons(d.pos, d.labels, 0.01, style));
         }
     }
 }
@@ -218,10 +222,10 @@ TEST(PolygonPartition, DegenerateLatticeNeverOverlaps) {
 TEST(PolygonPartition, EnclosingCellLeavesTheEnclosedCellUncovered) {
     const Layout d = ring_around_cell();
     for (PolygonStyle style : {PolygonStyle::Smooth, PolygonStyle::Compact, PolygonStyle::Strict}) {
-        const auto polys = baysor::boundary_polygons(d.pos, d.labels, nullptr, 0.01, style);
+        const auto polys = baysor::boundary_polygons(d.pos, d.labels, 0.01, style);
         expect_valid_partition(d, polys);
         // The ring keeps most of its area: a narrow corridor, not a cut-off.
-        const double ring = std::abs(baysor::polygon_area(polys.at("1")));
+        const double ring = std::abs(baysor::polygon_area(polygon_of(polys, 1)));
         EXPECT_GT(ring, 0.6 * baysor::kPi * (8.0 * 8.0 - 6.0 * 6.0));
     }
 }
@@ -242,7 +246,7 @@ TEST(PolygonPartition, ZLayersNeverOverlap) {
     }
     for (PolygonStyle style : {PolygonStyle::Smooth, PolygonStyle::Compact}) {
         const auto stack =
-            baysor::boundary_polygons_auto(d.pos, d.labels, true, nullptr, false, 10, style);
+            baysor::boundary_polygons_auto(d.pos, d.labels, true, false, 10, style);
         ASSERT_EQ(stack.size(), 4u);
         for (int z = 0; z < 3; ++z) {
             Layout layer;
@@ -267,18 +271,18 @@ TEST(PolygonPartition, CompactCellStaysNearItsHullAndIgnoresNoiseInside) {
     }
     for (int k = 0; k < 400; ++k) pts.push_back({-10.0 + 40.0 * u(rng), -12.0 + 24.0 * u(rng), 0.0});
     const Layout d = layout_of(pts);
-    const auto compact = baysor::boundary_polygons(d.pos, d.labels, nullptr, 0.01, PolygonStyle::Compact);
-    const auto smooth = baysor::boundary_polygons(d.pos, d.labels, nullptr, 0.01, PolygonStyle::Smooth);
+    const auto compact = baysor::boundary_polygons(d.pos, d.labels, 0.01, PolygonStyle::Compact);
+    const auto smooth = baysor::boundary_polygons(d.pos, d.labels, 0.01, PolygonStyle::Smooth);
     expect_valid_partition(d, compact, /*neighbours_touch=*/false);
 
-    const ExactPolygon cell = to_exact(compact.at("1"));
+    const ExactPolygon cell = to_exact(polygon_of(compact, 1));
     double max_r = 0.0;
     for (const auto& v : cell.vertices()) max_r = std::max(max_r, std::hypot(CGAL::to_double(v.x()), CGAL::to_double(v.y())));
     // The molecules reach radius ~5 with ~0.5 spacing: the outline stays
     // within about a spacing of them instead of reaching into the noise.
     EXPECT_LT(max_r, 6.0);
-    EXPECT_LT(std::abs(baysor::polygon_area(compact.at("1"))),
-              std::abs(baysor::polygon_area(smooth.at("1"))));
+    EXPECT_LT(std::abs(baysor::polygon_area(polygon_of(compact, 1))),
+              std::abs(baysor::polygon_area(polygon_of(smooth, 1))));
     // Noise well inside the cell does not dent it.
     int noise_inside = 0, noise_outside = 0;
     for (int i = 0; i < d.pos.cols(); ++i) {
@@ -292,18 +296,48 @@ TEST(PolygonPartition, CompactCellStaysNearItsHullAndIgnoresNoiseInside) {
 
 TEST(PolygonPartition, ResultDoesNotDependOnTheThreadCount) {
     const Layout d = interleaved_blobs(4);
-    for (PolygonStyle style : {PolygonStyle::Smooth, PolygonStyle::Compact, PolygonStyle::Strict}) {
+    for (PolygonStyle style : {PolygonStyle::Legacy, PolygonStyle::Smooth,
+                               PolygonStyle::Compact, PolygonStyle::Strict}) {
         SCOPED_TRACE(static_cast<int>(style));
         PolygonCollection one, three;
         {
             PoolSizeGuard g(1);
-            one = baysor::boundary_polygons(d.pos, d.labels, nullptr, 0.01, style);
+            one = baysor::boundary_polygons(d.pos, d.labels, 0.01, style);
         }
         {
             PoolSizeGuard g(3);
-            three = baysor::boundary_polygons(d.pos, d.labels, nullptr, 0.01, style);
+            three = baysor::boundary_polygons(d.pos, d.labels, 0.01, style);
         }
         EXPECT_TRUE(same_polygons(one, three));
+    }
+}
+
+TEST(PolygonPartition, CellPolygonDoesNotDependOnOtherCellsLabels) {
+    // Three cells with a duplicate pair inside the first one; relabelling the
+    // other cells (keeping their grouping and order) leaves the first
+    // cell's polygon unchanged in every style.
+    const Layout d = layout_of({
+        {0.0, 0.0, 1.0}, {2.0, 0.0, 1.0}, {2.0, 2.0, 1.0}, {0.0, 2.0, 1.0},
+        {1.0, 1.0, 1.0}, {1.0, 1.0, 1.0}, {3.0, 1.0, 1.0},
+        {10.0, 0.0, 2.0}, {12.0, 0.0, 2.0}, {12.0, 2.0, 2.0}, {10.0, 2.0, 2.0},
+        {11.0, 1.0, 2.0},
+        {20.0, 0.0, 3.0}, {22.0, 0.0, 3.0}, {22.0, 2.0, 3.0},
+    });
+    Layout relabelled = d;
+    for (int& l : relabelled.labels) {
+        if (l != 1) l += 100;
+    }
+    for (PolygonStyle style : {PolygonStyle::Legacy, PolygonStyle::Smooth,
+                               PolygonStyle::Compact, PolygonStyle::Strict}) {
+        SCOPED_TRACE(static_cast<int>(style));
+        const auto base = baysor::boundary_polygons(d.pos, d.labels, 0.01, style);
+        const auto other = baysor::boundary_polygons(relabelled.pos, relabelled.labels, 0.01, style);
+        const auto* a = baysor_test::find_cell_polygon(base, 1);
+        const auto* b = baysor_test::find_cell_polygon(other, 1);
+        ASSERT_NE(a, nullptr);
+        ASSERT_NE(b, nullptr);
+        ASSERT_EQ(a->polygon.cols(), b->polygon.cols());
+        EXPECT_EQ(a->polygon, b->polygon);
     }
 }
 
@@ -317,10 +351,10 @@ TEST(PolygonPartition, StrictKeepsCompactCellsMoleculesInside) {
         for (int k = 0; k < 40; ++k) pts.push_back({(c % 3) * 7.0 + g(rng), (c / 3) * 7.0 + g(rng), double(c + 1)});
     }
     const Layout d = layout_of(pts);
-    const auto polys = baysor::boundary_polygons(d.pos, d.labels, nullptr, 0.01, PolygonStyle::Strict);
+    const auto polys = baysor::boundary_polygons(d.pos, d.labels, 0.01, PolygonStyle::Strict);
     expect_valid_partition(d, polys, /*neighbours_touch=*/false);
     std::map<int, ExactPolygon> exact;
-    for (const auto& [name, poly] : polys) exact.emplace(cell_id(name), to_exact(poly));
+    for (const auto& entry : polys) exact.emplace(static_cast<int>(entry.cell), to_exact(entry.polygon));
     for (int i = 0; i < d.pos.cols(); ++i) {
         const Kernel::Point_2 p(d.pos(0, i), d.pos(1, i));
         for (const auto& [c, poly] : exact) {
@@ -335,7 +369,8 @@ TEST(PolygonPartition, SmoothPolygonsHaveFewerSharpCornersThanLegacy) {
     const Layout d = interleaved_blobs(2);
     auto sharp_fraction = [](const PolygonCollection& polys) {
         int sharp = 0, total = 0;
-        for (const auto& [name, p] : polys) {
+        for (const auto& entry : polys) {
+            const Eigen::MatrixXd& p = entry.polygon;
             const int n = static_cast<int>(p.cols());
             for (int j = 0; j < n; ++j) {
                 const Eigen::Vector2d a = p.col(j) - p.col((j + n - 1) % n);
@@ -348,9 +383,9 @@ TEST(PolygonPartition, SmoothPolygonsHaveFewerSharpCornersThanLegacy) {
         return double(sharp) / total;
     };
     const double smooth =
-        sharp_fraction(baysor::boundary_polygons(d.pos, d.labels, nullptr, 0.01, PolygonStyle::Smooth));
+        sharp_fraction(baysor::boundary_polygons(d.pos, d.labels, 0.01, PolygonStyle::Smooth));
     const double legacy = sharp_fraction(
-        baysor::boundary_polygons(d.pos, d.labels, nullptr, 0.01, PolygonStyle::Legacy));
+        baysor::boundary_polygons(d.pos, d.labels, 0.01, PolygonStyle::Legacy));
     EXPECT_LT(smooth, 0.6 * legacy);
 }
 

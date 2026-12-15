@@ -26,6 +26,20 @@ namespace {
 /// this, so a pair's distance changes by at most twice the vector's length.
 constexpr double kJitterAmplitude = 1e-5;
 
+/// The polygon stage's local jitter seed: seeded per call, so the polygons do
+/// not depend on the run's global stream or history.
+constexpr std::uint64_t kPolygonJitterSeed = 1;
+
+void jitter_points_with_rng(Eigen::MatrixXd& points, const AdjacencyPreparation& preparation,
+                            Xoshiro256pp& rng) {
+    const int dims = static_cast<int>(points.rows());
+    for (std::int64_t i : preparation.duplicates) {
+        for (int d = 0; d < dims; ++d) {
+            points(d, i) += (rng.rand_float64() - 0.5) * (2.0 * kJitterAmplitude);
+        }
+    }
+}
+
 /// The duplicate points of a normalized cloud: every point whose distance to
 /// its nearest other point is below 1e-6, in ascending order.
 template<class IdxT>
@@ -70,19 +84,14 @@ AdjacencyPreparation prepare_adjacency(const Eigen::MatrixXd& normalized_points)
 }
 
 void jitter_points(Eigen::MatrixXd& points, const AdjacencyPreparation& preparation) {
-    const int dims = static_cast<int>(points.rows());
-    auto& rng = global_xoshiro_rng();
-    for (std::int64_t i : preparation.duplicates) {
-        for (int d = 0; d < dims; ++d) {
-            points(d, i) += (rng.rand_float64() - 0.5) * (2.0 * kJitterAmplitude);
-        }
-    }
+    jitter_points_with_rng(points, preparation, global_xoshiro_rng());
 }
 
 Eigen::MatrixXd& normalize_points_inplace(Eigen::MatrixXd& points,
                                           double* normalization_factor) {
     normalize_points_only(points, normalization_factor);
-    jitter_points(points, prepare_adjacency(points));
+    Xoshiro256pp rng(kPolygonJitterSeed);
+    jitter_points_with_rng(points, prepare_adjacency(points), rng);
     return points;
 }
 

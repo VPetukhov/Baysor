@@ -127,7 +127,7 @@ TEST(Cov165Consistency, CsvAndPolygonsCellSetsMatchAllFormats) {
     ASSERT_EQ(csv_cells, std::set<std::string>(kCellNames.begin(), kCellNames.end()));
 
     const auto joined = baysor::boundary_polygons_auto(
-        data.position_matrix(), kAssignment, /*estimate_per_z=*/false, &kCellNames, /*verbose=*/false,
+        data.position_matrix(), kAssignment, /*estimate_per_z=*/false, /*verbose=*/false,
         /*max_z_slices=*/10, baysor::PolygonStyle::Smooth).front().second;
 
     const std::vector<std::pair<std::string, std::string>> formats = {
@@ -146,9 +146,10 @@ TEST(Cov165Consistency, CsvAndPolygonsCellSetsMatchAllFormats) {
     }
 
     // The degenerate cell must have a valid fallback polygon.
-    ASSERT_EQ(joined.count("cell_2"), 1u);
-    EXPECT_GE(joined.at("cell_2").cols(), 3);
-    EXPECT_GT(baysor::polygon_area(joined.at("cell_2")), 0.0);
+    const baysor::CellPolygon* cell2 = baysor_test::find_cell_polygon(joined, 2);
+    ASSERT_NE(cell2, nullptr);
+    EXPECT_GE(cell2->polygon.cols(), 3);
+    EXPECT_GT(baysor::polygon_area(cell2->polygon), 0.0);
 }
 
 TEST(Cov165Consistency, CsvAndPolygonsCellSetsMatchIn3D) {
@@ -163,7 +164,7 @@ TEST(Cov165Consistency, CsvAndPolygonsCellSetsMatchIn3D) {
     const auto csv_cells = csv_assigned_cells(csv_path);
 
     auto stack = baysor::boundary_polygons_auto(
-        data.position_matrix(), kAssignment, /*estimate_per_z=*/true, &kCellNames, /*verbose=*/false,
+        data.position_matrix(), kAssignment, /*estimate_per_z=*/true, /*verbose=*/false,
         /*max_z_slices=*/10, baysor::PolygonStyle::Smooth);
     const auto& joined = stack.front().second;
 
@@ -187,24 +188,27 @@ TEST(Cov165Consistency, DegenerateCellGetsFallbackPolygon) {
             0.0,   0.0,   0.0,   0.0,   0.0;
     std::vector<int> labels(5, 1);
 
-    auto polys = baysor::boundary_polygons(pos, labels, nullptr, 0.01, baysor::PolygonStyle::Smooth);
-    ASSERT_EQ(polys.count("1"), 1u);
-    EXPECT_GE(polys.at("1").cols(), 3);
-    EXPECT_GT(baysor::polygon_area(polys.at("1")), 0.0);
+    auto polys = baysor::boundary_polygons(pos, labels, 0.01, baysor::PolygonStyle::Smooth);
+    const baysor::CellPolygon* cell1 = baysor_test::find_cell_polygon(polys, 1);
+    ASSERT_NE(cell1, nullptr);
+    EXPECT_GE(cell1->polygon.cols(), 3);
+    EXPECT_GT(baysor::polygon_area(cell1->polygon), 0.0);
 }
 
-TEST(Cov165Consistency, OutOfRangeCellNamesFallBackToCsvNames) {
-    // Two separated 2x2 squares; the caller only names the first component.
+TEST(Cov165Consistency, PolygonFilesUseTheCsvCellNames) {
+    // Two separated 2x2 squares: the files name them `cell_<id>`, the same as
+    // the molecule table.
+    baysor_test::TempDir tmp("cov165_names");
     Eigen::MatrixXd pos(2, 8);
     pos << 0.0, 2.0, 2.0, 0.0, 10.0, 12.0, 12.0, 10.0,
            0.0, 0.0, 2.0, 2.0,  0.0,  0.0,  2.0,  2.0;
     std::vector<int> labels = {1, 1, 1, 1, 2, 2, 2, 2};
-    std::vector<std::string> names = {"cell_1"};
 
-    auto polys = baysor::boundary_polygons(pos, labels, &names, 0.01, baysor::PolygonStyle::Smooth);
+    auto polys = baysor::boundary_polygons(pos, labels, 0.01, baysor::PolygonStyle::Smooth);
     ASSERT_EQ(polys.size(), 2u);
-    // Must match the CSV writer naming, not the bare-integer default.
-    EXPECT_EQ(polys.count("cell_1"), 1u);
-    EXPECT_EQ(polys.count("cell_2"), 1u);
-    EXPECT_EQ(polys.count("2"), 0u);
+    ASSERT_EQ(polys[0].cell, 1);
+    ASSERT_EQ(polys[1].cell, 2);
+    const std::string path = tmp.file("polygons.json");
+    baysor::save_polygons_geojson(polys, path, baysor::PolygonFormat::FeatureCollection);
+    EXPECT_EQ(json_polygon_cells(path), (std::set<std::string>{"cell_1", "cell_2"}));
 }

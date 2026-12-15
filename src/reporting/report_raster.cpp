@@ -161,25 +161,16 @@ std::vector<double> finite_quantiles(const std::vector<double>& values, const st
 // ---------------------------------------------------------------------------
 
 PolygonSet make_polygon_set(const PolygonCollection& polygons) {
-    struct Item { int id; const std::string* name; const Eigen::MatrixXd* m; };
-    std::vector<Item> items;
+    std::vector<const CellPolygon*> items;
     items.reserve(polygons.size());
-    for (const auto& [name, poly] : polygons) {
-        int id = 0;
-        const size_t us = name.find_last_of('_');
-        const std::string digits = (us == std::string::npos) ? name : name.substr(us + 1);
-        if (!digits.empty() && digits.find_first_not_of("0123456789") == std::string::npos && digits.size() < 10) {
-            id = std::stoi(digits);
-        }
-        items.push_back({id, &name, &poly});
-    }
-    std::sort(items.begin(), items.end(), [](const Item& a, const Item& b) {
-        return a.id != b.id ? a.id < b.id : *a.name < *b.name;
+    for (const auto& entry : polygons) items.push_back(&entry);
+    std::sort(items.begin(), items.end(), [](const CellPolygon* a, const CellPolygon* b) {
+        return a->cell < b->cell;
     });
 
     PolygonSet set;
-    for (const auto& it : items) {
-        const Eigen::MatrixXd& p = *it.m;
+    for (const CellPolygon* item : items) {
+        const Eigen::MatrixXd& p = item->polygon;
         if (p.rows() != 2 || p.cols() < 2) continue;  // polygons are 2 x n
         const int n = static_cast<int>(p.cols());
         std::vector<double> c;
@@ -194,7 +185,7 @@ PolygonSet make_polygon_set(const PolygonCollection& polygons) {
             b.x_min = std::min(b.x_min, x); b.x_max = std::max(b.x_max, x);
             b.y_min = std::min(b.y_min, y); b.y_max = std::max(b.y_max, y);
         }
-        set.cell_id.push_back(it.id);
+        set.cell_id.push_back(static_cast<int>(item->cell));
         set.coords.push_back(std::move(c));
         set.bbox.push_back(b);
     }
