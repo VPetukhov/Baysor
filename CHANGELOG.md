@@ -214,6 +214,36 @@ All notable changes to the C++ line of Baysor are documented here.
   the fits of the piece with the most molecules (they were the first piece's);
   the *Split run* section names that piece.
 
+- **The NCV distance floor comes from an even sample of all molecules**
+  (100,000 molecules, or the pooled shares of a chunked piece's chunks) instead
+  of a full 2-neighbour pass over every molecule; the floor feeds the NCV
+  colours, Louvain/Leiden and `segfree` alike.
+
+- **One NCV anchor rule for the monolith and the chunks:** the hash-keyed
+  per-bin sample over the confidence ladder replaces the exact spatial-bin
+  selection (and its 16 M-candidate piece copy); it is order-free, streamed
+  and independent of the chunking, so anchors agree across chunkings and the
+  piece fit keeps no O(candidates) list.
+
+- **A chunked piece calibrates T on at most 8 chunks** spread evenly over the
+  chunk order (the 20,000 calibration molecules are distributed over their
+  core rows) instead of running 100 rounds on every chunk; T can move by a
+  round or two on pieces with more than 8 chunks.
+
+- **The monolith's fast NCV Lab map is fitted on the same even sample as a
+  chunked piece** (at most 2,000,000 molecules, from `even_sample_ids` over
+  the piece's core rows) instead of every molecule.
+
+- **The fast NCV Lab map's covariance and principal coordinates run on the
+  thread pool** in fixed chunks (independent of the thread count); the
+  covariance summation order changes in the last bits.
+
+- **The start colour of genes without a fast NCV coordinate is computed once
+  per piece** in `fast_ncv_gene_coordinates` from the gene molecule counts and
+  stored in the NCV model (chunked pieces share it instead of recomputing it
+  per chunk); the NCV model format is version 2 and a file of another version
+  is refused with a clear message.
+
 ### Fixed
 
 - A report without the run's stability statistics (a chunked piece) shows no

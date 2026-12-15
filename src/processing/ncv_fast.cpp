@@ -1,6 +1,7 @@
 #include "baysor/processing/ncv_fast.h"
 #include "baysor/data_loading/data.h"
 #include "baysor/processing/data_processing/initialization.h"
+#include "baysor/processing/data_processing/neighborhood_composition.h"
 #include "baysor/processing/data_processing/triangulation.h"
 #include "baysor/processing/data_processing/umap_wrappers.h"
 #include "baysor/processing/utils/utils.h"
@@ -23,18 +24,10 @@ namespace baysor {
 namespace {
 
 constexpr double kPi = 3.14159265358979323846;
-/// Bisection steps of the scale of each rotation candidate.
 constexpr int kFastNcvRotationSearchIterations = 40;
-/// At most this many molecules rank the rotation candidates.
 constexpr std::int64_t kFastNcvRotationSearchSample = 200000;
-/// A later candidate replaces the current one only when it is larger by more
-/// than this relative margin (keeps the first of equal candidates).
 constexpr double kFastNcvRotationTieTolerance = 1e-9;
 
-/// One averaging round over C channels of type T (row-major, C values per
-/// molecule): out(i) = sum_j w_ij in(j) / sum_j w_ij, or in(i) without edges.
-/// Each output is written by one worker, summing its neighbours in the
-/// graph's fixed order, so the result does not depend on the thread count.
 template<int C, class T, class IdxT>
 void graph_average_round(const MoleculeGraph<IdxT>& graph, const T* in, T* out) {
     const std::int64_t n = graph.n_molecules();
@@ -62,11 +55,6 @@ void graph_average_round(const MoleculeGraph<IdxT>& graph, const T* in, T* out) 
     });
 }
 
-/// One calibration round in each molecule's own frame. Per molecule the
-/// D + 1 floats hold X = avg(p) - p_i and Q = avg(|p - p_i|^2); with
-/// d = p_j - p_i, the neighbour's moments in i's frame are X_j + d and
-/// Q_j + 2 X_j.d + |d|^2, so the round is the same weighted average as the
-/// colours. Molecules without edges keep their values.
 template<int D, class IdxT>
 void moment_round(const MoleculeGraph<IdxT>& graph, const std::array<const double*, D>& coords,
                   const float* in, float* out) {
@@ -99,10 +87,6 @@ void moment_round(const MoleculeGraph<IdxT>& graph, const std::array<const doubl
     });
 }
 
-/// The calibration rounds of one graph: per round t, the summed spread
-/// Var_t = Q - |X|^2 of the `sample` molecules is added to spread_sum[t]. With
-/// `stop_at >= 0` (a single graph, whose curve is its own) the rounds end at
-/// the first mean spread >= stop_at: the choice of T never reads past it.
 template<int D, class IdxT>
 void accumulate_rounds(const MoleculeGraph<IdxT>& graph, const std::array<const double*, D>& coords,
                        const std::vector<std::int64_t>& sample, double stop_at,
@@ -126,8 +110,6 @@ void accumulate_rounds(const MoleculeGraph<IdxT>& graph, const std::array<const 
     }
 }
 
-/// accumulate_rounds over the 2-D or 3-D coordinates (`z` empty in 2-D);
-/// `spread_sum` grows to `max_rounds` entries.
 template<class IdxT>
 void accumulate_spreads(const MoleculeGraph<IdxT>& graph, const std::vector<double>& x,
                         const std::vector<double>& y, const std::vector<double>& z,
@@ -144,9 +126,6 @@ void accumulate_spreads(const MoleculeGraph<IdxT>& graph, const std::vector<doub
     }
 }
 
-/// T from the summed spreads of `n_sample` molecules and `result.target_spread`:
-/// the first t whose mean spread reaches the target (the last one when none
-/// does: `capped`); T = 1 with `overshoot` when one round exceeds twice it.
 void choose_rounds(const std::vector<double>& spread_sum, std::int64_t n_sample, int max_rounds,
                    FastNcvCalibration& result) {
     const double n = static_cast<double>(n_sample);
@@ -212,7 +191,21 @@ FastNcvGeneCoordinates fast_ncv_gene_coordinates(
         used_ids.push_back(g);
     }
     result.n_used = static_cast<int>(used_ids.size());
-    if (result.n_used == 0 || n_components == 0) return result;
+    auto log_without_vector = [&]() {
+        std::int64_t without = 0;
+        for (int g = 0; g < n_genes && g < static_cast<int>(gene_counts.size()); ++g) {
+            if (gene_counts[static_cast<std::size_t>(g)] > 0 &&
+                !result.used[static_cast<std::size_t>(g)]) without += gene_counts[g];
+        }
+        if (without > 0) {
+            spdlog::info("NCV colours (fast): {} molecules of genes without an NCV gene vector "
+                         "start at the mean colour.", without);
+        }
+    };
+    if (result.n_used == 0 || n_components == 0) {
+        log_without_vector();
+        return result;
+    }
 
     Eigen::MatrixXd unit(n_components, result.n_used);
     for (int u = 0; u < result.n_used; ++u) {
@@ -222,8 +215,6 @@ FastNcvGeneCoordinates fast_ncv_gene_coordinates(
 
     Eigen::MatrixXd emb = Eigen::MatrixXd::Zero(3, result.n_used);
     if (result.n_used >= kFastNcvMinUmapGenes) {
-        // Same settings as the molecule UMAP of `--ncv-method full`. On unit
-        // vectors the Euclidean neighbours are the cosine neighbours.
         emb = umap_embed(unit, 3, /*n_neighbors=*/15, /*n_epochs=*/200, seed, /*spread=*/2.0);
     } else if (result.n_used > 1) {
         result.pca = true;
@@ -233,7 +224,6 @@ FastNcvGeneCoordinates fast_ncv_gene_coordinates(
         const int n_pc = std::min<int>(3, static_cast<int>(svd.matrixU().cols()));
         for (int c = 0; c < n_pc; ++c) {
             Eigen::VectorXd axis = svd.matrixU().col(c);
-            // Fix the sign of each axis: its largest loading is positive.
             Eigen::Index arg = 0;
             axis.cwiseAbs().maxCoeff(&arg);
             if (axis(arg) < 0) axis = -axis;
@@ -248,6 +238,16 @@ FastNcvGeneCoordinates fast_ncv_gene_coordinates(
         result.coords.col(g) = emb.col(u).cast<float>();
         result.used[static_cast<std::size_t>(g)] = 1;
     }
+    Eigen::Vector3d weighted = Eigen::Vector3d::Zero();
+    double total = 0.0;
+    for (int g = 0; g < n_genes && g < static_cast<int>(gene_counts.size()); ++g) {
+        const double count = static_cast<double>(gene_counts[static_cast<std::size_t>(g)]);
+        if (!result.used[static_cast<std::size_t>(g)] || count <= 0.0) continue;
+        weighted += count * result.coords.col(g).cast<double>();
+        total += count;
+    }
+    if (total > 0.0) result.fallback = (weighted / total).cast<float>();
+    log_without_vector();
     return result;
 }
 
@@ -266,7 +266,6 @@ double fast_ncv_target_spread_sum(
         sample_pos.col(s) = pos.col(sample[static_cast<std::size_t>(s)]);
     }
     const int k = static_cast<int>(std::min<std::int64_t>(std::max(k_neighbors, 1), n));
-    // The query sample is small; the tree's own index type only has to hold n.
     const auto knn = with_molecule_index(n, [&](auto tag) {
         using IdxT = typename decltype(tag)::type;
         return knn_parallel<IdxT>(pos, sample_pos, k).distances;
@@ -339,7 +338,6 @@ void accumulate_fast_ncv_calibration(
         static_cast<std::int64_t>(y.size()) != n) {
         return;
     }
-    // Several graphs add to one curve, so no graph may stop before the others.
     accumulate_spreads(graph, x, y, z, sample, max_rounds, /*stop_at=*/-1.0, curve.spread_sum);
     curve.sample_size += static_cast<std::int64_t>(sample.size());
 }
@@ -359,7 +357,6 @@ FastNcvCalibration fast_ncv_calibration_from_curve(
 
 namespace {
 
-/// Per-axis variance of col(i) over i < n, summed in a fixed order.
 template<class Col>
 Eigen::Vector3d column_variance(std::int64_t n, const Col& col) {
     Eigen::Vector3d sum = Eigen::Vector3d::Zero(), sq = Eigen::Vector3d::Zero();
@@ -387,34 +384,18 @@ Eigen::MatrixXf average_gene_coordinates(
     Eigen::MatrixXf x(3, n);
     if (n == 0) return Eigen::MatrixXf(3, 0);
 
-    // Start of the molecules of unused genes: the molecule-weighted mean of
-    // the used gene coordinates (a neutral colour), summed in a fixed order.
-    Eigen::Vector3d mean = Eigen::Vector3d::Zero();
-    std::int64_t n_used_mols = 0;
     const int n_genes = static_cast<int>(gene_coords.used.size());
     auto gene_used = [&](int g) {
         return g >= 1 && g <= n_genes && gene_coords.used[static_cast<std::size_t>(g - 1)];
     };
-    for (std::int64_t i = 0; i < n; ++i) {
-        const int g = genes[static_cast<std::size_t>(i)];
-        if (!gene_used(g)) continue;
-        mean += gene_coords.coords.col(g - 1).cast<double>();
-        ++n_used_mols;
-    }
-    if (n_used_mols > 0) mean /= static_cast<double>(n_used_mols);
-    const Eigen::Vector3f fallback = mean.cast<float>();
-    if (n_used_mols < n) {
-        spdlog::info("NCV colours (fast): {} molecules of genes without an NCV gene vector start "
-                     "at the mean colour.", n - n_used_mols);
-    }
+    const Eigen::Vector3f fallback = gene_coords.fallback;
 
     parallel_for_static(0, n, [&](std::int64_t i) {
         const int g = genes[static_cast<std::size_t>(i)];
         x.col(i) = gene_used(g) ? Eigen::Vector3f(gene_coords.coords.col(g - 1)) : fallback;
     });
     if (stats) {
-        // The starting coordinates are the gene coordinates (count-weighted).
-        stats->start_var = column_variance(n, [&](std::int64_t i) -> Eigen::Vector3d {
+            stats->start_var = column_variance(n, [&](std::int64_t i) -> Eigen::Vector3d {
             const int g = genes[static_cast<std::size_t>(i)];
             const Eigen::Vector3f e = gene_used(g) ? Eigen::Vector3f(gene_coords.coords.col(g - 1)) : fallback;
             return e.cast<double>();
@@ -439,16 +420,12 @@ Eigen::MatrixXf average_gene_coordinates(
 
 namespace {
 
-/// Whether Lab (L, a, b) maps into [0, 1]^3 linear sRGB. The conversion is an
-/// inline scalar path (no array, no call): the rotation search runs it for
-/// every molecule of every bisection step.
 inline bool lab_in_srgb_gamut(double L, double a, double b) {
     double r = 0.0, g = 0.0, bl = 0.0;
     lab_to_linear_rgb(L, a, b, r, g, bl);
     return r >= 0.0 && r <= 1.0 && g >= 0.0 && g <= 1.0 && bl >= 0.0 && bl <= 1.0;
 }
 
-/// Median of one row (the mean of the two middle values for even n).
 double median_axis(const Eigen::MatrixXf& coords, int row) {
     const std::int64_t n = static_cast<std::int64_t>(coords.cols());
     if (n == 0) return 0.0;
@@ -463,15 +440,13 @@ double median_axis(const Eigen::MatrixXf& coords, int row) {
 void principal_coordinates(const Eigen::MatrixXf& coords, std::int64_t first,
                            const Eigen::Vector3d& center, const Eigen::Matrix3d& axes,
                            Eigen::MatrixXd& u) {
-    for (Eigen::Index j = 0; j < u.cols(); ++j) {
-        const Eigen::Vector3d x = coords.col(static_cast<Eigen::Index>(first) + j).cast<double>() - center;
-        u.col(j) = axes.transpose() * x;
-    }
+    parallel_for(0, static_cast<std::int64_t>(u.cols()), 1024, [&](std::int64_t j) {
+        const Eigen::Vector3d x =
+            coords.col(static_cast<Eigen::Index>(first + j)).cast<double>() - center;
+        u.col(static_cast<Eigen::Index>(j)) = axes.transpose() * x;
+    });
 }
 
-/// The rotated Lab directions w of one column u (principal coordinates after
-/// the middle shift): the hue-first v = (u2, u0, u1), the a-b plane rotation
-/// (c, s) and the L sign.
 struct Rotation {
     double c = 1.0;
     double s = 0.0;
@@ -479,8 +454,6 @@ struct Rotation {
     Rotation(int angle_degrees, int light)
         : c(std::cos(static_cast<double>(angle_degrees) * kPi / 180.0)),
           s(std::sin(static_cast<double>(angle_degrees) * kPi / 180.0)), light_sign(light) {}
-    /// The hue-first v = (u2, u0, u1), the a-b plane rotation and the L sign,
-    /// written through the references (the gamut test is the hot loop).
     void apply(double u0, double u1, double u2, double& wL, double& wa, double& wb) const {
         wL = static_cast<double>(light_sign) * u2;
         wa = c * u0 - s * u1;
@@ -488,9 +461,6 @@ struct Rotation {
     }
 };
 
-/// The rotated Lab directions of the columns `ids` (nullptr: all) of u: a
-/// 3 x m matrix. The rotation is the same for every bisection step, so it is
-/// computed once per candidate, as the old code did.
 Eigen::MatrixXd rotated_columns(const Eigen::MatrixXd& u, const Rotation& rot,
                                 const std::vector<std::int64_t>* ids) {
     const std::int64_t n = static_cast<std::int64_t>(u.cols());
@@ -522,8 +492,6 @@ double fit_scale(std::int64_t n, const W& w, double l0, double max_outside_share
         return static_cast<double>(outside) / static_cast<double>(n) <= max_outside_share;
     };
 
-    // hi doubles until it is outside, lo stays inside; the bisection ends when
-    // the interval cannot shrink in double precision.
     double lo = 0.0;
     double hi = 1.0;
     bool hi_within = within(hi);
@@ -565,17 +533,24 @@ FastNcvColorMap fit_fast_ncv_color_map(
 
     for (int r = 0; r < 3; ++r) map.center(r) = median_axis(coords, r);
 
+    constexpr std::int64_t kCovBlock = 1024;
+    const std::int64_t n_blocks = (n + kCovBlock - 1) / kCovBlock;
+    std::vector<Eigen::Matrix3d> partial(static_cast<std::size_t>(n_blocks),
+                                         Eigen::Matrix3d::Zero());
+    parallel_for(0, n_blocks, 1, [&](std::int64_t block) {
+        const std::int64_t first = block * kCovBlock;
+        const std::int64_t last = std::min(n, first + kCovBlock);
+        for (std::int64_t i = first; i < last; ++i) {
+            const Eigen::Vector3d d =
+                coords.col(static_cast<Eigen::Index>(i)).cast<double>() - map.center;
+            partial[static_cast<std::size_t>(block)].noalias() += d * d.transpose();
+        }
+    });
     Eigen::Matrix3d covariance = Eigen::Matrix3d::Zero();
-    for (std::int64_t i = 0; i < n; ++i) {
-        const Eigen::Vector3d d = coords.col(static_cast<Eigen::Index>(i)).cast<double>() - map.center;
-        covariance.noalias() += d * d.transpose();
-    }
+    for (const auto& part : partial) covariance += part;
     covariance /= static_cast<double>(n);
 
     Eigen::SelfAdjointEigenSolver<Eigen::Matrix3d> eig(covariance);
-    // SelfAdjointEigenSolver returns ascending eigenvalues; the principal
-    // axes are the last three, largest first. On a tie the component index
-    // keeps the order deterministic.
     std::array<int, 3> order{2, 1, 0};
     std::sort(order.begin(), order.end(), [&](int a, int b) {
         const double ea = eig.eigenvalues()(a), eb = eig.eigenvalues()(b);
@@ -669,7 +644,6 @@ std::vector<std::uint32_t> fast_ncv_colors(
     double dist_floor = -1.0;
     Eigen::MatrixXf gene_vecs;
     if (shared_basis && shared_basis->spatial_k == gene_k && shared_basis->gene_emb_t.cols() > 0) {
-        // The basis of graph clustering.
         spdlog::info("NCV colours (fast): using the gene vectors of the molecule clustering.");
         dist_floor = shared_basis->distance_floor;
         gene_vecs = shared_basis->gene_emb_t;
@@ -697,22 +671,15 @@ std::vector<std::uint32_t> fast_ncv_colors(
     const std::vector<std::int64_t> gene_counts = gene_molecule_counts(data.gene, data.n_genes());
     FastNcvGeneCoordinates gene_coords = fast_ncv_gene_coordinates(gene_vecs, gene_counts, 42);
     gene_vecs = Eigen::MatrixXf();
-    // The basis fit's count matrices are freed: hand their pages back before
-    // the graph is built (it is the peak of this stage).
     release_free_heap();
     spdlog::info("NCV colours (fast): {} gene coordinates from {} ({} genes without a vector).",
                  gene_coords.n_used, gene_coords.pca ? "PCA" : "UMAP",
                  data.n_genes() - gene_coords.n_used);
 
-    // The target of the calibration is the last reader of the position
-    // matrix: the graph is built from it below (or it is released), and the
-    // calibration rounds read the molecule coordinates.
     FastNcvCalibration cal = fast_ncv_calibration_target(pos, k_neighbors, dist_floor);
     MoleculeGraph<IdxT> own_graph;
     if (graph == nullptr) {
         spdlog::info("NCV colours (fast): building the molecule graph...");
-        // Duplicate coordinates are jittered with the global generator; keep
-        // its state, so that nothing after this step changes.
         Xoshiro256pp& rng = global_xoshiro_rng();
         const auto rng_state = rng.state();
         {
@@ -753,7 +720,19 @@ std::vector<std::uint32_t> fast_ncv_colors(
     own_graph = MoleculeGraph<IdxT>();
     release_free_heap();
 
-    const FastNcvColorMap map = fit_fast_ncv_color_map(averaged);
+    Eigen::MatrixXf map_sample;
+    const Eigen::MatrixXf* map_coords = &averaged;
+    const std::int64_t n_averaged = static_cast<std::int64_t>(averaged.cols());
+    if (n_averaged > kFastNcvLabSample) {
+        const auto ids = even_sample_ids(n_averaged, kFastNcvLabSample);
+        map_sample.resize(3, static_cast<Eigen::Index>(ids.size()));
+        for (std::size_t i = 0; i < ids.size(); ++i) {
+            map_sample.col(static_cast<Eigen::Index>(i)) =
+                averaged.col(static_cast<Eigen::Index>(ids[i]));
+        }
+        map_coords = &map_sample;
+    }
+    const FastNcvColorMap map = fit_fast_ncv_color_map(*map_coords);
     Eigen::MatrixXd lab = apply_fast_ncv_color_map(averaged, map);
     averaged = Eigen::MatrixXf();
     const double outside = fast_ncv_outside_gamut_share(lab);

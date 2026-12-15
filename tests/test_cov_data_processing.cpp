@@ -1068,7 +1068,7 @@ TEST(Cov3Data_Neighborhood, DistanceFloorRetriesWhenNearestNeighborsCoincide) {
     pos << 0.0, 0.0, 0.0, 3.0, 10.0,
            0.0, 0.0, 0.0, 4.0,  0.0;
 
-    const double floor = baysor::neighborhood_distance_floor(pos);
+    const double floor = baysor::sampled_distance_floor(pos);
 
     // Closest non-zero distances: {5, 5, 5, 5, 10} -> median 5.
     EXPECT_DOUBLE_EQ(floor, 5.0);

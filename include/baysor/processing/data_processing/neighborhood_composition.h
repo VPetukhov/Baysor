@@ -30,11 +30,15 @@ Eigen::SparseMatrix<float> neighborhood_count_matrix_subset(
     double distance_floor = -1.0
 );
 
-double neighborhood_distance_floor(
+inline constexpr std::int64_t kNcvFloorSample = 100000;
+
+std::vector<double> closest_nonzero_distances(
     const Eigen::MatrixXd& pos_data,
-    /// Query molecules (molecule IDs, 64-bit); nullptr = all molecules.
-    const std::vector<std::int64_t>* query_ids = nullptr
-);
+    const std::vector<std::int64_t>& query_ids);
+
+double median_closest_nonzero_distances(std::vector<double> distances);
+
+double sampled_distance_floor(const Eigen::MatrixXd& pos_data);
 
 /// Dense x sparse product, one result column per sparse column.
 Eigen::MatrixXf dense_times_sparse(
