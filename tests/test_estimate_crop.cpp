@@ -18,6 +18,7 @@
 
 #include "baysor/chunked/chunks.h"
 #include "baysor/data_loading/crop.h"
+#include "baysor/processing/models/molecule_index.h"
 #include "baysor/data_loading/data.h"
 #include "baysor/utils/options.h"
 #include "baysor/utils/resource_estimate.h"
@@ -116,10 +117,14 @@ TEST(EstimateModel, RssGrowsWithMolecules) {
     const double big = baysor::estimate_resources(inputs(10000000, 300)).peak_rss_bytes;
     EXPECT_GT(mid, small);
     EXPECT_GT(big, mid);
-    // The per-molecule slope of the model (expected counts are off in `inputs`).
+    // The per-molecule slope of the model (expected counts are off in `inputs`;
+    // wide mode adds its own per-molecule term).
     const double per_molecule = (big - mid) / 9e6;
+    const double wide = baysor::use_wide_molecule_ids(1000000)
+                            ? baysor::resource_model::rss_per_molecule_wide_2d_bytes
+                            : 0.0;
     EXPECT_NEAR(per_molecule, baysor::resource_model::rss_per_molecule_bytes +
-                                 baysor::resource_model::rss_ncv_per_molecule_bytes,
+                                 baysor::resource_model::rss_ncv_per_molecule_bytes + wide,
                 1e-6);
 }
 
