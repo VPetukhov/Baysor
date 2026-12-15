@@ -1141,7 +1141,7 @@ BmmHistorySummary bmm(BmmData<N, IdxT>& data, BmmOptions& options)
     // what they need). Callers read the assignment, its confidence, the
     // cell clusters and the traces, not the component parameters: one
     // M-step after the last change of the assignment gives cluster_per_cell.
-    data.adj_list = MoleculeGraph<IdxT>();
+    data.adj_list = MoleculeGraph();
     data.workspace = decltype(data.workspace)();
     // Lifespan per GUID; the per-component vector of the summary is filled
     // after the last maximize(), when the component list is final.

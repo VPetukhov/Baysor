@@ -171,7 +171,7 @@ int cmd_preview(
         // Gene structure embedding (reuses adj_list already built above)
         if (data.n_genes() <= kGeneStructureScatterMaxGenes) {
             spdlog::info("Estimating gene structure...");
-            gene_structure = estimate_gene_structure_embedding<IdxT>(
+            gene_structure = estimate_gene_structure_embedding(
                 data.gene, data.gene_names, data.confidence, adj_list);
             spdlog::info("Done.");
         } else {

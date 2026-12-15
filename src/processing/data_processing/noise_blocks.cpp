@@ -24,19 +24,18 @@ namespace {
 /// and the molecules not hard-assigned to noise (`distance <= threshold`) are
 /// updated in ascending order, so later molecules of the same pass see the
 /// already-updated neighbours.
-template<class IdxT>
 void sweep_block(
     NoisePosteriors& posteriors,
     const std::vector<double>& pdf1,
     const std::vector<double>& pdf2,
-    const MoleculeGraph<IdxT>& adj_list,
+    const MoleculeGraph& adj_list,
     const std::vector<double>& distances,
     double outlier_threshold,
     const std::vector<double>* min_confidence,
     double n1, double n2
 ) {
     const std::int64_t n = adj_list.n_molecules();
-    typename MoleculeGraph<IdxT>::Cursor cursor;
+    MoleculeGraph::Cursor cursor;
     if (n > 0) cursor = adj_list.cursor(0);
     for (std::int64_t i = 0; i < n; ++i) {
         const std::size_t r = static_cast<std::size_t>(i);
@@ -116,9 +115,8 @@ std::int64_t noise_probability_bytes(const std::vector<std::int64_t>& block_size
     return total;
 }
 
-template<class IdxT>
 BlockNoiseFitResult fit_noise_probabilities_blocks(
-    const std::vector<NoiseFitBlock<IdxT>*>& blocks,
+    const std::vector<NoiseFitBlock*>& blocks,
     const BlockNoiseFitOptions& options
 ) {
     BlockNoiseFitResult result;
@@ -175,7 +173,7 @@ BlockNoiseFitResult fit_noise_probabilities_blocks(
     // the first E-step uses).
     double n1 = 0.0;
     for (std::size_t bi = 0; bi < blocks.size(); ++bi) {
-        NoiseFitBlock<IdxT>& block = *blocks[bi];
+        NoiseFitBlock& block = *blocks[bi];
         // The initialisation needs the distances and the core flags only.
         block.load(&load_buffers, /*with_graph=*/false);
         const std::int64_t n = block.n_molecules();
@@ -222,7 +220,7 @@ BlockNoiseFitResult fit_noise_probabilities_blocks(
         double w2 = 0.0, wx2 = 0.0, wxx2 = 0.0;
         double next_n1 = 0.0;
         for (std::size_t bi = 0; bi < blocks.size(); ++bi) {
-            NoiseFitBlock<IdxT>& block = *blocks[bi];
+            NoiseFitBlock& block = *blocks[bi];
             prefetcher.wait();
             block.load(&load_buffers, /*with_graph=*/true);
             iter_read_bytes += block.load_bytes();
@@ -330,14 +328,5 @@ BlockNoiseFitResult fit_noise_probabilities_blocks(
                                 static_cast<double>(n_core), q10, q90};
     return result;
 }
-
-#define BAYSOR_INSTANTIATE_NOISE_BLOCKS(IDXT)                                         \
-    template BlockNoiseFitResult fit_noise_probabilities_blocks<IDXT>(                \
-        const std::vector<NoiseFitBlock<IDXT>*>&, const BlockNoiseFitOptions&);
-
-BAYSOR_INSTANTIATE_NOISE_BLOCKS(NarrowMoleculeIndex)
-BAYSOR_INSTANTIATE_NOISE_BLOCKS(WideMoleculeIndex)
-
-#undef BAYSOR_INSTANTIATE_NOISE_BLOCKS
 
 }  // namespace baysor

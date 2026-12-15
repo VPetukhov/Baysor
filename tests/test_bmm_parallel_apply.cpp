@@ -50,8 +50,8 @@ BmmData<2> noisy_data_with_segments() {
         if (x + 1 < side) { src.push_back(i); dst.push_back(i + 1); wt.push_back(1.0); }
         if (i + side < n) { src.push_back(i); dst.push_back(i + side); wt.push_back(0.8); }
     }
-    data.adj_list = baysor::AdjList<>::from_edge_list(src.data(), dst.data(), wt.data(),
-                                                     static_cast<int>(src.size()), n);
+    data.adj_list = baysor_test::as_graph(baysor::AdjList<>::from_edge_list(src.data(), dst.data(), wt.data(),
+                                                     static_cast<int>(src.size()), n));
 
     const int cells_side = 6;
     const double step = static_cast<double>(side) / cells_side;

@@ -164,7 +164,7 @@ double global_distance_floor(const std::vector<std::pair<double, std::int64_t>>&
 
 /// The graph the chunk's segmentation builds: the phase-1 unfiltered edges,
 /// filtered with the piece's thresholds in the chunk's normalised units.
-MoleculeGraph<NarrowMoleculeIndex> chunk_filtered_graph(const std::string& dir, int chunk_id,
+MoleculeGraph chunk_filtered_graph(const std::string& dir, int chunk_id,
                                                         std::int64_t n,
                                                         const GraphParams* graph_params) {
     ChunkEdgeFile edge_file = load_chunk_edge_file(dir, chunk_id);
@@ -268,10 +268,10 @@ ChunkNcvFitResult fit_chunk_ncv_model(const std::string& dir, int component,
         }
         if (options.fast && !ids.empty()) {
             const auto t_cal = clock_type::now();
-            const MoleculeGraph<NarrowMoleculeIndex> graph =
+            const MoleculeGraph graph =
                 chunk_filtered_graph(dir, info.chunk_id, rows.data.n_molecules(), options.graph);
             static const std::vector<double> kNoZ;
-            accumulate_fast_ncv_calibration<NarrowMoleculeIndex>(
+            accumulate_fast_ncv_calibration(
                 graph, rows.data.x, rows.data.y, rows.data.is_3d() ? rows.data.z : kNoZ,
                 calibration_sample(ids, n_core), curve);
             ++calibration_chunks;

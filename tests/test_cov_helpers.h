@@ -94,11 +94,39 @@ namespace fs = std::filesystem;
 // Graphs
 // ---------------------------------------------------------------------------
 
-/// The graph the production code passes: a MoleculeGraph owning its list.
-/// Test graphs are small, so the copy does not matter.
+/// The graph the production code passes, built from the rows of `adj`: the
+/// compact form of the same undirected edges (src < dst, sorted), which is
+/// what `MoleculeGraph::to_adj_list()` reads back. Test graphs are small, so
+/// the extraction does not matter.
 template<class IdxT>
-baysor::MoleculeGraph<IdxT> as_graph(const baysor::AdjList<IdxT>& adj) {
-    return baysor::MoleculeGraph<IdxT>(adj);
+baysor::MoleculeGraph as_graph(const baysor::AdjList<IdxT>& adj) {
+    struct Edge {
+        std::int64_t src, dst;
+        double w;
+    };
+    std::vector<Edge> edges;
+    const std::int64_t n = adj.n_molecules();
+    for (std::int64_t i = 0; i < n; ++i) {
+        for (std::int64_t k = adj.indptr[static_cast<std::size_t>(i)];
+             k < adj.indptr[static_cast<std::size_t>(i) + 1]; ++k) {
+            const std::int64_t j = adj.indices[static_cast<std::size_t>(k)];
+            if (i < j) edges.push_back({i, j, adj.weights[static_cast<std::size_t>(k)]});
+        }
+    }
+    std::sort(edges.begin(), edges.end(), [](const Edge& a, const Edge& b) {
+        return a.src < b.src || (a.src == b.src && a.dst < b.dst);
+    });
+    std::vector<std::int64_t> src(edges.size()), dst(edges.size());
+    std::vector<double> w(edges.size());
+    for (std::size_t e = 0; e < edges.size(); ++e) {
+        src[e] = edges[e].src;
+        dst[e] = edges[e].dst;
+        w[e] = edges[e].w;
+    }
+    auto weight_of = [&w](std::int64_t e) { return w[static_cast<std::size_t>(e)]; };
+    return baysor::MoleculeGraph::from_sorted_edges(
+        src.empty() ? nullptr : src.data(), dst.empty() ? nullptr : dst.data(),
+        weight_of, static_cast<std::int64_t>(src.size()), n);
 }
 
 // ---------------------------------------------------------------------------

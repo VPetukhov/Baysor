@@ -519,7 +519,7 @@ TEST(Cov3Data_Initialization, BuildMoleculeGraphWithSingleMoleculeHasNoEdges) {
     const auto adj = baysor::build_molecule_graph_compact(data);
     EXPECT_EQ(adj.n_molecules(), 1);
     EXPECT_EQ(adj.nnz(), 0);
-    const auto plain = adj.to_adj_list();
+    const auto plain = adj.to_adj_list<baysor::NarrowMoleculeIndex>();
     ASSERT_EQ(plain.indptr.size(), 2u);
     EXPECT_EQ(plain.indptr[0], 0);
     EXPECT_EQ(plain.indptr[1], 0);
@@ -1120,7 +1120,7 @@ TEST(Cov3Data_GraphReuse, PrecomputedEdgesMatchDirectBuild) {
         data, /*filter=*/true, std::move(edges));
 
     ASSERT_GT(direct.nnz(), 0);
-    baysor_test::expect_same_adj(reused.to_adj_list(), direct.to_adj_list());
+    baysor_test::expect_same_adj(reused.to_adj_list<baysor::NarrowMoleculeIndex>(), direct.to_adj_list<baysor::NarrowMoleculeIndex>());
 
     // The unfiltered variant (the confidence step's MRF view) matches a
     // direct unfiltered build as well.
@@ -1129,7 +1129,7 @@ TEST(Cov3Data_GraphReuse, PrecomputedEdgesMatchDirectBuild) {
     const auto reused_unfiltered = baysor::build_molecule_graph_compact<baysor::NarrowMoleculeIndex>(
         data, /*filter=*/false, std::move(edges2));
     ASSERT_GT(direct_unfiltered.nnz(), 0);
-    baysor_test::expect_same_adj(reused_unfiltered.to_adj_list(), direct_unfiltered.to_adj_list());
+    baysor_test::expect_same_adj(reused_unfiltered.to_adj_list<baysor::NarrowMoleculeIndex>(), direct_unfiltered.to_adj_list<baysor::NarrowMoleculeIndex>());
 }
 
 TEST(Cov3Data_GraphReuse, PrecomputedEdgesAreReusedWithDuplicatesWithoutDrawingAgain) {
@@ -1159,7 +1159,7 @@ TEST(Cov3Data_GraphReuse, PrecomputedEdgesAreReusedWithDuplicatesWithoutDrawingA
 
     ASSERT_EQ(after_confidence, after_reuse);
     ASSERT_GT(expected.nnz(), 0);
-    baysor_test::expect_same_adj(reused.to_adj_list(), expected.to_adj_list());
+    baysor_test::expect_same_adj(reused.to_adj_list<baysor::NarrowMoleculeIndex>(), expected.to_adj_list<baysor::NarrowMoleculeIndex>());
 }
 
 // estimate_confidence_details hands its position matrix to the graph build
@@ -1181,7 +1181,7 @@ void check_confidence_details_against_steps(const baysor::MoleculeData& data, bo
     if (with_prior) {
         for (int s : data.prior_segmentation) min_conf.push_back(s > 0 ? 0.25 : 0.0);
     }
-    const auto ref_fit = baysor::fit_noise_probabilities<IdxT>(
+    const auto ref_fit = baysor::fit_noise_probabilities(
         ref_dists, ref_adj, with_prior ? &min_conf : nullptr, 10000, 0.005, false);
     const double ref_next = baysor::global_xoshiro_rng().rand_float64();
 

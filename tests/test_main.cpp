@@ -69,7 +69,7 @@ static baysor::BmmData<2> make_disconnected_bmm_data() {
     const int edge_src[] = {0, 1, 3, 4, 6};
     const int edge_dst[] = {1, 2, 4, 5, 7};
     const double edge_wt[] = {1.0, 1.0, 1.0, 1.0, 1.0};
-    data.adj_list = AdjList::from_edge_list(edge_src, edge_dst, edge_wt, 5, 8);
+    data.adj_list = baysor_test::as_graph(AdjList::from_edge_list(edge_src, edge_dst, edge_wt, 5, 8));
 
     ShapePrior<2> prior;
     prior.std_values << 0.25, 0.25;
@@ -298,7 +298,7 @@ static baysor::BmmData<2> make_two_component_competition_data() {
     const int edge_src[] = {0, 0};
     const int edge_dst[] = {1, 4};
     const double edge_wt[] = {1.0, 1.0};
-    data.adj_list = baysor::AdjList<>::from_edge_list(edge_src, edge_dst, edge_wt, 2, 6);
+    data.adj_list = baysor_test::as_graph(baysor::AdjList<>::from_edge_list(edge_src, edge_dst, edge_wt, 2, 6));
 
     data.components.push_back(make_one_gene_component(
         /*center_x=*/0.0, /*center_y=*/0.0, /*variance=*/0.04,
@@ -329,7 +329,7 @@ static baysor::BmmData<2> make_last_component_competition_data() {
     const int edge_src[] = {0, 0};
     const int edge_dst[] = {1, 4};
     const double edge_wt[] = {1.0, 1.0};
-    data.adj_list = baysor::AdjList<>::from_edge_list(edge_src, edge_dst, edge_wt, 2, 6);
+    data.adj_list = baysor_test::as_graph(baysor::AdjList<>::from_edge_list(edge_src, edge_dst, edge_wt, 2, 6));
 
     data.components.push_back(make_one_gene_component(
         /*center_x=*/0.0, /*center_y=*/0.0, /*variance=*/0.04,
@@ -360,7 +360,7 @@ static baysor::BmmData<2> make_noise_competition_data() {
     const int edge_src[] = {0};
     const int edge_dst[] = {1};
     const double edge_wt[] = {1.0};
-    data.adj_list = baysor::AdjList<>::from_edge_list(edge_src, edge_dst, edge_wt, 1, 2);
+    data.adj_list = baysor_test::as_graph(baysor::AdjList<>::from_edge_list(edge_src, edge_dst, edge_wt, 1, 2));
 
     data.components.push_back(make_one_gene_component(
         /*center_x=*/0.15, /*center_y=*/0.0, /*variance=*/0.04,

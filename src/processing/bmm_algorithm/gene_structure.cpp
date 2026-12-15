@@ -11,25 +11,23 @@
 
 namespace baysor {
 
-template<class IdxT>
 Eigen::MatrixXd pairwise_gene_spatial_cor(
     const std::vector<int>& genes,
     const std::vector<double>& confidence,
-    const MoleculeGraph<IdxT>& adj_list,
+    const MoleculeGraph& adj_list,
     double confidence_threshold
 ) {
-    Eigen::MatrixXd cor_mat = detail::dense_gene_pair_weights<IdxT>(
+    Eigen::MatrixXd cor_mat = detail::dense_gene_pair_weights(
         genes, confidence, adj_list, nullptr, confidence_threshold);
     detail::normalize_gene_pair_weights(&cor_mat);
     return cor_mat;
 }
 
-template<class IdxT>
 GeneStructureEmbedding estimate_gene_structure_embedding(
     const std::vector<int>& genes,
     const std::vector<std::string>& gene_names,
     const std::vector<double>& confidence,
-    const MoleculeGraph<IdxT>& adj_list,
+    const MoleculeGraph& adj_list,
     int seed
 ) {
     int n_genes = static_cast<int>(gene_names.size());
@@ -38,7 +36,7 @@ GeneStructureEmbedding estimate_gene_structure_embedding(
 
     // Sized by the gene names, not by the largest gene id seen: a window can
     // hold no molecules of the highest-numbered genes (or none at all).
-    Eigen::MatrixXd cor_mat = detail::dense_gene_pair_weights<IdxT>(
+    Eigen::MatrixXd cor_mat = detail::dense_gene_pair_weights(
         genes, confidence, adj_list, nullptr, /*confidence_threshold=*/0.95, n_genes);
     detail::normalize_gene_pair_weights(&cor_mat);
 
@@ -96,18 +94,5 @@ GeneStructureEmbedding estimate_gene_structure_embedding(
     }
     return result;
 }
-
-template Eigen::MatrixXd pairwise_gene_spatial_cor<NarrowMoleculeIndex>(
-    const std::vector<int>&, const std::vector<double>&,
-    const MoleculeGraph<NarrowMoleculeIndex>&, double);
-template Eigen::MatrixXd pairwise_gene_spatial_cor<WideMoleculeIndex>(
-    const std::vector<int>&, const std::vector<double>&,
-    const MoleculeGraph<WideMoleculeIndex>&, double);
-template GeneStructureEmbedding estimate_gene_structure_embedding<NarrowMoleculeIndex>(
-    const std::vector<int>&, const std::vector<std::string>&, const std::vector<double>&,
-    const MoleculeGraph<NarrowMoleculeIndex>&, int);
-template GeneStructureEmbedding estimate_gene_structure_embedding<WideMoleculeIndex>(
-    const std::vector<int>&, const std::vector<std::string>&, const std::vector<double>&,
-    const MoleculeGraph<WideMoleculeIndex>&, int);
 
 } // namespace baysor

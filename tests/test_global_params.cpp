@@ -41,7 +41,7 @@ AdjList<> chain_adj(int n) {
 
 
 std::vector<std::tuple<int, int, std::uint64_t>> graph_entries(
-    const baysor::MoleculeGraph<>& graph
+    const baysor::MoleculeGraph& graph
 ) {
     std::vector<std::tuple<int, int, std::uint64_t>> entries;
     for (std::int64_t i = 0; i < graph.n_molecules(); ++i) {

@@ -35,16 +35,16 @@ constexpr double kFastNcvRotationTieTolerance = 1e-9;
 /// molecule): out(i) = sum_j w_ij in(j) / sum_j w_ij, or in(i) without edges.
 /// Each output is written by one worker, summing its neighbours in the
 /// graph's fixed order, so the result does not depend on the thread count.
-template<int C, class T, class IdxT>
-void graph_average_round(const MoleculeGraph<IdxT>& graph, const T* in, T* out) {
+template<int C, class T>
+void graph_average_round(const MoleculeGraph& graph, const T* in, T* out) {
     const std::int64_t n = graph.n_molecules();
     run_parallel_chunks(0, n, 0, Scheduling::Static,
                         [&](std::int64_t begin, std::int64_t end, int) {
-        typename MoleculeGraph<IdxT>::Cursor cursor = graph.cursor(begin);
+        MoleculeGraph::Cursor cursor = graph.cursor(begin);
         for (std::int64_t i = begin; i < end; ++i) {
             T acc[C] = {};
             T w_sum = 0;
-            graph.for_each_neighbor(i, cursor, [&](IdxT nb, double w) {
+            graph.for_each_neighbor(i, cursor, [&](std::int64_t nb, double w) {
                 const T* xj = in + static_cast<std::size_t>(nb) * C;
                 const T wt = static_cast<T>(w);
                 for (int c = 0; c < C; ++c) acc[c] += wt * xj[c];
@@ -67,18 +67,18 @@ void graph_average_round(const MoleculeGraph<IdxT>& graph, const T* in, T* out) 
 /// d = p_j - p_i, the neighbour's moments in i's frame are X_j + d and
 /// Q_j + 2 X_j.d + |d|^2, so the round is the same weighted average as the
 /// colours. Molecules without edges keep their values.
-template<int D, class IdxT>
-void moment_round(const MoleculeGraph<IdxT>& graph, const std::array<const double*, D>& coords,
+template<int D>
+void moment_round(const MoleculeGraph& graph, const std::array<const double*, D>& coords,
                   const float* in, float* out) {
     constexpr int C = D + 1;
     const std::int64_t n = graph.n_molecules();
     run_parallel_chunks(0, n, 0, Scheduling::Static,
                         [&](std::int64_t begin, std::int64_t end, int) {
-        typename MoleculeGraph<IdxT>::Cursor cursor = graph.cursor(begin);
+        MoleculeGraph::Cursor cursor = graph.cursor(begin);
         for (std::int64_t i = begin; i < end; ++i) {
             float acc[C] = {};
             float w_sum = 0.0f;
-            graph.for_each_neighbor(i, cursor, [&](IdxT nb, double w) {
+            graph.for_each_neighbor(i, cursor, [&](std::int64_t nb, double w) {
                 const float* xj = in + static_cast<std::size_t>(nb) * C;
                 const float wt = static_cast<float>(w);
                 float dd = 0.0f, xd = 0.0f;
@@ -103,8 +103,8 @@ void moment_round(const MoleculeGraph<IdxT>& graph, const std::array<const doubl
 /// Var_t = Q - |X|^2 of the `sample` molecules is added to spread_sum[t]. With
 /// `stop_at >= 0` (a single graph, whose curve is its own) the rounds end at
 /// the first mean spread >= stop_at: the choice of T never reads past it.
-template<int D, class IdxT>
-void accumulate_rounds(const MoleculeGraph<IdxT>& graph, const std::array<const double*, D>& coords,
+template<int D>
+void accumulate_rounds(const MoleculeGraph& graph, const std::array<const double*, D>& coords,
                        const std::vector<std::int64_t>& sample, double stop_at,
                        std::vector<double>& spread_sum) {
     constexpr int C = D + 1;
@@ -128,8 +128,7 @@ void accumulate_rounds(const MoleculeGraph<IdxT>& graph, const std::array<const 
 
 /// accumulate_rounds over the 2-D or 3-D coordinates (`z` empty in 2-D);
 /// `spread_sum` grows to `max_rounds` entries.
-template<class IdxT>
-void accumulate_spreads(const MoleculeGraph<IdxT>& graph, const std::vector<double>& x,
+void accumulate_spreads(const MoleculeGraph& graph, const std::vector<double>& x,
                         const std::vector<double>& y, const std::vector<double>& z,
                         const std::vector<std::int64_t>& sample, int max_rounds, double stop_at,
                         std::vector<double>& spread_sum) {
@@ -303,9 +302,8 @@ FastNcvCalibration fast_ncv_calibration_target(
     return result;
 }
 
-template<class IdxT>
 void calibrate_fast_ncv_rounds(
-    const MoleculeGraph<IdxT>& graph,
+    const MoleculeGraph& graph,
     const std::vector<double>& x,
     const std::vector<double>& y,
     const std::vector<double>& z,
@@ -324,9 +322,8 @@ void calibrate_fast_ncv_rounds(
     choose_rounds(spread_sum, static_cast<std::int64_t>(sample.size()), max_rounds, cal);
 }
 
-template<class IdxT>
 void accumulate_fast_ncv_calibration(
-    const MoleculeGraph<IdxT>& graph,
+    const MoleculeGraph& graph,
     const std::vector<double>& x,
     const std::vector<double>& y,
     const std::vector<double>& z,
@@ -375,9 +372,8 @@ Eigen::Vector3d column_variance(std::int64_t n, const Col& col) {
 
 } // namespace
 
-template<class IdxT>
 Eigen::MatrixXf average_gene_coordinates(
-    const MoleculeGraph<IdxT>& graph,
+    const MoleculeGraph& graph,
     const std::vector<int>& genes,
     const FastNcvGeneCoordinates& gene_coords,
     int rounds,
@@ -663,7 +659,7 @@ std::vector<std::uint32_t> fast_ncv_colors(
     Eigen::MatrixXd pos,
     int k_neighbors,
     const NcvBasisModel* shared_basis,
-    const MoleculeGraph<IdxT>* graph
+    const MoleculeGraph* graph
 ) {
     const int gene_k = std::max(k_neighbors, 1);
     double dist_floor = -1.0;
@@ -708,7 +704,7 @@ std::vector<std::uint32_t> fast_ncv_colors(
     // matrix: the graph is built from it below (or it is released), and the
     // calibration rounds read the molecule coordinates.
     FastNcvCalibration cal = fast_ncv_calibration_target(pos, k_neighbors, dist_floor);
-    MoleculeGraph<IdxT> own_graph;
+    MoleculeGraph own_graph;
     if (graph == nullptr) {
         spdlog::info("NCV colours (fast): building the molecule graph...");
         // Duplicate coordinates are jittered with the global generator; keep
@@ -727,7 +723,7 @@ std::vector<std::uint32_t> fast_ncv_colors(
 
     spdlog::info("NCV colours (fast): calibrating the number of averaging rounds...");
     static const std::vector<double> kNoZ;
-    calibrate_fast_ncv_rounds<IdxT>(*graph, data.x, data.y, data.n_dims() == 3 ? data.z : kNoZ, cal);
+    calibrate_fast_ncv_rounds(*graph, data.x, data.y, data.n_dims() == 3 ? data.z : kNoZ, cal);
     const double ratio = cal.target_spread > 0 ? cal.graph_spread / cal.target_spread : 0.0;
     spdlog::info("NCV colours (fast): T={} averaging rounds; mean squared spread {:.4g} (averaging) vs "
                  "{:.4g} (k={} neighbourhood), ratio {:.3f}, over {} molecules.",
@@ -743,14 +739,14 @@ std::vector<std::uint32_t> fast_ncv_colors(
 
     spdlog::info("NCV colours (fast): averaging the gene coordinates over the molecule graph...");
     FastNcvAverageStats avg_stats;
-    Eigen::MatrixXf averaged = average_gene_coordinates<IdxT>(
+    Eigen::MatrixXf averaged = average_gene_coordinates(
         *graph, data.gene, gene_coords, cal.rounds, &avg_stats);
     spdlog::info("NCV colours (fast): the averaging keeps {:.1f}% of the gene-coordinate variance "
                  "(sd ratio per axis {:.2f} / {:.2f} / {:.2f}).", 100.0 * avg_stats.kept(),
                  std::sqrt(avg_stats.end_var(0) / std::max(avg_stats.start_var(0), 1e-300)),
                  std::sqrt(avg_stats.end_var(1) / std::max(avg_stats.start_var(1), 1e-300)),
                  std::sqrt(avg_stats.end_var(2) / std::max(avg_stats.start_var(2), 1e-300)));
-    own_graph = MoleculeGraph<IdxT>();
+    own_graph = MoleculeGraph();
     release_free_heap();
 
     const FastNcvColorMap map = fit_fast_ncv_color_map(averaged);
@@ -765,29 +761,11 @@ std::vector<std::uint32_t> fast_ncv_colors(
     return colors;
 }
 
-template void accumulate_fast_ncv_calibration<NarrowMoleculeIndex>(
-    const MoleculeGraph<NarrowMoleculeIndex>&, const std::vector<double>&, const std::vector<double>&,
-    const std::vector<double>&, const std::vector<std::int64_t>&, FastNcvCalibrationCurve&, int);
-template void accumulate_fast_ncv_calibration<WideMoleculeIndex>(
-    const MoleculeGraph<WideMoleculeIndex>&, const std::vector<double>&, const std::vector<double>&,
-    const std::vector<double>&, const std::vector<std::int64_t>&, FastNcvCalibrationCurve&, int);
-template void calibrate_fast_ncv_rounds<NarrowMoleculeIndex>(
-    const MoleculeGraph<NarrowMoleculeIndex>&, const std::vector<double>&, const std::vector<double>&,
-    const std::vector<double>&, FastNcvCalibration&, int);
-template void calibrate_fast_ncv_rounds<WideMoleculeIndex>(
-    const MoleculeGraph<WideMoleculeIndex>&, const std::vector<double>&, const std::vector<double>&,
-    const std::vector<double>&, FastNcvCalibration&, int);
-template Eigen::MatrixXf average_gene_coordinates<NarrowMoleculeIndex>(
-    const MoleculeGraph<NarrowMoleculeIndex>&, const std::vector<int>&,
-    const FastNcvGeneCoordinates&, int, FastNcvAverageStats*);
-template Eigen::MatrixXf average_gene_coordinates<WideMoleculeIndex>(
-    const MoleculeGraph<WideMoleculeIndex>&, const std::vector<int>&,
-    const FastNcvGeneCoordinates&, int, FastNcvAverageStats*);
 template std::vector<std::uint32_t> fast_ncv_colors<NarrowMoleculeIndex>(
     const MoleculeData&, Eigen::MatrixXd, int, const NcvBasisModel*,
-    const MoleculeGraph<NarrowMoleculeIndex>*);
+    const MoleculeGraph*);
 template std::vector<std::uint32_t> fast_ncv_colors<WideMoleculeIndex>(
     const MoleculeData&, Eigen::MatrixXd, int, const NcvBasisModel*,
-    const MoleculeGraph<WideMoleculeIndex>*);
+    const MoleculeGraph*);
 
 } // namespace baysor

@@ -636,7 +636,7 @@ TEST(Cov1Utils_JuliaIntDict, EStep3DCoversBmmInstance) {
     const int edge_src[] = {0, 1, 3, 4};
     const int edge_dst[] = {1, 2, 4, 5};
     const double edge_wt[] = {1.0, 1.0, 1.0, 1.0};
-    data.adj_list = AdjList::from_edge_list(edge_src, edge_dst, edge_wt, 4, 6);
+    data.adj_list = baysor_test::as_graph(AdjList::from_edge_list(edge_src, edge_dst, edge_wt, 4, 6));
 
     ShapePrior<3> prior;
     prior.std_values << 0.25, 0.25, 0.25;

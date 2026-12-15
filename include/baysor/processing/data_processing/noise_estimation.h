@@ -49,10 +49,9 @@ std::vector<double> noise_posterior(
 );
 
 /// Fit two-component mixture (signal vs noise) on KNN distances using MRF-regularized EM
-template<class IdxT = NarrowMoleculeIndex>
 NoiseFitResult fit_noise_probabilities(
     const std::vector<double>& edge_lengths,
-    const MoleculeGraph<IdxT>& adj_list,
+    const MoleculeGraph& adj_list,
     const std::vector<double>* min_confidence = nullptr,
     int max_iters = 10000,
     double tolerance = 0.005,
@@ -78,12 +77,6 @@ ConfidenceEstimationDetails<IdxT> estimate_confidence_details(
     const NoiseParams* fixed_noise = nullptr
 );
 
-extern template NoiseFitResult fit_noise_probabilities<NarrowMoleculeIndex>(
-    const std::vector<double>&, const MoleculeGraph<NarrowMoleculeIndex>&,
-    const std::vector<double>*, int, double, bool);
-extern template NoiseFitResult fit_noise_probabilities<WideMoleculeIndex>(
-    const std::vector<double>&, const MoleculeGraph<WideMoleculeIndex>&,
-    const std::vector<double>*, int, double, bool);
 extern template ConfidenceEstimationDetails<NarrowMoleculeIndex>
 estimate_confidence_details<NarrowMoleculeIndex>(const MoleculeData&, int, double,
                                                  const NoiseParams*);

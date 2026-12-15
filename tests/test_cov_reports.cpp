@@ -24,16 +24,16 @@
 
 namespace {
 
-baysor::MoleculeGraph<> chain_adj_list(int n_molecules) {
+baysor::MoleculeGraph chain_adj_list(int n_molecules) {
     std::vector<int> src, dst;
-    std::vector<double> wts;
     for (int i = 0; i < n_molecules - 1; ++i) {
         src.push_back(i);
         dst.push_back(i + 1);
-        wts.push_back(1.0);
     }
-    return baysor::AdjList<>::from_edge_list(src.data(), dst.data(), wts.data(),
-                                           static_cast<int>(src.size()), n_molecules);
+    auto weight = [](std::int64_t) { return 1.0; };
+    return baysor::MoleculeGraph::from_sorted_edges(
+        src.empty() ? nullptr : src.data(), dst.empty() ? nullptr : dst.data(),
+        weight, static_cast<std::int64_t>(src.size()), n_molecules);
 }
 
 // 3 spatially separated groups of 24 molecules, one gene per group.
@@ -322,7 +322,7 @@ TEST(Cov4GeneStructure, EstimateEmbeddingWithPositiveCorrelations) {
 // genes at all: `baysor preview` on such a window used to dereference the end
 // of the empty gene vector (SIGSEGV after "Estimating gene structure...").
 TEST(Cov4GeneStructure, EmptyInputGivesAnEmptyEmbedding) {
-    const baysor::MoleculeGraph<> empty;
+    const baysor::MoleculeGraph empty;
     const auto emb = baysor::estimate_gene_structure_embedding({}, {}, {}, empty);
     EXPECT_TRUE(emb.x.empty());
     EXPECT_TRUE(emb.y.empty());

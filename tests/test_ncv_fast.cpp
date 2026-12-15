@@ -29,7 +29,7 @@ using baysor::FastNcvCalibration;
 using baysor::FastNcvGeneCoordinates;
 using baysor::MoleculeGraph;
 using baysor::NarrowMoleculeIndex;
-using Graph = MoleculeGraph<NarrowMoleculeIndex>;
+using Graph = MoleculeGraph;
 
 /// Square lattice of side x side molecules with spacing 1 (slightly jittered,
 /// so that the Delaunay triangulation is unique); gene_of(col, row) is 1-based.
@@ -63,7 +63,7 @@ FastNcvGeneCoordinates manual_coords(const std::vector<Eigen::Vector3f>& coords)
 /// Brute-force mean spread of the averaging after t rounds (all molecules of
 /// the sample), from the plain adjacency list, in double.
 std::vector<double> brute_force_spreads(const Graph& graph, const Eigen::MatrixXd& pos, int max_t) {
-    const auto adj = graph.to_adj_list();
+    const auto adj = graph.to_adj_list<NarrowMoleculeIndex>();
     const std::int64_t n = pos.cols();
     const int dims = static_cast<int>(pos.rows());
     Eigen::MatrixXd x(dims + 1, n);
@@ -369,9 +369,9 @@ TEST(NcvFast, ChunkedCalibrationCurveMatchesTheWholeGraph) {
     std::vector<std::int64_t> second(all.begin() + all.size() / 2, all.end());
     curve.target_sum += baysor::fast_ncv_target_spread_sum(pos, first, k, floor);
     curve.target_sum += baysor::fast_ncv_target_spread_sum(pos, second, k, floor);
-    baysor::accumulate_fast_ncv_calibration<NarrowMoleculeIndex>(graph, d.x, d.y, d.z, first,
+    baysor::accumulate_fast_ncv_calibration(graph, d.x, d.y, d.z, first,
                                                                  curve);
-    baysor::accumulate_fast_ncv_calibration<NarrowMoleculeIndex>(graph, d.x, d.y, d.z, second,
+    baysor::accumulate_fast_ncv_calibration(graph, d.x, d.y, d.z, second,
                                                                  curve);
     const FastNcvCalibration chunked = baysor::fast_ncv_calibration_from_curve(curve);
     EXPECT_EQ(chunked.rounds, whole.rounds);
@@ -401,7 +401,7 @@ TEST(NcvFast, CalibrationOvershootUsesOneRound) {
     baysor::FastNcvCalibrationCurve curve;
     curve.target_sum =
         baysor::fast_ncv_target_spread_sum(d.position_matrix(), sample, 1, 1.0);
-    baysor::accumulate_fast_ncv_calibration<NarrowMoleculeIndex>(graph, d.x, d.y, d.z, sample,
+    baysor::accumulate_fast_ncv_calibration(graph, d.x, d.y, d.z, sample,
                                                                  curve);
     const FastNcvCalibration chunked = baysor::fast_ncv_calibration_from_curve(curve);
     EXPECT_TRUE(chunked.overshoot);

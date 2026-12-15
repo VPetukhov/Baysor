@@ -66,7 +66,6 @@ struct NoiseLoadBuffers {
 
 /// One block of the noise fit: one chunk's molecules, or the whole piece in
 /// the one-block case.
-template<class IdxT = NarrowMoleculeIndex>
 class NoiseFitBlock {
 public:
     virtual ~NoiseFitBlock() = default;
@@ -97,7 +96,7 @@ public:
     /// k-th neighbour distance of every molecule, valid after load().
     virtual const std::vector<double>& distances() const = 0;
     /// The unfiltered neighbour graph over the block's molecules.
-    virtual const MoleculeGraph<IdxT>& graph() const = 0;
+    virtual const MoleculeGraph& graph() const = 0;
     /// Prior-confidence floor per molecule, or nullptr (no prior).
     virtual const std::vector<double>* min_confidence() const = 0;
     /// 1 for a core molecule, 0 for a halo molecule; nullptr means every
@@ -106,11 +105,10 @@ public:
 };
 
 /// The block of `fit_noise_probabilities()`: arrays the caller keeps resident.
-template<class IdxT = NarrowMoleculeIndex>
-class InMemoryNoiseBlock : public NoiseFitBlock<IdxT> {
+class InMemoryNoiseBlock : public NoiseFitBlock {
 public:
     InMemoryNoiseBlock(const std::vector<double>& distances,
-                       const MoleculeGraph<IdxT>& graph,
+                       const MoleculeGraph& graph,
                        const std::vector<double>* min_confidence)
         : distances_(&distances), graph_(&graph), min_confidence_(min_confidence) {}
 
@@ -121,13 +119,13 @@ public:
     void release() override {}
     bool resident() const override { return true; }
     const std::vector<double>& distances() const override { return *distances_; }
-    const MoleculeGraph<IdxT>& graph() const override { return *graph_; }
+    const MoleculeGraph& graph() const override { return *graph_; }
     const std::vector<double>* min_confidence() const override { return min_confidence_; }
     const std::vector<std::uint8_t>* core() const override { return nullptr; }
 
 private:
     const std::vector<double>* distances_;
-    const MoleculeGraph<IdxT>* graph_;
+    const MoleculeGraph* graph_;
     const std::vector<double>* min_confidence_;
 };
 
@@ -168,9 +166,8 @@ struct BlockNoiseFitResult {
 /// One block whose `core()` is nullptr (what `fit_noise_probabilities()`
 /// builds) reproduces the historical in-memory fit bitwise, at any thread
 /// count.
-template<class IdxT = NarrowMoleculeIndex>
 BlockNoiseFitResult fit_noise_probabilities_blocks(
-    const std::vector<NoiseFitBlock<IdxT>*>& blocks,
+    const std::vector<NoiseFitBlock*>& blocks,
     const BlockNoiseFitOptions& options
 );
 
@@ -220,10 +217,5 @@ inline double noise_normal_pdf(double x, double mu, double sigma) {
     const double z = (x - mu) / sigma;
     return std::exp(-0.5 * z * z) / (sigma * std::sqrt(2.0 * 3.14159265358979323846));
 }
-
-extern template BlockNoiseFitResult fit_noise_probabilities_blocks<NarrowMoleculeIndex>(
-    const std::vector<NoiseFitBlock<NarrowMoleculeIndex>*>&, const BlockNoiseFitOptions&);
-extern template BlockNoiseFitResult fit_noise_probabilities_blocks<WideMoleculeIndex>(
-    const std::vector<NoiseFitBlock<WideMoleculeIndex>*>&, const BlockNoiseFitOptions&);
 
 } // namespace baysor

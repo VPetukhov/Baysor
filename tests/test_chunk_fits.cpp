@@ -104,7 +104,7 @@ void expect_vector_bitwise(const std::vector<double>& a, const std::vector<doubl
 struct BlockData {
     std::vector<double> distances;
     std::vector<double> min_confidence;
-    MoleculeGraph<NarrowMoleculeIndex> graph;
+    MoleculeGraph graph;
 };
 
 BlockData make_block(std::int64_t n, unsigned seed, int nn_id) {
@@ -138,7 +138,7 @@ struct MonolithRun {
     std::vector<NarrowMoleculeIndex> order;
     MoleculeData data;
     /// The filtered graph the clustering receives.
-    MoleculeGraph<NarrowMoleculeIndex> molecule_graph;
+    MoleculeGraph molecule_graph;
     /// The unfiltered graph's edge lengths (the noise model's graph scale is
     /// their 30 % quantile).
     std::vector<double> unfiltered_lengths;
@@ -153,7 +153,7 @@ MonolithRun run_monolith(MoleculeData data, int nn_id, double prior_confidence) 
     out.unfiltered_lengths = details.adjacency.edge_dists;
     out.fit = std::move(details.fit_result);
     GraphParams graph;
-    MoleculeGraph<NarrowMoleculeIndex> adj = build_molecule_graph_compact<NarrowMoleculeIndex>(
+    MoleculeGraph adj = build_molecule_graph_compact<NarrowMoleculeIndex>(
         data, /*filter=*/true, std::move(details.adjacency),
         nullptr, &graph);
     out.graph = graph;
@@ -297,14 +297,14 @@ TEST(NoiseBlocks, OneBlockEqualsTheMonolithFitBitwise) {
         const auto reference = fit_noise_probabilities(
             block.distances, block.graph, &block.min_confidence,
             /*max_iters=*/10000, /*tolerance=*/0.005, /*verbose=*/false);
-        InMemoryNoiseBlock<NarrowMoleculeIndex> source(block.distances, block.graph,
+        InMemoryNoiseBlock source(block.distances, block.graph,
                                                        &block.min_confidence);
-        std::vector<NoiseFitBlock<NarrowMoleculeIndex>*> blocks{&source};
+        std::vector<NoiseFitBlock*> blocks{&source};
         BlockNoiseFitOptions options;
         options.q10 = reference.params.q10;
         options.q90 = reference.params.q90;
         const BlockNoiseFitResult hit =
-            fit_noise_probabilities_blocks<NarrowMoleculeIndex>(blocks, options);
+            fit_noise_probabilities_blocks(blocks, options);
         expect_noise_bitwise(hit.params, reference.params, "one block");
         EXPECT_EQ(hit.n_iters, static_cast<int>(reference.diffs.size()));
         ASSERT_EQ(hit.diffs.size(), reference.diffs.size());
@@ -332,17 +332,17 @@ TEST(NoiseBlocks, SeveralBlocksDoNotDependOnTheThreadCount) {
     BlockNoiseFitResult first;
     for (int threads : {1, 2, 6}) {
         PoolSizeGuard guard(threads);
-        std::vector<InMemoryNoiseBlock<NarrowMoleculeIndex>> sources;
+        std::vector<InMemoryNoiseBlock> sources;
         for (const auto& block : data) {
             sources.emplace_back(block->distances, block->graph, &block->min_confidence);
         }
-        std::vector<NoiseFitBlock<NarrowMoleculeIndex>*> blocks;
+        std::vector<NoiseFitBlock*> blocks;
         for (auto& source : sources) blocks.push_back(&source);
         BlockNoiseFitOptions options;
         options.q10 = q10;
         options.q90 = q90;
         const BlockNoiseFitResult hit =
-            fit_noise_probabilities_blocks<NarrowMoleculeIndex>(blocks, options);
+            fit_noise_probabilities_blocks(blocks, options);
         if (threads == 1) {
             first = hit;
             continue;

@@ -1,6 +1,6 @@
 // Compact molecule graph: the builder from the sorted edge list, both count
-// widths, the fallbacks, every reader on both forms, and the memory ratio
-// against the plain list.
+// widths, every reader against the CSR rows (to_adj_list), and the memory
+// ratio against the plain list.
 
 #include <gtest/gtest.h>
 
@@ -65,7 +65,7 @@ AdjList<IdxT> plain_from(const Edges& edges, const std::vector<double>& weights,
 }
 
 template<class IdxT>
-MoleculeGraph<IdxT> graph_from(const Edges& edges, const std::vector<double>& weights,
+MoleculeGraph graph_from(const Edges& edges, const std::vector<double>& weights,
                                std::int64_t n, bool force_wide = false) {
     std::vector<IdxT> src, dst;
     src.reserve(edges.size());
@@ -77,18 +77,17 @@ MoleculeGraph<IdxT> graph_from(const Edges& edges, const std::vector<double>& we
     // The builder reads the switch: pin it either way, whatever the run has set.
     baysor_test::ScopedEnv width("BAYSOR_FORCE_WIDE_INDICES", force_wide ? "1" : nullptr);
     auto weight_of = [&weights](std::int64_t i) { return weights[static_cast<std::size_t>(i)]; };
-    return MoleculeGraph<IdxT>::from_sorted_edges(
+    return MoleculeGraph::from_sorted_edges(
         src.empty() ? nullptr : src.data(), src.empty() ? nullptr : dst.data(),
         weight_of, static_cast<std::int64_t>(edges.size()), n);
 }
 
 template<class IdxT>
 void check_round_trip(const Edges& edges, const std::vector<double>& weights,
-                      std::int64_t n, bool expect_compact, bool force_wide = false) {
+                      std::int64_t n, bool force_wide = false) {
     const auto plain = plain_from<IdxT>(edges, weights, n);
     const auto graph = graph_from<IdxT>(edges, weights, n, force_wide);
-    EXPECT_EQ(graph.is_compact(), expect_compact);
-    const auto back = graph.to_adj_list();
+    const auto back = graph.template to_adj_list<IdxT>();
     expect_same_adj(plain, back);
 
     EXPECT_EQ(graph.n_molecules(), plain.n_molecules());
@@ -99,18 +98,19 @@ void check_round_trip(const Edges& edges, const std::vector<double>& weights,
     EXPECT_EQ(graph.max_degree(), max_degree);
 
     // Running cursor and random access give the same rows, ids and weights.
-    typename MoleculeGraph<IdxT>::Cursor run;
+    MoleculeGraph::Cursor run;
     if (n > 0) run = graph.cursor(0);
     for (std::int64_t i = 0; i < n; ++i) {
-        const typename MoleculeGraph<IdxT>::Cursor random = graph.cursor(i);
+        const MoleculeGraph::Cursor random = graph.cursor(i);
         EXPECT_EQ(run.word, random.word) << "row " << i;
         EXPECT_EQ(run.slot, random.slot) << "row " << i;
         EXPECT_EQ(graph.neighbor_count(i), plain.neighbor_count(i)) << "row " << i;
 
-        std::vector<std::pair<IdxT, double>> row_run, row_random;
-        graph.for_each_neighbor(i, run, [&](IdxT nb, double w) { row_run.emplace_back(nb, w); });
+        std::vector<std::pair<std::int64_t, double>> row_run, row_random;
+        graph.for_each_neighbor(i, run,
+                                [&](std::int64_t nb, double w) { row_run.emplace_back(nb, w); });
         graph.for_each_neighbor(i, random,
-                                [&](IdxT nb, double w) { row_random.emplace_back(nb, w); });
+                                [&](std::int64_t nb, double w) { row_random.emplace_back(nb, w); });
         ASSERT_EQ(row_run.size(), static_cast<std::size_t>(plain.neighbor_count(i)));
         for (std::size_t k = 0; k < row_run.size(); ++k) {
             EXPECT_EQ(row_run[k].first, plain.indices[static_cast<std::size_t>(plain.indptr[i]) + k]);
@@ -120,9 +120,9 @@ void check_round_trip(const Edges& edges, const std::vector<double>& weights,
             EXPECT_TRUE(same_bits(row_random[k].second, row_run[k].second));
         }
 
-        std::vector<IdxT> ids_run, ids_random;
-        graph.for_each_neighbor_id(i, run, [&](IdxT nb) { ids_run.push_back(nb); });
-        graph.for_each_neighbor_id(i, random, [&](IdxT nb) { ids_random.push_back(nb); });
+        std::vector<std::int64_t> ids_run, ids_random;
+        graph.for_each_neighbor_id(i, run, [&](std::int64_t nb) { ids_run.push_back(nb); });
+        graph.for_each_neighbor_id(i, random, [&](std::int64_t nb) { ids_random.push_back(nb); });
         ASSERT_EQ(ids_run.size(), row_run.size());
         for (std::size_t k = 0; k < ids_run.size(); ++k) {
             EXPECT_EQ(ids_run[k], row_run[k].first);
@@ -217,23 +217,23 @@ void expect_same_bmm(const baysor::BmmData<2>& a, const baysor::BmmData<2>& b) {
 // ============================================================================
 
 TEST(MoleculeGraph, RoundTripMatchesThePlainList) {
-    check_round_trip<NarrowMoleculeIndex>({}, {}, 0, false);
-    check_round_trip<WideMoleculeIndex>({}, {}, 0, false);
-    check_round_trip<NarrowMoleculeIndex>({}, {}, 100, true);
-    check_round_trip<WideMoleculeIndex>({}, {}, 100, true);
-    check_round_trip<NarrowMoleculeIndex>({{0, 1}}, {0.5}, 100, true);
-    check_round_trip<WideMoleculeIndex>({{0, 1}}, {0.5}, 100, true);
-    check_round_trip<NarrowMoleculeIndex>({{1, 2}, {3, 4}}, {1.0, 0.0}, 100, true);
+    check_round_trip<NarrowMoleculeIndex>({}, {}, 0);
+    check_round_trip<WideMoleculeIndex>({}, {}, 0);
+    check_round_trip<NarrowMoleculeIndex>({}, {}, 100);
+    check_round_trip<WideMoleculeIndex>({}, {}, 100);
+    check_round_trip<NarrowMoleculeIndex>({{0, 1}}, {0.5}, 100);
+    check_round_trip<WideMoleculeIndex>({{0, 1}}, {0.5}, 100);
+    check_round_trip<NarrowMoleculeIndex>({{1, 2}, {3, 4}}, {1.0, 0.0}, 100);
 
     {
         const Edges e = knn_like_edges(10, 5);
-        check_round_trip<NarrowMoleculeIndex>(e, weights_of(e), 10, true);
-        check_round_trip<WideMoleculeIndex>(e, weights_of(e), 10, true);
+        check_round_trip<NarrowMoleculeIndex>(e, weights_of(e), 10);
+        check_round_trip<WideMoleculeIndex>(e, weights_of(e), 10);
     }
     {
         const Edges e = knn_like_edges(100000, 5);
-        check_round_trip<NarrowMoleculeIndex>(e, weights_of(e), 100000, true);
-        check_round_trip<WideMoleculeIndex>(e, weights_of(e), 100000, true);
+        check_round_trip<NarrowMoleculeIndex>(e, weights_of(e), 100000);
+        check_round_trip<WideMoleculeIndex>(e, weights_of(e), 100000);
     }
 
     // Weights exactly 1.0, 0.0, denormals and values next to 1.0.
@@ -245,8 +245,8 @@ TEST(MoleculeGraph, RoundTripMatchesThePlainList) {
                             -0.0};
         std::vector<double> weights(e.size());
         for (std::size_t i = 0; i < weights.size(); ++i) weights[i] = w[i % 6];
-        check_round_trip<NarrowMoleculeIndex>(e, weights, 40, true);
-        check_round_trip<WideMoleculeIndex>(e, weights, 40, true);
+        check_round_trip<NarrowMoleculeIndex>(e, weights, 40);
+        check_round_trip<WideMoleculeIndex>(e, weights, 40);
     }
 
     // Deltas exactly at the 15-bit edges and in the escape range.
@@ -254,8 +254,8 @@ TEST(MoleculeGraph, RoundTripMatchesThePlainList) {
         Edges e = {{0, 16383}, {0, 16384}, {0, 100000},
                    {100000, 199999}, {100001, 200000}};
         const std::vector<double> weights(e.size(), 0.75);
-        check_round_trip<NarrowMoleculeIndex>(e, weights, 200001, true);
-        check_round_trip<WideMoleculeIndex>(e, weights, 200001, true);
+        check_round_trip<NarrowMoleculeIndex>(e, weights, 200001);
+        check_round_trip<WideMoleculeIndex>(e, weights, 200001);
     }
 
     // Row sizes 127, 128 and 300 (the last two need the wide count record).
@@ -263,8 +263,8 @@ TEST(MoleculeGraph, RoundTripMatchesThePlainList) {
         Edges e;
         for (int i = 1; i <= degree; ++i) e.emplace_back(0, i);
         const std::vector<double> weights(e.size(), 1.0);
-        check_round_trip<NarrowMoleculeIndex>(e, weights, degree + 1, true);
-        check_round_trip<WideMoleculeIndex>(e, weights, degree + 1, true);
+        check_round_trip<NarrowMoleculeIndex>(e, weights, degree + 1);
+        check_round_trip<WideMoleculeIndex>(e, weights, degree + 1);
     }
 
     // A star of 70,000 leaves: a long escape row of 70,000 entries.
@@ -272,29 +272,27 @@ TEST(MoleculeGraph, RoundTripMatchesThePlainList) {
         Edges e;
         for (std::int64_t i = 1; i <= 70000; ++i) e.emplace_back(0, i);
         const std::vector<double> weights(e.size(), 1.0);
-        check_round_trip<NarrowMoleculeIndex>(e, weights, 70001, true);
-        check_round_trip<WideMoleculeIndex>(e, weights, 70001, true);
+        check_round_trip<NarrowMoleculeIndex>(e, weights, 70001);
+        check_round_trip<WideMoleculeIndex>(e, weights, 70001);
     }
 }
 
 /// Every row of two graphs, the running and the random cursors, ids and
 /// bit-equal weights.
-template<class IdxT>
-void expect_same_graph(const MoleculeGraph<IdxT>& a, const MoleculeGraph<IdxT>& b) {
-    EXPECT_EQ(a.is_compact(), b.is_compact());
+void expect_same_graph(const MoleculeGraph& a, const MoleculeGraph& b) {
     EXPECT_EQ(a.n_molecules(), b.n_molecules());
     EXPECT_EQ(a.nnz(), b.nnz());
     EXPECT_EQ(a.max_degree(), b.max_degree());
     EXPECT_EQ(a.wide_counts(), b.wide_counts());
     if (a.n_molecules() == 0) return;
-    typename MoleculeGraph<IdxT>::Cursor ca = a.cursor(0);
-    typename MoleculeGraph<IdxT>::Cursor cb = b.cursor(0);
+    MoleculeGraph::Cursor ca = a.cursor(0);
+    MoleculeGraph::Cursor cb = b.cursor(0);
     for (std::int64_t i = 0; i < a.n_molecules(); ++i) {
         EXPECT_EQ(ca.word, cb.word) << "row " << i;
         EXPECT_EQ(ca.slot, cb.slot) << "row " << i;
-        std::vector<std::pair<IdxT, double>> ra, rb;
-        a.for_each_neighbor(i, ca, [&](IdxT nb, double w) { ra.emplace_back(nb, w); });
-        b.for_each_neighbor(i, cb, [&](IdxT nb, double w) { rb.emplace_back(nb, w); });
+        std::vector<std::pair<std::int64_t, double>> ra, rb;
+        a.for_each_neighbor(i, ca, [&](std::int64_t nb, double w) { ra.emplace_back(nb, w); });
+        b.for_each_neighbor(i, cb, [&](std::int64_t nb, double w) { rb.emplace_back(nb, w); });
         ASSERT_EQ(ra.size(), rb.size()) << "row " << i;
         for (std::size_t k = 0; k < ra.size(); ++k) {
             EXPECT_EQ(ra[k].first, rb[k].first) << "row " << i << " neighbour " << k;
@@ -304,7 +302,8 @@ void expect_same_graph(const MoleculeGraph<IdxT>& a, const MoleculeGraph<IdxT>& 
         a.advance(ca, i);
         b.advance(cb, i);
     }
-    expect_same_adj(a.to_adj_list(), b.to_adj_list());
+    expect_same_adj(a.to_adj_list<NarrowMoleculeIndex>(),
+                    b.to_adj_list<NarrowMoleculeIndex>());
 }
 
 // The compact graph's arrays (the fit caches read them and the graph adopts
@@ -313,27 +312,28 @@ void expect_same_graph(const MoleculeGraph<IdxT>& a, const MoleculeGraph<IdxT>& 
 TEST(MoleculeGraph, ArraysRoundTripMatchTheGraph) {
     auto check = [](const Edges& edges, const std::vector<double>& weights, std::int64_t n,
                     bool force_wide) {
-        const MoleculeGraph<NarrowMoleculeIndex> graph =
+        const MoleculeGraph graph =
             graph_from<NarrowMoleculeIndex>(edges, weights, n, force_wide);
-        MoleculeGraph<NarrowMoleculeIndex> owned = graph;
+        MoleculeGraph owned = graph;
         GraphArrays arrays = owned.take_arrays();
-        if (!graph.is_compact()) {
-            EXPECT_EQ(arrays.n, 0);
+        if (arrays.n == 0) {
+            // A graph with no molecules has no arrays to adopt.
+            EXPECT_EQ(graph.n_molecules(), 0);
             return;
         }
         EXPECT_EQ(owned.n_molecules(), 0);
         EXPECT_EQ(arrays.n, graph.n_molecules());
         EXPECT_EQ(arrays.nnz, graph.nnz());
         EXPECT_EQ(arrays.wide_counts, graph.wide_counts());
-        const MoleculeGraph<NarrowMoleculeIndex> adopted =
-            MoleculeGraph<NarrowMoleculeIndex>::from_arrays(std::move(arrays));
+        const MoleculeGraph adopted =
+            MoleculeGraph::from_arrays(std::move(arrays));
         expect_same_graph(graph, adopted);
         // A truncated array set is refused, not read past its end.
-        MoleculeGraph<NarrowMoleculeIndex> again = graph;
+        MoleculeGraph again = graph;
         GraphArrays short_arrays = again.take_arrays();
         ASSERT_FALSE(short_arrays.records.empty());
         short_arrays.records.pop_back();
-        EXPECT_THROW(MoleculeGraph<NarrowMoleculeIndex>::from_arrays(std::move(short_arrays)),
+        EXPECT_THROW(MoleculeGraph::from_arrays(std::move(short_arrays)),
                      std::runtime_error);
     };
 
@@ -363,17 +363,17 @@ TEST(MoleculeGraph, LongEntryCodecCarriesA40BitDelta) {
                                (std::int64_t{1} << 40) + 12345, -((std::int64_t{1} << 40) + 1)}) {
         for (bool unit : {false, true}) {
             std::uint16_t words[5] = {};
-            ASSERT_EQ(MoleculeGraph<NarrowMoleculeIndex>::encode_entry(words, delta, unit), 5u);
+            ASSERT_EQ(MoleculeGraph::encode_entry(words, delta, unit), 5u);
             std::int64_t back = 0;
             bool back_unit = false;
-            ASSERT_EQ(MoleculeGraph<WideMoleculeIndex>::decode_entry(words, back, back_unit), 5u);
+            ASSERT_EQ(MoleculeGraph::decode_entry(words, back, back_unit), 5u);
             EXPECT_EQ(back, delta);
             EXPECT_EQ(back_unit, unit);
         }
     }
     std::uint16_t words[5] = {};
-    ASSERT_EQ(MoleculeGraph<NarrowMoleculeIndex>::encode_entry(words, 16383, true), 1u);
-    ASSERT_EQ(MoleculeGraph<NarrowMoleculeIndex>::encode_entry(words, -16383, false), 1u);
+    ASSERT_EQ(MoleculeGraph::encode_entry(words, 16383, true), 1u);
+    ASSERT_EQ(MoleculeGraph::encode_entry(words, -16383, false), 1u);
 }
 
 TEST(MoleculeGraph, ScalarAndSseRowPrefixesAgree) {
@@ -386,8 +386,8 @@ TEST(MoleculeGraph, ScalarAndSseRowPrefixesAgree) {
         for (std::uint8_t& b : record) b = static_cast<std::uint8_t>(byte(rng));
         for (unsigned off : {16u, 32u, 48u}) {
             for (unsigned r = 0; r < 16; ++r) {
-                ASSERT_EQ(MoleculeGraph<NarrowMoleculeIndex>::prefix_bytes(record + off, r),
-                          MoleculeGraph<NarrowMoleculeIndex>::prefix_bytes_scalar(record + off, r))
+                ASSERT_EQ(MoleculeGraph::prefix_bytes(record + off, r),
+                          MoleculeGraph::prefix_bytes_scalar(record + off, r))
                     << "offset " << off << ", row " << r;
             }
         }
@@ -399,10 +399,10 @@ TEST(MoleculeGraph, BackOffsetCodecCarriesAFarSlot) {
                             std::uint64_t{65535}, (std::uint64_t{1} << 40) + 7}) {
         std::uint16_t words[5] = {};
         const std::size_t written =
-            MoleculeGraph<NarrowMoleculeIndex>::encode_back_offset(words, q);
+            MoleculeGraph::encode_back_offset(words, q);
         ASSERT_EQ(written, q < 65535 ? 1u : 5u);
         std::uint64_t back = 0;
-        ASSERT_EQ(MoleculeGraph<WideMoleculeIndex>::decode_back_offset(words, back), written);
+        ASSERT_EQ(MoleculeGraph::decode_back_offset(words, back), written);
         EXPECT_EQ(back, q);
     }
 }
@@ -420,10 +420,10 @@ TEST(MoleculeGraph, FarBackOffsetsAndLongRows) {
     for (std::int64_t r = 1; r <= 1100; ++r)
         for (std::int64_t d = r + 1; d <= r + 63; ++d) e.emplace_back(r, d);
     const std::vector<double> weights(e.size(), 0.65);
-    check_round_trip<NarrowMoleculeIndex>(e, weights, n, true);
-    check_round_trip<WideMoleculeIndex>(e, weights, n, true);
-    check_round_trip<NarrowMoleculeIndex>(e, weights, n, true, true);
-    check_round_trip<WideMoleculeIndex>(e, weights, n, true, true);
+    check_round_trip<NarrowMoleculeIndex>(e, weights, n);
+    check_round_trip<WideMoleculeIndex>(e, weights, n);
+    check_round_trip<NarrowMoleculeIndex>(e, weights, n, /*force_wide=*/true);
+    check_round_trip<WideMoleculeIndex>(e, weights, n, /*force_wide=*/true);
 }
 
 // ============================================================================
@@ -434,7 +434,6 @@ TEST(MoleculeGraph, BothCountWidthsGiveTheSameRows) {
     const Edges narrow_edges = knn_like_edges(500, 6);
     const std::vector<double> weights = weights_of(narrow_edges);
     const auto byte_graph = graph_from<NarrowMoleculeIndex>(narrow_edges, weights, 500);
-    EXPECT_TRUE(byte_graph.is_compact());
     EXPECT_FALSE(byte_graph.wide_counts());
 
     Edges wide_edges = narrow_edges;
@@ -443,16 +442,14 @@ TEST(MoleculeGraph, BothCountWidthsGiveTheSameRows) {
     wide_edges.erase(std::unique(wide_edges.begin(), wide_edges.end()), wide_edges.end());
     const std::vector<double> wide_weights(wide_edges.size(), 0.5);
     const auto wide_graph = graph_from<NarrowMoleculeIndex>(wide_edges, wide_weights, 500);
-    EXPECT_TRUE(wide_graph.is_compact());
     EXPECT_TRUE(wide_graph.wide_counts());
     expect_same_adj(plain_from<NarrowMoleculeIndex>(wide_edges, wide_weights, 500),
-                     wide_graph.to_adj_list());
+                     wide_graph.to_adj_list<NarrowMoleculeIndex>());
 
     const auto forced = graph_from<NarrowMoleculeIndex>(narrow_edges, weights, 500, /*force_wide=*/true);
-    EXPECT_TRUE(forced.is_compact());
     EXPECT_TRUE(forced.wide_counts());
     expect_same_adj(plain_from<NarrowMoleculeIndex>(narrow_edges, weights, 500),
-                     forced.to_adj_list());
+                     forced.to_adj_list<NarrowMoleculeIndex>());
 }
 
 // ============================================================================
@@ -464,50 +461,52 @@ TEST(MoleculeGraph, BuilderRejectsMalformedEdgeLists) {
     auto weight = [](std::int64_t) { return 1.0; };
     const NarrowMoleculeIndex good_src[] = {0, 1};
     const NarrowMoleculeIndex good_dst[] = {1, 2};
+    const NarrowMoleculeIndex* none = nullptr;
 
-    EXPECT_NO_THROW((MoleculeGraph<NarrowMoleculeIndex>::from_sorted_edges(
-        nullptr, nullptr, weight, 0, n)));
-    EXPECT_THROW((MoleculeGraph<NarrowMoleculeIndex>::from_sorted_edges(
-        nullptr, nullptr, weight, 1, n)), std::invalid_argument);
-    EXPECT_THROW((MoleculeGraph<NarrowMoleculeIndex>::from_sorted_edges(
-        nullptr, nullptr, weight, 1, 0)), std::invalid_argument);
-    EXPECT_THROW((MoleculeGraph<NarrowMoleculeIndex>::from_sorted_edges_with_distances(
+    EXPECT_NO_THROW((MoleculeGraph::from_sorted_edges(
+        none, none, weight, 0, n)));
+    EXPECT_THROW((MoleculeGraph::from_sorted_edges(
+        none, none, weight, 1, n)), std::invalid_argument);
+    EXPECT_THROW((MoleculeGraph::from_sorted_edges(
+        none, none, weight, 1, 0)), std::invalid_argument);
+    EXPECT_THROW((MoleculeGraph::from_sorted_edges_with_distances(
         good_src, good_dst, nullptr, 1.0, 2, n)), std::invalid_argument);
-    EXPECT_EQ((MoleculeGraph<NarrowMoleculeIndex>::from_sorted_edges(
+    EXPECT_EQ((MoleculeGraph::from_sorted_edges(
                    good_src, good_dst, weight, 2, 0)).n_molecules(), 0);
-    EXPECT_THROW((MoleculeGraph<NarrowMoleculeIndex>::from_sorted_edges(
+    EXPECT_THROW((MoleculeGraph::from_sorted_edges(
         good_src, good_dst, weight, -1, n)), std::invalid_argument);
-    EXPECT_THROW((MoleculeGraph<NarrowMoleculeIndex>::from_sorted_edges(
+    EXPECT_THROW((MoleculeGraph::from_sorted_edges(
         good_src, good_dst, weight, 2, -1)), std::invalid_argument);
 
     const NarrowMoleculeIndex unsorted_src[] = {1, 0};
     const NarrowMoleculeIndex unsorted_dst[] = {2, 1};
-    EXPECT_THROW((MoleculeGraph<NarrowMoleculeIndex>::from_sorted_edges(
+    EXPECT_THROW((MoleculeGraph::from_sorted_edges(
         unsorted_src, unsorted_dst, weight, 2, n)), std::invalid_argument);
 
     const NarrowMoleculeIndex same_src[] = {2};
     const NarrowMoleculeIndex same_dst[] = {2};
-    EXPECT_THROW((MoleculeGraph<NarrowMoleculeIndex>::from_sorted_edges(
+    EXPECT_THROW((MoleculeGraph::from_sorted_edges(
         same_src, same_dst, weight, 1, n)), std::invalid_argument);
 
     const NarrowMoleculeIndex dup_src[] = {0, 0};
     const NarrowMoleculeIndex dup_dst[] = {1, 1};
-    EXPECT_THROW((MoleculeGraph<NarrowMoleculeIndex>::from_sorted_edges(
+    EXPECT_THROW((MoleculeGraph::from_sorted_edges(
         dup_src, dup_dst, weight, 2, n)), std::invalid_argument);
 
     const NarrowMoleculeIndex out_src[] = {0};
     const NarrowMoleculeIndex out_dst[] = {10};
-    EXPECT_THROW((MoleculeGraph<NarrowMoleculeIndex>::from_sorted_edges(
+    EXPECT_THROW((MoleculeGraph::from_sorted_edges(
         out_src, out_dst, weight, 1, n)), std::invalid_argument);
 }
 
 // ============================================================================
-// 4. Fallbacks
+// 4. Scattered edges (every entry an escape)
 // ============================================================================
 
-TEST(MoleculeGraph, FallsBackToThePlainForm) {
-    // Random molecule IDs: every entry is an escape, so the long form is
-    // larger than the plain list.
+// Random molecule IDs: every entry is a far delta, so the graph takes the
+// slow reader path everywhere; its rows are still the plain list's (the
+// compact-vs-to_adj_list check the plain-form fallback used to make).
+TEST(MoleculeGraph, CompactFormOfScatteredEdgesMatchesTheAdjList) {
     const std::int64_t n = 200000;
     std::mt19937 rng(11);
     std::uniform_int_distribution<std::int64_t> id(0, n - 20001);
@@ -521,9 +520,8 @@ TEST(MoleculeGraph, FallsBackToThePlainForm) {
     Edges edges(unique.begin(), unique.end());
     const std::vector<double> weights(edges.size(), 0.5);
     const auto shuffled = graph_from<NarrowMoleculeIndex>(edges, weights, n);
-    EXPECT_FALSE(shuffled.is_compact());
     expect_same_adj(plain_from<NarrowMoleculeIndex>(edges, weights, n),
-                     shuffled.to_adj_list());
+                     shuffled.to_adj_list<NarrowMoleculeIndex>());
 }
 
 // ============================================================================
@@ -586,14 +584,14 @@ void check_real_builder(int dims, bool duplicates, bool filter, bool force_wide)
         },
         static_cast<std::int64_t>(edges.edge_src.size()), n);
 
-    expect_same_adj(plain, compact.to_adj_list());
+    expect_same_adj(plain, compact.template to_adj_list<IdxT>());
     ASSERT_EQ(compact.n_molecules(), n);
 
     // A direct build gives the same graph: one triangulation and one jitter.
     baysor::reset_global_xoshiro_rng();
     const auto direct = baysor::build_molecule_graph_compact<IdxT>(
         data, filter);
-    expect_same_adj(direct.to_adj_list(), compact.to_adj_list());
+    expect_same_adj(direct.template to_adj_list<IdxT>(), compact.template to_adj_list<IdxT>());
 }
 
 } // namespace
@@ -621,15 +619,19 @@ TEST(MoleculeGraph, RealBuilderMatchesThePlainForm) {
 }
 
 // ============================================================================
-// 6. Every reader on both forms
+// 6. Every reader against the CSR rows
 // ============================================================================
 
-TEST(MoleculeGraph, ReadersAreIdenticalOnTheCompactAndPlainForms) {
+// The readers of the compact graph agree with the rows of to_adj_list(): the
+// same graph rebuilt from that list runs every reader (noise fit, MRF, ICA,
+// gene pairs, bmm) to bit-equal results.
+TEST(MoleculeGraph, ReadersMatchTheAdjListRows) {
     const SmallFixture f = make_small_fixture();
     const auto compact = graph_from<NarrowMoleculeIndex>(f.edges, f.weights, f.n);
-    ASSERT_TRUE(compact.is_compact());
-    const auto plain = MoleculeGraph<NarrowMoleculeIndex>(compact.to_adj_list());
-    ASSERT_FALSE(plain.is_compact());
+    const auto back = compact.to_adj_list<NarrowMoleculeIndex>();
+    // The list really holds the edges' rows (same order as the plain builder).
+    expect_same_adj(plain_from<NarrowMoleculeIndex>(f.edges, f.weights, f.n), back);
+    const auto plain = baysor_test::as_graph(back);
 
     const std::vector<double> edge_lengths(static_cast<std::size_t>(f.n), 0.5);
     for (int threads : {1, 2, 6}) {
@@ -665,8 +667,8 @@ TEST(MoleculeGraph, ReadersAreIdenticalOnTheCompactAndPlainForms) {
             baysor::pairwise_gene_spatial_cor(f.genes, f.confidence, plain));
     }
 
-    // bmm(): the same loop state on both forms, at 1, 2 and 6 threads.
-    const auto make_bmm = [&](baysor::MoleculeGraph<NarrowMoleculeIndex> graph) {
+    // bmm(): the same loop state on both graphs, at 1, 2 and 6 threads.
+    const auto make_bmm = [&](baysor::MoleculeGraph graph) {
         baysor::BmmData<2> data;
         data.position_data.resize(2, f.n);
         for (std::int64_t i = 0; i < f.n; ++i) {
@@ -726,7 +728,6 @@ TEST(MoleculeGraph, CompactFormIsBelowSeventyPercentOfPlain) {
     const Edges e = knn_like_edges(n, 6);
     const std::vector<double> w(e.size(), 1.0);
     const auto graph = graph_from<NarrowMoleculeIndex>(e, w, n);
-    ASSERT_TRUE(graph.is_compact());
     const std::size_t plain_bytes = static_cast<std::size_t>(8 * (n + 1)) +
         (sizeof(NarrowMoleculeIndex) + sizeof(double)) * static_cast<std::size_t>(2 * e.size());
     EXPECT_LT(graph.memory_bytes(), plain_bytes * 7 / 10)
