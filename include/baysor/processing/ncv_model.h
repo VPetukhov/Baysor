@@ -35,12 +35,8 @@ struct NcvLabParams {
     double l_min = 10.0;
     double l_max = 90.0;
     double trim_frac = 0.0125;
-    bool log_colors = false;
     std::array<double, 3> row_q_lo{0.0, 0.0, 0.0};
     double max_val = 1.0;
-    double q05 = 1e-3;
-    std::array<double, 3> log_row_min{0.0, 0.0, 0.0};
-    std::array<double, 3> log_row_scale{1.0, 1.0, 1.0};
 };
 
 /// Everything a run needs to turn neighbourhood composition vectors into the

@@ -107,14 +107,6 @@ double fast_ncv_target_spread_sum(
     double dist_floor
 );
 
-/// The same weighted spread sum from raw kNN rows (`rows x k` sorted
-/// distances, as `NcvSampleDistances::target_distances` holds them).
-double fast_ncv_target_spread_sum_from_distances(
-    const std::vector<double>& distances,
-    int k,
-    double dist_floor
-);
-
 /// First half of the calibration, on the position matrix (dims x n): the
 /// target spread, the mean over `sample_size` evenly spaced molecules of
 /// sum(w d^2) / sum(w) over their k nearest neighbours (self included),

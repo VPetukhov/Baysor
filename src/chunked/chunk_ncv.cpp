@@ -88,8 +88,6 @@ std::vector<std::int64_t> core_ids(const NcvRows& rows) {
     return ids;
 }
 
-/// The graph the chunk's segmentation builds: the phase-1 unfiltered edges,
-/// filtered with the piece's thresholds in the chunk's normalised units.
 MoleculeGraph<NarrowMoleculeIndex> chunk_filtered_graph(const std::string& dir, int chunk_id,
                                                         std::int64_t n,
                                                         const GraphParams* graph_params) {
@@ -150,8 +148,6 @@ ChunkNcvFitResult fit_chunk_ncv_model(const std::string& dir, int component,
                      component, n_core);
         return result;
     }
-    // The fast colours fit their gene vectors on the pair budget's anchors
-    // (k_g = spatial_k), not on the full colours' 100k.
     std::int64_t basis_sample_size = options.basis_sample_size;
     if (options.fast) {
         basis_sample_size = fast_ncv_basis_anchors(n_core, spatial_k);
@@ -175,9 +171,6 @@ ChunkNcvFitResult fit_chunk_ncv_model(const std::string& dir, int component,
     double calibration_seconds = 0.0;
     static const std::vector<std::int64_t> kNoIds;
 
-    // The calibration of T (NCV-OD-5): at most 8 chunks spread evenly over
-    // the chunk order, with the 20,000 sample molecules distributed over
-    // their core rows.
     constexpr std::int64_t kMaxCalibrationChunks = 8;
     std::vector<char> calibration_selected(phase1.size(), 0);
     if (options.fast) {
@@ -200,8 +193,6 @@ ChunkNcvFitResult fit_chunk_ncv_model(const std::string& dir, int component,
         const bool calibrate = options.fast && calibration_selected[ci] != 0;
         NcvRows rows = load_rows(store, dir, info.chunk_id, /*processing_order=*/true);
         const std::vector<std::int64_t> ids = core_ids(rows);
-        // The floor sample (NCV-OD-3): this chunk's share of the piece's
-        // 100,000 evenly spaced core rows.
         const std::int64_t floor_want = std::max<std::int64_t>(
             0, static_cast<std::int64_t>(std::llround(
                    static_cast<double>(kNcvFloorSample) * static_cast<double>(ids.size()) /
@@ -221,11 +212,12 @@ ChunkNcvFitResult fit_chunk_ncv_model(const std::string& dir, int component,
             }
         }
         for (std::int64_t i : ids) {
-            const int gene = rows.data.gene[static_cast<std::size_t>(i)];
+            const std::size_t k = static_cast<std::size_t>(i);
+            const int gene = rows.data.gene[k];
             if (gene >= 1 && gene <= n_genes) ++gene_counts[static_cast<std::size_t>(gene - 1)];
-            const double c = rows.confidence[static_cast<std::size_t>(i)];
-            const double x = rows.data.x[static_cast<std::size_t>(i)];
-            const double y = rows.data.y[static_cast<std::size_t>(i)];
+            const double c = rows.confidence[k];
+            const double x = rows.data.x[k];
+            const double y = rows.data.y[k];
             for (std::size_t t = 0; t < kNcvConfidenceLadder.size(); ++t) {
                 if (c < kNcvConfidenceLadder[t]) continue;
                 ++counts[t];
@@ -253,8 +245,6 @@ ChunkNcvFitResult fit_chunk_ncv_model(const std::string& dir, int component,
     const double distance_floor =
         median_closest_nonzero_distances(std::move(pooled_floor_distances));
 
-    // The ladder of the monolith: the first threshold with at least
-    // min(basis_sample_size, molecules) candidates; 0.50 when none reaches it.
     const std::int64_t target = std::min<std::int64_t>(basis_sample_size, n_core);
     const int chosen = ncv_ladder_level(counts, target);
     const double threshold = kNcvConfidenceLadder[static_cast<std::size_t>(chosen)];
@@ -266,9 +256,6 @@ ChunkNcvFitResult fit_chunk_ncv_model(const std::string& dir, int component,
         return result;
     }
 
-    // One rule for the monolith and the chunks (NCV-OD-2): the hash-keyed
-    // per-bin sample over a confidence ladder, streamed twice over the
-    // stored rows (bin counts, then the per-bin samples).
     const auto& cb = boxes[static_cast<std::size_t>(chosen)];
     const NcvAnchorGrid grid(cb[0], cb[1], cb[2], cb[3], target);
     NcvAnchorSampler sampler(grid, target);
@@ -328,8 +315,6 @@ ChunkNcvFitResult fit_chunk_ncv_model(const std::string& dir, int component,
         const Eigen::MatrixXd pos = rows.data.position_matrix();
         const std::vector<std::int64_t> ids = core_ids(rows);
         if (options.fast && calibration_selected[ci] != 0 && !ids.empty()) {
-            // The calibration's target: the k-neighbourhood spread of the
-            // chunk's sample molecules (core + halo neighbours).
             curve.target_sum += fast_ncv_target_spread_sum(
                 pos, calibration_sample(ids, calibration_core), spatial_k, distance_floor);
         }
@@ -386,8 +371,6 @@ ChunkNcvFitResult fit_chunk_ncv_model(const std::string& dir, int component,
 
     // ------------------------------------------------------- the fast colours
     if (options.fast) {
-        // The gene coordinates: a UMAP (PCA below 100 used genes) of the gene
-        // vectors, once per piece, exactly as the monolith's fast colours.
         const auto t_coords = clock_type::now();
         FastNcvGeneCoordinates gene_coords =
             fast_ncv_gene_coordinates(gene_emb_t, gene_counts, 42);
@@ -452,7 +435,6 @@ ChunkNcvFitResult fit_chunk_ncv_model(const std::string& dir, int component,
         anchor_rows[i] = anchors[i].row;
         anchor_ids[i] = static_cast<std::int64_t>(ncv_anchor_identity(anchors[i]));
     }
-    // The report's sample ids are the input rows of the sampled anchors.
     NcvColorModel model = finalize_ncv_color_model(
         anchor_rows, anchor_confidence, basis_vecs, options.sample_size, 42, 10, options.graph_k,
         /*include_report_umap=*/true
@@ -585,9 +567,6 @@ ChunkNcvColorsResult apply_chunk_ncv_colors(const std::string& dir, int componen
         return result;
     }
 
-    // The Lab map is fitted on the same even sample as the monolith: the
-    // even_sample_ids() positions of the piece's core rows in chunk order, at
-    // most kFastNcvLabSample of them.
     const auto t_fit = clock_type::now();
     result.sample_rows = std::min<std::int64_t>(result.core_rows, kFastNcvLabSample);
     const std::vector<std::int64_t> sample_ids =

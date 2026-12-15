@@ -11,6 +11,7 @@
 #include <limits>
 #include <memory>
 #include <string>
+#include <tuple>
 #include <vector>
 
 namespace baysor {
@@ -175,8 +176,6 @@ std::array<std::int64_t, 8> ncv_ladder_counts(const std::vector<double>& confide
 /// `m` evenly spaced positions round(i (n - 1) / (m - 1)), i < m, of n items.
 std::vector<std::size_t> even_subsample(std::size_t n, std::int64_t m);
 
-/// The grid of the spatial-bin anchor selection: about `target` square-ish
-/// bins over the box [x_min, x_max] x [y_min, y_max].
 struct NcvAnchorGrid {
     double x_min = 0.0, y_min = 0.0, width = 1.0, height = 1.0;
     int nx = 1, ny = 1;
@@ -194,43 +193,33 @@ struct NcvAnchorGrid {
     }
 };
 
-/// Per-bin quota of the spatial-bin selection: `target` over the occupied bins.
 inline int ncv_anchors_per_bin(std::int64_t target, std::int64_t occupied_bins) {
     return std::max(1, static_cast<int>(std::ceil(
         static_cast<double>(target) / std::max<std::int64_t>(1, occupied_bins))));
 }
 
-/// One anchor candidate of the hash-keyed per-bin sample (NCV-OD-2): the
-/// hash key and the order use the molecule's fields only, so the sample is
-/// order-free, streaming and the same for the monolith and every chunking.
-/// `row` is the caller's molecule identity (monolith molecule index or the
-/// stored input row).
+/// One anchor candidate of the hash-keyed per-bin sample (NCV-OD-2); the key
+/// and order use the molecule fields only, `row` only identifies the result.
 struct NcvAnchorCandidate {
     std::int64_t row = 0;
     double x = 0.0, y = 0.0, z = 0.0;
     int gene = 0;
     std::uint64_t key = 0;
+    bool operator<(const NcvAnchorCandidate& o) const {
+        return std::tie(key, x, y, z, gene, row) <
+               std::tie(o.key, o.x, o.y, o.z, o.gene, o.row);
+    }
 };
 
-std::uint64_t ncv_anchor_key(double x, double y, double z, int gene);
 NcvAnchorCandidate make_ncv_anchor_candidate(std::int64_t row, double x, double y, double z,
                                              int gene);
-/// The candidate's identity for matching an anchor to its stored row.
-inline std::uint64_t ncv_anchor_identity(const NcvAnchorCandidate& candidate) {
-    return candidate.key ^ static_cast<std::uint64_t>(candidate.row);
+inline std::uint64_t ncv_anchor_identity(const NcvAnchorCandidate& c) {
+    return c.key ^ static_cast<std::uint64_t>(c.row);
 }
 
-/// The order of two candidates: the hash key, then the fields (a collision
-/// breaker), then the row for exact duplicates.
-bool ncv_anchor_candidate_less(const NcvAnchorCandidate& a, const NcvAnchorCandidate& b);
-
-/// The streaming hash-keyed per-bin anchor sample (NCV-OD-2). First count the
-/// candidates per bin (`count`), derive the per-bin quota from the occupied
-/// bins (`finish_counts`), then stream the candidates again and keep the
-/// `per_bin` smallest-ordered candidates of each bin (`add`). `finish` sorts
-/// each bin, concatenates the bins in grid order, evens down to `target` when
-/// needed and returns the anchors in canonical candidate order. Memory is
-/// O(target), never O(candidates).
+/// Streaming hash-keyed per-bin anchor sample (NCV-OD-2): count per bin,
+/// stream again keeping the best per_bin candidates per bin, then order them;
+/// O(target) memory.
 class NcvAnchorSampler {
 public:
     NcvAnchorSampler(const NcvAnchorGrid& grid, std::int64_t target);
@@ -241,8 +230,7 @@ public:
 
 private:
     NcvAnchorGrid grid_;
-    std::int64_t target_ = 0;
-    std::int64_t total_ = 0;
+    std::int64_t target_ = 0, total_ = 0;
     bool keep_all_ = false;
     int per_bin_ = 1;
     std::vector<std::int64_t> bin_counts_;
@@ -260,10 +248,7 @@ NcvBasisModel fit_ncv_basis_model(
     int n_components = 20,
     /// Also project the basis anchors (basis_vecs); the fast colours only
     /// read the gene vectors.
-    bool project_basis = true,
-    /// A floor already computed by the same sampled rule (fast colours share
-    /// the floor and calibration sample's kNN pass); <= 0 computes it here.
-    double known_distance_floor = -1.0
+    bool project_basis = true
 );
 
 NcvProjectedModel fit_ncv_projected_model(

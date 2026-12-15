@@ -43,7 +43,7 @@ NcvInput make_input(int n, int n_genes, unsigned seed) {
 
 TEST(NcvKnnBlocks, CountMatrixOverSeveralBlocksMatchesPerQueryResults) {
     const NcvInput in = make_input(5000, 300, 5);
-    const double floor = baysor::neighborhood_distance_floor(in.pos);
+    const double floor = baysor::sampled_distance_floor(in.pos);
     std::vector<std::int64_t> all_ids(static_cast<std::size_t>(in.pos.cols()));
     for (int i = 0; i < in.pos.cols(); ++i) all_ids[i] = i;
 
@@ -66,7 +66,7 @@ TEST(NcvKnnBlocks, CountMatrixOverSeveralBlocksMatchesPerQueryResults) {
 
 TEST(NcvKnnBlocks, ProjectedVectorsOverSeveralBlocksMatchPerQueryResults) {
     const NcvInput in = make_input(5000, 300, 9);
-    const double floor = baysor::neighborhood_distance_floor(in.pos);
+    const double floor = baysor::sampled_distance_floor(in.pos);
     std::mt19937 rng(1);
     std::normal_distribution<float> nd(0.0f, 1.0f);
     Eigen::MatrixXf gene_emb_t(8, in.n_genes);

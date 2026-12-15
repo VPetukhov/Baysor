@@ -131,11 +131,7 @@ void write_ncv_model(const std::string& path, const NcvColorModel& model) {
     out.put(model.lab.l_max);
     out.put(model.lab.trim_frac);
     out.put(model.lab.max_val);
-    out.put(model.lab.q05);
-    out.put(static_cast<std::uint32_t>(model.lab.log_colors ? 1 : 0));
     for (double v : model.lab.row_q_lo) out.put(v);
-    for (double v : model.lab.log_row_min) out.put(v);
-    for (double v : model.lab.log_row_scale) out.put(v);
 
     out.put(static_cast<std::int64_t>(model.anchor_ids.size()));
     write_vector(out, model.anchor_ids);
@@ -195,11 +191,7 @@ NcvColorModel read_ncv_model(const std::string& path) {
     model.lab.l_max = in.get<double>("NCV model file");
     model.lab.trim_frac = in.get<double>("NCV model file");
     model.lab.max_val = in.get<double>("NCV model file");
-    model.lab.q05 = in.get<double>("NCV model file");
-    model.lab.log_colors = in.get<std::uint32_t>("NCV model file") != 0;
     for (double& v : model.lab.row_q_lo) v = in.get<double>("NCV model file");
-    for (double& v : model.lab.log_row_min) v = in.get<double>("NCV model file");
-    for (double& v : model.lab.log_row_scale) v = in.get<double>("NCV model file");
 
     const std::int64_t n_anchors = in.get<std::int64_t>("NCV model file");
     read_vector(in, model.anchor_ids, n_anchors, path, "NCV anchor ids");

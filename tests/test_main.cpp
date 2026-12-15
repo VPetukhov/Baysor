@@ -2110,7 +2110,8 @@ TEST(NeighborhoodComposition, ProjectNeighborhoodVectorsMatchesLoggedCountMatrix
 
     const int k_neighbors = 4;
     const int n_genes = 3;
-    const double dist_floor = baysor::neighborhood_distance_floor(pos, &query_ids);
+    const double dist_floor = baysor::median_closest_nonzero_distances(
+        baysor::closest_nonzero_distances(pos, query_ids));
 
     auto cm = baysor::neighborhood_count_matrix_subset(
         pos, genes, query_ids, k_neighbors, n_genes, dist_floor

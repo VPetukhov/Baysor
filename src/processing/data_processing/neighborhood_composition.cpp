@@ -566,64 +566,6 @@ double sampled_distance_floor(const Eigen::MatrixXd& pos_data) {
         closest_nonzero_distances(pos_data, even_sample_ids(n, kNcvFloorSample)));
 }
 
-NcvSampleDistances sample_floor_and_target_distances(
-    const Eigen::MatrixXd& pos_data,
-    const std::vector<std::int64_t>& floor_ids,
-    const std::vector<std::int64_t>& target_ids,
-    int k_neighbors
-) {
-    NcvSampleDistances out;
-    const std::int64_t n = static_cast<std::int64_t>(pos_data.cols());
-    if (n == 0 || (floor_ids.empty() && target_ids.empty())) return out;
-    if (!target_ids.empty()) {
-        out.target_k = static_cast<int>(std::min<std::int64_t>(
-            std::max(k_neighbors, 1), n));
-    }
-    with_molecule_index(n, [&](auto tag) {
-        using IndexT = typename decltype(tag)::type;
-        KnnBlockSearcher<IndexT> searcher(pos_data);
-        if (!floor_ids.empty()) {
-            constexpr int block_size = 32768;
-            std::vector<IndexT> basis;
-            out.floor_distances = exact_closest_nonzero_distances<IndexT>(
-                searcher, pos_data,
-                make_query_view<IndexT>(&floor_ids, basis, n), block_size);
-        }
-        if (!target_ids.empty() && out.target_k > 0) {
-            const int k = out.target_k;
-            out.target_distances.resize(
-                static_cast<std::size_t>(target_ids.size()) * static_cast<std::size_t>(k));
-            std::vector<IndexT> basis;
-            const QueryIds<IndexT> view =
-                make_query_view<IndexT>(&target_ids, basis, n);
-            searcher.for_each_index_block(
-                pos_data, view, k, knn_block_size(k),
-                [&](std::int64_t block_start, int block_n, int block_k,
-                    const std::vector<IndexT>&, const std::vector<double>& distances) {
-                    for (int i = 0; i < block_n; ++i) {
-                        const double* src =
-                            distances.data() + static_cast<std::size_t>(i) * block_k;
-                        double* dst = out.target_distances.data() +
-                                      static_cast<std::size_t>(block_start + i) * k;
-                        std::copy(src, src + block_k, dst);
-                    }
-                });
-        }
-    });
-    return out;
-}
-
-double neighborhood_distance_floor(
-    const Eigen::MatrixXd& pos_data,
-    const std::vector<std::int64_t>* query_ids
-) {
-    const std::int64_t n = static_cast<std::int64_t>(pos_data.cols());
-    if (n == 0) return 1e-15;
-    if (query_ids == nullptr) return sampled_distance_floor(pos_data);
-    return median_closest_nonzero_distances(
-        closest_nonzero_distances(pos_data, *query_ids));
-}
-
 // ============================================================================
 // estimate_gene_vectors (randomized indexing)
 // ============================================================================

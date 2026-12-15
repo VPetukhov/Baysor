@@ -21,9 +21,6 @@
 
 namespace baysor {
 
-// ============================================================================
-// Ladder and sampling helpers
-// ============================================================================
 
 int ncv_ladder_level(const std::array<std::int64_t, 8>& counts, std::int64_t target) {
     for (std::size_t t = 0; t < counts.size(); ++t) {
@@ -60,64 +57,35 @@ std::uint64_t splitmix64(std::uint64_t x) {
     return x ^ (x >> 31);
 }
 
-std::uint64_t double_bits(double v) {
-    std::uint64_t b = 0;
-    std::memcpy(&b, &v, sizeof(b));
-    return b;
-}
-
 std::uint64_t hash_fields(double x, double y, double z, int gene) {
-    std::uint64_t h = splitmix64(double_bits(x));
-    h = splitmix64(h ^ double_bits(y));
-    h = splitmix64(h ^ double_bits(z));
-    h = splitmix64(h ^ static_cast<std::uint64_t>(static_cast<std::uint32_t>(gene)));
-    return h;
+    auto bits = [](double v) {
+        std::uint64_t b = 0;
+        std::memcpy(&b, &v, sizeof(b));
+        return b;
+    };
+    std::uint64_t h = splitmix64(bits(x));
+    h = splitmix64(h ^ bits(y));
+    h = splitmix64(h ^ bits(z));
+    return splitmix64(h ^ static_cast<std::uint64_t>(static_cast<std::uint32_t>(gene)));
 }
 
 } // namespace
 
-std::uint64_t ncv_anchor_key(double x, double y, double z, int gene) {
-    return hash_fields(x, y, z, gene);
-}
-
 NcvAnchorCandidate make_ncv_anchor_candidate(std::int64_t row, double x, double y, double z,
                                              int gene) {
-    NcvAnchorCandidate candidate;
-    candidate.row = row;
-    candidate.x = x;
-    candidate.y = y;
-    candidate.z = z;
-    candidate.gene = gene;
-    candidate.key = hash_fields(x, y, z, gene);
-    return candidate;
+    return {row, x, y, z, gene, hash_fields(x, y, z, gene)};
 }
-
-bool ncv_anchor_candidate_less(const NcvAnchorCandidate& a, const NcvAnchorCandidate& b) {
-    if (a.key != b.key) return a.key < b.key;
-    if (a.x != b.x) return a.x < b.x;
-    if (a.y != b.y) return a.y < b.y;
-    if (a.z != b.z) return a.z < b.z;
-    if (a.gene != b.gene) return a.gene < b.gene;
-    return a.row < b.row;
-}
-
 NcvAnchorSampler::NcvAnchorSampler(const NcvAnchorGrid& grid, std::int64_t target)
     : grid_(grid), target_(target) {
-    if (grid_.n_bins() <= 0 || grid_.n_bins() > 8'000'000) {
-        throw std::runtime_error("NCV anchor selection: the anchor grid has " +
-                                 std::to_string(grid_.n_bins()) +
-                                 " bins; check the piece's bounding box");
-    }
+    if (grid_.n_bins() <= 0 || grid_.n_bins() > 8'000'000)
+        throw std::runtime_error("NCV anchor selection: invalid anchor grid");
     bin_counts_.assign(static_cast<std::size_t>(grid_.n_bins()), 0);
 }
-
 void NcvAnchorSampler::count(double x, double y) {
     ++bin_counts_[static_cast<std::size_t>(grid_.bin_of(x, y))];
     ++total_;
 }
-
 void NcvAnchorSampler::finish_counts() {
-    // At most the target candidates: keep all in one vector (still O(target)).
     if (total_ <= target_) {
         keep_all_ = true;
         all_.reserve(static_cast<std::size_t>(total_));
@@ -125,47 +93,32 @@ void NcvAnchorSampler::finish_counts() {
         return;
     }
     std::int64_t occupied = 0;
-    for (std::int64_t c : bin_counts_) {
-        if (c > 0) ++occupied;
-    }
+    for (std::int64_t c : bin_counts_) occupied += c > 0;
     per_bin_ = ncv_anchors_per_bin(target_, occupied);
     bins_.assign(static_cast<std::size_t>(grid_.n_bins()), {});
-    for (std::size_t b = 0; b < bin_counts_.size(); ++b) {
-        if (bin_counts_[b] > 0) {
-            bins_[b].reserve(static_cast<std::size_t>(
-                std::min<std::int64_t>(per_bin_, bin_counts_[b])));
-        }
-    }
     bin_counts_ = {};
 }
-
 void NcvAnchorSampler::add(const NcvAnchorCandidate& candidate) {
     if (keep_all_) {
         all_.push_back(candidate);
         return;
     }
-    std::vector<NcvAnchorCandidate>& bin =
-        bins_[static_cast<std::size_t>(grid_.bin_of(candidate.x, candidate.y))];
+    auto& bin = bins_[static_cast<std::size_t>(grid_.bin_of(candidate.x, candidate.y))];
     if (static_cast<int>(bin.size()) < per_bin_) {
         bin.push_back(candidate);
-        std::push_heap(bin.begin(), bin.end(), ncv_anchor_candidate_less);
-    } else if (ncv_anchor_candidate_less(candidate, bin.front())) {
-        std::pop_heap(bin.begin(), bin.end(), ncv_anchor_candidate_less);
+        std::push_heap(bin.begin(), bin.end(), std::less<NcvAnchorCandidate>());
+    } else if (std::less<NcvAnchorCandidate>()(candidate, bin.front())) {
+        std::pop_heap(bin.begin(), bin.end(), std::less<NcvAnchorCandidate>());
         bin.back() = candidate;
-        std::push_heap(bin.begin(), bin.end(), ncv_anchor_candidate_less);
+        std::push_heap(bin.begin(), bin.end(), std::less<NcvAnchorCandidate>());
     }
 }
-
 std::vector<NcvAnchorCandidate> NcvAnchorSampler::finish() {
-    std::vector<NcvAnchorCandidate> selected;
-    if (keep_all_) {
-        selected = std::move(all_);
-    } else {
-        for (auto& bin : bins_) {
-            if (bin.empty()) continue;
-            std::sort(bin.begin(), bin.end(), ncv_anchor_candidate_less);
-            selected.insert(selected.end(), bin.begin(), bin.end());
-        }
+    std::vector<NcvAnchorCandidate> selected = std::move(all_);
+    for (auto& bin : bins_) {
+        if (bin.empty()) continue;
+        std::sort(bin.begin(), bin.end(), std::less<NcvAnchorCandidate>());
+        selected.insert(selected.end(), bin.begin(), bin.end());
     }
     bins_ = {};
     if (static_cast<std::int64_t>(selected.size()) > target_) {
@@ -176,7 +129,7 @@ std::vector<NcvAnchorCandidate> NcvAnchorSampler::finish() {
         }
         selected = std::move(down);
     }
-    std::sort(selected.begin(), selected.end(), ncv_anchor_candidate_less);
+    std::sort(selected.begin(), selected.end(), std::less<NcvAnchorCandidate>());
     return selected;
 }
 
@@ -184,8 +137,6 @@ std::vector<NcvAnchorCandidate> NcvAnchorSampler::finish() {
 // LAB → sRGB → hex conversion
 // ============================================================================
 
-// Standard LAB → XYZ → linear RGB pipeline
-// Reference white: D65 (X=0.95047, Y=1.0, Z=1.08883)
 
 namespace {
 
@@ -718,8 +669,7 @@ NcvBasisModel fit_ncv_basis_model(
     int k_neighbors,
     int basis_sample_size,
     int n_components,
-    bool project_basis,
-    double known_distance_floor
+    bool project_basis
 ) {
     NcvBasisModel model;
     model.spatial_k = k_neighbors;
@@ -727,38 +677,29 @@ NcvBasisModel fit_ncv_basis_model(
     if (n <= 0) return model;
     const std::int64_t target = std::min<std::int64_t>(basis_sample_size, n);
     if (target <= 0) return model;
-    const int dims = static_cast<int>(pos_data.rows());
-    const bool has_z = dims > 2 && static_cast<std::int64_t>(pos_data.cols()) == n;
-    // The confidence ladder and the candidate box of each level, streamed.
-    std::array<std::int64_t, 8> counts{};
-    std::array<std::array<double, 4>, 8> boxes{};
-    for (auto& b : boxes) b = {std::numeric_limits<double>::infinity(),
-                               -std::numeric_limits<double>::infinity(),
-                               std::numeric_limits<double>::infinity(),
-                               -std::numeric_limits<double>::infinity()};
-    for (std::int64_t i = 0; i < n; ++i) {
-        const double c = confidence[static_cast<std::size_t>(i)];
-        const double x = pos_data(0, static_cast<Eigen::Index>(i));
-        const double y = pos_data(1, static_cast<Eigen::Index>(i));
-        for (std::size_t t = 0; t < kNcvConfidenceLadder.size(); ++t) {
-            if (c < kNcvConfidenceLadder[t]) continue;
-            ++counts[t];
-            boxes[t][0] = std::min(boxes[t][0], x);
-            boxes[t][1] = std::max(boxes[t][1], x);
-            boxes[t][2] = std::min(boxes[t][2], y);
-            boxes[t][3] = std::max(boxes[t][3], y);
-        }
-    }
-    const int chosen = ncv_ladder_level(counts, target);
-    if (counts[static_cast<std::size_t>(chosen)] <= 1) return model;
+    const int chosen = ncv_ladder_level(ncv_ladder_counts(confidence), target);
     const double threshold = kNcvConfidenceLadder[static_cast<std::size_t>(chosen)];
-    const auto& cb = boxes[static_cast<std::size_t>(chosen)];
-    const NcvAnchorGrid grid(cb[0], cb[1], cb[2], cb[3], target);
-    NcvAnchorSampler sampler(grid, target);
+    std::int64_t n_candidates = 0;
+    double x_min = std::numeric_limits<double>::infinity(), x_max = -x_min;
+    double y_min = x_min, y_max = -x_min;
     for (std::int64_t i = 0; i < n; ++i) {
         if (confidence[static_cast<std::size_t>(i)] < threshold) continue;
-        sampler.count(pos_data(0, static_cast<Eigen::Index>(i)),
-                      pos_data(1, static_cast<Eigen::Index>(i)));
+        ++n_candidates;
+        const double x = pos_data(0, static_cast<Eigen::Index>(i));
+        const double y = pos_data(1, static_cast<Eigen::Index>(i));
+        x_min = std::min(x_min, x); x_max = std::max(x_max, x);
+        y_min = std::min(y_min, y); y_max = std::max(y_max, y);
+    }
+    if (n_candidates <= 1) return model;
+    const NcvAnchorGrid grid(x_min, x_max, y_min, y_max, target);
+    NcvAnchorSampler sampler(grid, target);
+    const bool has_z = pos_data.rows() > 2 && static_cast<std::int64_t>(pos_data.cols()) == n;
+    for (std::int64_t i = 0; i < n; ++i) {
+        const double c = confidence[static_cast<std::size_t>(i)];
+        if (c < threshold) continue;
+        const double x = pos_data(0, static_cast<Eigen::Index>(i));
+        const double y = pos_data(1, static_cast<Eigen::Index>(i));
+        sampler.count(x, y);
     }
     sampler.finish_counts();
     for (std::int64_t i = 0; i < n; ++i) {
@@ -777,8 +718,7 @@ NcvBasisModel fit_ncv_basis_model(
     if (static_cast<std::int64_t>(model.basis_ids.size()) <= 1) return model;
 
     spdlog::info("NCV basis anchors: selected {} molecules for basis learning.", model.basis_ids.size());
-    model.distance_floor = known_distance_floor > 0.0 ? known_distance_floor
-                                                      : sampled_distance_floor(pos_data);
+    model.distance_floor = sampled_distance_floor(pos_data);
     auto anchor_cm = neighborhood_count_matrix_subset(
         pos_data, genes, model.basis_ids, k_neighbors, n_genes, model.distance_floor
     );
