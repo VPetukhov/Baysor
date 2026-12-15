@@ -98,6 +98,14 @@ All notable changes to the C++ line of Baysor are documented here.
 
 ### Changed
 
+- **Results no longer depend on the thread count or hash-map history.** The
+  E-step uses the same per-chunk random-number streams at 1 thread as at more
+  threads; the main prior-segment tie, the per-cell cluster mode and the
+  history vote resolve exact ties to the smaller id; the last component is no
+  longer exempt from the cluster penalty; the one-block noise fit sums its
+  class sizes in row order; and `parallel_reduce` uses the same buckets at
+  every thread count (NCV colours and the Louvain/Leiden basis). The
+  deterministic 1-thread benchmark baselines change once.
 - **Stain overviews read the TIFF pyramid.** A report or preview window at
   least 2× coarser than the stain image reads the coarsest reduced level of the
   TIFF's pyramid (OME-TIFF SubIFDs or the reduced pages of the top-level chain)
@@ -108,7 +116,7 @@ All notable changes to the C++ line of Baysor are documented here.
   resolution as before. See
   [Stain images](https://kharchenkolab.github.io/Baysor/latest/reports/#stain-images).
 - **The checkpoint payload and the chunked run's summary files changed format**
-  while unreleased (checkpoint format 8, chunk summary format 3): a run resumes
+  while unreleased (checkpoint format 9, chunk summary format 3): a run resumes
   only a checkpoint of the build that wrote it and a chunked run finalises only
   its own scratch files; both are refused with a clear message. No released
   version wrote either format.

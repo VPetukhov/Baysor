@@ -143,9 +143,9 @@ TEST(MoleculeIdDispatch, ForceSwitchSelectsWide) {
 // ============================================================================
 
 TEST(MoleculeIdDispatch, BmmMatchesNarrow) {
-    // With one thread the E-step draws from the global stream, and the wide
-    // run would continue where the narrow one stopped: pin the pool at two.
-    baysor_test::PoolSizeGuard pool(2);
+    // The per-chunk streams make the loop independent of the thread count,
+    // including at one thread.
+    baysor_test::PoolSizeGuard pool(1);
     auto narrow = make_blob_data<NarrowMoleculeIndex>();
     auto wide = make_blob_data<WideMoleculeIndex>();
 

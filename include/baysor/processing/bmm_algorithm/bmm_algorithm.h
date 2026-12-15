@@ -67,9 +67,9 @@ BmmHistorySummary bmm(BmmData<N, IdxT>& data, BmmOptions& options);
 /// The loop does not call it (its phases run inside one parallel region per
 /// iteration); it is the tests' entry to the E-step, and `stochastic = false`
 /// takes the arg-max instead of sampling.
-/// `rng_salt` keys the multi-threaded per-chunk RNG streams (pass the iteration
-/// index so draws differ between iterations); it has no effect with 1 thread,
-/// where the global stream is used in index order.
+/// `rng_salt` keys the per-chunk RNG streams (pass the iteration index so
+/// draws differ between iterations); the result is the same at any thread
+/// count.
 template<int N, class IdxT = NarrowMoleculeIndex>
 EstepStats expect_dirichlet_spatial(BmmData<N, IdxT>& data, bool stochastic = true,
                                     std::uint64_t rng_salt = 0);

@@ -91,7 +91,7 @@ TEST(CliCheckpoints, ResumeGivesTheOutputsOfTheUninterruptedRun) {
         // from the last checkpoint before the window (iteration 10).
         {"bmm:29", 2, 2, true, " --checkpoint-interval 0.001s", "continuing with iteration 11"},
         // The segmentation of a post-BMM checkpoint is the one of the first
-        // run, so the thread change keeps the multi-threaded random streams.
+        // run; thread counts give the same result at every stage.
         {"ncv", 2, 3, true, "", "Segmentation restored from the checkpoint"},
         // Graph clustering: its NCV model is not stored but fitted again
         {"clustering", 2, 2, true, " --cluster-method louvain", "Fitting the NCV model of the molecule clustering again"},
@@ -110,7 +110,7 @@ TEST(CliCheckpoints, ResumeGivesTheOutputsOfTheUninterruptedRun) {
         SCOPED_TRACE(c.point + " threads " + std::to_string(c.threads_first) + "->" +
                      std::to_string(c.threads_resume) + c.extra);
         const std::string& csv = c.three_d ? csv3d : csv2d;
-        // Reference: the uninterrupted run (the 1-thread E-step draws differ)
+        // Reference: the uninterrupted run with the target thread count.
         const std::string ref_key = std::to_string(c.prior) + c.extra + (c.threads_resume == 1 ? "1" : "n") +
                                     (c.three_d ? "3d" : "2d");
         if (!references.count(ref_key)) {

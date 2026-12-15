@@ -1,7 +1,7 @@
-// Determinism tests for the multi-threaded E-step RNG scheme: streams are
-// keyed by (iteration, fixed-size chunk index), so results must not depend on
+// Determinism tests for the E-step RNG scheme: streams are keyed by
+// (iteration, fixed-size chunk index), so results must not depend on
 // scheduling or on the number of threads, and must change with the iteration
-// salt. With 1 thread the global stream is used in index order instead.
+// salt.
 #include <gtest/gtest.h>
 
 #include "baysor/processing/bmm_algorithm/bmm_algorithm.h"
@@ -109,7 +109,7 @@ baysor::BmmData<2> make_blob_data(int n_per_blob) {
 TEST(RngDeterminism, EstepIsThreadCountIndependent) {
     constexpr int n = 3000;
     std::vector<int> reference;
-    for (int n_threads : {2, 3, 5, 8}) {
+    for (int n_threads : {1, 2, 3, 5, 8}) {
         PoolSizeGuard guard(n_threads);
         auto data = make_symmetric_chain(n);
         baysor::expect_dirichlet_spatial(data, /*stochastic=*/true, /*rng_salt=*/7);
@@ -136,27 +136,29 @@ TEST(RngDeterminism, EstepStreamsDifferBetweenIterations) {
     EXPECT_NE(data_a.assignment, data_b.assignment);
 }
 
-TEST(RngDeterminism, SingleThreadedEstepStaysReproducible) {
-    baysor_test::GlobalRngGuard rng_guard;  // the test reseeds the global stream
-    PoolSizeGuard guard(1);
+TEST(RngDeterminism, SingleThreadedEstepMatchesMultiThreaded) {
     constexpr int n = 1500;
-    // With 1 thread the E-step draws from the global stream in index order
-    // (unchanged from the OpenMP build), so reproducibility holds for the same
-    // global seed.
     std::vector<int> reference;
-    for (int r = 0; r < 3; ++r) {
-        baysor::reset_global_xoshiro_rng(1);
+    for (int n_threads : {4, 1, 2}) {
+        PoolSizeGuard guard(n_threads);
         auto data = make_symmetric_chain(n);
-        baysor::expect_dirichlet_spatial(data, /*stochastic=*/true, /*rng_salt=*/0);
+        baysor::expect_dirichlet_spatial(data, /*stochastic=*/true, /*rng_salt=*/7);
         if (reference.empty()) reference = data.assignment;
-        EXPECT_EQ(data.assignment, reference);
+        EXPECT_EQ(data.assignment, reference) << "threads " << n_threads;
     }
+    // The global RNG state no longer takes part in the E-step.
+    baysor_test::GlobalRngGuard rng_guard;
+    baysor::reset_global_xoshiro_rng(123);
+    PoolSizeGuard guard(1);
+    auto data = make_symmetric_chain(n);
+    baysor::expect_dirichlet_spatial(data, /*stochastic=*/true, /*rng_salt=*/7);
+    EXPECT_EQ(data.assignment, reference);
 }
 
 TEST(RngDeterminism, BmmIsThreadCountIndependent) {
     std::vector<int> reference_assignment;
     std::size_t reference_components = 0;
-    for (int n_threads : {2, 4, 8}) {
+    for (int n_threads : {1, 2, 4, 8}) {
         PoolSizeGuard guard(n_threads);
         auto data = make_blob_data(800);
         baysor::BmmOptions opts;

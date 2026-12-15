@@ -77,13 +77,13 @@ void parallel_for_static(std::int64_t begin, std::int64_t end, Fn&& fn) {
 /// accumulates into one of at most 64 buckets initialized to `init`, which are
 /// then folded in index order: `out = combine(out, bucket)`, starting from
 /// `out = init`. The buckets depend on the range size and `bucket_size` but
-/// never on the thread count; with 1 thread there is a single bucket.
+/// never on the thread count.
 template <class T, class Fn, class Combine>
 T parallel_reduce(std::int64_t begin, std::int64_t end, std::int64_t bucket_size,
                   T init, Fn&& fn, Combine&& combine) {
     if (end <= begin) return init;
     const std::int64_t n = end - begin;
-    const std::int64_t n_buckets = (bucket_size <= 0 || thread_pool_size() <= 1)
+    const std::int64_t n_buckets = (bucket_size <= 0)
         ? 1 : std::min<std::int64_t>((n + bucket_size - 1) / bucket_size, 64);
     const std::int64_t stride = (n + n_buckets - 1) / n_buckets;
 

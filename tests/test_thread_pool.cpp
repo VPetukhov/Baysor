@@ -198,13 +198,10 @@ TEST(ThreadPool, ParallelReduceFoldsFixedBucketsInIndexOrder) {
                 return a;
             });
     };
-    {
-        PoolSizeGuard guard(1);
-        EXPECT_EQ(reduce(), (Chunks{{0, 10'000}}));
-    }
-    for (int n_threads : {2, 3, 8}) {
+    for (int n_threads : {1, 2, 3, 8}) {
         PoolSizeGuard guard(n_threads);
-        // 625 buckets of 16 capped at 64 buckets of ceil(10000 / 64) = 157.
+        // 625 buckets of 16 capped at 64 buckets of ceil(10000 / 64) = 157,
+        // the same buckets at every thread count.
         EXPECT_EQ(reduce(), fixed_chunks(0, 10'000, 157)) << "threads " << n_threads;
     }
 }

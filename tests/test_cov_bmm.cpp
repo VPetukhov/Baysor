@@ -190,6 +190,17 @@ TEST(Cov2Bmm, MaximizeTracksClusterPerCellMode) {
     EXPECT_EQ(data.cluster_per_cell, (std::vector<int>{1, 2, 1}));
 }
 
+TEST(Cov2Bmm, MaximizeClusterModeTieGoesToLowestId) {
+    auto data = cov2_make_disconnected_data();
+    // comp1: 5,2,7 tied at 1 -> 2; comp2: 9 wins; comp3: 4,1 tied -> 1.
+    data.cluster_per_molecule = {5, 2, 7, 9, 9, 9, 4, 1};
+    data.cluster_per_cell.clear();
+
+    baysor::maximize(data);
+
+    EXPECT_EQ(data.cluster_per_cell, (std::vector<int>{2, 9, 1}));
+}
+
 TEST(Cov2Bmm, NonFiniteNoiseDensityIsWarnedAndResetToZero) {
     // The test name promises the warning; capture it instead of only pinning
     // the reset value.

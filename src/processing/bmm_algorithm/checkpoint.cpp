@@ -40,11 +40,6 @@ void check_size(std::size_t actual, std::size_t expected, const char* what) {
     }
 }
 
-struct KeyValue {
-    std::int32_t key;
-    std::int32_t value;
-};
-
 template<class M>
 void write_matrix(CompressedWriter& w, const M& m) {
     w.write(m.data(), sizeof(double) * static_cast<std::size_t>(m.size()));
@@ -366,15 +361,8 @@ void write_bmm_state(CompressedWriter& w, const BmmData<N, IdxT>& d) {
             write_matrix(w, c.shape_prior->std_value_stds);
             w.pod(c.shape_prior->n_samples);
         }
-        // update_main_segment iterates this map, so ties are broken by its
-        // iteration order, which depends on the bucket count; clear() keeps
-        // the bucket count. Its contents are refilled every iteration.
-        const auto& seg = c.n_molecules_per_segment;
-        w.pod(static_cast<std::uint64_t>(seg.bucket_count()));
-        std::vector<KeyValue> entries;
-        entries.reserve(seg.size());
-        for (const auto& [k, v] : seg) entries.push_back({k, v});
-        w.vec(entries);
+        // The per-component segment map is not stored: the loop rebuilds it
+        // from the grouping before the next E-step.
     }
     write_trace(w, d.n_components_trace);
     w.vec(d.change_frac_trace);
@@ -399,7 +387,6 @@ void read_bmm_state(CompressedReader& r, BmmData<N, IdxT>& d) {
     }
     std::vector<Component<N>> components;
     components.reserve(static_cast<std::size_t>(nc));
-    std::vector<KeyValue> entries;
     for (std::uint64_t i = 0; i < nc; ++i) {
         Component<N> c(MvNormal<N>(), CategoricalSmoothed(0));
         read_matrix(r, c.position_params.mu);
@@ -426,13 +413,6 @@ void read_bmm_state(CompressedReader& r, BmmData<N, IdxT>& d) {
         } else {
             c.shape_prior.reset();
         }
-        const auto bucket_count = r.pod<std::uint64_t>();
-        r.vec(entries);
-        c.n_molecules_per_segment = {};
-        if (bucket_count > c.n_molecules_per_segment.bucket_count()) {
-            c.n_molecules_per_segment.rehash(static_cast<std::size_t>(bucket_count));
-        }
-        for (const auto& kv : entries) c.n_molecules_per_segment[kv.key] = kv.value;
         components.push_back(std::move(c));
     }
     d.components = std::move(components);
@@ -616,13 +596,6 @@ void RunCheckpoints::start(const MoleculeData& data, const std::string& params_t
     resume_stage_ = parse_stage(m.value("stage", ""));
     resume_iteration_ = m.value("iteration", 0);
     if (resume_stage_ == CheckpointStage::None) throw refuse("unknown checkpoint stage.");
-    const int ck_threads = m.value("threads", 0);
-    if (resume_stage_ == CheckpointStage::Bmm && (ck_threads == 1) != (n_threads_ == 1)) {
-        spdlog::warn("The checkpoint was written with {} thread(s), this run uses {}. Single-threaded and "
-                     "multi-threaded runs draw different random numbers, so the result will differ from "
-                     "an uninterrupted run with either thread count.", ck_threads, n_threads_);
-    }
-
     {
         std::lock_guard<std::mutex> lock(mutex_);
         checkpoint_desc_ = stage_description(resume_stage_, resume_iteration_, m.value("n_iters", 0));

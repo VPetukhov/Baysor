@@ -291,8 +291,8 @@ FitOutputs collect_outputs(const std::string& dir, const ChunkStore& store,
 TEST(NoiseBlocks, OneBlockEqualsTheMonolithFitBitwise) {
     const BlockData block = make_block(4000, 11u, /*nn_id=*/7);
     for (int threads : {1, 6}) {
-        // The monolith fit's class-size sum depends on the thread count; the
-        // block fit must reproduce it at the same count.
+        // The one-block fit is the monolith fit and does not depend on the
+        // thread count.
         PoolSizeGuard guard(threads);
         const auto reference = fit_noise_probabilities(
             block.distances, block.graph, &block.min_confidence,
