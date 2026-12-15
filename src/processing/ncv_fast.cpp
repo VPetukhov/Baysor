@@ -213,7 +213,23 @@ FastNcvGeneCoordinates fast_ncv_gene_coordinates(
         used_ids.push_back(g);
     }
     result.n_used = static_cast<int>(used_ids.size());
-    if (result.n_used == 0 || n_components == 0) return result;
+    auto log_without_vector = [&]() {
+        std::int64_t without = 0;
+        for (int g = 0; g < n_genes && g < static_cast<int>(gene_counts.size()); ++g) {
+            if (gene_counts[static_cast<std::size_t>(g)] > 0 &&
+                !result.used[static_cast<std::size_t>(g)]) {
+                without += gene_counts[static_cast<std::size_t>(g)];
+            }
+        }
+        if (without > 0) {
+            spdlog::info("NCV colours (fast): {} molecules of genes without an NCV gene vector "
+                         "start at the mean colour.", without);
+        }
+    };
+    if (result.n_used == 0 || n_components == 0) {
+        log_without_vector();
+        return result;
+    }
 
     Eigen::MatrixXd unit(n_components, result.n_used);
     for (int u = 0; u < result.n_used; ++u) {
@@ -249,6 +265,19 @@ FastNcvGeneCoordinates fast_ncv_gene_coordinates(
         result.coords.col(g) = emb.col(u).cast<float>();
         result.used[static_cast<std::size_t>(g)] = 1;
     }
+    // The start colour of genes without a vector: count-weighted mean of the
+    // used gene coordinates, once per piece from the molecule counts.
+    Eigen::Vector3d weighted = Eigen::Vector3d::Zero();
+    double total = 0.0;
+    for (int g = 0; g < n_genes && g < static_cast<int>(gene_counts.size()); ++g) {
+        if (!result.used[static_cast<std::size_t>(g)]) continue;
+        const double count = static_cast<double>(gene_counts[static_cast<std::size_t>(g)]);
+        if (count <= 0.0) continue;
+        weighted += count * result.coords.col(g).cast<double>();
+        total += count;
+    }
+    if (total > 0.0) result.fallback = (weighted / total).cast<float>();
+    log_without_vector();
     return result;
 }
 
@@ -399,26 +428,13 @@ Eigen::MatrixXf average_gene_coordinates(
     Eigen::MatrixXf x(3, n);
     if (n == 0) return Eigen::MatrixXf(3, 0);
 
-    // Start of the molecules of unused genes: the molecule-weighted mean of
-    // the used gene coordinates (a neutral colour), summed in a fixed order.
-    Eigen::Vector3d mean = Eigen::Vector3d::Zero();
-    std::int64_t n_used_mols = 0;
+    // Molecules of genes without a coordinate start at the fallback colour
+    // computed once per piece in fast_ncv_gene_coordinates().
     const int n_genes = static_cast<int>(gene_coords.used.size());
     auto gene_used = [&](int g) {
         return g >= 1 && g <= n_genes && gene_coords.used[static_cast<std::size_t>(g - 1)];
     };
-    for (std::int64_t i = 0; i < n; ++i) {
-        const int g = genes[static_cast<std::size_t>(i)];
-        if (!gene_used(g)) continue;
-        mean += gene_coords.coords.col(g - 1).cast<double>();
-        ++n_used_mols;
-    }
-    if (n_used_mols > 0) mean /= static_cast<double>(n_used_mols);
-    const Eigen::Vector3f fallback = mean.cast<float>();
-    if (n_used_mols < n) {
-        spdlog::info("NCV colours (fast): {} molecules of genes without an NCV gene vector start "
-                     "at the mean colour.", n - n_used_mols);
-    }
+    const Eigen::Vector3f fallback = gene_coords.fallback;
 
     parallel_for_static(0, n, [&](std::int64_t i) {
         const int g = genes[static_cast<std::size_t>(i)];

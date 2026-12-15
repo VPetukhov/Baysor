@@ -559,6 +559,25 @@ TEST(NcvFast, FewGenesUsePcaManyGenesUseUmap) {
     EXPECT_TRUE(umap.coords.cwiseEqual(umap2.coords).all());
 }
 
+TEST(NcvFast, FallbackColourIsComputedOnceFromGeneCounts) {
+    // Gene 1 and gene 3 are used; gene 2 has a zero vector and molecules.
+    Eigen::MatrixXf vecs(4, 3);
+    vecs << 1.0f, 0.0f, 0.5f,
+            0.0f, 0.0f, 1.0f,
+            0.0f, 0.0f, 0.0f,
+            1.0f, 0.0f, 0.0f;
+    vecs.col(1).setZero();
+    const std::vector<std::int64_t> counts = {3, 5, 2};
+    const auto gc = baysor::fast_ncv_gene_coordinates(vecs, counts);
+    ASSERT_EQ(gc.n_used, 2);
+    ASSERT_TRUE(gc.used[0]);
+    ASSERT_FALSE(gc.used[1]);
+    ASSERT_TRUE(gc.used[2]);
+    const Eigen::Vector3d expected =
+        (3.0 * gc.coords.col(0).cast<double>() + 2.0 * gc.coords.col(2).cast<double>()) / 5.0;
+    EXPECT_TRUE(gc.fallback.cast<double>().isApprox(expected, 1e-6));
+}
+
 TEST(NcvFast, GeneMoleculeCounts) {
     const auto counts = baysor::gene_molecule_counts({1, 3, 3, 0, 4, 9}, 4);
     EXPECT_EQ(counts, (std::vector<std::int64_t>{1, 0, 2, 1}));

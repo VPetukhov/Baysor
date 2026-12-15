@@ -225,6 +225,12 @@ All notable changes to the C++ line of Baysor are documented here.
   thread pool** in fixed chunks (independent of the thread count); the
   covariance summation order changes in the last bits.
 
+- **The start colour of genes without a fast NCV coordinate is computed once
+  per piece** in `fast_ncv_gene_coordinates` from the gene molecule counts and
+  stored in the NCV model (chunked pieces share it instead of recomputing it
+  per chunk); the NCV model format is version 2 and a file of another version
+  is refused with a clear message.
+
 ### Fixed
 
 - A report without the run's stability statistics (a chunked piece) shows no

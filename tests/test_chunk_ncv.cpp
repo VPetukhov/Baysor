@@ -175,7 +175,7 @@ TEST(ChunkNcv, ModelRoundTripsThroughGlobalParams) {
 }
 
 
-// The fast colours' model fields survive the parameters file (format version 1).
+// The fast colours' model fields survive the parameters file (format version 2).
 TEST(ChunkNcv, FastModelRoundTripsThroughGlobalParams) {
     baysor::GlobalParams params;
     params.genes = {"A", "B"};
@@ -191,6 +191,7 @@ TEST(ChunkNcv, FastModelRoundTripsThroughGlobalParams) {
     model.fast_gene_coords << 1.0f, 2.0f,
                               3.0f, 4.0f,
                               5.0f, 6.0f;
+    model.fast_gene_fallback << 0.25f, -0.5f, 0.75f;
     model.fast_gene_used = {1, 0};
     model.fast_gene_used_count = 1;
     model.fast_gene_pca = true;
@@ -216,6 +217,8 @@ TEST(ChunkNcv, FastModelRoundTripsThroughGlobalParams) {
     EXPECT_DOUBLE_EQ(got.fast_graph_spread, 2.5);
     EXPECT_EQ(got.fast_calibration_molecules, 1234);
     EXPECT_EQ(got.fast_gene_used, model.fast_gene_used);
+    EXPECT_EQ(got.fast_gene_fallback, model.fast_gene_fallback);
+    EXPECT_EQ(got.version, baysor::kNcvModelVersion);
     ASSERT_EQ(got.fast_gene_coords.rows(), 3);
     ASSERT_EQ(got.fast_gene_coords.cols(), 2);
     EXPECT_EQ(std::memcmp(got.fast_gene_coords.data(), model.fast_gene_coords.data(),

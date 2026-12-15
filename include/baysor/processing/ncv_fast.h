@@ -53,6 +53,9 @@ struct FastNcvGeneCoordinates {
     std::vector<char> used;      ///< 1 if the gene has molecules and a non-zero vector
     int n_used = 0;
     bool pca = false;            ///< PCA instead of UMAP (< kFastNcvMinUmapGenes used genes)
+    /// The start colour of molecules of genes without a coordinate: the
+    /// molecule-count-weighted mean of the used genes' coordinates.
+    Eigen::Vector3f fallback = Eigen::Vector3f::Zero();
 };
 
 /// How much of the gene-coordinate spread survives the averaging: variance
@@ -165,10 +168,10 @@ FastNcvCalibration fast_ncv_calibration_from_curve(
 
 /// x_0(i) = coordinate of the gene of molecule i, then `rounds` rounds of
 /// x_{t+1}(i) = sum_j w_ij x_t(j) / sum_j w_ij over the graph neighbours;
-/// molecules without edges keep x_0. Molecules of unused genes start at the
-/// molecule-weighted mean of the used gene coordinates. Returns 3 x n.
-/// Deterministic at any thread count. `stats` (optional) receives the
-/// variance kept by the averaging.
+/// molecules without edges keep x_0. Molecules of unused genes start at
+/// `gene_coords.fallback` (computed once in fast_ncv_gene_coordinates).
+/// Returns 3 x n. Deterministic at any thread count. `stats` (optional)
+/// receives the variance kept by the averaging.
 template<class IdxT>
 Eigen::MatrixXf average_gene_coordinates(
     const MoleculeGraph<IdxT>& graph,

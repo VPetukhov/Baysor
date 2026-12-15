@@ -407,6 +407,7 @@ ChunkNcvFitResult fit_chunk_ncv_model(const std::string& dir, int component,
         model.gene_emb_t = std::move(gene_emb_t);
         model.fast = true;
         model.fast_gene_coords = std::move(gene_coords.coords);
+        model.fast_gene_fallback = gene_coords.fallback;
         model.fast_gene_used = std::move(gene_coords.used);
         model.fast_gene_used_count = gene_coords.n_used;
         model.fast_gene_pca = gene_coords.pca;
