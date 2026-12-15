@@ -24,9 +24,7 @@ struct AdjacencyResult {
     std::vector<double> edge_dists;
 
     /// The duplicate points the jitter moved, in ascending order (the order
-    /// the draws were taken in); empty when the cloud has none. The graph
-    /// stage of a jittered cloud moves these points again instead of searching
-    /// for them.
+    /// the draws were taken in); empty when the cloud has none.
     std::vector<std::int64_t> duplicates;
 
     /// Divisor normalize_points_inplace() applied to the coordinates. The
@@ -62,9 +60,8 @@ struct AdjacencyPreparation {
 };
 
 /// The shift and scale of `adjacency_list`, without the duplicate search and
-/// without RNG draws: a cloud normalized here can be jittered twice (the
-/// confidence stage's graph and the graph stage's recomputation) and built
-/// twice without normalizing or searching for the duplicates twice.
+/// without RNG draws: a cloud normalized here can be built without
+/// normalizing or searching for the duplicates again.
 void normalize_points_only(Eigen::MatrixXd& points, double* normalization_factor = nullptr);
 
 /// The duplicate points of a cloud normalized by `normalize_points_only()`.
@@ -76,11 +73,8 @@ void jitter_points(Eigen::MatrixXd& points, const AdjacencyPreparation& preparat
 
 /// The adjacency of a cloud normalized by `normalize_points_only()`: the
 /// jitter draws come from the global RNG exactly as `adjacency_list` takes
-/// them, so a second call on the same cloud gives the graph stage's
-/// post-jitter adjacency (the monolith recomputes the graph after the
-/// confidence stage's jitter). `normalization_factor` is the divisor
-/// `normalize_points_only()` applied (the result records it, as the `.mgraph`
-/// header needs it).
+/// them. `normalization_factor` is the divisor `normalize_points_only()`
+/// applied (the result records it).
 template<class IdxT = NarrowMoleculeIndex>
 AdjacencyResult<IdxT> adjacency_list_normalized(Eigen::MatrixXd normalized_points,
                                                 const AdjacencyPreparation& preparation,
@@ -96,14 +90,6 @@ void filter_long_edges(AdjacencyResult<IdxT>& result, double n_mads = 2.0,
                        const GraphParams* fixed = nullptr,
                        double run_normalization_factor = 1.0,
                        GraphParams* recorded = nullptr);
-
-/// Consume the global-RNG draws `passes` confidence stages would make (the
-/// duplicate-point jitter of the unfiltered adjacency), without copying the
-/// points: one duplicate search and `passes` x dims x duplicates draws.
-/// A run with injected graph parameters calls this before its own graph build
-/// so that a dataset with duplicate coordinates gets exactly the graph of the
-/// run that produced the parameters.
-void replay_confidence_jitter_rng(const Eigen::MatrixXd& points, int passes = 1);
 
 extern template AdjacencyResult<NarrowMoleculeIndex> adjacency_list<NarrowMoleculeIndex>(
     Eigen::MatrixXd, bool);

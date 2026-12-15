@@ -225,6 +225,10 @@ struct SegmentationRun {
     std::optional<ClusteringResult> clustering_result;
     ClusteringOptions clustering_opts;
     bool graph_clustering = false;
+    /// The global RNG state before the confidence stage: the fast NCV
+    /// colours build their own graph from the same duplicate-point jitter
+    /// draws, so one chunk reproduces the monolith's colours.
+    std::array<std::uint64_t, 4> graph_rng_state{};
     SegmentationResult seg;
     std::vector<std::uint32_t> ncv_color;  ///< packed 0xRRGGBB
     std::optional<NcvReportEmbedding> ncv_report;
@@ -319,9 +323,9 @@ struct SegmentationRun {
         spdlog::info("Building molecule graph...");
         adj_list = build_molecule_graph_compact<IdxT>(
             data, /*filter=*/true, std::move(conf.adjacency));
-        // The graph build frees a second adjacency, a position matrix and the
-        // edge temporaries of the filter; hand those pages back before the
-        // segmentation allocates its own.
+        // The graph build frees a position matrix and the edge temporaries of
+        // the filter; hand those pages back before the segmentation allocates
+        // its own.
         release_free_heap();
         return adj_list;
     }
@@ -509,7 +513,18 @@ struct SegmentationRun {
                     ? &clustering_result->ncv_projected_model->basis
                     : nullptr;
             if (fast_ncv) {
-                // No molecule UMAP: the report omits the NCV manifold.
+                // No molecule UMAP: the report omits the NCV manifold. The
+                // graph is built from the same first duplicate-point jitter
+                // draws as the segmentation graph (the global stream after
+                // the loop may have moved at -t 1).
+                Xoshiro256pp& rng = global_xoshiro_rng();
+                const auto saved_rng = rng.state();
+                struct RestoreRng {
+                    Xoshiro256pp& rng;
+                    const std::array<std::uint64_t, 4>& state;
+                    ~RestoreRng() { rng.set_state(state); }
+                } restore{rng, saved_rng};
+                rng.set_state(graph_rng_state);
                 ncv_color = fast_ncv_colors<IdxT>(
                     data, std::move(pos), ncv_spatial_k, shared_ncv_basis, nullptr);
             } else {
@@ -637,6 +652,7 @@ struct SegmentationRun {
     void run() {
         using run_control::set_stage;
         order_molecules();
+        graph_rng_state = global_xoshiro_rng().state();
         confidence_stage();
         MoleculeGraph<IdxT> adj_list = graph_stage();
 

@@ -151,72 +151,6 @@ private:
     NbrHeader header_;
 };
 
-/// The header of `chunk-<id>.mgraph` (the second adjacency): one POD block
-/// after the scratch prefix; the edge sections follow.
-struct MrfGraphHeader {
-    std::int64_t chunk_id = 0;
-    std::int64_t n_rows = 0;
-    std::int64_t n_edges = 0;
-    double normalization_factor = 1.0;
-};
-static_assert(std::is_trivially_copyable_v<MrfGraphHeader>, "the .mgraph header is a POD block");
-static_assert(sizeof(MrfGraphHeader) == 4 * 8, "the .mgraph header has no padding");
-constexpr std::int64_t kMrfGraphHeaderBytes = sizeof(ScratchPrefix) + sizeof(MrfGraphHeader);
-
-/// The edge sections of one chunk's `.mgraph` (the second adjacency), read in
-/// blocks: `src`, `dst` (int32) and the lengths (double) follow the header.
-class MrfGraphFile {
-public:
-    MrfGraphFile(const std::string& path, std::int64_t n_rows)
-        : path_(path), in_(path, std::ios::binary) {
-        if (!in_) throw std::runtime_error("chunk fits: cannot open '" + path + "'");
-        read_scratch_prefix(in_, ScratchKind::ChunkMrfGraph, path);
-        MrfGraphHeader h{};
-        in_.read(reinterpret_cast<char*>(&h), static_cast<std::streamsize>(sizeof(h)));
-        if (!in_ || h.n_rows != n_rows || h.n_edges < 0)
-            throw std::runtime_error("chunk fits: '" + path + "' does not match the chunk");
-        n_edges_ = h.n_edges;
-        normalization_factor_ = h.normalization_factor;
-    }
-
-    std::int64_t n_edges() const { return n_edges_; }
-
-    void read_endpoints(std::int64_t begin, std::int64_t count, std::vector<std::int32_t>* src,
-                        std::vector<std::int32_t>* dst) {
-        read(kMrfGraphHeaderBytes, begin, count, src);
-        read(kMrfGraphHeaderBytes + n_edges_ * static_cast<std::int64_t>(sizeof(std::int32_t)),
-             begin, count, dst);
-    }
-    void read_lengths(std::int64_t begin, std::int64_t count, std::vector<double>* lengths) {
-        read(kMrfGraphHeaderBytes + 2 * n_edges_ * static_cast<std::int64_t>(sizeof(std::int32_t)),
-             begin, count, lengths);
-    }
-
-private:
-    template <class T>
-    void read(std::int64_t offset, std::int64_t begin, std::int64_t count, std::vector<T>* out) {
-        out->resize(static_cast<std::size_t>(count));
-        if (count == 0) return;
-        in_.clear();
-        in_.seekg(offset + begin * static_cast<std::int64_t>(sizeof(T)));
-        in_.read(reinterpret_cast<char*>(out->data()),
-                 static_cast<std::streamsize>(count * static_cast<std::int64_t>(sizeof(T))));
-        if (!in_ || in_.gcount() != count * static_cast<std::streamsize>(sizeof(T)))
-            throw std::runtime_error("chunk fits: truncated MRF graph '" + path_ + "'");
-    }
-
-    std::string path_;
-    std::ifstream in_;
-    std::int64_t n_edges_ = 0;
-    double normalization_factor_ = 1.0;
-};
-
-// Defined with the MRF graph loader below; phase 1 writes the second
-// (clustering) adjacency through it.
-void write_mrf_graph(const std::string& dir, int chunk_id, std::int64_t n_rows,
-                     double normalization_factor, const std::vector<std::int32_t>& src,
-                     const std::vector<std::int32_t>& dst, const std::vector<double>& lengths);
-
 std::int64_t count_ones(const std::vector<std::uint8_t>& flags) {
     return static_cast<std::int64_t>(
         std::count(flags.begin(), flags.end(), static_cast<std::uint8_t>(1)));
@@ -589,8 +523,7 @@ double bin_log_hi(std::int64_t bin) {
 ///  - `on_distance(log10(max(d, 1e-30)), d)` for the k-th neighbour distances
 ///    of the core molecules;
 ///  - `on_edge(log10(max(v, 1e-30)), v)` for the length `v` of every canonical
-///    edge in the piece's normalised units; a chunk with `clustering_graph`
-///    reads them from its `.mgraph`.
+///    edge in the piece's normalised units.
 template <class DistSink, class EdgeSink>
 void walk_chunk_values(const std::string& dir, const std::vector<ChunkPhase1Info>& chunks,
                        double piece_factor,
@@ -620,33 +553,7 @@ void walk_chunk_values(const std::string& dir, const std::vector<ChunkPhase1Info
                 }
             }
         }
-        if (chunk.clustering_graph) {
-            // The segmentation graph is the second adjacency: its lengths, and
-            // its own canonical edges (the one counted by the chunk that owns
-            // the smaller store row of its ends).
-            MrfGraphFile graph(chunk_mrf_graph_path(dir, chunk.chunk_id), h.n_rows);
-            std::vector<std::uint8_t> core;
-            std::vector<std::int32_t> store_row, src, dst;
-            file.read(h.core_offset, 0, h.n_rows, &core);
-            file.read(h.row_offset, 0, h.n_rows, &store_row);
-            for (std::int64_t begin = 0; begin < graph.n_edges(); begin += kReadBlock) {
-                const std::int64_t count = std::min(kReadBlock, graph.n_edges() - begin);
-                graph.read_lengths(begin, count, &buffer);
-                graph.read_endpoints(begin, count, &src, &dst);
-                logs.resize(static_cast<std::size_t>(count));
-                parallel_for_static(0, count, [&](std::int64_t i) {
-                    logs[static_cast<std::size_t>(i)] = std::log10(std::max(
-                        buffer[static_cast<std::size_t>(i)] * ratio, 1e-30));
-                });
-                for (std::int64_t i = 0; i < count; ++i) {
-                    const std::size_t lo = static_cast<std::size_t>(src[static_cast<std::size_t>(i)]);
-                    const std::size_t hi = static_cast<std::size_t>(dst[static_cast<std::size_t>(i)]);
-                    if (!core[store_row[lo] <= store_row[hi] ? lo : hi]) continue;
-                    const double v = buffer[static_cast<std::size_t>(i)] * ratio;
-                    on_edge(logs[static_cast<std::size_t>(i)], v);
-                }
-            }
-        } else if (h.n_edges > 0) {
+        if (h.n_edges > 0) {
             file.read(h.counted_offset, 0, h.n_edges, &flags);
             for (std::int64_t begin = 0; begin < h.n_edges; begin += kReadBlock) {
                 const std::int64_t count = std::min(kReadBlock, h.n_edges - begin);
@@ -715,33 +622,19 @@ ChunkPhase1Info phase1_one(const std::string& dir, const ChunkStore& store, int 
 
     // Today's confidence stage: the k-th neighbour distances and the
     // unfiltered graph. The graph's duplicate-point jitter draws from the
-    // global RNG; phase 1 starts it from the process's initial seed and
-    // restores the state afterwards, so a chunk's graph is a function of the
-    // chunk's molecules only. A piece that fits one chunk then gets exactly
-    // the monolith's graph, and the order the chunks are processed in does not
-    // matter.
+    // global RNG; phase 1 starts it from the process's initial seed, so a
+    // chunk's graph is a function of the chunk's molecules only. A piece that
+    // fits one chunk then gets exactly the monolith's graph, and the order the
+    // chunks are processed in does not matter.
     Eigen::MatrixXd pos = data.position_matrix();
     std::vector<double> distances = knn_kth_distances<Idx>(pos, nn_id + 1, nn_id);
-    const std::array<std::uint64_t, 4> saved_rng_state = global_xoshiro_rng().state();
     reset_global_xoshiro_rng();
-    // The normalization and the duplicate search of the confidence stage, once:
-    // the graph stage recomputes the same adjacency with fresh jitter draws
-    // (the monolith does), so the second build jitters the recorded duplicate
-    // points instead of searching for them again.
-    const auto t_adjacency = clock_type::now();
     double normalization_factor = 1.0;
     normalize_points_only(pos, &normalization_factor);
     const AdjacencyPreparation preparation = prepare_adjacency(pos);
-    const double prepare_seconds = seconds_since(t_adjacency);
     AdjacencyResult<Idx> edges = adjacency_list_normalized<Idx>(
         pos, preparation, /*filter=*/false, normalization_factor);
-    const double confidence_adjacency_seconds = seconds_since(t_adjacency) - prepare_seconds;
-    const std::array<std::uint64_t, 4> after_confidence_adjacency =
-        global_xoshiro_rng().state();
-    info.prepare_seconds = prepare_seconds;
-    info.confidence_adjacency_seconds = confidence_adjacency_seconds;
-    const int jittered_points = static_cast<int>(preparation.duplicates.size());
-    global_xoshiro_rng().set_state(saved_rng_state);
+    info.jittered_points = static_cast<int>(preparation.duplicates.size());
 
     // The exact bounding box of the chunk: the union over the chunks is the
     // piece's, which fixes the normalisation factor of the piece's quantiles.
@@ -821,50 +714,14 @@ ChunkPhase1Info phase1_one(const std::string& dir, const ChunkStore& store, int 
     out.set_expected_bytes(header.row_offset + n * static_cast<std::int64_t>(sizeof(std::int32_t)));
     out.commit();
 
-    // The graph stage rebuilds the adjacency after the confidence stage when
-    // duplicate points were jittered; that second draw is the graph the
-    // clustering sees. Write it next to the confidence graph so the MRF fit
-    // gets the monolith's graph. Without duplicate points the two graphs are
-    // equal and `.nbr` stays the only edge list.
-    std::vector<Idx>().swap(edges.edge_src);
-    std::vector<Idx>().swap(edges.edge_dst);
-    std::vector<double>().swap(edges.edge_dists);
-    const std::string graph_path = chunk_mrf_graph_path(dir, chunk_id);
-    {
-        std::error_code ec;
-        fs::remove(graph_path, ec);
-        // The filtered fit graph depends on this chunk's unfiltered edges and
-        // on the quantiles, and the noise fit's cache on its distances and
-        // edges; phase 1 invalidates both with the edge list.
-        fs::remove(chunk_mrf_fit_graph_path(dir, chunk_id), ec);
-        fs::remove(chunk_noise_cache_path(dir, chunk_id), ec);
-    }
-    if (!edges.duplicates.empty()) {
-        global_xoshiro_rng().set_state(after_confidence_adjacency);
-        const auto t_graph = clock_type::now();
-        // The same cloud, normalized (the same divisor) and jittered with the
-        // next draws; the duplicate points are the ones the search found.
-        Eigen::MatrixXd graph_pos = data.position_matrix();
-        double graph_factor = 1.0;
-        normalize_points_only(graph_pos, &graph_factor);
-        if (graph_factor != normalization_factor) {
-            // The same cloud normalizes to the same divisor: a differing one
-            // would silently rescale the graph's lengths and thresholds.
-            throw std::runtime_error("chunk fits: chunk " + std::to_string(chunk_id) +
-                                     " changed its normalization factor between the two "
-                                     "adjacencies");
-        }
-        AdjacencyResult<Idx> clustering_edges = adjacency_list_normalized<Idx>(
-            std::move(graph_pos), preparation, /*filter=*/false, graph_factor);
-        info.graph_adjacency_seconds = seconds_since(t_graph);
-        global_xoshiro_rng().set_state(saved_rng_state);
-        write_mrf_graph(dir, chunk_id, n, clustering_edges.normalization_factor,
-                        clustering_edges.edge_src, clustering_edges.edge_dst,
-                        clustering_edges.edge_dists);
-    }
+    // The filtered fit graph depends on this chunk's unfiltered edges and on
+    // the quantiles, and the noise fit's cache on its distances and edges;
+    // phase 1 invalidates both with the edge list.
+    std::error_code ec;
+    fs::remove(chunk_mrf_fit_graph_path(dir, chunk_id), ec);
+    fs::remove(chunk_noise_cache_path(dir, chunk_id), ec);
 
     info.seconds = seconds_since(t0);
-    info.jittered_points = jittered_points;
     return info;
 }
 
@@ -1594,37 +1451,6 @@ MrfInput read_mrf_input(const std::string& dir, int chunk_id, std::int64_t n_row
     return input;
 }
 
-/// Write the second unfiltered adjacency of phase 1 (only when the input has
-/// duplicate coordinates): the header and the three edge sections.
-void write_mrf_graph(const std::string& dir, int chunk_id, std::int64_t n_rows,
-                     double normalization_factor, const std::vector<std::int32_t>& src,
-                     const std::vector<std::int32_t>& dst, const std::vector<double>& lengths) {
-    if (src.size() != dst.size() || src.size() != lengths.size())
-        throw std::runtime_error("chunk fits: the MRF graph edge arrays differ in size");
-    MrfGraphHeader header;
-    header.chunk_id = chunk_id;
-    header.n_rows = n_rows;
-    header.n_edges = static_cast<std::int64_t>(src.size());
-    header.normalization_factor = normalization_factor;
-    const std::string path = chunk_mrf_graph_path(dir, chunk_id);
-    ScratchWriter out(path, std::size_t{1} << 20);
-    out.header(ScratchKind::ChunkMrfGraph, header);
-    out.put_vector(src);
-    out.put_vector(dst);
-    out.put_vector(lengths);
-    out.set_expected_bytes(kMrfGraphHeaderBytes +
-                           static_cast<std::int64_t>(src.size()) *
-                               (2 * static_cast<std::int64_t>(sizeof(std::int32_t)) +
-                                static_cast<std::int64_t>(sizeof(double))));
-    out.commit();
-}
-
-/// True when the phase-1 second graph is present.
-bool has_mrf_graph(const std::string& dir, int chunk_id) {
-    std::error_code ec;
-    return fs::is_regular_file(chunk_mrf_graph_path(dir, chunk_id), ec);
-}
-
 /// The filtered MRF graph of one chunk and its core flags.
 struct MrfChunkGraph {
     std::int64_t n_rows = 0;
@@ -1639,37 +1465,18 @@ struct MrfChunkGraph {
     std::vector<double> read_table;
 };
 
-/// Read the unfiltered phase-1 graph of one chunk into `out`: the second
-/// (clustering) adjacency when phase 1 wrote one, the confidence adjacency
-/// otherwise. The endpoints are processing-order row indices and the lengths
-/// are in the chunk's normalised units; `out`'s core flags are left alone.
-void read_unfiltered_edges(const std::string& dir, int chunk_id, ChunkEdgeFile* out,
-                           bool prefer_second_graph = true) {
+/// Read the unfiltered phase-1 graph of one chunk into `out`. The endpoints
+/// are processing-order row indices and the lengths are in the chunk's
+/// normalised units; `out`'s core flags are left alone.
+void read_unfiltered_edges(const std::string& dir, int chunk_id, ChunkEdgeFile* out) {
     NbrFile file(chunk_nbr_path(dir, chunk_id));
     const NbrHeader& h = file.header();
     out->n_rows = h.n_rows;
     out->n_edges = h.n_edges;
     out->normalization_factor = h.normalization_factor;
-    if (prefer_second_graph && has_mrf_graph(dir, chunk_id)) {
-        const std::string path = chunk_mrf_graph_path(dir, chunk_id);
-        ScratchReader in(path);
-        const MrfGraphHeader gh = in.header<MrfGraphHeader>(ScratchKind::ChunkMrfGraph);
-        if (gh.chunk_id != chunk_id || gh.n_rows != h.n_rows || gh.n_edges < 0)
-            throw std::runtime_error("chunk fits: '" + path + "' does not match the chunk");
-        out->n_edges = gh.n_edges;
-        out->normalization_factor = gh.normalization_factor;
-        out->second_graph = true;
-        out->src = in.get_vector<std::int32_t>(static_cast<std::size_t>(out->n_edges), "edge sources");
-        out->dst = in.get_vector<std::int32_t>(static_cast<std::size_t>(out->n_edges), "edge targets");
-        out->lengths = in.get_vector<double>(static_cast<std::size_t>(out->n_edges), "edge lengths");
-        in.expect_end("the edge sections");
-    } else {
-        // The confidence adjacency, read exactly once. A multi-chunk piece
-        // must not read the unfiltered second graph first and throw it away.
-        file.read(h.src_offset, 0, h.n_edges, &out->src);
-        file.read(h.dst_offset, 0, h.n_edges, &out->dst);
-        file.read(h.length_offset, 0, h.n_edges, &out->lengths);
-    }
+    file.read(h.src_offset, 0, h.n_edges, &out->src);
+    file.read(h.dst_offset, 0, h.n_edges, &out->dst);
+    file.read(h.length_offset, 0, h.n_edges, &out->lengths);
 }
 
 // ---------------------------------------------------------------------------
@@ -1692,8 +1499,6 @@ void read_unfiltered_edges(const std::string& dir, int chunk_id, ChunkEdgeFile* 
 //
 // The image is ~25 B/row and is read and rebuilt at a few ns/row; a file of
 // another layout fails the version check and is rebuilt.
-
-constexpr std::int64_t kMrfFitGraphSecondGraph = 1;
 
 /// The header of a `.mrfg` cache: one POD block after the scratch prefix,
 /// the thresholds and counts that identify the graph and the stored image's
@@ -1730,7 +1535,7 @@ bool read_mrf_fit_graph_header(std::ifstream& in, MrfFitGraphHeader* out) {
     in.read(reinterpret_cast<char*>(&h), static_cast<std::streamsize>(sizeof(h)));
     if (!in) return false;
     if (h.n_rows < 0 || h.n_edges < 0 || h.unfiltered_edges < 0 || h.index_bytes <= 0 ||
-        (h.flags & ~static_cast<std::int64_t>(kMrfFitGraphSecondGraph)) != 0 ||
+        h.flags != 0 ||
         h.graph.n_rows != h.n_rows || h.graph.n_edges != h.n_edges ||
         h.graph.core_offset != kMrfFitGraphHeaderBytes ||
         !graph_sections_are_consistent(h.graph) ||
@@ -1755,24 +1560,14 @@ std::int64_t mrf_fit_graph_image_bytes(const MrfFitGraphHeader& h) {
     return h.n_rows + h.image_bytes;
 }
 
-/// The thresholds of a fit graph in the chunk's units: those of the second
-/// adjacency when the fit reads `.mgraph`, of `.nbr` otherwise.
-void fit_graph_thresholds(const ChunkQuantiles& quantiles, bool second_graph, double ratio,
-                          double* threshold, double* min_edge_length) {
-    *threshold = (second_graph ? quantiles.clustering_long_edge_threshold_log
-                               : quantiles.long_edge_threshold_log) + std::log10(ratio);
-    *min_edge_length = (second_graph ? quantiles.clustering_min_edge_length
-                                     : quantiles.min_edge_length) * ratio;
-}
-
 /// The filtered graph cache of one chunk, written once after the quantiles fix
 /// the thresholds. Phase 1 removed the caches of every chunk it rewrote, so
 /// this always writes.
 void write_mrf_fit_graph(const std::string& dir, const ChunkPhase1Info& info,
-                         const ChunkQuantiles& quantiles, bool second_graph) {
+                         const ChunkQuantiles& quantiles) {
     const double ratio = quantiles.normalization_factor / info.normalization_factor;
-    double threshold = 0.0, min_edge_length = 0.0;
-    fit_graph_thresholds(quantiles, second_graph, ratio, &threshold, &min_edge_length);
+    const double threshold = quantiles.long_edge_threshold_log + std::log10(ratio);
+    const double min_edge_length = quantiles.min_edge_length * ratio;
     const std::string path = chunk_mrf_fit_graph_path(dir, info.chunk_id);
 
     const std::int64_t n_rows = info.rows;
@@ -1780,7 +1575,7 @@ void write_mrf_fit_graph(const std::string& dir, const ChunkPhase1Info& info,
         throw std::runtime_error("chunk fits: a chunk of " + std::to_string(n_rows) +
                                  " rows does not fit the 32-bit fit graph");
     ChunkEdgeFile edges;
-    read_unfiltered_edges(dir, info.chunk_id, &edges, second_graph);
+    read_unfiltered_edges(dir, info.chunk_id, &edges);
     const std::int64_t unfiltered = edges.n_edges;
 
     // The filtered list keeps the phase-1 order, which is sorted by (src, dst)
@@ -1820,7 +1615,7 @@ void write_mrf_fit_graph(const std::string& dir, const ChunkPhase1Info& info,
     MrfFitGraphHeader header;
     header.chunk_id = info.chunk_id;
     header.index_bytes = static_cast<std::int64_t>(sizeof(Idx));
-    header.flags = second_graph ? kMrfFitGraphSecondGraph : 0;
+    header.flags = 0;
     header.n_rows = n_rows;
     header.n_edges = kept;
     header.unfiltered_edges = unfiltered;
@@ -1871,9 +1666,8 @@ MrfChunkGraph read_mrf_fit_graph(const std::string& dir, const ChunkPhase1Info& 
 /// Write the filtered clustering graph of one chunk and read it back: the
 /// cache is what every iteration of the fit reads.
 MrfChunkGraph load_mrf_graph(const std::string& dir, const ChunkPhase1Info& info,
-                             const ChunkQuantiles& quantiles,
-                             bool prefer_second_graph = true) {
-    write_mrf_fit_graph(dir, info, quantiles, prefer_second_graph);
+                             const ChunkQuantiles& quantiles) {
+    write_mrf_fit_graph(dir, info, quantiles);
     return read_mrf_fit_graph(dir, info);
 }
 
@@ -1998,10 +1792,6 @@ ProfileFitResult fit_profile_chunks(const std::string& dir,
     const int dense_max = options.dense_whitening_max_genes > 0
         ? options.dense_whitening_max_genes : ica_dense_whitening_max_genes;
     const bool dense = n_genes <= dense_max;
-    // A piece that is one chunk sees the graph stage's second (post-jitter)
-    // adjacency; a piece cut into several chunks uses the confidence graph of
-    // `.nbr`, which is the graph the shared thresholds were measured on.
-    const bool second_graph = chunks.size() == 1;
 
     std::int64_t total_rows = 0;
     std::int64_t n_core = 0;
@@ -2012,8 +1802,8 @@ ProfileFitResult fit_profile_chunks(const std::string& dir,
 
     // Write the filtered clustering graph once. Every later iteration reads
     // this compact-image cache (or holds it resident), never the phase-1
-    // `.nbr` and `.mgraph` again. The image is what the fit holds, so the
-    // residency decision counts the image, not a rebuilt plain CSR.
+    // `.nbr` again. The image is what the fit holds, so the residency decision
+    // counts the image, not a rebuilt plain CSR.
     std::int64_t graph_file_bytes = 0;
     // Per chunk: the bytes it holds when resident (the core flags, the compact
     // image and the input) and the bytes one iteration reads from its files.
@@ -2023,7 +1813,7 @@ ProfileFitResult fit_profile_chunks(const std::string& dir,
     chunk_stream_bytes.reserve(chunks.size());
     std::int64_t largest_rows = 0;
     for (const auto& info : chunks) {
-        write_mrf_fit_graph(dir, info, quantiles, second_graph);
+        write_mrf_fit_graph(dir, info, quantiles);
         std::error_code ec;
         const std::int64_t graph_bytes = static_cast<std::int64_t>(fs::file_size(
             chunk_mrf_fit_graph_path(dir, info.chunk_id), ec));
@@ -2263,7 +2053,6 @@ ProfileFitResult fit_profile_chunks(const std::string& dir,
                 chunk->core.data(), probs, &e_step_records);
             total.max_diff = std::max(total.max_diff, stats.max_diff);
             total.changed += stats.changed;
-            total.above_tol += stats.above_tol;
             total.above_tol_counted += stats.above_tol_counted;
             const std::vector<std::uint8_t>* core = &chunk->core;
             accumulate_profile_sums(*input, core, probs, n_clusters, &sums);
@@ -2277,10 +2066,12 @@ ProfileFitResult fit_profile_chunks(const std::string& dir,
         result.max_diffs.push_back(total.max_diff);
         result.change_fracs.push_back(static_cast<double>(total.changed) /
                                       static_cast<double>(std::max<std::int64_t>(1, n_core)));
+        // The stop rule and the reported share count the core rows only (the
+        // monolith's rule on the piece's core molecules).
         const double above_tol_frac = static_cast<double>(total.above_tol_counted) /
                                       static_cast<double>(std::max<std::int64_t>(1, n_core));
         result.above_tol_fracs.push_back(above_tol_frac);
-        above_tol_counts.push_back(total.above_tol);
+        above_tol_counts.push_back(total.above_tol_counted);
         if (options.log) {
             const double iter_seconds = seconds_since(iter_t0);
             spdlog::info("Profile iteration {}: max_diff={:.4f}, share_above_tol={:.2e}, "
@@ -2299,7 +2090,8 @@ ProfileFitResult fit_profile_chunks(const std::string& dir,
                 spdlog::info("Chunk profile fit converged after {} iterations. Max diff: {:.4f}. "
                              "Share changed by >= {}: {:.2e}.", result.iterations, total.max_diff,
                              options.cluster_tolerance,
-                             static_cast<double>(total.above_tol) / static_cast<double>(n_core));
+                             static_cast<double>(total.above_tol_counted) /
+                                 static_cast<double>(n_core));
             break;
         }
     }
@@ -2419,6 +2211,7 @@ ChunkFitChunk shared_chunk_entry(const ChunkPhase1Info& info, int n_cells_init,
     out.core_rows = info.core_rows;
     out.edges = info.edges;
     out.n_cells_init = n_cells_init;
+    out.jittered_points = info.jittered_points;
     out.normalization_factor = info.normalization_factor;
     out.noise = noise;
     return out;
@@ -2488,8 +2281,8 @@ GlobalParams piece_global_params(const PieceInputs& inputs, const ChunkFitOption
     params.molecule_count = n_molecules;
     params.noise = noise;
     GraphParams graph;
-    graph.long_edge_threshold_log = quantiles.clustering_long_edge_threshold_log;
-    graph.min_edge_length = quantiles.clustering_min_edge_length;
+    graph.long_edge_threshold_log = quantiles.long_edge_threshold_log;
+    graph.min_edge_length = quantiles.min_edge_length;
     graph.normalization_factor = quantiles.normalization_factor;
     params.graph = graph;
     return params;
@@ -2541,6 +2334,7 @@ std::int64_t exact_far_distances(const std::string& dir, const std::vector<Chunk
     struct Far {
         std::int64_t input_row;
         double x, y, z;
+        double radius;  ///< the phase-1 distance: an upper bound of the exact one
     };
     std::vector<Far> far;
     ChunkStore store(dir);
@@ -2553,23 +2347,21 @@ std::int64_t exact_far_distances(const std::string& dir, const std::vector<Chunk
         file.read(h.distance_offset, 0, h.n_rows, &distances);
         file.read(h.core_offset, 0, h.n_rows, &core);
         file.read(h.row_offset, 0, h.n_rows, &store_row);
-        std::vector<std::int32_t> wanted;
-        for (std::int64_t i = 0; i < h.n_rows; ++i) {
-            if (core[static_cast<std::size_t>(i)] && distances[static_cast<std::size_t>(i)] > halo)
-                wanted.push_back(store_row[static_cast<std::size_t>(i)]);
-        }
+        std::vector<std::pair<std::int32_t, double>> wanted;
+        for (std::int64_t i = 0; i < h.n_rows; ++i)
+            if (core[static_cast<std::size_t>(i)] &&
+                distances[static_cast<std::size_t>(i)] > halo)
+                wanted.emplace_back(store_row[static_cast<std::size_t>(i)],
+                                    distances[static_cast<std::size_t>(i)]);
         if (wanted.empty()) continue;
         std::sort(wanted.begin(), wanted.end());
         ChunkRowStream rows(store, info.chunk_id);
-        std::int32_t row = 0;
-        std::size_t w = 0;
-        while (w < wanted.size() && rows.next()) {
-            if (row == wanted[w]) {
-                const ChunkStoreRow& r = rows.row();
-                far.push_back({r.input_row, r.x, r.y, r.z});
-                ++w;
-            }
-            ++row;
+        for (std::int32_t row = 0, w = 0;
+             w < static_cast<std::int32_t>(wanted.size()) && rows.next(); ++row) {
+            if (row != wanted[static_cast<std::size_t>(w)].first) continue;
+            const ChunkStoreRow& r = rows.row();
+            far.push_back({r.input_row, r.x, r.y, r.z,
+                           wanted[static_cast<std::size_t>(w++)].second});
         }
     }
     if (far.empty()) return 0;
@@ -2577,86 +2369,118 @@ std::int64_t exact_far_distances(const std::string& dir, const std::vector<Chunk
               [](const Far& a, const Far& b) { return a.input_row < b.input_row; });
     const bool has_z = std::any_of(phase1.begin(), phase1.end(),
                                    [](const ChunkPhase1Info& c) { return c.has_z; });
-    const int dims = has_z ? 3 : 2;
-    Eigen::MatrixXd queries(dims, static_cast<Eigen::Index>(far.size()));
+
+    // Index the queries by grid cells of the halo width: a molecule is listed
+    // in every cell its ball of radius `radius` touches, so every core row
+    // within `radius` of it finds it in its own cell.
+    struct Cell {
+        std::int64_t x = 0, y = 0;
+        bool operator==(const Cell& o) const { return x == o.x && y == o.y; }
+    };
+    struct CellHash {
+        std::size_t operator()(const Cell& c) const {
+            const std::uint64_t h = static_cast<std::uint64_t>(c.x);
+            return static_cast<std::size_t>(
+                h ^ (static_cast<std::uint64_t>(c.y) * 0x9e3779b97f4a7c15ULL +
+                     (h << 6) + (h >> 2)));
+        }
+    };
+    auto cell_of = [halo](double x, double y) {
+        return Cell{static_cast<std::int64_t>(std::floor(x / halo)),
+                    static_cast<std::int64_t>(std::floor(y / halo))};
+    };
+    std::unordered_map<Cell, std::vector<int>, CellHash> grid;
+    std::unordered_map<std::int64_t, int> far_by_row;
     for (std::size_t u = 0; u < far.size(); ++u) {
-        queries(0, static_cast<Eigen::Index>(u)) = far[u].x;
-        queries(1, static_cast<Eigen::Index>(u)) = far[u].y;
-        if (has_z) queries(2, static_cast<Eigen::Index>(u)) = far[u].z;
+        const Far& f = far[u];
+        far_by_row[f.input_row] = static_cast<int>(u);
+        const std::int64_t ix0 =
+            static_cast<std::int64_t>(std::floor((f.x - f.radius) / halo)) - 1;
+        const std::int64_t ix1 =
+            static_cast<std::int64_t>(std::floor((f.x + f.radius) / halo)) + 1;
+        const std::int64_t iy0 =
+            static_cast<std::int64_t>(std::floor((f.y - f.radius) / halo)) - 1;
+        const std::int64_t iy1 =
+            static_cast<std::int64_t>(std::floor((f.y + f.radius) / halo)) + 1;
+        for (std::int64_t ix = ix0; ix <= ix1; ++ix)
+            for (std::int64_t iy = iy0; iy <= iy1; ++iy)
+                grid[Cell{ix, iy}].push_back(static_cast<int>(u));
     }
 
-    // The k smallest distances of every far molecule over all chunks' cores
-    // (the molecule itself, at 0, is neighbour 0, as in the monolith).
+    // Stream every chunk's rows once: update the k smallest distances of the
+    // far molecules listed in the row's cell and record the far molecules'
+    // copies (processing row per chunk). No chunk is loaded and no tree is
+    // built.
     const int k = nn_id + 1;
     std::vector<std::vector<double>> best(far.size());
-    std::vector<std::vector<std::pair<int, std::int32_t>>> copies(far.size());  // (chunk index, row)
+    std::vector<std::vector<std::pair<std::int32_t, int>>> copies(phase1.size());
+    std::vector<std::int64_t> distance_offsets(phase1.size());
     for (std::size_t c = 0; c < phase1.size(); ++c) {
         const ChunkPhase1Info& info = phase1[c];
-        std::vector<std::uint8_t> core;
-        MoleculeData data = store.load_chunk(info.chunk_id, &core);
-        // Where the far molecules sit in this chunk (core or halo), in its
-        // processing order.
+        std::vector<std::int32_t> row_offset;
         {
-            NbrFile file(chunk_nbr_path(dir, info.chunk_id));
-            std::vector<std::int32_t> store_row;
-            file.read(file.header().row_offset, 0, file.header().n_rows, &store_row);
-            for (std::size_t i = 0; i < store_row.size(); ++i) {
-                const std::int64_t input_row =
-                    data.input_row[static_cast<std::size_t>(store_row[i])];
-                const auto it = std::lower_bound(
-                    far.begin(), far.end(), input_row,
-                    [](const Far& f, std::int64_t r) { return f.input_row < r; });
-                if (it != far.end() && it->input_row == input_row) {
-                    copies[static_cast<std::size_t>(it - far.begin())].emplace_back(
-                        static_cast<int>(c), static_cast<std::int32_t>(i));
+            NbrFile nbr(chunk_nbr_path(dir, info.chunk_id));
+            distance_offsets[c] = nbr.header().distance_offset;
+            nbr.read(nbr.header().row_offset, 0, info.rows, &row_offset);
+        }
+        std::vector<std::int32_t> processing_of_store(static_cast<std::size_t>(info.rows));
+        for (std::int64_t i = 0; i < info.rows; ++i)
+            processing_of_store[static_cast<std::size_t>(
+                row_offset[static_cast<std::size_t>(i)])] = static_cast<std::int32_t>(i);
+        ChunkRowStream rows(store, info.chunk_id);
+        for (std::int32_t row = 0; rows.next(); ++row) {
+            const ChunkStoreRow& r = rows.row();
+            const auto it = grid.find(cell_of(r.x, r.y));
+            if (it == grid.end()) continue;
+            if (r.core) {
+                for (int u : it->second) {
+                    const Far& f = far[static_cast<std::size_t>(u)];
+                    const double dx = f.x - r.x;
+                    const double dy = f.y - r.y;
+                    double squared = dx * dx + dy * dy;
+                    if (has_z) {
+                        const double dz = f.z - r.z;
+                        squared += dz * dz;
+                    }
+                    const double d = std::sqrt(squared);
+                    auto& heap = best[static_cast<std::size_t>(u)];
+                    if (static_cast<int>(heap.size()) < k) {
+                        heap.push_back(d);
+                        std::push_heap(heap.begin(), heap.end());
+                    } else if (d < heap.front()) {
+                        std::pop_heap(heap.begin(), heap.end());
+                        heap.back() = d;
+                        std::push_heap(heap.begin(), heap.end());
+                    }
                 }
             }
-        }
-        const std::int64_t n_core = count_ones(core);
-        if (n_core == 0) continue;
-        Eigen::MatrixXd tree(dims, static_cast<Eigen::Index>(n_core));
-        std::int64_t col = 0;
-        for (std::int64_t i = 0; i < data.n_molecules(); ++i) {
-            if (!core[static_cast<std::size_t>(i)]) continue;
-            tree(0, static_cast<Eigen::Index>(col)) = data.x[static_cast<std::size_t>(i)];
-            tree(1, static_cast<Eigen::Index>(col)) = data.y[static_cast<std::size_t>(i)];
-            if (has_z) tree(2, static_cast<Eigen::Index>(col)) = data.z[static_cast<std::size_t>(i)];
-            ++col;
-        }
-        data = MoleculeData();
-        const KnnResult<NarrowMoleculeIndex> knn =
-            knn_parallel<NarrowMoleculeIndex>(tree, queries, k);
-        for (std::size_t u = 0; u < far.size(); ++u) {
-            const double* d = knn.dist_row(static_cast<std::int64_t>(u));
-            std::vector<double> merged;
-            merged.reserve(best[u].size() + static_cast<std::size_t>(knn.k));
-            std::merge(best[u].begin(), best[u].end(), d, d + knn.k, std::back_inserter(merged));
-            if (merged.size() > static_cast<std::size_t>(k)) merged.resize(static_cast<std::size_t>(k));
-            best[u] = std::move(merged);
+            const auto match = far_by_row.find(r.input_row);
+            if (match != far_by_row.end()) {
+                copies[c].emplace_back(
+                    processing_of_store[static_cast<std::size_t>(row)], match->second);
+            }
         }
     }
 
-    // Replace the distance in every chunk that holds the molecule.
-    std::vector<std::vector<std::pair<std::int32_t, double>>> patches(phase1.size());
+    std::vector<double> kth(far.size());
     for (std::size_t u = 0; u < far.size(); ++u) {
         if (best[u].empty()) continue;
-        const std::size_t kth = std::min(static_cast<std::size_t>(nn_id), best[u].size() - 1);
-        for (const auto& [c, row] : copies[u]) {
-            patches[static_cast<std::size_t>(c)].emplace_back(row, best[u][kth]);
-        }
+        std::sort(best[u].begin(), best[u].end());
+        kth[u] = best[u][std::min<std::size_t>(static_cast<std::size_t>(nn_id),
+                                               best[u].size() - 1)];
     }
+    std::vector<std::vector<double>>().swap(best);
+
+    // Replace the distance in every chunk that holds the molecule.
     for (std::size_t c = 0; c < phase1.size(); ++c) {
-        if (patches[c].empty()) continue;
+        if (copies[c].empty()) continue;
         const std::string path = chunk_nbr_path(dir, phase1[c].chunk_id);
-        std::int64_t offset = 0;
-        {
-            NbrFile file(path);
-            offset = file.header().distance_offset;
-        }
         std::fstream f(path, std::ios::binary | std::ios::in | std::ios::out);
         if (!f) throw std::runtime_error("chunk fits: cannot update '" + path + "'");
-        for (const auto& [row, d] : patches[c]) {
-            f.seekp(offset + static_cast<std::int64_t>(row) * static_cast<std::int64_t>(sizeof(double)));
+        for (const auto& [row, u] : copies[c]) {
+            const double d = kth[static_cast<std::size_t>(u)];
+            f.seekp(distance_offsets[c] +
+                    static_cast<std::int64_t>(row) * static_cast<std::int64_t>(sizeof(double)));
             f.write(reinterpret_cast<const char*>(&d), sizeof(d));
         }
         f.flush();
@@ -3026,10 +2850,6 @@ std::string chunk_noise_cache_path(const std::string& dir, int chunk_id) {
 
 std::string chunk_mrf_input_path(const std::string& dir, int chunk_id) {
     return scratch_path(dir, ScratchKind::ChunkMrfInput, chunk_id);
-}
-
-std::string chunk_mrf_graph_path(const std::string& dir, int chunk_id) {
-    return scratch_path(dir, ScratchKind::ChunkMrfGraph, chunk_id);
 }
 
 std::string chunk_mrf_fit_graph_path(const std::string& dir, int chunk_id) {
@@ -3800,27 +3620,7 @@ ChunkQuantiles compute_chunk_quantiles_of_edges(const std::string& dir,
 ChunkQuantiles compute_chunk_quantiles(const std::string& dir,
                                        const std::vector<ChunkPhase1Info>& chunks,
                                        double piece_factor) {
-    ChunkQuantiles out = compute_chunk_quantiles_of_edges(dir, chunks, piece_factor);
-    out.clustering_long_edge_threshold_log = out.long_edge_threshold_log;
-    out.clustering_min_edge_length = out.min_edge_length;
-    // A chunk with duplicate points segments on its second adjacency; the
-    // monolith records the graph thresholds on that one (XCUT-1). The noise
-    // quantiles and the thresholds of a fit on `.nbr` stay with the first.
-    std::vector<ChunkPhase1Info> second = chunks;
-    bool any = false;
-    for (auto& info : second) {
-        info.clustering_graph = has_mrf_graph(dir, info.chunk_id);
-        any = any || info.clustering_graph;
-    }
-    if (any) {
-        const ChunkQuantiles g = compute_chunk_quantiles_of_edges(dir, second, piece_factor);
-        out.clustering_long_edge_threshold_log = g.long_edge_threshold_log;
-        out.clustering_min_edge_length = g.min_edge_length;
-        out.n_kept_edges = g.n_kept_edges;
-        out.passes += g.passes;
-        out.seconds += g.seconds;
-    }
-    return out;
+    return compute_chunk_quantiles_of_edges(dir, chunks, piece_factor);
 }
 
 ChunkComponentFit fit_chunk_component(const std::string& dir, int component,
@@ -3844,14 +3644,12 @@ ChunkComponentFit fit_chunk_component(const std::string& dir, int component,
         for (const auto& info : phase1) {
             spdlog::info("Chunk {} of piece {} ({} of {}): {} molecules ({} core, {} halo), "
                          "{} edges ({} counted), normalisation factor {:.6g}, {:.1f} s "
-                         "(prepare {:.1f}, confidence graph {:.1f}, graph recomputation {:.1f}, "
-                         "{} jittered).",
+                         "({} jittered).",
                          info.chunk_id, component, info.local_id, static_cast<int>(phase1.size()),
                          format_count(info.rows), format_count(info.core_rows),
                          format_count(info.rows - info.core_rows), format_count(info.edges),
                          format_count(info.counted_edges), info.normalization_factor,
-                         info.seconds, info.prepare_seconds, info.confidence_adjacency_seconds,
-                         info.graph_adjacency_seconds, info.jittered_points);
+                         info.seconds, info.jittered_points);
         }
     }
 
@@ -4098,6 +3896,7 @@ void write_chunk_fits_json(const std::string& dir, const std::vector<ChunkCompon
             chunks.push_back({
                 {"id", chunk.chunk_id},
                 {"local_id", chunk.local_id},
+                {"jittered_points", chunk.jittered_points},
                 {"core_molecules", chunk.core_rows},
                 {"halo_molecules", chunk.rows - chunk.core_rows},
                 {"n_cells_init", chunk.n_cells_init},

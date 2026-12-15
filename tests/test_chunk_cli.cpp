@@ -171,10 +171,10 @@ TEST(ChunkCli, OneChunkPieceHasTheMonolithsOutputSchemas) {
     }
 }
 
-// XCUT-1: with coincident molecules the monolith records the graph thresholds
-// on its second adjacency (the one it segments on). A one-chunk piece must do
-// the same, at several threads and for enough iterations that a drift of the
-// E-step shows in the labels.
+// E-31 / XCUT-1: with coincident molecules one adjacency serves the confidence
+// stage and the graph stage, so a one-chunk piece writes the monolith's bytes,
+// at several threads and for enough iterations that a drift of the E-step
+// shows in the labels.
 TEST(ChunkCli, OneChunkPieceWithCoincidentMoleculesWritesTheMonolithsOutputs) {
     TempDir tmp("chunk_identity_dup");
     const std::string f = write_field(tmp, "field.csv", 20, 15, 11, 400, /*coincident_pairs=*/2);
@@ -185,7 +185,8 @@ TEST(ChunkCli, OneChunkPieceWithCoincidentMoleculesWritesTheMonolithsOutputs) {
     ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
     r = run_cli(tmp, "run '" + f + "'" + opts + " --chunks-force -o '" + chunk + "'");
     ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
-    for (const char* file : {"segmentation.csv", "segmentation_cell_stats.csv"}) {
+    for (const char* file : {"segmentation.csv", "segmentation_cell_stats.csv",
+                             "segmentation_polygons_2d.json", "segmentation_counts.tsv"}) {
         EXPECT_EQ(read_text_file(fs::path(mono) / file), read_text_file(fs::path(chunk) / file))
             << file;
     }
@@ -220,10 +221,9 @@ std::string write_field_3d_with_copies(const TempDir& tmp, const std::string& na
     return tmp.file(name);
 }
 
-// FITSB-1: a piece that is one chunk fits the MRF on the second adjacency, whose
-// edge count differs from the first one's in 3D when molecules share their
-// coordinates; the fit graph's check compared it with the first graph's count
-// and the run stopped with "does not match the fit graph".
+// E-31: a piece that is one chunk fits the MRF on the confidence adjacency,
+// the same graph the monolith fits in 3D when molecules share their
+// coordinates; the old second adjacency with a different edge count is gone.
 TEST(ChunkCli, OneChunkPieceOf3dDataWithCopiedMoleculesRunsAndWritesTheMonolithsOutputs) {
     TempDir tmp("chunk_3d_copies");
     const std::string f = write_field_3d_with_copies(tmp, "field.csv", 5, 1000);

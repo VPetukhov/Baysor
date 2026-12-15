@@ -460,10 +460,10 @@ TEST(ChunkFits, SingleChunkReproducesTheMonolithParamsAndConfidences) {
     }
 }
 
-// XCUT-1: coordinates on a grid make duplicate points, so the monolith records
-// its graph thresholds on the second adjacency (the one it segments on). The
-// piece's `GraphParams` must be those, not the confidence graph's.
-TEST(ChunkFits, SingleChunkWithDuplicatePointsRecordsTheSecondAdjacencysThresholds) {
+// E-31: coordinates on a grid make duplicate points; the graph stage uses the
+// confidence stage's edges (one triangulation, one jitter). The monolith and a
+// one-chunk piece record the same thresholds and there is no second adjacency.
+TEST(ChunkFits, SingleChunkWithDuplicatePointsUsesTheConfidenceAdjacencyThresholds) {
     TempDir dir("chunk_single_dup");
     const StoreFixture fixture = build_store(dir, 3, 60.0, /*single_chunk=*/true,
                                              /*halo_um=*/100.0, /*budget=*/1,
@@ -477,18 +477,19 @@ TEST(ChunkFits, SingleChunkWithDuplicatePointsRecordsTheSecondAdjacencysThreshol
     const ChunkFitOptions opts = fit_options(10);
     const ChunkComponentFit fit = fit_chunk_component(fixture.store, 1, opts);
     ASSERT_EQ(fit.chunks.size(), 1u);
-    EXPECT_TRUE(std::filesystem::exists(chunk_mrf_graph_path(fixture.store, 1)))
-        << "the fixture has no duplicate point";
+    EXPECT_GT(fit.chunks.front().jittered_points, 0) << "the fixture has no duplicate point";
+    EXPECT_FALSE(std::filesystem::exists(std::filesystem::path(fixture.store) / "chunk-1.mgraph"));
     const GlobalParams params = read_global_params(chunk_component_params_path(fixture.store, 1));
     ASSERT_TRUE(params.graph.has_value());
     EXPECT_EQ(std::memcmp(&params.graph->long_edge_threshold_log,
                           &mono.graph.long_edge_threshold_log, sizeof(double)), 0);
     EXPECT_EQ(std::memcmp(&params.graph->min_edge_length, &mono.graph.min_edge_length,
                           sizeof(double)), 0);
-    // The fit graph of a piece that is not read from `.mgraph` keeps the first
-    // adjacency's thresholds: the two sets differ here.
-    EXPECT_NE(std::memcmp(&fit.quantiles.long_edge_threshold_log,
-                          &fit.quantiles.clustering_long_edge_threshold_log, sizeof(double)), 0);
+    // One pair of thresholds: the fit's quantiles are the parameters'.
+    EXPECT_EQ(std::memcmp(&fit.quantiles.long_edge_threshold_log,
+                          &params.graph->long_edge_threshold_log, sizeof(double)), 0);
+    EXPECT_EQ(std::memcmp(&fit.quantiles.min_edge_length, &params.graph->min_edge_length,
+                          sizeof(double)), 0);
 }
 
 TEST(ChunkFits, NoiseCacheStorageModesAgreeAndReportTheirIo) {
@@ -795,6 +796,41 @@ TEST(MrfChunks, SingleChunkMatchesMonolithTrajectoryLabelsAndMatrix) {
                           static_cast<std::size_t>(chunk_matrix.size()) * sizeof(double)), 0);
 }
 
+// FITSB-OD-1: the stop rule of a cut piece counts core rows only, the same
+// count the report plots; a chunk with a whole-piece halo repeats many rows
+// that must not delay the stop.
+TEST(MrfChunks, CutPieceStopRuleCountsCoreRowsOnly) {
+    TempDir dir("mrf_stop_core");
+    const StoreFixture fixture = build_store(dir, 3, 60.0, /*single_chunk=*/false,
+                                             /*halo_um=*/1000.0, /*budget=*/300);
+    ChunkFitOptions opts = mrf_fit_options();
+    opts.cluster_max_iters = 300;
+    const ChunkComponentFit fit = fit_chunk_component(fixture.store, 1, opts);
+    ASSERT_GE(fit.chunks.size(), 2u);
+    ASSERT_FALSE(fit.profile_above_tol_fracs.empty());
+    const std::int64_t n_core = fit.n_molecules;
+    const int window = fit.profile_stop_window;
+    ASSERT_GT(window, 0);
+    const auto& fracs = fit.profile_above_tol_fracs;
+    int core_stop = -1;
+    for (std::size_t t = 0; t < fracs.size() && core_stop < 0; ++t) {
+        if (t + 1 < static_cast<std::size_t>(window)) continue;
+        bool low = true;
+        for (std::size_t u = t + 1 - static_cast<std::size_t>(window); u <= t; ++u) {
+            const std::int64_t count = static_cast<std::int64_t>(
+                std::llround(fracs[u] * static_cast<double>(n_core)));
+            if (count > n_core / 1000) {
+                low = false;
+                break;
+            }
+        }
+        if (low) core_stop = static_cast<int>(t + 1);
+    }
+    EXPECT_EQ(fit.profile_converged, core_stop > 0);
+    if (fit.profile_converged) EXPECT_EQ(fit.profile_iterations, core_stop);
+    else EXPECT_LT(core_stop, 0);
+}
+
 TEST(MrfChunks, SeveralChunksDoNotDependOnThreadsOrProbabilityStorage) {
     TempDir dir("mrf_threads");
     const StoreFixture fixture = build_store(dir, 3, 60.0, /*single_chunk=*/false,
@@ -867,7 +903,7 @@ TEST(MrfChunks, GraphStorageModesMatchAndReportTheirIo) {
 
     // The per-iteration read model of the fallback: the compact fit graph and
     // the MRF input once, plus the probability file read and write. It does
-    // not contain the phase-1 `.nbr` or `.mgraph`.
+    // not contain the phase-1 `.nbr`.
     std::int64_t rows = 0;
     std::int64_t graph_bytes = 0;
     std::int64_t input_bytes = 0;
@@ -1602,10 +1638,9 @@ TEST(ChunkFits, StreamedQuantilesMatchFullSortOverSeeds) {
     }
 }
 
-// The prepared adjacency: the normalize + duplicate search is shared by the
-// confidence stage's graph and the graph stage's recomputation, which the
-// monolith takes with fresh jitter draws. The result must stay bitwise the one
-// `adjacency_list` builds twice, and the draws must be the same.
+// The prepared adjacency: the normalize + duplicate search is done once and
+// the graph is built with the jitter draws `adjacency_list` takes. The result
+// must stay bitwise the one `adjacency_list` builds, and the draws the same.
 TEST(ChunkFits, PreparedAdjacencyMatchesTheFullBuild) {
     for (const bool duplicates : {false, true}) {
         for (const bool three_d : {false, true}) {
@@ -1653,8 +1688,7 @@ TEST(ChunkFits, PreparedAdjacencyMatchesTheFullBuild) {
 
             EXPECT_EQ(after_prepared_first, after_first);
             EXPECT_DOUBLE_EQ(normalization_factor, first.normalization_factor);
-            // Both graphs record the same normalization factor (the `.mgraph`
-            // header and the segmentation's thresholds read it).
+            // Both builds record the same normalization factor.
             EXPECT_DOUBLE_EQ(prepared_first.normalization_factor, first.normalization_factor);
             EXPECT_DOUBLE_EQ(prepared_second.normalization_factor, second.normalization_factor);
             EXPECT_EQ(prepared_first.duplicates, first.duplicates);

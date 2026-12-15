@@ -532,7 +532,7 @@ int dry_run(
                 const double chunk_peak = static_cast<double>(largest_chunk_peak(chunks.plan));
                 std::cout << "Chunk scratch: about " << format_bytes(static_cast<double>(scratch))
                           << " for " << chunks.plan.chunks.size() << " chunk file(s): the .mol "
-                             "store with its gene side file, the phase-1 .nbr, .mgraph and the "
+                             "store with its gene side file, the phase-1 .nbr and the "
                              "fits' .nzg/.mrfg caches, the segmentation's .seg files and the "
                              "finalisation's cells and polygon streams; "
                              "the largest chunk is predicted to peak at "

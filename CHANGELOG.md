@@ -140,6 +140,11 @@ All notable changes to the C++ line of Baysor are documented here.
   outputs stay in input row order). Results change from cpp-0.9.0 as a
   reordering of the input rows would; CPU time roughly halves on
   Atera-ordered slides.
+- **One adjacency for the segmentation graph.** The graph stage uses the
+  confidence stage's edges, so near-duplicate coordinates are jittered once
+  per run in both the monolith and chunked runs; a one-chunk piece writes the
+  monolith's bytes on every input. Results change on data with near-duplicate
+  points.
 - **Automatic NCV neighbourhoods are capped at 400** unless
   `min_molecules_per_cell` is larger. Above 4,000 genes, NCV colours and
   Louvain/Leiden clustering differ from cpp-0.9.0; segmentation with MRF is

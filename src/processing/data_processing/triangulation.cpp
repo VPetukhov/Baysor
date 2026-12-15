@@ -92,21 +92,6 @@ Eigen::MatrixXd normalize_points(const Eigen::MatrixXd& points, double* normaliz
     return out;
 }
 
-void replay_confidence_jitter_rng(const Eigen::MatrixXd& points, int passes) {
-    if (points.cols() <= 1 || passes <= 0) return;
-    // The duplicate search is the same one normalize_points_inplace() makes;
-    // each pass then draws `dims` values per duplicate point. The values
-    // themselves are not used, only the stream position.
-    Eigen::MatrixXd copy = points;
-    normalize_points_only(copy);
-    const auto preparation = prepare_adjacency(copy);
-    auto& rng = global_xoshiro_rng();
-    const std::int64_t draws = static_cast<std::int64_t>(points.rows()) *
-                               static_cast<std::int64_t>(preparation.duplicates.size()) *
-                               passes;
-    for (std::int64_t i = 0; i < draws; ++i) rng.rand_float64();
-}
-
 // ============================================================================
 // filter_long_edges
 // ============================================================================

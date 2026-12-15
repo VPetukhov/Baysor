@@ -32,7 +32,6 @@ enum class ScratchKind : int {
     ChunkNbr,
     ChunkNoiseCache,
     ChunkMrfInput,
-    ChunkMrfGraph,
     ChunkMrfFitGraph,
     ChunkConfidence,
     ChunkMrfProbabilities,

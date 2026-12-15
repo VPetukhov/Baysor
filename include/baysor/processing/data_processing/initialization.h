@@ -48,8 +48,7 @@ template<class IdxT = NarrowMoleculeIndex>
 MoleculeGraph<IdxT> build_molecule_graph_compact(
     const MoleculeData& data,
     bool filter = true,
-    /// Unfiltered edges from a previous build to reuse (then filtered here);
-    /// rebuilt with fresh jitter draws only when it moved duplicate points.
+    /// Unfiltered edges from the confidence stage (then filtered here).
     std::optional<AdjacencyResult<IdxT>> precomputed_edges = std::nullopt,
     const GraphParams* fixed_graph = nullptr,
     GraphParams* recorded_graph = nullptr

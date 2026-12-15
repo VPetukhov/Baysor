@@ -416,9 +416,9 @@ and the cells left with the geometric rule by reason.
 ### Chunk scratch {#chunk-scratch-files}
 
 A [chunked run](resources.md#chunks) keeps its temporary files in
-`<output>/chunks` (or `--chunk-scratch`): the chunk store, the fits' graph and
-distance caches, the per-chunk segmentation, the stitch and the finalisation's
-fragments. They are scratch of the build that wrote them, not an output
+`<output>/chunks` (or `--chunk-scratch`): the chunk store, the phase-1
+neighbour files and the fits' graph and distance caches, the per-chunk
+segmentation, the stitch and the finalisation's fragments. They are scratch of the build that wrote them, not an output
 format: their layouts are documented next to the code that reads them, and
 another build refuses them (run without `--resume`). The run estimates their
 peak size before the first byte is written and stops, with the estimate and the

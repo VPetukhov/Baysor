@@ -11,9 +11,8 @@
 //   processing (Morton) order, i.e. exactly the order phase 1 used;
 // - the confidence is the stored posterior of the noise fit (`chunk-<id>.conf`);
 //   there is no neighbour search and no EM;
-// - the graph is the phase-1 unfiltered graph (`.mgraph` when the input has
-//   duplicate coordinates, `.nbr` otherwise) filtered with the piece's
-//   thresholds;
+// - the graph is the phase-1 unfiltered graph (`.nbr`), filtered with the
+//   piece's thresholds;
 // - the molecule clusters are the final MRF labels of the piece's fit
 //   (`chunk-<id>.labels`); there is no ICA and no MRF EM;
 // - `n_cells_init` is the chunk's share of the piece's count (`fits.json`).

@@ -60,17 +60,8 @@ struct ChunkPhase1Info {
     /// piece's prior-aware n_cells_init.
     std::vector<std::int64_t> prior_counts;
     double seconds = 0;
-    /// Phase-1 sub-timers: the normalization and duplicate search shared by
-    /// the two adjacencies, the confidence stage's graph, the graph stage's
-    /// recomputation (0 when no point was jittered) and the number of jittered
-    /// points.
-    double prepare_seconds = 0;
-    double confidence_adjacency_seconds = 0;
-    double graph_adjacency_seconds = 0;
+    /// The duplicate points the confidence stage's jitter moved.
     int jittered_points = 0;
-    /// Set on a copy by `compute_chunk_quantiles`: measure this chunk's edge
-    /// lengths on its second adjacency (`.mgraph`) instead of `.nbr`.
-    bool clustering_graph = false;
 };
 
 /// Paths of the files a chunked run leaves in the store.
@@ -80,7 +71,6 @@ std::string chunk_confidence_path(const std::string& dir, int chunk_id);
 /// probabilities of an iteration and the
 /// final cluster label of every row in the store's row order.
 std::string chunk_mrf_input_path(const std::string& dir, int chunk_id);
-std::string chunk_mrf_graph_path(const std::string& dir, int chunk_id);
 /// The filtered weighted clustering graph of the MRF fit, written once after
 /// the quantiles fix the thresholds (`chunk-<id>.mrfg`): the core flags and
 /// the fit's compact graph image.
@@ -100,25 +90,23 @@ std::string chunk_component_centres_path(const std::string& dir, int component);
 std::string chunk_component_params_path(const std::string& dir, int component);
 
 /// The chunk's unfiltered graph as phase 1 wrote it, in the chunk's processing
-/// order: the second (clustering) adjacency when phase 1 wrote one (the input
-/// has duplicate coordinates), the confidence adjacency otherwise. The lengths
-/// are in the chunk's normalised units and `normalization_factor` is the
-/// divisor they refer to, so a reader applies the piece's `GraphParams` with
-/// the same ratio the fits use.
+/// order: the confidence adjacency (the one graph stage the run builds). The
+/// lengths are in the chunk's normalised units and `normalization_factor` is
+/// the divisor they refer to, so a reader applies the piece's `GraphParams`
+/// with the same ratio the fits use.
 struct ChunkEdgeFile {
     std::int64_t n_rows = 0;
     std::int64_t n_core = 0;
     std::int64_t n_edges = 0;
     double normalization_factor = 1.0;
-    bool second_graph = false;            ///< `.mgraph` was used
     std::vector<std::uint8_t> core;       ///< 1 = core, processing order
     std::vector<std::int32_t> src;        ///< edge endpoints, processing order
     std::vector<std::int32_t> dst;
     std::vector<double> lengths;          ///< chunk-normalised edge lengths
 };
 
-/// Read `load_chunk_edge_file`'s inputs from `chunk-<id>.nbr` and, when it
-/// exists, `chunk-<id>.mgraph`. Throws on a missing or inconsistent file.
+/// Read `load_chunk_edge_file`'s inputs from `chunk-<id>.nbr`. Throws on a
+/// missing or inconsistent file.
 ChunkEdgeFile load_chunk_edge_file(const std::string& dir, int chunk_id);
 
 /// The k-th neighbour distance of every row of `chunk-<id>.nbr`, in the
@@ -148,13 +136,6 @@ struct ChunkQuantiles {
     /// 30 % quantile of the kept edges (piece-normalised), the segmentation
     /// graph's min_edge_length.
     double min_edge_length = 0.0;
-    /// The same two thresholds measured on the graph the segmentation uses
-    /// (the second adjacency of a chunk with duplicate points, which is the
-    /// graph the monolith records them on); equal to the two above when no
-    /// chunk of the piece has one. The fit graphs that read `.mgraph` and the
-    /// piece's `GraphParams` use these.
-    double clustering_long_edge_threshold_log = 0.0;
-    double clustering_min_edge_length = 0.0;
     /// 30 % quantile of the unfiltered edges (piece-normalised), the noise
     /// model's graph weight scale.
     double noise_min_edge_length = 0.0;
@@ -210,6 +191,7 @@ struct ChunkFitChunk {
     std::int64_t core_rows = 0;
     std::int64_t edges = 0;
     int n_cells_init = 0;
+    int jittered_points = 0;
     int iterations = 0;
     int profile_iterations = 0;  ///< MRF EM iterations of the piece/chunk
     double normalization_factor = 1.0;
