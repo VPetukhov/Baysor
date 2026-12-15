@@ -231,11 +231,10 @@ All notable changes to the C++ line of Baysor are documented here.
   per chunk); the NCV model format is version 2 and a file of another version
   is refused with a clear message.
 
-- **The dense ICA whitening's covariance and `W0' * Xc` run on the thread
-  pool** in fixed tiles/chunks instead of Eigen's GEMM, and the dense path is
-  used up to 1,000 genes instead of 3,000: the 2,000-gene panel's ICA stage
-  stays ~11.5 s (pool not faster on this host) while the truncated sparse path
-  takes 0.05 s on a 3,001-gene panel; the ICA start changes in the last bits,
+- **The dense ICA whitening is used up to 1,000 genes instead of 3,000:**
+  the truncated sparse path takes 0.05 s of ICA on the 2,000–3,001-gene panels
+  against ~11.5 s for the dense path (the pooled dense GEMM was measured no
+  faster and was dropped); the ICA start changes by the eigenvector signs,
   MRF clusters within noise.
 
 ### Fixed

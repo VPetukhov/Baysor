@@ -722,27 +722,6 @@ TEST(IcaTruncatedWhitening, ClusteringUsesTruncatedPathAboveThreshold) {
     }
 }
 
-TEST(IcaDenseWhitening, PooledCovarianceIsThreadIndependent) {
-    const GridInput in = make_ica_domains(60, 40, 4);
-    baysor::ClusteringResult ref;
-    {
-        baysor_test::PoolSizeGuard pool(1);
-        ref = baysor::cluster_molecules_ica(in.genes, baysor_test::as_graph(in.adj), in.confidence,
-                                            4, 0.01, 1.0, 300, /*verbose=*/false,
-                                            /*dense_whitening_max_genes=*/40);
-    }
-    ASSERT_EQ(ref.assignment.size(), in.genes.size());
-    for (int threads : {3, 8}) {
-        baysor_test::PoolSizeGuard pool(threads);
-        const auto res = baysor::cluster_molecules_ica(
-            in.genes, baysor_test::as_graph(in.adj), in.confidence, 4, 0.01, 1.0, 300,
-            /*verbose=*/false, /*dense_whitening_max_genes=*/40);
-        EXPECT_EQ(res.assignment, ref.assignment) << threads;
-        EXPECT_EQ(res.diffs, ref.diffs) << threads;
-        EXPECT_TRUE(res.exprs.cwiseEqual(ref.exprs).all()) << threads;
-    }
-}
-
 TEST(IcaTruncatedWhitening, SparseCoOccurrenceMatchesDenseBuilder) {
     GridInput in = make_ica_domains(50, 60, 8);
     std::mt19937 rng(2);

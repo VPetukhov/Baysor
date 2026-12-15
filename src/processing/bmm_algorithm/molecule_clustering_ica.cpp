@@ -173,51 +173,6 @@ Eigen::MatrixXd fast_ica_rotation(const Eigen::MatrixXd& Z) {
     return W;
 }
 
-// Eigen's GEMM must stay inline inside a Baysor pool worker: its own pool
-// would schedule work while the Baysor pool is busy.
-class EigenSingleThreadScope {
-public:
-    EigenSingleThreadScope() : previous_(std::max(1, Eigen::nbThreads())) {
-        Eigen::setNbThreads(1);
-    }
-    ~EigenSingleThreadScope() { Eigen::setNbThreads(previous_); }
-    EigenSingleThreadScope(const EigenSingleThreadScope&) = delete;
-    EigenSingleThreadScope& operator=(const EigenSingleThreadScope&) = delete;
-
-private:
-    int previous_;
-};
-
-// C = Xc * Xc' / (n_samples - 1) on the Baysor pool: fixed 128x128 tiles of
-// the symmetric covariance, lower tiles computed and mirrored. Each tile is
-// one task and sums its columns in the same order at every thread count.
-Eigen::MatrixXd dense_covariance(const Eigen::MatrixXd& Xc, std::int64_t n_samples) {
-    const Eigen::Index n_features = Xc.rows();
-    constexpr Eigen::Index kTile = 128;
-    const std::int64_t n_tiles =
-        static_cast<std::int64_t>((n_features + kTile - 1) / kTile);
-    Eigen::MatrixXd cov(n_features, n_features);
-    EigenSingleThreadScope single_threaded;
-    run_parallel_chunks(0, n_tiles * n_tiles, 1, Scheduling::Dynamic,
-                        [&](std::int64_t b, std::int64_t e, int) {
-        for (std::int64_t t = b; t < e; ++t) {
-            const std::int64_t ti = t / n_tiles;
-            const std::int64_t tj = t % n_tiles;
-            if (tj > ti) continue;
-            const Eigen::Index ri = static_cast<Eigen::Index>(ti * kTile);
-            const Eigen::Index cj = static_cast<Eigen::Index>(tj * kTile);
-            const Eigen::Index rows = std::min<Eigen::Index>(kTile, n_features - ri);
-            const Eigen::Index cols = std::min<Eigen::Index>(kTile, n_features - cj);
-            const Eigen::MatrixXd block =
-                Xc.middleRows(ri, rows) * Xc.middleRows(cj, cols).transpose();
-            cov.block(ri, cj, rows, cols) = block;
-            if (ti != tj) cov.block(cj, ri, cols, rows) = block.transpose();
-        }
-    });
-    cov /= static_cast<double>(std::max<std::int64_t>(1, n_samples - 1));
-    return cov;
-}
-
 } // namespace
 
 namespace detail {
@@ -233,7 +188,8 @@ IcaWhitening dense_whitening_with_centred(const Eigen::MatrixXd& X, int k,
     const int n_samples  = static_cast<int>(X.cols());
     Eigen::VectorXd mean_vec = X.rowwise().mean();
     Eigen::MatrixXd Xc = X.colwise() - mean_vec;
-    Eigen::MatrixXd cov = dense_covariance(Xc, n_samples);
+    Eigen::MatrixXd cov =
+        (Xc * Xc.transpose()) / static_cast<double>(std::max(1, n_samples - 1));
     Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> eig(cov);
     IcaWhitening out;
     out.eigenvalues.resize(k);
@@ -304,18 +260,7 @@ Eigen::MatrixXd fast_ica(const Eigen::MatrixXd& X, int k) {
     Eigen::MatrixXd Xc;
     const Eigen::MatrixXd W0 =
         whitening_matrix(detail::dense_whitening_with_centred(X, k, &Xc));
-    // Z = W0' * Xc in fixed column chunks on the pool (thread-independent).
-    const Eigen::Index n_samples = Xc.cols();
-    Eigen::MatrixXd Z(k, n_samples);
-    constexpr Eigen::Index kCols = 256;
-    {
-        EigenSingleThreadScope single_threaded;
-        run_parallel_chunks(0, static_cast<std::int64_t>(n_samples), kCols,
-                            Scheduling::Dynamic, [&](std::int64_t b, std::int64_t e, int) {
-            Z.middleCols(b, e - b) =
-                W0.transpose() * Xc.middleCols(b, e - b);
-        });
-    }
+    Eigen::MatrixXd Z = W0.transpose() * Xc; // k × n
     return W0 * fast_ica_rotation(Z);
 }
 
