@@ -240,17 +240,19 @@ TEST(ChunkCli, OneChunkPieceOf3dDataWithCopiedMoleculesRunsAndWritesTheMonoliths
     }
 }
 
-// PLAN-2: a limit that holds a stage's fixed part and a few hundred rows has a row
+// PLAN-2: a limit that holds a stage's fixed part and only a few rows has a row
 // cap, but the halo (6 x scale) of a chunk that small is larger than the chunk
 // itself. The plan used to cut the piece into 10^2-10^5 chunks above the cap and
 // go on (144 chunks, halo 1164 % at 875 MiB on the Xenium sample); it now stops
 // and names the limit that holds the plan (a dry run says so in a warning).
+// The limit is the model's own one-row minimum, not a restated number (C8).
 TEST(ChunkCli, ALimitWhoseRowCapIsBelowTheHaloScaleIsRefused) {
     TempDir tmp("chunk_small_limit");
     const std::string f = write_field(tmp, "field.csv", 20, 15, 14, 400);
-    const ChunkMinMemoryLimit need = chunk_min_memory_limit(600, 0.4, 2, 4);
-    const std::int64_t mib = 1LL << 20;
-    const std::string limit = std::to_string((need.bytes + mib - 1) / mib) + "M";
+    const ChunkMinMemoryLimit need = chunk_min_memory_limit(1, 0.4, 2, 4);
+    // The model's exact one-row minimum in bytes (rounding up to a whole MiB
+    // already gives a row cap above the small field's 12,400 rows).
+    const std::string limit = std::to_string(need.bytes) + "B";
     for (const char* mode : {" --dry-run", ""}) {
         const std::string out = tmp.file(std::string("out") + (mode[0] ? "_dry" : "_run"));
         const auto r = run_cli(tmp, "run '" + f + "' -m 5 -s 6 --iters 5 -t 1 --skip-ncv-color "

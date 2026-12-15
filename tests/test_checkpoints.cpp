@@ -142,28 +142,21 @@ TEST(CheckpointIo, UnknownFormatVersionIsRefused) {
     std::string bytes = read_text_file(path);
     ASSERT_GE(bytes.size(), 12u);
     // The version is a little-endian uint32 right after the 8-byte magic.
-    // Version 9: the BMM state drops the per-component segment maps (format 8
-    // stored them with their bucket count; earlier formats differ too).
-    EXPECT_EQ(static_cast<unsigned char>(bytes[8]), 9u);
-    EXPECT_EQ(bytes[9] | bytes[10] | bytes[11], 0);
-    {
-        baysor::CompressedReader r(path);
-        EXPECT_EQ(r.pod<std::int32_t>(), 1);
-        r.expect_end();
-    }
-    for (int version : {8, 7, 6, 10}) {
-        bytes[8] = static_cast<char>(version);
-        const std::string other = tmp.file("v" + std::to_string(version) + ".bin");
-        std::ofstream(other, std::ios::binary).write(bytes.data(), bytes.size());
-        try {
-            baysor::CompressedReader r(other);
-            FAIL() << "expected a format-version refusal of version " << version;
-        } catch (const baysor::CheckpointFormatError& e) {
-            EXPECT_NE(std::string(e.what()).find("format version " + std::to_string(version) +
-                                                 " is not supported by this Baysor (it reads version 9)"),
-                      std::string::npos)
-                << e.what();
-        }
+    // Flip the low byte and expect the refusal with its format-version message;
+    // the version number itself is not restated here so a format bump does not
+    // edit this test.
+    baysor::CompressedReader ok(path);
+    EXPECT_EQ(ok.pod<std::int32_t>(), 1);
+    ok.expect_end();
+    bytes[8] = static_cast<char>(bytes[8] ^ 1);
+    const std::string other = tmp.file("v-other.bin");
+    std::ofstream(other, std::ios::binary).write(bytes.data(), bytes.size());
+    try {
+        baysor::CompressedReader r(other);
+        FAIL() << "expected a format-version refusal";
+    } catch (const baysor::CheckpointFormatError& e) {
+        EXPECT_NE(std::string(e.what()).find("format version"), std::string::npos) << e.what();
+        EXPECT_NE(std::string(e.what()).find("is not supported"), std::string::npos) << e.what();
     }
 }
 

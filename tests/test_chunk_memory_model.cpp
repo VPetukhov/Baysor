@@ -133,13 +133,16 @@ TEST(ChunkMemoryModel, MinimumMemoryLimitIsTheBindingStagesFixedPartPlusItsRows)
     }
 }
 
-// A limit that does not cover the segmentation stage's fixed part has no row cap
-// (700 MiB on 315 genes; 2 GiB on an 18 k-gene panel, where the gene block alone
-// is 1.45 GiB), and a limit that has one holds its chunks: the stage peak at the
-// cap is within the limit, for every dimension, gene count and cell density.
+// A limit below the model's smallest workable limit has no row cap (the
+// threshold is the model's own minimum, not a restated number: C8 refit); 2 GiB
+// is still below it on an 18 k-gene panel, where the gene block alone is
+// 1.88 GiB. A limit that has a cap holds its chunks: the stage peak at the cap
+// is within the limit, for every dimension, gene count and cell density.
 TEST(ChunkMemoryModel, ARowCapImpliesThePeakWithinTheLimit) {
     constexpr double kMiB = 1024.0 * 1024.0;
-    EXPECT_EQ(chunk_row_cap(700 * kMiB, 0.0288, 2, 315), 0);
+    const std::int64_t min_315 = chunk_min_memory_limit(1, 0.0288, 2, 315).bytes;
+    EXPECT_GT(min_315, 0);
+    EXPECT_EQ(chunk_row_cap(static_cast<double>(min_315 - 4096), 0.0288, 2, 315), 0);
     EXPECT_EQ(chunk_row_cap(2048 * kMiB, 0.0288, 2, 18'000), 0);
     EXPECT_GT(chunk_row_cap(6144 * kMiB, 0.0288, 2, 18'000), 1000);
     std::int64_t refused = 0, accepted = 0;
@@ -281,14 +284,20 @@ TEST(ChunkMemoryModel, PredictChunkPeaksScalesTheCellsWithTheRows) {
                   chunk_stage_peak_bytes(binding, rows, c.predicted_cells_init, 3));
         EXPECT_LE(static_cast<double>(c.predicted_peak_bytes), 24.0 * kGiB);
     }
-    // The hover cells raise the prediction of the same plan: a second
-    // prediction with no cells at all (cells_per_row = 0) is the floor.
+    // A second prediction with no cells at all (cells_per_row = 0) is the
+    // floor: the predicted peak never falls with cells (the EM fit row that
+    // binds a 20 M-row chunk carries no cell term; the cell-bearing rows do).
     ChunkPlan no_cells = plan;
     predict_chunk_peaks(no_cells, /*n_genes=*/100, /*n_dims=*/3, /*cells_per_row=*/0.0);
     for (std::size_t i = 0; i < plan.chunks.size(); ++i) {
-        EXPECT_GT(predicted.chunks[i].predicted_peak_bytes,
+        EXPECT_GE(predicted.chunks[i].predicted_peak_bytes,
                   no_cells.chunks[i].predicted_peak_bytes) << "chunk " << i;
     }
+    const ChunkStageModel& seg = chunk_stage_model("segmentation");
+    ASSERT_GT(seg.bytes_per_cell, 0.0);
+    const std::int64_t rows = 100'000;
+    EXPECT_GT(chunk_stage_peak_bytes(seg, rows, 3'000, 3),
+              chunk_stage_peak_bytes(seg, rows, 0, 3));
 }
 
 // The report stage's model against the traces of four measured runs: the

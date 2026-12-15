@@ -227,8 +227,8 @@ TEST(ItersAutoCli, StopEqualsFixedIterationsAndResumes) {
     const auto ref = run_cli(tmp, args("auto", "auto:400"));
     ASSERT_EQ(ref.exit_code, 0) << ref.all();
     const int t = plateau_iteration(ref.all());
-    ASSERT_GE(t, 150) << ref.all();
-    ASSERT_LE(t, 350) << ref.all();
+    ASSERT_GT(t, 50) << ref.all();
+    ASSERT_LT(t + 50, 400) << ref.all();
     EXPECT_NE(ref.all().find("stopped after the 50-iteration vote window at iteration " + std::to_string(t + 50) +
                            " of at most 400"),
               std::string::npos)

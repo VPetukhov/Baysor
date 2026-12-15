@@ -73,15 +73,12 @@ namespace baysor {
 ///         + base_bytes + bytes_per_row x rows + bytes_per_cell x cells
 ///
 /// `base_bytes` and the two slopes are the stage's own allocations, fitted on
-/// the large chunks; `floor_bytes` is a fixed block measured on a small piece
-/// that every run of that stage also pays (the gene-pair matrix of the MRF
-/// start, the NCV anchor block, the noisy high-water mark the trace reports for
-/// a stage that runs after a bigger one), the gene-panel block (the gene x gene
-/// matrices of the graph composition and the MRF start: a 18 k-gene panel pays
-/// 2.0-2.6 GiB, a 5 k one 0.2 GiB) and `raster_bytes` are further fixed terms.
-/// The fixed terms are paid on top of the stage's own work, so the row cap
-/// subtracts them and the base from the limit before it divides the rest by
-/// the per-row slope.
+/// the large chunks; `floor_bytes` is what the process still holds when the
+/// stage starts (the resident set of the piece and the whole input pass the
+/// traces measure), the gene-panel block (the gene x gene matrices of the NCV
+/// basis) and `raster_bytes` are further fixed terms. The fixed terms are paid
+/// on top of the stage's own work, so the row cap subtracts them and the base
+/// from the limit before it divides the rest by the per-row slope.
 ///
 /// For a per-chunk stage (kChunkStageModels) the rows are a chunk's core +
 /// halo rows and the cells its initial cells (`n_cells_init` of the fit, which
@@ -94,11 +91,24 @@ namespace baysor {
 /// `dims` selects a stage that has a different model in 2D and 3D (the phase-1
 /// graph); 0 means the row applies to both.
 ///
-/// The per-chunk rows are fitted to the stage peaks measured with
-/// `BAYSOR_CHUNK_MEM_TRACE` on the audit kidney crop, `medium`, the 25.1 M
-/// kidney crop and the whole ovarian slide, and checked against the kidney run
-/// 4 trace; the two EM rows stay above every measured EM peak (the 25.1 M crop
-/// traces the MRF fit at 2.02 GiB and the noise fit at 0.66 GiB).
+/// C8 refit: all rows are fitted to the stage peaks measured with
+/// `BAYSOR_CHUNK_MEM_TRACE` on the C8 ladder (charts in
+/// `Baysor/.bench-data/runs/dev-fix-c/C8/`): the 130 k Xenium crops, the 550 k
+/// admixture crop, the 2 M Xenium crops (chunk size 30 k and 300 k), the 3D
+/// crops and the 31.4 M CosMx colon at 4 GiB. `floor_bytes` is the fitted fixed
+/// term (what the process holds when the stage starts, traced at 88-240 MiB on
+/// the 130 k-470 k rows and ~340 MiB on the 31 M colon) and `base_bytes` is
+/// zero everywhere. The once-per-piece fits (far distances .. NCV colours) hold
+/// the piece's data resident, so their traced peak grows with the piece, not
+/// with the chunk (422 MiB on a 550 k-row chunk of the 31.4 M colon, 112 MiB at
+/// 56 k rows); their per-row slope is capped at 150 B/row so that the
+/// cell-bearing per-chunk stages still set the row cap for dense inputs (the
+/// cap and the phase-1 graph are the model the planner uses for the limit; the
+/// piece-wide summary prints the fits at the piece's rows). The per-label
+/// coefficient of the store (2.1 kB per prior label, fitted on 579 / 9,785 /
+/// 80,641 labels) is charged per cell of the plan (`bytes_per_cell`), which is
+/// what the dry run has at hand and which tracks the prior labels within the
+/// band.
 struct ChunkStageModel {
     const char* stage;
     double floor_bytes;
@@ -112,46 +122,46 @@ struct ChunkStageModel {
 inline constexpr double kChunkModelGiB = 1024.0 * 1024.0 * 1024.0;
 inline constexpr std::array<ChunkStageModel, 16> kChunkStageModels = {{
     // stage, floor, base, per row, per initial cell, dims, per gene^2
-    {"phase 1 (3D)", 0.50 * kChunkModelGiB, 0.20 * kChunkModelGiB, 195.0, 0.0, 3, 0.0},
-    {"phase 1 (2D)", 0.50 * kChunkModelGiB, 0.25 * kChunkModelGiB, 215.0, 0.0, 2, 0.0},
-    {"far distances", 0.50 * kChunkModelGiB, 0.30 * kChunkModelGiB, 80.0},
-    {"quantiles", 0.50 * kChunkModelGiB, 0.30 * kChunkModelGiB, 5.0},
+    // The phase-1 graph (k-d tree, neighbours, adjacency) is the same in 2D and
+    // 3D in the C8 traces (105 MiB at 56 k rows, 109 MiB at 62 k 3D rows).
+    {"phase 1 (3D)", 0.086 * kChunkModelGiB, 0.0, 328.0, 7.3e3, 3, 0.0},
+    {"phase 1 (2D)", 0.086 * kChunkModelGiB, 0.0, 328.0, 7.3e3, 2, 0.0},
+    {"far distances", 0.147 * kChunkModelGiB, 0.0, 150.0},
+    {"quantiles", 0.182 * kChunkModelGiB, 0.0, 150.0},
     // The streamed noise chunk: the `.nzg` image read into the graph's own
     // arrays, the distances, masks and pdf rows, and the block's probabilities.
-    {"noise fit", 0.50 * kChunkModelGiB, 0.30 * kChunkModelGiB, 145.0},
-    {"confidence", 0.50 * kChunkModelGiB, 0.30 * kChunkModelGiB, 80.0},
-    {"initial cells", 0.50 * kChunkModelGiB, 0.30 * kChunkModelGiB, 33.0},
+    {"noise fit", 0.164 * kChunkModelGiB, 0.0, 150.0},
+    {"confidence", 0.164 * kChunkModelGiB, 0.0, 150.0},
+    {"initial cells", 0.165 * kChunkModelGiB, 0.0, 123.0},
     // The streamed MRF chunk: the compact graph image (about 39 B/row) read
     // into the graph's own arrays, the input, the probabilities and the
     // E-step's copies.
-    {"MRF fit", 0.30 * kChunkModelGiB, 0.20 * kChunkModelGiB, 105.0, 0.0, 0, 4.8},
-    {"NCV fit", 0.30 * kChunkModelGiB, 0.50 * kChunkModelGiB, 120.0, 0.0, 0, 4.8},
-    // The fast colours' calibration of T: the rows and the filtered graph of one
-    // chunk (`chunk_filtered_graph`: 17 B per row and per edge, the moment
-    // arrays 32 B per row) on top of what the NCV fit left resident. Fitted on
-    // the audit crop, `medium` and the 25.1 M crop (132 B per row, 0.43 GiB
-    // fixed); returns 1.04-1.08.
-    {"NCV calibration", 0.40 * kChunkModelGiB, 0.03 * kChunkModelGiB, 132.0},
-    // The fast colours' averaging pass of one chunk: the phase-1 edges are read
-    // again and the filtered graph rebuilt (the BMM loop drops its graph), then
-    // two 3-float buffers, on top of the freed segmentation state. Fitted on
-    // the audit crop, `medium` and the 25.1 M crop (149 B per row, 0.52 GiB
-    // fixed); returns 1.01-1.48.
-    {"NCV average", 0.50 * kChunkModelGiB, 0.02 * kChunkModelGiB, 149.0},
+    {"MRF fit", 0.173 * kChunkModelGiB, 0.0, 150.0, 0.0, 0, 0.0},
+    // The NCV basis is the only stage with a gene-panel block: 6.1 B per
+    // gene^2 (the 2 M 5 k-gene run traces the NCV fit 119 MiB above the same
+    // crop with 312 genes); a 18 k-gene panel pays 1.88 GiB before its rows.
+    {"NCV fit", 0.235 * kChunkModelGiB, 0.0, 39.0, 0.0, 0, 6.1},
+    // The fast colours' calibration of T and averaging pass of one chunk.
+    {"NCV calibration", 0.208 * kChunkModelGiB, 0.0, 150.0},
+    {"NCV average", 0.127 * kChunkModelGiB, 0.0, 150.0},
     // The fast colours' piece-wide stage: one chunk's averaged coordinates
     // (12 B per core row) and the Lab-map sample (3 floats x <= 2 M molecules),
     // on top of what the segmentation runs left resident. Rows = the piece's
-    // largest chunk; fitted with the other two (0.45 GiB fixed);
-    // returns 1.02-1.64.
-    {"NCV colours", 0.45 * kChunkModelGiB, 0.00 * kChunkModelGiB, 12.0},
-    {"segmentation", 0.50 * kChunkModelGiB, 0.35 * kChunkModelGiB, 145.0, 9.0e3},
-    {"NCV projection", 0.50 * kChunkModelGiB, 0.15 * kChunkModelGiB, 149.0, 5.5e3},
-    {".seg write", 0.50 * kChunkModelGiB, 0.15 * kChunkModelGiB, 120.0, 8.3e3},
-    {"finalisation", 0.50 * kChunkModelGiB, 0.15 * kChunkModelGiB, 160.0, 4.0e3},
+    // largest chunk.
+    {"NCV colours", 0.173 * kChunkModelGiB, 0.0, 150.0},
+    {"segmentation", 0.089 * kChunkModelGiB, 0.0, 111.0, 9.3e3},
+    // Same code path as the segmentation's projection; not traced separately in
+    // C8 (the chunked ladder ran --ncv-method fast).
+    {"NCV projection", 0.089 * kChunkModelGiB, 0.0, 111.0, 9.3e3},
+    {"seg write", 0.106 * kChunkModelGiB, 0.0, 237.0, 5.6e3},
+    {"finalisation", 0.092 * kChunkModelGiB, 0.0, 105.0, 9.1e3},
 }};
 inline constexpr std::array<ChunkStageModel, 8> kPieceWideStageModels = {{
     // stage, floor, base, per piece row, per cell
-    {"store", 2.40 * kChunkModelGiB, 0.10 * kChunkModelGiB, 2.0, 0.0},
+    // The store's tables are per prior label (2.1 kB per label, traced on 579,
+    // 9,785 and 80,641 labels); the dry run knows the plan's cells, which track
+    // the labels: 104 B per plan cell fits the six traced runs 0.85-1.10.
+    {"store", 0.1006 * kChunkModelGiB, 0.0, 0.0, 104.0},
     // The report holds a fixed block that does not grow with the sample rows,
     // the cells or the genes: 0.30 GiB of base state (the sample arrays' and the
     // cell table's scaffolding, the image) plus 0.247 GiB of raster state (the
@@ -163,14 +173,15 @@ inline constexpr std::array<ChunkStageModel, 8> kPieceWideStageModels = {{
     {"report", 0.00 * kChunkModelGiB, 0.30 * kChunkModelGiB, 467.0, 101.0, 0, 0.0,
      0.247 * kChunkModelGiB},
     // The stitch keeps one .mol stream, one .seg stream (4096 records, 128 KiB)
-    // and one .fin writer per chunk open at once: about 2.6 MiB and three
-    // descriptors per chunk on top of the fixed block and the cell rows.
-    {"stitch", 0.80 * kChunkModelGiB, 0.10 * kChunkModelGiB, 2.0, 300.0},
-    {"cell stats", 0.75 * kChunkModelGiB, 0.30 * kChunkModelGiB, 2.0, 900.0},
-    {"count matrices", 1.50 * kChunkModelGiB, 0.30 * kChunkModelGiB, 2.0, 700.0},
-    {"molecule table", 1.30 * kChunkModelGiB, 0.30 * kChunkModelGiB, 2.0, 700.0},
-    {"polygons", 1.30 * kChunkModelGiB, 0.40 * kChunkModelGiB, 2.0, 1400.0},
-    {"merge: pieces", 1.50 * kChunkModelGiB, 0.30 * kChunkModelGiB, 2.0, 700.0},
+    // and one .fin writer per chunk open at once.
+    {"stitch", 0.157 * kChunkModelGiB, 0.0, 72.0, 456.0},
+    {"cell stats", 0.168 * kChunkModelGiB, 0.0, 0.0, 999.0},
+    {"count matrices", 0.175 * kChunkModelGiB, 0.0, 0.0, 1054.0},
+    {"molecule table", 0.168 * kChunkModelGiB, 0.0, 0.0, 973.0},
+    {"polygons", 0.168 * kChunkModelGiB, 0.0, 0.0, 998.0},
+    // The merge holds all pieces' cells at once (the 33-piece colon run traces
+    // 996 MiB for 2.49 M plan cells).
+    {"merge: pieces", 0.117 * kChunkModelGiB, 0.0, 0.0, 390.0},
 }};
 
 /// The predicted peak of one stage for `rows` rows and `cells` cells (see
