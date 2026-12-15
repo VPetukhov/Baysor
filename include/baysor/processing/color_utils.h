@@ -204,20 +204,21 @@ inline int ncv_anchors_per_bin(std::int64_t target, std::int64_t occupied_bins) 
 /// hash key and the order use the molecule's fields only, so the sample is
 /// order-free, streaming and the same for the monolith and every chunking.
 /// `row` is the caller's molecule identity (monolith molecule index or the
-/// stored input row); `identity` additionally hashes it so a chunked pass can
-/// match an anchor to its row.
+/// stored input row).
 struct NcvAnchorCandidate {
     std::int64_t row = 0;
     double x = 0.0, y = 0.0, z = 0.0;
     int gene = 0;
-    double confidence = 0.0;
     std::uint64_t key = 0;
-    std::uint64_t identity = 0;
 };
 
-std::uint64_t ncv_anchor_key(double x, double y, double z, int gene, double confidence);
+std::uint64_t ncv_anchor_key(double x, double y, double z, int gene);
 NcvAnchorCandidate make_ncv_anchor_candidate(std::int64_t row, double x, double y, double z,
-                                             int gene, double confidence);
+                                             int gene);
+/// The candidate's identity for matching an anchor to its stored row.
+inline std::uint64_t ncv_anchor_identity(const NcvAnchorCandidate& candidate) {
+    return candidate.key ^ static_cast<std::uint64_t>(candidate.row);
+}
 
 /// The order of two candidates: the hash key, then the fields (a collision
 /// breaker), then the row for exact duplicates.
@@ -242,8 +243,10 @@ private:
     NcvAnchorGrid grid_;
     std::int64_t target_ = 0;
     std::int64_t total_ = 0;
+    bool keep_all_ = false;
     int per_bin_ = 1;
     std::vector<std::int64_t> bin_counts_;
+    std::vector<NcvAnchorCandidate> all_;
     std::vector<std::vector<NcvAnchorCandidate>> bins_;
 };
 

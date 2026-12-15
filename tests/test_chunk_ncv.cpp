@@ -292,14 +292,12 @@ TEST(ChunkNcv, ReusableAnchorIndexMatchesKnnParallel) {
 TEST(ChunkNcv, AnchorSampleIsOrderFreeAndStreaming) {
     std::mt19937 rng(19);
     std::uniform_real_distribution<double> coord(0.0, 100.0);
-    std::uniform_real_distribution<double> conf(0.5, 1.0);
     std::vector<baysor::NcvAnchorCandidate> candidates;
     for (std::int64_t i = 0; i < 5000; ++i) {
         const double x = std::floor(coord(rng) * 2.0) / 2.0;
         const double y = std::floor(coord(rng) * 2.0) / 2.0;
         const int gene = 1 + static_cast<int>(i % 7);
-        const double c = conf(rng);
-        candidates.push_back(baysor::make_ncv_anchor_candidate(i, x, y, 0.0, gene, c));
+        candidates.push_back(baysor::make_ncv_anchor_candidate(i, x, y, 0.0, gene));
     }
     const baysor::NcvAnchorGrid grid(0.0, 100.0, 0.0, 100.0, 200);
     auto run = [&](const std::vector<baysor::NcvAnchorCandidate>& order) {

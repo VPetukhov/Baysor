@@ -291,9 +291,9 @@ ChunkNcvFitResult fit_chunk_ncv_model(const std::string& dir, int component,
         sampler.count(row.x, row.y);
     });
     sampler.finish_counts();
-    stream_candidates([&](const ChunkStoreRow& row, double confidence) {
+    stream_candidates([&](const ChunkStoreRow& row, double) {
         sampler.add(make_ncv_anchor_candidate(
-            row.input_row, row.x, row.y, component_is_3d ? row.z : 0.0, row.gene, confidence));
+            row.input_row, row.x, row.y, component_is_3d ? row.z : 0.0, row.gene));
     });
     const std::vector<NcvAnchorCandidate> anchors = sampler.finish();
 
@@ -314,7 +314,9 @@ ChunkNcvFitResult fit_chunk_ncv_model(const std::string& dir, int component,
     const auto t_basis = clock_type::now();
     std::unordered_map<std::uint64_t, std::size_t> anchor_index;
     anchor_index.reserve(anchors.size() * 2);
-    for (std::size_t i = 0; i < anchors.size(); ++i) anchor_index.emplace(anchors[i].identity, i);
+    for (std::size_t i = 0; i < anchors.size(); ++i) {
+        anchor_index.emplace(ncv_anchor_identity(anchors[i]), i);
+    }
 
     std::vector<std::vector<int>> column_genes(anchors.size());
     std::vector<std::vector<float>> column_values(anchors.size());
@@ -337,9 +339,8 @@ ChunkNcvFitResult fit_chunk_ncv_model(const std::string& dir, int component,
             const std::size_t k = static_cast<std::size_t>(i);
             const NcvAnchorCandidate c = make_ncv_anchor_candidate(
                 rows.data.input_row[k], rows.data.x[k], rows.data.y[k],
-                rows.data.z.empty() ? 0.0 : rows.data.z[k], rows.data.gene[k],
-                rows.confidence[k]);
-            const auto it = anchor_index.find(c.identity);
+                rows.data.z.empty() ? 0.0 : rows.data.z[k], rows.data.gene[k]);
+            const auto it = anchor_index.find(ncv_anchor_identity(c));
             if (it == anchor_index.end()) continue;
             local_ids.push_back(i);
             global_ids.push_back(it->second);
@@ -449,7 +450,7 @@ ChunkNcvFitResult fit_chunk_ncv_model(const std::string& dir, int component,
     std::vector<std::int64_t> anchor_ids(anchors.size());
     for (std::size_t i = 0; i < anchors.size(); ++i) {
         anchor_rows[i] = anchors[i].row;
-        anchor_ids[i] = static_cast<std::int64_t>(anchors[i].identity);
+        anchor_ids[i] = static_cast<std::int64_t>(ncv_anchor_identity(anchors[i]));
     }
     // The report's sample ids are the input rows of the sampled anchors.
     NcvColorModel model = finalize_ncv_color_model(

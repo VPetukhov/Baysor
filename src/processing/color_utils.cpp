@@ -76,21 +76,19 @@ std::uint64_t hash_fields(double x, double y, double z, int gene) {
 
 } // namespace
 
-std::uint64_t ncv_anchor_key(double x, double y, double z, int gene, double) {
+std::uint64_t ncv_anchor_key(double x, double y, double z, int gene) {
     return hash_fields(x, y, z, gene);
 }
 
 NcvAnchorCandidate make_ncv_anchor_candidate(std::int64_t row, double x, double y, double z,
-                                             int gene, double confidence) {
+                                             int gene) {
     NcvAnchorCandidate candidate;
     candidate.row = row;
     candidate.x = x;
     candidate.y = y;
     candidate.z = z;
     candidate.gene = gene;
-    candidate.confidence = confidence;
     candidate.key = hash_fields(x, y, z, gene);
-    candidate.identity = splitmix64(candidate.key ^ splitmix64(static_cast<std::uint64_t>(row)));
     return candidate;
 }
 
@@ -119,14 +117,18 @@ void NcvAnchorSampler::count(double x, double y) {
 }
 
 void NcvAnchorSampler::finish_counts() {
+    // At most the target candidates: keep all in one vector (still O(target)).
+    if (total_ <= target_) {
+        keep_all_ = true;
+        all_.reserve(static_cast<std::size_t>(total_));
+        bin_counts_ = {};
+        return;
+    }
     std::int64_t occupied = 0;
     for (std::int64_t c : bin_counts_) {
         if (c > 0) ++occupied;
     }
-    // At most the target candidates: keep all of them (a streamed
-    // equivalent of "all candidates when n <= target"), still O(target).
-    per_bin_ = total_ <= target_ ? std::numeric_limits<int>::max()
-                                 : ncv_anchors_per_bin(target_, occupied);
+    per_bin_ = ncv_anchors_per_bin(target_, occupied);
     bins_.assign(static_cast<std::size_t>(grid_.n_bins()), {});
     for (std::size_t b = 0; b < bin_counts_.size(); ++b) {
         if (bin_counts_[b] > 0) {
@@ -138,6 +140,10 @@ void NcvAnchorSampler::finish_counts() {
 }
 
 void NcvAnchorSampler::add(const NcvAnchorCandidate& candidate) {
+    if (keep_all_) {
+        all_.push_back(candidate);
+        return;
+    }
     std::vector<NcvAnchorCandidate>& bin =
         bins_[static_cast<std::size_t>(grid_.bin_of(candidate.x, candidate.y))];
     if (static_cast<int>(bin.size()) < per_bin_) {
@@ -152,10 +158,14 @@ void NcvAnchorSampler::add(const NcvAnchorCandidate& candidate) {
 
 std::vector<NcvAnchorCandidate> NcvAnchorSampler::finish() {
     std::vector<NcvAnchorCandidate> selected;
-    for (auto& bin : bins_) {
-        if (bin.empty()) continue;
-        std::sort(bin.begin(), bin.end(), ncv_anchor_candidate_less);
-        selected.insert(selected.end(), bin.begin(), bin.end());
+    if (keep_all_) {
+        selected = std::move(all_);
+    } else {
+        for (auto& bin : bins_) {
+            if (bin.empty()) continue;
+            std::sort(bin.begin(), bin.end(), ncv_anchor_candidate_less);
+            selected.insert(selected.end(), bin.begin(), bin.end());
+        }
     }
     bins_ = {};
     if (static_cast<std::int64_t>(selected.size()) > target_) {
@@ -759,7 +769,7 @@ NcvBasisModel fit_ncv_basis_model(
             ? genes[static_cast<std::size_t>(i)] : 0;
         sampler.add(make_ncv_anchor_candidate(
             i, pos_data(0, static_cast<Eigen::Index>(i)),
-            pos_data(1, static_cast<Eigen::Index>(i)), z, gene, c));
+            pos_data(1, static_cast<Eigen::Index>(i)), z, gene));
     }
     const std::vector<NcvAnchorCandidate> anchors = sampler.finish();
     model.basis_ids.reserve(anchors.size());
