@@ -42,22 +42,13 @@ AdjacencyResult<IdxT> adjacency_list(
     bool filter = true
 );
 
-/// Normalize points to [1+eps, 2-eps] range for Delaunay tessellation and
-/// jitter its duplicate points with a generator seeded with a fixed local
-/// seed, not the run's global stream: the result is a function of `points`
-/// only. normalization_factor, if given, receives the divisor the coordinates
-/// were divided by (1.0 when they were not scaled). mean_nn_distance, if
-/// given, receives the mean second-nearest-neighbour distance of the duplicate
-/// search in input units (0 for fewer than two points), the polygon offset's
-/// input.
+/// Normalize points to [1+eps, 2-eps] and jitter duplicate points with a
+/// fixed local seed (a function of `points` only). normalization_factor
+/// receives the divisor applied; mean_nn_distance the mean second-neighbour
+/// distance in input units (0 for fewer than two points).
 Eigen::MatrixXd normalize_points(const Eigen::MatrixXd& points,
                                  double* normalization_factor = nullptr,
                                  double* mean_nn_distance = nullptr);
-
-/// normalize_points() in place: no copy of the matrix is made.
-Eigen::MatrixXd& normalize_points_inplace(Eigen::MatrixXd& points,
-                                          double* normalization_factor = nullptr,
-                                          double* mean_nn_distance = nullptr);
 
 /// The points `adjacency_list` moves before it builds the edges, found once:
 /// the duplicate points (second-neighbour distance < 1e-6 in normalized
@@ -71,11 +62,13 @@ struct AdjacencyPreparation {
 /// normalizing or searching for the duplicates again.
 void normalize_points_only(Eigen::MatrixXd& points, double* normalization_factor = nullptr);
 
-/// The duplicate points of a cloud normalized by `normalize_points_only()`.
-AdjacencyPreparation prepare_adjacency(const Eigen::MatrixXd& normalized_points);
+/// The duplicate points of `normalize_points_only()`; mean_nn_distance, if
+/// given, receives the mean second-neighbour distance (normalized units).
+AdjacencyPreparation prepare_adjacency(const Eigen::MatrixXd& normalized_points,
+                                       double* mean_nn_distance = nullptr);
 
 /// Jitter the prepared duplicate points with the next global-RNG draws, in
-/// ascending molecule order (what `normalize_points_inplace` does).
+/// ascending molecule order (what `normalize_points` does).
 void jitter_points(Eigen::MatrixXd& points, const AdjacencyPreparation& preparation);
 
 /// The adjacency of a cloud normalized by `normalize_points_only()`: the

@@ -214,15 +214,9 @@ std::size_t read_chunk_outlines_in_windows(const std::string& path, const std::v
             m(0, k) = xy[static_cast<std::size_t>(2 * k)];
             m(1, k) = xy[static_cast<std::size_t>(2 * k) + 1];
         }
-        CellPolygon entry;
-        entry.cell = static_cast<std::int64_t>(cell) + cell_offset;
-        entry.polygon = std::move(m);
-        out->push_back(std::move(entry));
+        out->push_back(CellPolygon{static_cast<std::int64_t>(cell) + cell_offset, std::move(m)});
         ++kept;
     }
-    std::sort(out->begin(), out->end(), [](const CellPolygon& a, const CellPolygon& b) {
-        return a.cell < b.cell;
-    });
     return kept;
 }
 

@@ -64,94 +64,47 @@ inline Edge canonical_edge(int a, int b) {
     return {std::min(a, b), std::max(a, b)};
 }
 
-/// Rotate a polygon to its lexicographically smallest vertex and orient it so
-/// the forward vertex sequence is the smaller of the two directions.
-void canonicalize_polygon(Eigen::MatrixXd& poly) {
-    const int n = static_cast<int>(poly.cols());
-    if (poly.rows() != 2 || n < 2) return;
+// Rotate to the smallest vertex and fix the direction.
+void canonicalize_polygon(Eigen::MatrixXd& p) {
+    const int n = static_cast<int>(p.cols());
+    if (p.rows() != 2 || n < 2) return;
+    auto at = [&](int i) { return std::pair<double, double>(p(0, i), p(1, i)); };
     int start = 0;
-    for (int j = 1; j < n; ++j) {
-        if (poly(0, j) < poly(0, start) ||
-            (poly(0, j) == poly(0, start) && poly(1, j) < poly(1, start))) {
-            start = j;
-        }
-    }
-    auto vertex = [&](int i) {
-        return std::pair<double, double>(poly(0, i), poly(1, i));
-    };
-    bool reverse = false;
+    for (int j = 1; j < n; ++j) if (at(j) < at(start)) start = j;
+    int step = 1;
     for (int k = 1; k < n; ++k) {
-        const auto forward = vertex((start + k) % n);
-        const auto backward = vertex((start - k + n) % n);
-        if (backward < forward) {
-            reverse = true;
-            break;
-        }
-        if (forward < backward) break;
+        const auto forward = at((start + k) % n), backward = at((start - k + n) % n);
+        if (forward != backward) { step = backward < forward ? -1 : 1; break; }
     }
-    Eigen::MatrixXd ordered(2, n);
-    for (int k = 0; k < n; ++k) {
-        ordered.col(k) = poly.col(reverse ? (start - k + n) % n : (start + k) % n);
-    }
-    poly.swap(ordered);
+    Eigen::MatrixXd out(2, n);
+    for (int k = 0; k < n; ++k) out.col(k) = p.col((start + step * k + n) % n);
+    p.swap(out);
 }
 
-/// The positive labels of a call renumbered densely in ascending order (a
-/// chunk keeps the global ids of its piece, possibly far above its own cell
-/// count); the internal tables are sized by `n_cells`, and the original ids
-/// come back at the end.
-struct DenseLabels {
+// Positive labels shifted so the smallest is 1 (chunk ids are the piece's).
+struct LabelSpace {
+    std::vector<int> shifted;
     const std::vector<int>* labels = nullptr;
-    std::vector<int> dense;
-    std::vector<int> raw_ids;
     int n_cells = 0;
-
-    std::int64_t cell_id(int dense_cid) const {
-        return raw_ids.empty() ? dense_cid : raw_ids[static_cast<std::size_t>(dense_cid - 1)];
-    }
+    int first = 1;
+    std::int64_t cell_id(int cid) const { return static_cast<std::int64_t>(first) + cid - 1; }
 };
 
-DenseLabels compress_labels(const std::vector<int>& cell_labels) {
-    DenseLabels out;
-    int lo = std::numeric_limits<int>::max();
-    int hi = 0;
-    for (int l : cell_labels) {
-        if (l > 0) {
-            lo = std::min(lo, l);
-            hi = std::max(hi, l);
-        }
-    }
-    if (hi <= 0) {
+LabelSpace shift_labels(const std::vector<int>& cell_labels) {
+    LabelSpace out;
+    int lo = std::numeric_limits<int>::max(), hi = 0;
+    for (int l : cell_labels) if (l > 0) { lo = std::min(lo, l); hi = std::max(hi, l); }
+    if (hi <= 0) { out.labels = &cell_labels; return out; }
+    out.n_cells = hi - lo + 1;
+    out.first = lo;
+    if (lo == 1) {
         out.labels = &cell_labels;
         return out;
     }
-    const std::int64_t range64 = static_cast<std::int64_t>(hi) - lo + 1;
-    if (range64 > std::numeric_limits<int>::max()) {
-        throw std::length_error("cell polygon: the cell label range is too large");
-    }
-    const int range = static_cast<int>(range64);
-    std::vector<int> remap(static_cast<std::size_t>(range), 0);
-    for (int l : cell_labels) {
-        if (l > 0) remap[static_cast<std::size_t>(l - lo)] = 1;
-    }
-    std::vector<int> raw_at;
-    for (int j = 0; j < range; ++j) {
-        if (!remap[static_cast<std::size_t>(j)]) continue;
-        raw_at.push_back(lo + j);
-        remap[static_cast<std::size_t>(j)] = static_cast<int>(raw_at.size());
-    }
-    out.n_cells = static_cast<int>(raw_at.size());
-    if (lo == 1 && out.n_cells == hi) {
-        out.labels = &cell_labels;
-    } else {
-        out.dense.resize(cell_labels.size());
-        for (std::size_t i = 0; i < cell_labels.size(); ++i) {
-            const int l = cell_labels[i];
-            out.dense[i] = l > 0 ? remap[static_cast<std::size_t>(l - lo)] : 0;
-        }
-        out.labels = &out.dense;
-        out.raw_ids = std::move(raw_at);
-    }
+    out.shifted.resize(cell_labels.size());
+    for (std::size_t i = 0; i < cell_labels.size(); ++i)
+        out.shifted[i] = cell_labels[i] > 0 ? cell_labels[i] - lo + 1 : 0;
+    out.labels = &out.shifted;
     return out;
 }
 
@@ -278,100 +231,74 @@ std::vector<Edge> find_border_without_admixture(
     int max_iters
 ) {
     const int n_tri = static_cast<int>(triangles.size());
-    // The unique edges of the triangulation in sorted order and, per triangle,
-    // the three edge indices: the filter loop indexes the count arrays
-    // directly instead of hashing every edge on every iteration.
-    std::vector<Edge> all_edges;
-    all_edges.reserve(static_cast<std::size_t>(n_tri) * 3);
+    // Dense edge counts: the filter loop never hashes an edge.
+    std::vector<std::pair<Edge, int>> refs;
+    refs.reserve(static_cast<std::size_t>(n_tri) * 3);
     int max_vertex = -1;
-    for (const auto& tri : triangles) {
-        all_edges.push_back(canonical_edge(tri[0], tri[1]));
-        all_edges.push_back(canonical_edge(tri[1], tri[2]));
-        all_edges.push_back(canonical_edge(tri[2], tri[0]));
-        max_vertex = std::max({max_vertex, tri[0], tri[1], tri[2]});
-    }
-    std::vector<Edge> unique_edges = all_edges;
-    std::sort(unique_edges.begin(), unique_edges.end());
-    unique_edges.erase(std::unique(unique_edges.begin(), unique_edges.end()), unique_edges.end());
-
-    std::vector<std::array<int, 3>> edge_ids(static_cast<std::size_t>(n_tri));
-    std::vector<int> edge_counts(unique_edges.size(), 0);
     for (int i = 0; i < n_tri; ++i) {
-        for (int k = 0; k < 3; ++k) {
-            const int id = static_cast<int>(
-                std::lower_bound(unique_edges.begin(), unique_edges.end(),
-                                 all_edges[static_cast<std::size_t>(i) * 3 + static_cast<std::size_t>(k)]) -
-                unique_edges.begin());
-            edge_ids[static_cast<std::size_t>(i)][static_cast<std::size_t>(k)] = id;
-            ++edge_counts[static_cast<std::size_t>(id)];
-        }
+        const auto& t = triangles[static_cast<std::size_t>(i)];
+        const Edge e[3] = {canonical_edge(t[0], t[1]), canonical_edge(t[1], t[2]),
+                           canonical_edge(t[2], t[0])};
+        for (int k = 0; k < 3; ++k) refs.push_back({e[k], 3 * i + k});
+        max_vertex = std::max({max_vertex, t[0], t[1], t[2]});
     }
-
+    std::sort(refs.begin(), refs.end());
+    std::vector<Edge> unique_edges;
+    std::vector<int> edge_id(static_cast<std::size_t>(n_tri) * 3);
+    for (const auto& [e, slot] : refs) {
+        if (unique_edges.empty() || unique_edges.back() != e) unique_edges.push_back(e);
+        edge_id[static_cast<std::size_t>(slot)] = static_cast<int>(unique_edges.size()) - 1;
+    }
+    std::vector<int> edge_counts(unique_edges.size(), 0);
+    for (int id : edge_id) ++edge_counts[static_cast<std::size_t>(id)];
     std::vector<int> n_borders_per_node(static_cast<std::size_t>(std::max(max_vertex + 1, 0)), 0);
     for (std::size_t id = 0; id < unique_edges.size(); ++id) {
         if (edge_counts[id] != 1) continue;
         ++n_borders_per_node[static_cast<std::size_t>(unique_edges[id].first)];
         ++n_borders_per_node[static_cast<std::size_t>(unique_edges[id].second)];
     }
-
+    auto eid = [&](int i, int k) { return edge_id[static_cast<std::size_t>(i) * 3 + k]; };
     std::vector<char> excluded(static_cast<std::size_t>(n_tri), 0);
-    // The admixture test of a triangle depends only on the triangle's corners,
-    // which do not move between the iterations: compute it once per triangle.
+    // The admixture test depends only on the triangle's corners: once each.
     std::vector<signed char> n_admix_per_tri(static_cast<std::size_t>(n_tri), -1);
     for (int iter = 0; iter < max_iters; ++iter) {
         bool converged = true;
         for (int i = 0; i < n_tri; ++i) {
             if (excluded[static_cast<std::size_t>(i)]) continue;
-            const auto& ids = edge_ids[static_cast<std::size_t>(i)];
-
-            const int n_borders = (edge_counts[static_cast<std::size_t>(ids[0])] == 1) +
-                                  (edge_counts[static_cast<std::size_t>(ids[1])] == 1) +
-                                  (edge_counts[static_cast<std::size_t>(ids[2])] == 1);
-            if (n_borders == 0) continue;
-            if (n_borders > 1) continue;
+            const int n_borders = (edge_counts[static_cast<std::size_t>(eid(i, 0))] == 1) +
+                                  (edge_counts[static_cast<std::size_t>(eid(i, 1))] == 1) +
+                                  (edge_counts[static_cast<std::size_t>(eid(i, 2))] == 1);
+            if (n_borders == 0 || n_borders > 1) continue;
 
             if (n_admix_per_tri[static_cast<std::size_t>(i)] < 0) {
                 Eigen::Matrix<double, 2, 3> tri_pts;
-                tri_pts.col(0) = pos_data.col(triangles[static_cast<std::size_t>(i)][0]);
-                tri_pts.col(1) = pos_data.col(triangles[static_cast<std::size_t>(i)][1]);
-                tri_pts.col(2) = pos_data.col(triangles[static_cast<std::size_t>(i)][2]);
-                const int n_admix = get_n_points_in_triangle(non_cell_pos, tri_pts);
+                for (int k = 0; k < 3; ++k) tri_pts.col(k) = pos_data.col(triangles[i][k]);
                 n_admix_per_tri[static_cast<std::size_t>(i)] = static_cast<signed char>(
-                    std::min(n_admix, 127));
+                    std::min(get_n_points_in_triangle(non_cell_pos, tri_pts), 127));
             }
             if (n_admix_per_tri[static_cast<std::size_t>(i)] <= 0) continue;
 
             bool skip = false;
-            for (int k = 0; k < 3; ++k) {
-                const int id = ids[static_cast<std::size_t>(k)];
+            for (int k = 0; k < 3 && !skip; ++k) {
+                const int id = eid(i, k);
                 if (edge_counts[static_cast<std::size_t>(id)] != 2) continue;
                 const Edge& e = unique_edges[static_cast<std::size_t>(id)];
-                const bool both_have_other_border_edges =
-                    (n_borders_per_node[static_cast<std::size_t>(e.first)] == 2) &&
-                    (n_borders_per_node[static_cast<std::size_t>(e.second)] == 2);
-                if (both_have_other_border_edges) {
-                    skip = true;
-                    break;
-                }
+                skip = n_borders_per_node[static_cast<std::size_t>(e.first)] == 2 &&
+                       n_borders_per_node[static_cast<std::size_t>(e.second)] == 2;
             }
             if (skip) continue;
 
             converged = false;
             excluded[static_cast<std::size_t>(i)] = 1;
             for (int k = 0; k < 3; ++k) {
-                const int id = ids[static_cast<std::size_t>(k)];
+                const int id = eid(i, k);
                 const Edge& e = unique_edges[static_cast<std::size_t>(id)];
-                const int new_count = --edge_counts[static_cast<std::size_t>(id)];
-                if (new_count == 0) {
-                    --n_borders_per_node[static_cast<std::size_t>(e.first)];
-                    --n_borders_per_node[static_cast<std::size_t>(e.second)];
-                } else if (new_count == 1) {
-                    ++n_borders_per_node[static_cast<std::size_t>(e.first)];
-                    ++n_borders_per_node[static_cast<std::size_t>(e.second)];
-                }
+                const int c = --edge_counts[static_cast<std::size_t>(id)];
+                const int delta = c == 0 ? -1 : (c == 1 ? 1 : 0);
+                n_borders_per_node[static_cast<std::size_t>(e.first)] += delta;
+                n_borders_per_node[static_cast<std::size_t>(e.second)] += delta;
             }
         }
-
         if (converged) break;
         if (iter == max_iters - 1) {
             spdlog::warn("Polygon filtering did not converge within {} iterations", max_iters);
@@ -446,11 +373,7 @@ PolygonCollection build_polygons_for_cells(
     const std::int64_t n = static_cast<std::int64_t>(pos_data.cols());
     if (n < 3) return {};
 
-    // Cell labels are 32-bit by design; a slide has far fewer cells than 2^31.
-    // Renumber the labels present so the per-cell tables are sized by the
-    // cells of this call, not by the largest id (a chunk's ids are its
-    // piece's).
-    const DenseLabels label_space = compress_labels(cell_labels);
+    const LabelSpace label_space = shift_labels(cell_labels);
     const std::vector<int>& labels = *label_space.labels;
     const int n_cells = label_space.n_cells;
     if (n_cells <= 0) return {};
@@ -467,9 +390,8 @@ PolygonCollection build_polygons_for_cells(
     auto bboxes = boundary_boxes_per_cell<IdxT>(pos2d, mids_per_cell);
     auto ids_per_bbox = internal::extract_ids_per_bbox<IdxT>(pos2d, bboxes);
 
-    // The padding of the 1- and 2-molecule cells and of the bounding-box
-    // fallback comes from the jitter's kNN above (`offset_rel` times its mean
-    // second-nearest-neighbour distance), with no second kNN pass.
+    // The 1-/2-molecule and fallback padding: offset_rel times the mean
+    // second-neighbour distance of the jitter's kNN above.
     const double offset = mean_nn_distance * offset_rel;
 
     // Free-form polygon of one cell; empty if the estimation fails.
@@ -564,11 +486,9 @@ PolygonCollection build_polygons_for_cells(
     polygons.reserve(static_cast<std::size_t>(n_cells));
     for (int cid = 1; cid <= n_cells; ++cid) {
         if (polygons_by_cell[static_cast<std::size_t>(cid - 1)].cols() == 0) continue;
-        CellPolygon entry;
-        entry.cell = label_space.cell_id(cid);
-        entry.polygon = std::move(polygons_by_cell[static_cast<std::size_t>(cid - 1)]);
-        canonicalize_polygon(entry.polygon);
-        polygons.push_back(std::move(entry));
+        Eigen::MatrixXd poly = std::move(polygons_by_cell[static_cast<std::size_t>(cid - 1)]);
+        canonicalize_polygon(poly);
+        polygons.push_back(CellPolygon{label_space.cell_id(cid), std::move(poly)});
     }
 
     return polygons;
@@ -1749,7 +1669,7 @@ PolygonCollection build_partition_polygons(
     const std::int64_t n = pos_data.cols();
     if (n == 0) return {};
     detail::check_partition_polygon_size(n, 0);  // the triangulation's vertex ids
-    const DenseLabels label_space = compress_labels(cell_labels);
+    const LabelSpace label_space = shift_labels(cell_labels);
     const std::vector<int>& labels = *label_space.labels;
     const int max_label = label_space.n_cells;
     if (max_label <= 0) return {};
@@ -1861,10 +1781,7 @@ PolygonCollection build_partition_polygons(
                                        offset);
         }
         canonicalize_polygon(poly);
-        CellPolygon entry;
-        entry.cell = label_space.cell_id(cid);
-        entry.polygon = std::move(poly);
-        polygons.push_back(std::move(entry));
+        polygons.push_back(CellPolygon{label_space.cell_id(cid), std::move(poly)});
     }
     return polygons;
 }
@@ -1989,16 +1906,12 @@ PolygonStack boundary_polygons_auto(
         }
     }
 
-    // The layers are independent: each is a function of its own molecules and
-    // labels only, so they can be built in parallel (PREP-OD-4).
     const int n_layers = static_cast<int>(layer_names.size());
     std::vector<std::vector<IdxT>> layer_ids(static_cast<std::size_t>(n_layers));
     for (std::int64_t i = 0; i < n_molecules; ++i) {
         layer_ids[static_cast<std::size_t>(z_bins[static_cast<std::size_t>(i)])].push_back(static_cast<IdxT>(i));
     }
-    // The layers are independent functions of their molecules and labels, so
-    // they run on the pool: one layer per task (one mesh per layer in memory
-    // at a time). A single layer keeps the pool for the layer itself.
+    // One layer per pool task (a single layer keeps the full pool itself).
     std::vector<PolygonCollection> layer_polygons(static_cast<std::size_t>(n_layers));
     auto build_layer = [&](std::int64_t layer) {
         const auto& ids = layer_ids[static_cast<std::size_t>(layer)];
