@@ -521,7 +521,8 @@ int dry_run(
                         summary.n_genes);
                     const std::int64_t sample = (core + stride - 1) / stride;
                     std::cout << chunk_piece_wide_summary(core, piece_cells, sample,
-                                                          summary.n_genes)
+                                                          summary.n_genes,
+                                                          chunks.plan.prior_stats.cells)
                               << "\n";
                 }
                 // Every scratch file a chunked run writes: the same estimate

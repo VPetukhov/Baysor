@@ -3595,14 +3595,19 @@ std::vector<std::string> format_chunk_table(const ChunkPlan& plan) {
 }
 
 std::string chunk_piece_wide_summary(std::int64_t core_molecules, std::int64_t cells,
-                                     std::int64_t sample_rows, std::int64_t n_genes) {
+                                     std::int64_t sample_rows, std::int64_t n_genes,
+                                     std::int64_t prior_labels) {
     std::ostringstream out;
     std::int64_t largest = 0;
     std::string binding;
     for (const auto& stage : kPieceWideStageModels) {
-        const std::int64_t rows = std::string(stage.stage) == "report" ? sample_rows
-                                                                      : core_molecules;
-        const std::int64_t bytes = chunk_stage_peak_bytes(stage, rows, cells, 0, n_genes);
+        const std::string name = stage.stage;
+        const std::int64_t rows = name == "report" ? sample_rows : core_molecules;
+        // The store's tables are per prior label (STORE-15); the other stages
+        // take the piece's cells.
+        const std::int64_t stage_cells =
+            name == "store" && prior_labels >= 0 ? prior_labels : cells;
+        const std::int64_t bytes = chunk_stage_peak_bytes(stage, rows, stage_cells, 0, n_genes);
         if (bytes > largest) {
             largest = bytes;
             binding = stage.stage;

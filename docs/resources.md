@@ -566,9 +566,10 @@ still set the row cap for dense inputs. The piece-wide stages — the store, the
 cell statistics, the count matrices, the molecule table, the polygons, the
 stitch, the report and the merge — walk one chunk at a time too and are
 evaluated once per piece (or over all pieces for the store and the merge):
-the store's tables are per prior label (2.1 kB per label, traced on 579, 9,785
-and 80,641 labels), charged per cell of the plan (104 B per plan cell, which
-tracks the prior labels); the stitch 161 MiB + 72 B per row + 456 B per cell;
+the store's tables are per prior label: 99.4 MiB + 2.42 B per core row +
+2.24 kB per prior label (the dry run charges it with the plan's prior-label
+count; traced on 579, 540, 0, 3,620, 9,785, 11,011 and 80,641 labels, 0.86-1.06
+predicted/measured); the stitch 161 MiB + 72 B per row + 456 B per cell;
 cell stats 172 MiB + 999 B per cell; count matrices 179 MiB + 1.05 kB per cell;
 molecule table 172 MiB + 973 B per cell; polygons 172 MiB + 998 B per cell;
 merge: pieces 120 MiB + 390 B per cell; the report keeps its own row (0.30 GiB
@@ -685,7 +686,7 @@ chunk  component  core molecules  halo molecules  initial cells  predicted peak 
  1  1  222,628  62,800  8,764  254 MiB  NCV calibration
  2  1  300,202  97,548  12,212  298 MiB  phase 1 (2D)
  ...
-Piece-wide stages (chunk peak aside): store 111 MiB; report 1.42 GiB; stitch
+Piece-wide stages (chunk peak aside): store 125 MiB; report 1.42 GiB; stitch
   333 MiB; cell stats 250 MiB; count matrices 261 MiB; molecule table 248 MiB;
   polygons 250 MiB; merge: pieces 150 MiB (binding: report).
 ```

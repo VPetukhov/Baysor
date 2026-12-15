@@ -107,9 +107,9 @@ All notable changes to the C++ line of Baysor are documented here.
   `--plot`; CPU 4.1 s + 60 x per-molecule terms with a 0.20 gene exponent,
   39 s per million in 3D, 9 s + 1.5 s per 1,000 genes for `fast` colours and
   20.4 s + 57.8 s per million for `full`. The chunk stage rows and the piece-wide
-  rows (including the store, now a per-plan-cell term instead of a fixed
-  2.4 GiB floor) are refitted to `BAYSOR_CHUNK_MEM_TRACE` runs of 130 k to
-  31.4 M molecules; the "use fewer threads" advice is gone from the verdicts
+  rows (including the store, now 99.4 MiB + 2.42 B per core row + 2.24 kB per
+  prior label instead of a fixed 2.4 GiB floor) are refitted to
+  `BAYSOR_CHUNK_MEM_TRACE` runs of 130 k to 31.4 M molecules; the "use fewer threads" advice is gone from the verdicts
   (the peak does not depend on the thread count). The model constants are in
   `include/baysor/utils/resource_estimate.h` again so that the tests use them
   instead of restating numbers. See

@@ -225,6 +225,37 @@ TEST(EstimateModel, NcvMethodSpecificCosts) {
               baysor::estimate_resources(inputs(n, 500, 4)).cpu_seconds);
 }
 
+TEST(EstimateModel, StoreRowIsChargedPerPriorLabel) {
+    // STORE-15: the store's tables are held per prior label; the row's cell
+    // term is the per-label coefficient, and the piece-wide summary takes the
+    // plan's prior-label count (not the predicted cells) for the store. The
+    // boundary is 0 labels (no prior: rows and floor only) and one label.
+    const baysor::ChunkStageModel& store = baysor::chunk_stage_model("store");
+    ASSERT_GT(store.bytes_per_cell, 0.0);
+    const std::int64_t rows = 31398794;   // the 31.4 M CosMx colon trace
+    const std::int64_t none = baysor::chunk_stage_peak_bytes(store, rows, 0);
+    const std::int64_t one = baysor::chunk_stage_peak_bytes(store, rows, 1);
+    EXPECT_NEAR(static_cast<double>(one - none), store.bytes_per_cell, 1.0);
+    const std::int64_t many = baysor::chunk_stage_peak_bytes(store, rows, 80641);
+    EXPECT_NEAR(static_cast<double>(many - none), 80641.0 * store.bytes_per_cell, 1.0);
+
+    const std::int64_t cells = 2400000;
+    const auto store_text = [&](std::int64_t labels) {
+        return "store " + baysor::format_bytes(static_cast<double>(
+                                baysor::chunk_stage_peak_bytes(store, rows, labels)));
+    };
+    const std::string few = baysor::chunk_piece_wide_summary(rows, cells, 1000, 315, 579);
+    const std::string lots = baysor::chunk_piece_wide_summary(rows, cells, 1000, 315, 80641);
+    const std::string zero = baysor::chunk_piece_wide_summary(rows, cells, 1000, 315, 0);
+    EXPECT_NE(few.find(store_text(579)), std::string::npos) << few;
+    EXPECT_NE(lots.find(store_text(80641)), std::string::npos) << lots;
+    EXPECT_NE(zero.find(store_text(0)), std::string::npos) << zero;
+    EXPECT_EQ(few.find(store_text(cells)), std::string::npos);   // cells is not the label count
+    // The old call without a label count still charges the store per `cells`.
+    const std::string fallback = baysor::chunk_piece_wide_summary(rows, 579, 1000, 315);
+    EXPECT_NE(fallback.find(store_text(579)), std::string::npos) << fallback;
+}
+
 TEST(EstimateModel, EmptyDatasetStaysFinite) {
     const ResourceEstimate e = baysor::estimate_resources(ResourceEstimateInputs{});
     EXPECT_GT(e.peak_rss_bytes, 0.0);

@@ -104,11 +104,10 @@ namespace baysor {
 /// 56 k rows); their per-row slope is capped at 150 B/row so that the
 /// cell-bearing per-chunk stages still set the row cap for dense inputs (the
 /// cap and the phase-1 graph are the model the planner uses for the limit; the
-/// piece-wide summary prints the fits at the piece's rows). The per-label
-/// coefficient of the store (2.1 kB per prior label, fitted on 579 / 9,785 /
-/// 80,641 labels) is charged per cell of the plan (`bytes_per_cell`), which is
-/// what the dry run has at hand and which tracks the prior labels within the
-/// band.
+/// piece-wide summary prints the fits at the piece's rows). The store row's
+/// `bytes_per_cell` is charged per prior label (STORE-15): the dry run passes
+/// the plan's prior-label count (`ChunkPlan::prior_stats.cells`) to the store
+/// row, while the other piece-wide rows get the piece's cells.
 struct ChunkStageModel {
     const char* stage;
     double floor_bytes;
@@ -157,11 +156,13 @@ inline constexpr std::array<ChunkStageModel, 16> kChunkStageModels = {{
     {"finalisation", 0.092 * kChunkModelGiB, 0.0, 105.0, 9.1e3},
 }};
 inline constexpr std::array<ChunkStageModel, 8> kPieceWideStageModels = {{
-    // stage, floor, base, per piece row, per cell
-    // The store's tables are per prior label (2.1 kB per label, traced on 579,
-    // 9,785 and 80,641 labels); the dry run knows the plan's cells, which track
-    // the labels: 104 B per plan cell fits the six traced runs 0.85-1.10.
-    {"store", 0.1006 * kChunkModelGiB, 0.0, 0.0, 104.0},
+    // stage, floor, base, per piece row, per prior label (store) / cell
+    // The store's tables are per prior label (STORE-15): 99.4 MiB + 2.42 B per
+    // core row + 2.242 kB per prior label (2.138 MiB per 1,000 labels), fitted
+    // on the traces of 579, 540, 0, 3,620, 9,785, 11,011 and 80,641 labels
+    // (predicted/measured 0.86-1.06; 345.8 MiB on the 31.4 M colon at 80,641
+    // labels, 96.5 MiB on the 149 k crop without a prior).
+    {"store", 0.0971 * kChunkModelGiB, 0.0, 2.42, 2242.0},
     // The report holds a fixed block that does not grow with the sample rows,
     // the cells or the genes: 0.30 GiB of base state (the sample arrays' and the
     // cell table's scaffolding, the image) plus 0.247 GiB of raster state (the
@@ -906,11 +907,15 @@ std::string chunk_prior_cells_summary(const ChunkPlan& plan);
 /// A readable table of the plan for the log and --dry-run: the chunks, their
 /// predicted initial cells, the predicted peak and the stage that binds it.
 std::vector<std::string> format_chunk_table(const ChunkPlan& plan);
-/// The predicted peaks of the piece-wide output stages (the report and the
-/// merges) for a piece of `core_molecules`, `cells` cells and a report sample
-/// of `sample_rows` rows, with the binding one named.
+/// The predicted peaks of the piece-wide output stages (the store, the report,
+/// the output files and the merges) for `core_molecules` core rows, `cells`
+/// cells (the piece's predicted initial cells for the output stages) and a
+/// report sample of `sample_rows` rows, with the binding one named.
+/// `prior_labels` is the plan's prior-label count, which the store's tables are
+/// held per (STORE-15); negative charges the store per `cells` instead.
 std::string chunk_piece_wide_summary(std::int64_t core_molecules, std::int64_t cells,
-                                     std::int64_t sample_rows, std::int64_t n_genes = 0);
+                                     std::int64_t sample_rows, std::int64_t n_genes = 0,
+                                     std::int64_t prior_labels = -1);
 /// The dry run's residency plan of one chunked piece: the same fill rule, with
 /// the EM files' bytes per row from the model because the files do not exist
 /// yet. `component` selects a tissue piece (0: every chunk of the plan).
