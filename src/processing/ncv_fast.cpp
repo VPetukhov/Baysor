@@ -472,13 +472,20 @@ double median_axis(const Eigen::MatrixXf& coords, int row) {
 }
 
 /// u = axes^T (x - center) of the columns [first, first + u.cols()) of coords.
+/// Columns are independent; they run on the pool in fixed chunks.
 void principal_coordinates(const Eigen::MatrixXf& coords, std::int64_t first,
                            const Eigen::Vector3d& center, const Eigen::Matrix3d& axes,
                            Eigen::MatrixXd& u) {
-    for (Eigen::Index j = 0; j < u.cols(); ++j) {
-        const Eigen::Vector3d x = coords.col(static_cast<Eigen::Index>(first) + j).cast<double>() - center;
-        u.col(j) = axes.transpose() * x;
-    }
+    constexpr std::int64_t kBlock = 1024;
+    const std::int64_t cols = static_cast<std::int64_t>(u.cols());
+    run_parallel_chunks(0, cols, kBlock, Scheduling::Dynamic,
+                        [&](std::int64_t b, std::int64_t e, int) {
+        for (std::int64_t j = b; j < e; ++j) {
+            const Eigen::Vector3d x =
+                coords.col(static_cast<Eigen::Index>(first + j)).cast<double>() - center;
+            u.col(static_cast<Eigen::Index>(j)) = axes.transpose() * x;
+        }
+    });
 }
 
 /// The rotated Lab directions w of one column u (principal coordinates after
@@ -577,11 +584,29 @@ FastNcvColorMap fit_fast_ncv_color_map(
 
     for (int r = 0; r < 3; ++r) map.center(r) = median_axis(coords, r);
 
+    // Fixed column chunks on the pool, summed in chunk order: the result is
+    // independent of the thread count (the summation order changes from the
+    // serial pass).
+    constexpr std::int64_t kCovBlock = 1024;
+    const std::int64_t n_blocks = (n + kCovBlock - 1) / kCovBlock;
+    std::vector<Eigen::Matrix3d> partial(
+        static_cast<std::size_t>(n_blocks), Eigen::Matrix3d::Zero());
+    run_parallel_chunks(0, n_blocks, 1, Scheduling::Dynamic,
+                        [&](std::int64_t b, std::int64_t e, int) {
+        for (std::int64_t block = b; block < e; ++block) {
+            const std::int64_t first = block * kCovBlock;
+            const std::int64_t last = std::min(n, first + kCovBlock);
+            Eigen::Matrix3d acc = Eigen::Matrix3d::Zero();
+            for (std::int64_t i = first; i < last; ++i) {
+                const Eigen::Vector3d d =
+                    coords.col(static_cast<Eigen::Index>(i)).cast<double>() - map.center;
+                acc.noalias() += d * d.transpose();
+            }
+            partial[static_cast<std::size_t>(block)] = acc;
+        }
+    });
     Eigen::Matrix3d covariance = Eigen::Matrix3d::Zero();
-    for (std::int64_t i = 0; i < n; ++i) {
-        const Eigen::Vector3d d = coords.col(static_cast<Eigen::Index>(i)).cast<double>() - map.center;
-        covariance.noalias() += d * d.transpose();
-    }
+    for (const auto& part : partial) covariance += part;
     covariance /= static_cast<double>(n);
 
     Eigen::SelfAdjointEigenSolver<Eigen::Matrix3d> eig(covariance);

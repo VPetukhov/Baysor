@@ -221,6 +221,10 @@ All notable changes to the C++ line of Baysor are documented here.
   chunked piece** (at most 2,000,000 molecules, from `even_sample_ids` over
   the piece's core rows) instead of every molecule.
 
+- **The fast NCV Lab map's covariance and principal coordinates run on the
+  thread pool** in fixed chunks (independent of the thread count); the
+  covariance summation order changes in the last bits.
+
 ### Fixed
 
 - A report without the run's stability statistics (a chunked piece) shows no

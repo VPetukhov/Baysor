@@ -462,6 +462,32 @@ TEST(NcvFast, CalibrationIsCappedAtMaxRounds) {
     EXPECT_LT(cal.graph_spread, cal.target_spread);
 }
 
+TEST(NcvFast, LabMapCovarianceAndCoordinatesAreThreadIndependent) {
+    constexpr int n = 6000;
+    Eigen::MatrixXf coords(3, n);
+    std::mt19937 rng(29);
+    std::normal_distribution<double> normal;
+    for (int i = 0; i < n; ++i) {
+        coords.col(i) = Eigen::Vector3f(
+            static_cast<float>(3.0 * normal(rng) + 1.0),
+            static_cast<float>(1.0 * normal(rng) - 2.0),
+            static_cast<float>(0.2 * normal(rng) + 4.0));
+    }
+    baysor_test::PoolSizeGuard one(1);
+    const auto a = baysor::fit_fast_ncv_color_map(coords);
+    baysor_test::PoolSizeGuard four(4);
+    const auto b = baysor::fit_fast_ncv_color_map(coords);
+    EXPECT_TRUE(a.center.isApprox(b.center, 0.0));
+    EXPECT_TRUE(a.axes.isApprox(b.axes, 0.0));
+    EXPECT_TRUE(a.middle.isApprox(b.middle, 0.0));
+    EXPECT_DOUBLE_EQ(a.scale, b.scale);
+    EXPECT_EQ(a.angle_degrees, b.angle_degrees);
+    EXPECT_EQ(a.light_sign, b.light_sign);
+    const Eigen::MatrixXd la = baysor::apply_fast_ncv_color_map(coords, a);
+    const Eigen::MatrixXd lb = baysor::apply_fast_ncv_color_map(coords, b);
+    EXPECT_TRUE(la.cwiseEqual(lb).all());
+}
+
 TEST(NcvFast, CalibrationKeepsItsPrecisionFarFromTheOrigin) {
     // A whole-slide offset (10 m in um) must not change the calibration: the
     // moments are relative to each molecule. In 3D, with z.
