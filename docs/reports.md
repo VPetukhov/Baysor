@@ -339,8 +339,9 @@ chunk applies it:
 
 - `fast` (the default): the gene vectors and the 3-D gene coordinates are
   fitted once per piece from the shared NCV basis; T is calibrated once per
-  piece over the chunks' graphs, with the calibration molecules spread evenly
-  over the piece's core rows; every chunk averages its gene coordinates over
+  piece over at most 8 chunks spread evenly over the chunk order, with the
+  calibration molecules spread evenly over those chunks' core rows; every
+  chunk averages its gene coordinates over
   its own core + halo graph for those T rounds (a halo row may start from the
   core of another chunk, so a seam does not truncate the averaging); and one
   piece-wide Lab map is fitted over the averaged coordinates of all core rows

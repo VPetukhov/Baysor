@@ -212,6 +212,11 @@ All notable changes to the C++ line of Baysor are documented here.
   and independent of the chunking, so anchors agree across chunkings and the
   piece fit keeps no O(candidates) list.
 
+- **A chunked piece calibrates T on at most 8 chunks** spread evenly over the
+  chunk order (the 20,000 calibration molecules are distributed over their
+  core rows) instead of running 100 rounds on every chunk; T can move by a
+  round or two on pieces with more than 8 chunks.
+
 ### Fixed
 
 - A report without the run's stability statistics (a chunked piece) shows no

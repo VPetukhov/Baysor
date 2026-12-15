@@ -175,8 +175,29 @@ ChunkNcvFitResult fit_chunk_ncv_model(const std::string& dir, int component,
     double calibration_seconds = 0.0;
     static const std::vector<std::int64_t> kNoIds;
 
+    // The calibration of T (NCV-OD-5): at most 8 chunks spread evenly over
+    // the chunk order, with the 20,000 sample molecules distributed over
+    // their core rows.
+    constexpr std::int64_t kMaxCalibrationChunks = 8;
+    std::vector<char> calibration_selected(phase1.size(), 0);
+    if (options.fast) {
+        if (static_cast<std::int64_t>(phase1.size()) <= kMaxCalibrationChunks) {
+            calibration_selected.assign(phase1.size(), 1);
+        } else {
+            for (std::size_t p : even_subsample(phase1.size(), kMaxCalibrationChunks)) {
+                calibration_selected[p] = 1;
+            }
+        }
+    }
+    std::int64_t calibration_core = 0;
+    for (std::size_t ci = 0; ci < phase1.size(); ++ci) {
+        if (calibration_selected[ci]) calibration_core += phase1[ci].core_rows;
+    }
+
     const auto t_anchor = clock_type::now();
-    for (const auto& info : phase1) {
+    for (std::size_t ci = 0; ci < phase1.size(); ++ci) {
+        const auto& info = phase1[ci];
+        const bool calibrate = options.fast && calibration_selected[ci] != 0;
         NcvRows rows = load_rows(store, dir, info.chunk_id, /*processing_order=*/true);
         const std::vector<std::int64_t> ids = core_ids(rows);
         // The floor sample (NCV-OD-3): this chunk's share of the piece's
@@ -192,7 +213,7 @@ ChunkNcvFitResult fit_chunk_ncv_model(const std::string& dir, int component,
             }
         }
         const std::vector<std::int64_t> cal_sample =
-            options.fast && !ids.empty() ? calibration_sample(ids, n_core) : kNoIds;
+            calibrate && !ids.empty() ? calibration_sample(ids, calibration_core) : kNoIds;
         if (!floor_sample.empty()) {
             const Eigen::MatrixXd pos = rows.data.position_matrix();
             for (double d : closest_nonzero_distances(pos, floor_sample)) {
@@ -214,7 +235,7 @@ ChunkNcvFitResult fit_chunk_ncv_model(const std::string& dir, int component,
                 boxes[t][3] = std::max(boxes[t][3], y);
             }
         }
-        if (options.fast && !ids.empty()) {
+        if (calibrate && !ids.empty()) {
             const auto t_cal = clock_type::now();
             const MoleculeGraph<NarrowMoleculeIndex> graph =
                 chunk_filtered_graph(dir, info.chunk_id, rows.data.n_molecules(), options.graph);
@@ -299,15 +320,16 @@ ChunkNcvFitResult fit_chunk_ncv_model(const std::string& dir, int component,
     std::vector<std::vector<float>> column_values(anchors.size());
     std::vector<double> anchor_confidence(anchors.size(), 0.0);
 
-    for (const auto& info : phase1) {
+    for (std::size_t ci = 0; ci < phase1.size(); ++ci) {
+        const auto& info = phase1[ci];
         NcvRows rows = load_rows(store, dir, info.chunk_id, /*processing_order=*/true);
         const Eigen::MatrixXd pos = rows.data.position_matrix();
         const std::vector<std::int64_t> ids = core_ids(rows);
-        if (options.fast && !ids.empty()) {
+        if (options.fast && calibration_selected[ci] != 0 && !ids.empty()) {
             // The calibration's target: the k-neighbourhood spread of the
             // chunk's sample molecules (core + halo neighbours).
             curve.target_sum += fast_ncv_target_spread_sum(
-                pos, calibration_sample(ids, n_core), spatial_k, distance_floor);
+                pos, calibration_sample(ids, calibration_core), spatial_k, distance_floor);
         }
         std::vector<std::int64_t> local_ids;
         std::vector<std::size_t> global_ids;
