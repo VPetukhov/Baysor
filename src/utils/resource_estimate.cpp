@@ -33,67 +33,6 @@ bool read_small_file(const std::string& path, std::string& out) {
 // The model
 // ============================================================================
 
-// The constants of the fitted model: they live here, where the model is, so
-// that a refit touches one file. RUNCTL-26 drops the workspace paths below.
-namespace resource_model {
-
-// Peak RSS: base + n_molecules * per_molecule + gene term.
-inline constexpr double rss_base_bytes = 115.0 * 1048576.0;
-inline constexpr double rss_per_molecule_bytes = 517.0;
-inline constexpr double rss_per_molecule_z_bytes = 8.0;  ///< extra per molecule for a z coordinate in 3D
-/// Extra per molecule in wide mode (64-bit molecule IDs, i.e. above
-/// 2^31 - 1 molecules or with BAYSOR_FORCE_WIDE_INDICES=1): the molecule-ID
-/// arrays (kNN/Delaunay edge list, CSR neighbour IDs, per-cell groupings,
-/// the all-molecule NCV query list) double from 4 to 8 bytes per element.
-/// The cost is proportional to the edges per molecule: a 2D Delaunay graph
-/// has ~3, a 3D Atera kNN graph 6. Measured: +32 B/molecule on a 2D Xenium
-/// slide, +62 B on a 13.4 M 3D Atera crop, +74 B at 1.08e9 (the Atera
-/// ladder). 3D keeps the larger term (an upper bound for 2D, whose Delaunay
-/// graph has half the edges).
-inline constexpr double rss_per_molecule_wide_2d_bytes = 36.0;
-inline constexpr double rss_per_molecule_wide_3d_bytes = 68.0;
-/// Dense gene x gene ICA co-occurrence matrices (3 copies), only below
-/// `dense_ica_max_genes`; above it the sparse truncated solver is used.
-inline constexpr double dense_ica_bytes_per_gene_squared = 24.0;
-inline constexpr double sparse_ica_bytes_per_gene_squared = 0.012;
-inline constexpr int dense_ica_max_genes = 3000;
-inline constexpr double gene_term_bytes_per_gene_squared = 2.5;
-inline constexpr double rss_ncv_color_factor = 1.09;   ///< NCV colour embedding overhead
-inline constexpr double rss_plot_factor = 1.05;        ///< -p diagnostic report overhead
-/// Expected-count accumulator during the segmentation: 4 (GUID, sum)
-/// slots and a noise sum per molecule.
-inline constexpr double rss_expected_counts_bytes_per_molecule = 36.0;
-
-// CPU time: fixed startup + per-molecule terms + NCV colour embedding.
-inline constexpr double cpu_fixed_seconds = 20.0;
-inline constexpr double cpu_panel_minutes_per_million = 3.2;      ///< gene-panel part at 1,000 genes
-inline constexpr double cpu_panel_exponent = 0.55;
-inline constexpr double cpu_size_minutes_per_million = 4.4;       ///< super-linear part (clustering)
-inline constexpr double cpu_size_exponent = 0.47;
-inline constexpr double cpu_ncv_fixed_seconds = 13.0;
-inline constexpr double cpu_ncv_seconds_per_million = 75.0;
-/// Deltas: 1.6 s at 19,297/141 and 14.8 s at 123,066/2,479 molecules/genes;
-/// 64-77 s at 2.1 M/12,690; the model splits the capped rotation from the
-/// ~21 s gene-UMAP cost.
-inline constexpr double cpu_ncv_fast_seconds_per_million = 20.0;
-inline constexpr double cpu_ncv_fast_rotation_seconds = 15.0;
-inline constexpr double cpu_ncv_fast_rotation_sample_molecules = 200000.0;
-inline constexpr double cpu_ncv_fast_umap_seconds_per_thousand_genes = 1.7;
-
-// Wall time: cpu * (serial + (1 - serial) / threads).
-inline constexpr double wall_serial_floor = 0.07;
-inline constexpr double wall_serial_amplitude = 0.5;
-inline constexpr double wall_serial_scale_molecules = 200000.0;
-// Multiplicative uncertainty band around each prediction.
-inline constexpr double rss_band_low = 0.6;
-inline constexpr double rss_band_high = 1.5;
-inline constexpr double cpu_band_low = 0.55;
-inline constexpr double cpu_band_high = 1.8;
-inline constexpr double wall_band_low = 0.5;
-inline constexpr double wall_band_high = 2.0;
-
-} // namespace resource_model
-
 namespace {
 
 double wide_per_molecule_bytes(int n_dims) {
@@ -115,6 +54,8 @@ ResourceEstimate estimate_for_run(std::int64_t n_molecules, int n_genes, int n_d
     inputs.ncv_full = ncv_method == "full";
     inputs.plot = plot;
     inputs.expected_counts = seg_opts.expected_counts;
+    inputs.louvain_clustering = seg_opts.cluster_method == ClusterMethod::Louvain ||
+                                seg_opts.cluster_method == ClusterMethod::Leiden;
     return estimate_resources(inputs);
 }
 
@@ -132,16 +73,18 @@ ResourceEstimate estimate_resources(const ResourceEstimateInputs& inputs) {
                       + (inputs.n_dims >= 3 ? resource_model::rss_per_molecule_z_bytes : 0.0)
                       + (use_wide_molecule_ids(inputs.n_molecules)
                              ? wide_per_molecule_bytes(inputs.n_dims) : 0.0));
-    // Gene x gene matrices of the ICA initialisation: dense below the
-    // threshold (three n_genes x n_genes doubles), sparse above it.
-    if (inputs.n_genes > 0) {
-        const double per_pair = (inputs.n_genes <= resource_model::dense_ica_max_genes)
-                                    ? resource_model::dense_ica_bytes_per_gene_squared
-                                    : resource_model::sparse_ica_bytes_per_gene_squared;
-        rss += per_pair * g * g;
-        rss += resource_model::gene_term_bytes_per_gene_squared * g * g;
+    // The NCV colour embedding and its gene x gene matrices: dense below the
+    // threshold, sparse above it; no NCV colours, no gene block.
+    if (inputs.ncv_colors) {
+        rss += resource_model::rss_ncv_base_bytes + n * resource_model::rss_ncv_per_molecule_bytes;
+        if (inputs.n_genes > 0) {
+            const double per_pair = (inputs.n_genes <= resource_model::rss_ncv_dense_max_genes)
+                                        ? resource_model::rss_ncv_dense_bytes_per_gene_squared
+                                        : resource_model::rss_ncv_sparse_bytes_per_gene_squared;
+            rss += per_pair * g * g;
+        }
     }
-    if (inputs.ncv_colors && inputs.ncv_full) rss *= resource_model::rss_ncv_color_factor;
+    if (inputs.louvain_clustering) rss += resource_model::rss_louvain_bytes;
     if (inputs.plot) rss *= resource_model::rss_plot_factor;
     if (inputs.expected_counts) rss += n * resource_model::rss_expected_counts_bytes_per_molecule;
     e.peak_rss_bytes = rss;
@@ -152,13 +95,13 @@ ResourceEstimate estimate_resources(const ResourceEstimateInputs& inputs) {
                        * std::pow(g / 1000.0, resource_model::cpu_panel_exponent);
     const double size = resource_model::cpu_size_minutes_per_million * std::pow(n_m, resource_model::cpu_size_exponent);
     double cpu = resource_model::cpu_fixed_seconds + 60.0 * n_m * (panel + size);
+    if (inputs.n_dims >= 3) cpu += n_m * resource_model::cpu_3d_seconds_per_million;
     if (inputs.ncv_colors) {
         if (inputs.ncv_full) {
             cpu += resource_model::cpu_ncv_fixed_seconds + resource_model::cpu_ncv_seconds_per_million * n_m;
         } else {
             const double rotation_sample = std::min(n, resource_model::cpu_ncv_fast_rotation_sample_molecules);
-            const double fast_ncv = resource_model::cpu_ncv_fast_seconds_per_million * n_m
-                                  + resource_model::cpu_ncv_fast_rotation_seconds * rotation_sample
+            const double fast_ncv = resource_model::cpu_ncv_fast_rotation_seconds * rotation_sample
                                         / resource_model::cpu_ncv_fast_rotation_sample_molecules
                                   + resource_model::cpu_ncv_fast_umap_seconds_per_thousand_genes
                                         * std::max(inputs.n_genes, 0) / 1000.0;
@@ -304,13 +247,13 @@ std::string format_estimate_verdict(double peak_rss_bytes, double chunk_peak_byt
             os << label << "does not fit: the largest chunk is predicted to peak at "
                << format_bytes(peak) << ", above the available memory ("
                << format_bytes(budget.available_bytes) << ").\n"
-               << "                     Lower --memory-limit (smaller chunks), use fewer "
-                  "threads (--threads), or skip the NCV colours (--ncv-method no).\n";
+               << "                     Lower --memory-limit (smaller chunks) or skip the NCV colours "
+                  "(--ncv-method no).\n";
         } else {
             os << label << "does not fit: the predicted peak exceeds the "
                   "available memory.\n"
-               << "                     Run on a crop (--crop auto), use fewer threads, "
-                  "or skip the NCV colours (--ncv-method no).\n";
+               << "                     Run on a crop (--crop auto) or skip the NCV colours "
+                  "(--ncv-method no).\n";
         }
     } else if (peak > 0.9 * budget.available_bytes) {
         os << label << "tight: the predicted peak uses more than 90 % of "
@@ -370,29 +313,38 @@ std::string format_estimate_report(const ResourceEstimate& e, bool verdict) {
        << (use_wide_molecule_ids(in.n_molecules)
                ? " (+ " + format_bytes(wide_per_molecule_bytes(in.n_dims)) + " in wide mode)"
                : "")
-       << (in.n_dims >= 3 ? " (+" + format_number(resource_model::rss_per_molecule_z_bytes, 10) + " B for z)" : "")
-       << " + gene term";
+       << (in.n_dims >= 3 ? " (+" + format_number(resource_model::rss_per_molecule_z_bytes, 10) + " B for z)" : "");
+    if (in.ncv_colors) {
+        os << " + NCV colours (" << (in.ncv_full ? "full" : "fast") << "): "
+           << format_bytes(resource_model::rss_ncv_base_bytes) << " + molecules x "
+           << resource_model::rss_ncv_per_molecule_bytes << " B + "
+           << resource_model::rss_ncv_dense_bytes_per_gene_squared << " B x genes^2 (dense below "
+           << resource_model::rss_ncv_dense_max_genes << " genes) or "
+           << resource_model::rss_ncv_sparse_bytes_per_gene_squared << " B x genes^2 (sparse)";
+    }
+    if (in.louvain_clustering)
+        os << " + " << format_bytes(resource_model::rss_louvain_bytes) << " for louvain/leiden clustering";
     if (in.expected_counts) {
         os << " + molecules x " << resource_model::rss_expected_counts_bytes_per_molecule
            << " B expected counts";
     }
-    if (in.ncv_colors && in.ncv_full)
-        os << "; full NCV colour embedding multiplies RSS by " << resource_model::rss_ncv_color_factor;
+    if (in.plot) os << "; -p multiplies RSS by " << resource_model::rss_plot_factor;
     os << "; CPU = " << resource_model::cpu_fixed_seconds << " s + per-molecule terms";
+    if (in.n_dims >= 3)
+        os << " (3D: +" << resource_model::cpu_3d_seconds_per_million << " s x molecules/1e6)";
     if (in.ncv_colors) {
         if (in.ncv_full) {
             os << " + " << resource_model::cpu_ncv_fixed_seconds << " s + "
                << resource_model::cpu_ncv_seconds_per_million << " s x molecules/1e6 (full NCV colours)";
         } else {
-            os << " + " << resource_model::cpu_ncv_fast_seconds_per_million << " s x molecules/1e6 + "
-               << resource_model::cpu_ncv_fast_rotation_seconds << " s x min(molecules, "
+            os << " + " << resource_model::cpu_ncv_fast_rotation_seconds << " s x min(molecules, "
                << resource_model::cpu_ncv_fast_rotation_sample_molecules << ")/"
                << resource_model::cpu_ncv_fast_rotation_sample_molecules << " + "
                << resource_model::cpu_ncv_fast_umap_seconds_per_thousand_genes
                << " s x genes/1000 (fast NCV colours)";
         }
     }
-    os << ". Fitted to cpp-0.9.0 measurements; see " << docs_url("resources") << "\n\n";
+    os << ". Fitted to measurements of the current code; see " << docs_url("resources") << "\n\n";
 
     if (budget.known) {
         os << "Memory available     " << format_bytes(budget.available_bytes);
