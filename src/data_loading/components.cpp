@@ -485,8 +485,8 @@ DensityGrid scan_density_grid(const std::string& path, const MoleculeInputOption
         fine_builder.emplace(params.mask_bin, params.mask_max_bins);
     }
     const auto excluded = gene_exclusion_predicate(opts.exclude_genes);
-    struct GeneState { bool known = false; bool excluded = false; std::int64_t count = 0; };
-    std::vector<GeneState> genes;  // by table gene index
+    std::vector<std::int64_t> gene_counts;  // by table gene index
+    std::vector<signed char> gene_excluded;  // -1 unknown, 0 kept, 1 excluded
     const std::int64_t min_count = std::max(opts.min_molecules_per_gene, 1);
     MoleculeTable table(path, opts);
     const bool has_z = table.has_z();
@@ -511,21 +511,20 @@ DensityGrid scan_density_grid(const std::string& path, const MoleculeInputOption
     // the grid once the gene reaches --min-molecules-per-gene.
     table.for_each_row(ScanColumns{}, [&](const TableRow& row) {
         const auto id = static_cast<std::size_t>(row.gene);
-        if (id >= genes.size()) genes.resize(id + 1);
-        GeneState& g = genes[id];
-        if (!g.known) {
-            g.known = true;
-            g.excluded = excluded(table.gene_names()[id]);
+        if (id >= gene_counts.size()) {
+            gene_counts.resize(id + 1, 0);
+            gene_excluded.resize(id + 1, -1);
         }
-        ++g.count;
-        if (g.excluded) return;
+        if (gene_excluded[id] < 0) gene_excluded[id] = excluded(table.gene_names()[id]) ? 1 : 0;
+        const std::int64_t count = ++gene_counts[id];
+        if (gene_excluded[id]) return;
         if (has_z) z.add(row.gene, row.z);
-        if (g.count < min_count) {  // held back until the gene reaches the threshold
+        if (count < min_count) {  // held back until the gene reaches the threshold
             if (id >= pending.size()) pending.resize(id + 1);
             pending[id].emplace_back(hold_index(row.x), hold_index(row.y));
             return;
         }
-        if (g.count == min_count && id < pending.size()) {
+        if (count == min_count && id < pending.size()) {
             for (const auto& [pi, pj] : pending[id]) add_molecule(pi, pj);
             std::vector<std::pair<std::int64_t, std::int64_t>>().swap(pending[id]);
         }
@@ -536,17 +535,15 @@ DensityGrid scan_density_grid(const std::string& path, const MoleculeInputOption
     table.check_input(false);
 
     if (summary) {
+        const KeptGenes kept = keep_genes(gene_counts, table.gene_names(),
+                                          opts.min_molecules_per_gene, excluded);
         *summary = DatasetSummary{};
         summary->n_rows = table.n_rows();
         summary->has_z = z.varies([&](int gene) {
-            const GeneState& g = genes[static_cast<std::size_t>(gene)];
-            return g.count >= std::max(opts.min_molecules_per_gene, 1);
+            return kept.id[static_cast<std::size_t>(gene)] != 0;
         });
-        for (const GeneState& g : genes) {
-            if (!g.known || g.count < opts.min_molecules_per_gene || g.excluded) continue;
-            summary->n_genes++;
-            summary->n_molecules += g.count;
-        }
+        summary->n_genes = static_cast<int>(kept.names.size());
+        summary->n_molecules = kept.total;
     }
     if (fine_builder) *fine = fine_builder->finish();
     return builder.finish();
