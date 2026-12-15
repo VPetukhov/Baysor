@@ -108,7 +108,7 @@ All notable changes to the C++ line of Baysor are documented here.
   resolution as before. See
   [Stain images](https://kharchenkolab.github.io/Baysor/latest/reports/#stain-images).
 - **The checkpoint payload and the chunked run's summary files changed format**
-  while unreleased (checkpoint format 8, chunk summary format 3): a run resumes
+  while unreleased (checkpoint format 9, chunk summary format 3): a run resumes
   only a checkpoint of the build that wrote it and a chunked run finalises only
   its own scratch files; both are refused with a clear message. No released
   version wrote either format.

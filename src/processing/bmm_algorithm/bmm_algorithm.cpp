@@ -85,8 +85,6 @@ static void prepare_workspace(BmmData<N, IdxT>& data, bool estep_and_split = tru
     if (ws.group_hist.capacity() > 2 * hist_size) std::vector<IdxT>(hist_size).swap(ws.group_hist);
     else ws.group_hist.resize(hist_size);
     ws.block_count.resize(n_blocks);
-    ws.changed.resize(n_blocks);
-    ws.seg_op_offsets.resize(nc + 1);
     ws.ids_by_comp.offsets.resize(static_cast<std::size_t>(nc) + 1);
 }
 
@@ -500,7 +498,9 @@ static void estep_phase(ParallelRegion& region, BmmData<N, IdxT>& data, bool sto
 }
 
 // Apply workspace.new_assignment; returns the number of changed molecules
-// (the same value on every participant). Work-shared.
+// (the same value on every participant). Work-shared. The per-segment maps
+// are not updated here: the loop rebuilds them from the grouping before the
+// next E-step, and enforce_prior_consistency() counts its own pairs.
 template<int N, class IdxT>
 static std::int64_t apply_phase(ParallelRegion& region, BmmData<N, IdxT>& data) {
     BmmWorkspace<IdxT>& ws = data.workspace;
@@ -508,100 +508,18 @@ static std::int64_t apply_phase(ParallelRegion& region, BmmData<N, IdxT>& data) 
     const int n_blocks = ws.n_blocks;
     const std::int64_t len = ws.block_len;
 
-    if (data.segment_per_molecule.empty()) {
-        // Without prior segments assign() only stores the value: count the
-        // changes in parallel and swap the vectors.
-        region.for_each(0, n_blocks, 1, [&](std::int64_t blk) {
-            std::int64_t cnt = 0;
-            const std::int64_t e = std::min(n, (blk + 1) * len);
-            for (std::int64_t i = blk * len; i < e; ++i) {
-                cnt += (data.assignment[i] != ws.new_assignment[i]);
-            }
-            ws.block_count[blk] = cnt;
-        });
-        region.single([&]() {
-            ws.n_changed = std::accumulate(ws.block_count.begin(), ws.block_count.end(),
-                                           std::int64_t{0});
-            data.assignment.swap(ws.new_assignment);
-        });
-        return ws.n_changed;
-    }
-
-    // BmmData::assign() for a changed molecule with a prior segment does ++
-    // in the new component's per-segment map and -- (erasing at 0) in the old
-    // one's. Each map must receive its operations in ascending molecule
-    // order, as in the serial loop; different maps are independent. So: find
-    // the changed molecules per block (ascending), bucket their map
-    // operations by component (counting sort, stable), then replay every
-    // component's operations in parallel.
-    const int nc = data.n_components();
-    // The histogram cells hold write positions into seg_ops *relative to the
-    // component's start* (counting_sort_phase). A molecule whose assignment
-    // changes contributes at most one operation to a given component (++ when
-    // it enters it, -- when it leaves it, never both, since old != new), so a
-    // component's operation count is at most the number of molecules, n. In
-    // narrow mode n <= INT32_MAX by definition, so the relative positions fit
-    // the IdxT (int32) histogram; in wide mode IdxT is int64. No second
-    // buffer is needed in either mode.
-    IdxT* hist = ws.group_hist.data();
     region.for_each(0, n_blocks, 1, [&](std::int64_t blk) {
-        auto& out = ws.changed[static_cast<std::size_t>(blk)].ids;
-        IdxT* h = hist + static_cast<size_t>(blk) * nc;
-        out.clear();
-        std::fill(h, h + nc, IdxT{0});
+        std::int64_t cnt = 0;
         const std::int64_t e = std::min(n, (blk + 1) * len);
         for (std::int64_t i = blk * len; i < e; ++i) {
-            const int old_c = data.assignment[i];
-            const int new_c = ws.new_assignment[i];
-            if (old_c == new_c) continue;
-            out.push_back(static_cast<IdxT>(i));
-            if (data.segment_per_molecule[i] <= 0) continue;
-            if (new_c > 0) h[new_c - 1]++;
-            if (old_c > 0) h[old_c - 1]++;
+            cnt += (data.assignment[i] != ws.new_assignment[i]);
         }
+        ws.block_count[blk] = cnt;
     });
-    counting_sort_phase(region, hist, n_blocks, nc, ws.seg_op_offsets, [&]() {
-        ws.seg_ops.resize(static_cast<std::size_t>(ws.seg_op_offsets[nc]));
-        ws.n_changed = 0;
-        for (const auto& c : ws.changed) ws.n_changed += static_cast<std::int64_t>(c.ids.size());
-    });
-    // Operation code: mol + 1 for ++ (molecule enters), -(mol + 1) for --.
-    region.for_each(0, n_blocks, 1, [&](std::int64_t blk) {
-        IdxT* h = hist + static_cast<size_t>(blk) * nc;
-        for (IdxT mol : ws.changed[static_cast<std::size_t>(blk)].ids) {
-            const int old_c = data.assignment[static_cast<std::size_t>(mol)];
-            const int new_c = ws.new_assignment[static_cast<std::size_t>(mol)];
-            if (data.segment_per_molecule[static_cast<std::size_t>(mol)] > 0) {
-                // h: this block's write position inside the component,
-                // relative to seg_op_offsets[c]
-                if (new_c > 0) {
-                    ws.seg_ops[static_cast<std::size_t>(ws.seg_op_offsets[new_c - 1] +
-                                                        h[new_c - 1]++)] = mol + 1;
-                }
-                if (old_c > 0) {
-                    ws.seg_ops[static_cast<std::size_t>(ws.seg_op_offsets[old_c - 1] +
-                                                        h[old_c - 1]++)] = -(mol + 1);
-                }
-            }
-            data.assignment[static_cast<std::size_t>(mol)] = new_c;
-        }
-    });
-    region.for_each(0, nc, 4, [&](int c) {
-        auto& seg_map = data.components[c].n_molecules_per_segment;
-        for (std::int64_t k = ws.seg_op_offsets[c]; k < ws.seg_op_offsets[c + 1]; ++k) {
-            const IdxT op = ws.seg_ops[static_cast<std::size_t>(k)];
-            const std::int64_t mol = (op > 0 ? op : -op) - 1;
-            const int seg_id = data.segment_per_molecule[static_cast<std::size_t>(mol)];
-            if (op > 0) {
-                seg_map[seg_id]++;
-            } else {
-                auto it = seg_map.find(seg_id);
-                if (it != seg_map.end()) {
-                    it->second--;
-                    if (it->second <= 0) seg_map.erase(it);
-                }
-            }
-        }
+    region.single([&]() {
+        ws.n_changed = std::accumulate(ws.block_count.begin(), ws.block_count.end(),
+                                       std::int64_t{0});
+        data.assignment.swap(ws.new_assignment);
     });
     return ws.n_changed;
 }
@@ -803,31 +721,49 @@ static void split_phase(ParallelRegion& region, BmmData<N, IdxT>& data) {
 // With prior_seg_confidence == 1 the prior is a hard constraint: every prior
 // segment must end up in exactly one component. The E-step decides per
 // molecule, so a segment can get spread over several components or partly
-// into noise (issue #117). This pass moves all molecules of every prior
-// segment to the component holding most of them (ties: lowest index); a
-// segment with no molecule in any component goes to noise. Serial, so the
-// result does not depend on the thread count. No-op at psc < 1 or without a
-// prior.
+// into noise (issue #117). This pass counts the molecules of every
+// (segment, component) pair itself, moves all molecules of every prior
+// segment to the component holding most of them (ties: lowest component
+// index); a segment with no molecule in any component goes to noise. Serial,
+// so the result does not depend on the thread count. No-op at psc < 1 or
+// without a prior.
 template<int N, class IdxT>
 static void enforce_prior_consistency(BmmData<N, IdxT>& data) {
     if (data.prior_seg_confidence < 1.0 || data.segment_per_molecule.empty()) return;
 
-    std::unordered_map<int, std::pair<int, int>> best;  // seg -> (component, count)
-    for (int ci = 0; ci < data.n_components(); ++ci) {
-        for (const auto& [seg, cnt] : data.components[ci].n_molecules_per_segment) {
-            auto it = best.find(seg);
-            if (it == best.end() || cnt > it->second.second) {
-                best[seg] = {ci + 1, cnt};
-            }
+    const std::size_t n_segs = data.n_molecules_per_segment.size();
+    std::vector<int> best_comp(n_segs + 1, 0);
+    std::vector<int> best_count(n_segs + 1, 0);
+
+    const std::int64_t n_mols = data.n_molecules();
+    std::unordered_map<std::uint64_t, int> pair_counts;
+    for (std::int64_t i = 0; i < n_mols; ++i) {
+        const int seg = data.segment_per_molecule[static_cast<std::size_t>(i)];
+        const int comp = data.assignment[static_cast<std::size_t>(i)];
+        if (seg <= 0 || comp <= 0 || static_cast<std::size_t>(seg) > n_segs) continue;
+        const std::uint64_t key =
+            (static_cast<std::uint64_t>(static_cast<std::uint32_t>(seg)) << 32) |
+            static_cast<std::uint32_t>(comp);
+        ++pair_counts[key];
+    }
+    for (const auto& [key, count] : pair_counts) {
+        const int seg = static_cast<int>(key >> 32);
+        const int comp = static_cast<int>(key & 0xffffffffu);
+        if (count > best_count[static_cast<std::size_t>(seg)] ||
+            (count == best_count[static_cast<std::size_t>(seg)] &&
+             (best_comp[static_cast<std::size_t>(seg)] == 0 ||
+              comp < best_comp[static_cast<std::size_t>(seg)]))) {
+            best_comp[static_cast<std::size_t>(seg)] = comp;
+            best_count[static_cast<std::size_t>(seg)] = count;
         }
     }
 
-    const std::int64_t n_mols = data.n_molecules();
     for (std::int64_t i = 0; i < n_mols; ++i) {
         const int seg = data.segment_per_molecule[static_cast<std::size_t>(i)];
         if (seg <= 0) continue;
-        auto it = best.find(seg);
-        data.assign(i, (it == best.end()) ? 0 : it->second.first);
+        data.assign(i, static_cast<std::size_t>(seg) <= n_segs
+                           ? best_comp[static_cast<std::size_t>(seg)]
+                           : 0);
     }
 }
 
@@ -1027,8 +963,6 @@ BmmHistorySummary bmm(BmmData<N, IdxT>& data, BmmOptions& options)
             window_started = true;
             data.assignment_history = AssignmentVoteTable();
             if (expected) expected->reset(data.n_molecules());
-            ws.changed.clear();
-            std::vector<IdxT>().swap(ws.seg_ops);
             ws.split_scratch.clear();
         }
 

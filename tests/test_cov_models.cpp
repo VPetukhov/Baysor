@@ -88,6 +88,33 @@ TEST(Cov2Models, UpdateNMolsPerSegmentBreaksTiesByLargerSegment) {
     EXPECT_EQ(data.main_segment_per_cell[0], 2);
 }
 
+TEST(Cov2Models, UpdateNMolsPerSegmentBreaksEqualFractionsBySmallerSegment) {
+    BmmData<2> data;
+    data.position_data.resize(2, 4);
+    data.position_data.setZero();
+    data.composition_data = {0, 0, 0, 0};
+    data.confidence = {1.0, 1.0, 1.0, 1.0};
+    data.assignment = {1, 1, 1, 1};
+    data.components.push_back(cov2_make_component<2>(1));
+
+    // Segments 2 and 5 are both complete in the cell and have the same size:
+    // the exact tie resolves to the smaller segment id, not map order.
+    data.segment_per_molecule = {2, 5, 2, 5};
+    data.n_molecules_per_segment = {0, 2, 0, 0, 2};
+    data.update_n_mols_per_segment();
+    ASSERT_EQ(data.main_segment_per_cell.size(), 1u);
+    EXPECT_EQ(data.main_segment_per_cell[0], 2);
+
+    // Equal partial fractions (1 of 2 each) also resolve to the smaller id.
+    data.components[0].n_molecules_per_segment.clear();
+    data.main_segment_per_cell.assign(1, 0);
+    baysor::IdsByComponent<> ids;
+    ids.offsets = {0, 2};
+    ids.ids = {0, 1};
+    data.update_n_mols_per_segment_of(0, ids);
+    EXPECT_EQ(data.main_segment_per_cell[0], 2);
+}
+
 // ============================================================================
 // Component
 // ============================================================================

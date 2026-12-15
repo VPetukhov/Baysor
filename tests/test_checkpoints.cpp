@@ -142,16 +142,16 @@ TEST(CheckpointIo, UnknownFormatVersionIsRefused) {
     std::string bytes = read_text_file(path);
     ASSERT_GE(bytes.size(), 12u);
     // The version is a little-endian uint32 right after the 8-byte magic.
-    // Version 8: the component trace as a threshold list and one count row
-    // per iteration (D-11).
-    EXPECT_EQ(static_cast<unsigned char>(bytes[8]), 8u);
+    // Version 9: the BMM state drops the per-component segment maps (format 8
+    // stored them with their bucket count; earlier formats differ too).
+    EXPECT_EQ(static_cast<unsigned char>(bytes[8]), 9u);
     EXPECT_EQ(bytes[9] | bytes[10] | bytes[11], 0);
     {
         baysor::CompressedReader r(path);
         EXPECT_EQ(r.pod<std::int32_t>(), 1);
         r.expect_end();
     }
-    for (int version : {7, 6, 9}) {
+    for (int version : {8, 7, 6, 10}) {
         bytes[8] = static_cast<char>(version);
         const std::string other = tmp.file("v" + std::to_string(version) + ".bin");
         std::ofstream(other, std::ios::binary).write(bytes.data(), bytes.size());
@@ -160,7 +160,7 @@ TEST(CheckpointIo, UnknownFormatVersionIsRefused) {
             FAIL() << "expected a format-version refusal of version " << version;
         } catch (const baysor::CheckpointFormatError& e) {
             EXPECT_NE(std::string(e.what()).find("format version " + std::to_string(version) +
-                                                 " is not supported by this Baysor (it reads version 8)"),
+                                                 " is not supported by this Baysor (it reads version 9)"),
                       std::string::npos)
                 << e.what();
         }
@@ -470,6 +470,39 @@ TEST(BmmCheckpoint, ResumeIsByteIdentical) {
         {4, 4, false, 0.5, kIters - kDepth},  // last iteration before the history window
     };
     for (const auto& c : cases) check_bmm_resume(c);
+}
+
+TEST(BmmCheckpoint, PerComponentSegmentMapsAreNotStored) {
+    // The maps are bookkeeping of the E-step, rebuilt from the grouping before
+    // every iteration; the checkpoint does not carry them.
+    const auto mols = make_molecules(30, true);
+    auto data = init_bmm(mols, 0.5);
+    ASSERT_FALSE(data.components.empty());
+    bool any_map = false;
+    for (const auto& c : data.components) any_map |= !c.n_molecules_per_segment.empty();
+    ASSERT_TRUE(any_map);
+    TempDir tmp("bmm_no_maps");
+    {
+        baysor::CompressedWriter w(tmp.file("state.bin"), "{}");
+        baysor::write_bmm_state(w, data);
+        w.finish();
+    }
+    auto resumed = init_bmm(mols, 0.5);
+    baysor::CompressedReader r(tmp.file("state.bin"));
+    baysor::read_bmm_state(r, resumed);
+    r.expect_end();
+    EXPECT_EQ(resumed.n_molecules_per_segment, data.n_molecules_per_segment);
+    EXPECT_EQ(resumed.main_segment_per_cell, data.main_segment_per_cell);
+    for (const auto& c : resumed.components) EXPECT_TRUE(c.n_molecules_per_segment.empty());
+    resumed.update_n_mols_per_segment();
+    for (std::size_t ci = 0; ci < resumed.components.size(); ++ci) {
+        auto a = resumed.components[ci].n_molecules_per_segment;
+        auto b = data.components[ci].n_molecules_per_segment;
+        std::vector<std::pair<int, int>> av(a.begin(), a.end()), bv(b.begin(), b.end());
+        std::sort(av.begin(), av.end());
+        std::sort(bv.begin(), bv.end());
+        EXPECT_EQ(av, bv) << ci;
+    }
 }
 
 TEST(BmmCheckpoint, NoCheckpointInsideTheHistoryWindow) {
