@@ -5,6 +5,7 @@
 #include <third_party/nanoflann.hpp>
 #include <algorithm>
 #include <cmath>
+#include <functional>
 #include <vector>
 
 namespace baysor {
@@ -74,29 +75,32 @@ KnnResult<IdxT> knn_rows(const KDTree<IdxT>& tree, std::int64_t n_tree,
     return result;
 }
 
-/// Runs `row_fn(i, indices, distances)` for every point of `points` against
-/// the points themselves, in blocks of knn_block_size<IdxT>(k) queries: one
+/// Runs `row_fn(i, indices, distances)` for every column of `queries` against
+/// the tree over `points`, in blocks of knn_block_size<IdxT>(k) queries: one
 /// tree and one checked scratch buffer of one block. Rows as query_row gives
-/// them. k is clamped to the number of points; nothing runs for an empty cloud.
+/// them. k is clamped to the number of tree points; nothing runs for an empty
+/// cloud or an empty query set.
 template<class IdxT, class RowFn>
-void knn_blocks(const Eigen::MatrixXd& points, int k, bool sort_ties, RowFn&& row_fn) {
+void knn_blocks(const Eigen::MatrixXd& points, const Eigen::MatrixXd& queries, int k,
+                bool sort_ties, RowFn&& row_fn) {
     const std::int64_t n = static_cast<std::int64_t>(points.cols());
-    if (n == 0 || k <= 0) return;
+    const std::int64_t n_query = static_cast<std::int64_t>(queries.cols());
+    if (n == 0 || n_query == 0 || k <= 0) return;
     k = static_cast<int>(std::min<std::int64_t>(k, n));
 
     EigenColMajorAdaptor adaptor(points);
     const KDTree<IdxT> tree = make_tree<IdxT>(adaptor);
 
-    const int block = static_cast<int>(std::min<std::int64_t>(knn_block_size<IdxT>(k), n));
+    const int block = static_cast<int>(std::min<std::int64_t>(knn_block_size<IdxT>(k), n_query));
     const std::size_t scratch_size = checked_mul(
         static_cast<std::size_t>(block), static_cast<std::size_t>(k), "KNN scratch");
     std::vector<IdxT> scratch_indices(scratch_size);
     std::vector<double> scratch_distances(scratch_size);
 
-    for (std::int64_t block_begin = 0; block_begin < n; block_begin += block) {
-        parallel_for(block_begin, std::min(block_begin + block, n), 256, [&](std::int64_t i) {
+    for (std::int64_t block_begin = 0; block_begin < n_query; block_begin += block) {
+        parallel_for(block_begin, std::min(block_begin + block, n_query), 256, [&](std::int64_t i) {
             const std::size_t offset = static_cast<std::size_t>(i - block_begin) * k;
-            query_row(tree, points.col(i).data(), k, sort_ties, scratch_indices.data() + offset,
+            query_row(tree, queries.col(i).data(), k, sort_ties, scratch_indices.data() + offset,
                       scratch_distances.data() + offset);
             row_fn(i, scratch_indices.data() + offset, scratch_distances.data() + offset);
         });
@@ -127,11 +131,25 @@ std::vector<double> knn_kth_distances(
 
     std::vector<double> out(static_cast<std::size_t>(points.cols()));
     // The kth distance does not depend on the order of tied neighbors.
-    knn_blocks<IdxT>(points, k, /*sort_ties=*/false,
+    knn_blocks<IdxT>(points, points, k, /*sort_ties=*/false,
                      [&](std::int64_t i, const IdxT*, const double* distances) {
         out[static_cast<std::size_t>(i)] = distances[kth];
     });
     return out;
+}
+
+template<class IdxT>
+void knn_distance_rows(
+    const Eigen::MatrixXd& tree_points,
+    const Eigen::MatrixXd& query_points,
+    int k,
+    const std::function<void(std::int64_t, const double*, int)>& row_fn
+) {
+    const int k_used = static_cast<int>(std::min<std::int64_t>(k, tree_points.cols()));
+    knn_blocks<IdxT>(tree_points, query_points, k, /*sort_ties=*/true,
+                     [&](std::int64_t i, const IdxT*, const double* distances) {
+        row_fn(i, distances, k_used);
+    });
 }
 
 // The (lo, hi) pairs of every point with its k - 1 nearest neighbours, without
@@ -151,7 +169,7 @@ void knn_append_edge_pairs(const Eigen::MatrixXd& points, int k,
     const std::size_t per_row = static_cast<std::size_t>(k - 1);
     edges.resize(base + static_cast<std::size_t>(n) * per_row);
 
-    knn_blocks<IdxT>(points, k, /*sort_ties=*/true, [&](std::int64_t i, const IdxT* indices, const double*) {
+    knn_blocks<IdxT>(points, points, k, /*sort_ties=*/true, [&](std::int64_t i, const IdxT* indices, const double*) {
         std::pair<IdxT, IdxT>* row = edges.data() + base + static_cast<std::size_t>(i) * per_row;
         for (int j = 1; j < k; ++j) {
             const IdxT nb = indices[j];
@@ -202,6 +220,12 @@ template void knn_append_edge_pairs<NarrowMoleculeIndex>(
     const Eigen::MatrixXd&, int, std::vector<std::pair<NarrowMoleculeIndex, NarrowMoleculeIndex>>&);
 template void knn_append_edge_pairs<WideMoleculeIndex>(
     const Eigen::MatrixXd&, int, std::vector<std::pair<WideMoleculeIndex, WideMoleculeIndex>>&);
+template void knn_distance_rows<NarrowMoleculeIndex>(
+    const Eigen::MatrixXd&, const Eigen::MatrixXd&, int,
+    const std::function<void(std::int64_t, const double*, int)>&);
+template void knn_distance_rows<WideMoleculeIndex>(
+    const Eigen::MatrixXd&, const Eigen::MatrixXd&, int,
+    const std::function<void(std::int64_t, const double*, int)>&);
 template int knn_block_size<NarrowMoleculeIndex>(int);
 template int knn_block_size<WideMoleculeIndex>(int);
 template void sort_tied_runs_by_index<NarrowMoleculeIndex>(

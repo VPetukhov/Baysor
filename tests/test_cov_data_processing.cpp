@@ -270,6 +270,44 @@ TEST(Cov3Data_Utils, KnnParallelRowsAreContiguousAndKIsClamped) {
     EXPECT_EQ(baysor::knn_parallel(pts, pts, 50).k, 20);
 }
 
+TEST(Cov3Data_Utils, KnnDistanceRowsMatchFullKnnResultInBlocks) {
+    // More queries than one block (k = 1500 gives the smallest block, 2048
+    // queries) and a query set that is not the tree: every row is bitwise the
+    // distance row of the full knn_parallel result, delivered once.
+    Eigen::MatrixXd tree(3, 900);
+    Eigen::MatrixXd queries(3, 5000);
+    std::uint64_t s = 42424242;
+    auto next = [&s]() {
+        s = s * 6364136223846793005ULL + 1442655040888963407ULL;
+        return static_cast<double>((s >> 16) & 0xFFFFFF) / 16777216.0;
+    };
+    for (int i = 0; i < tree.cols(); ++i) tree.col(i) << next() * 40, next() * 40, next() * 5;
+    for (int i = 0; i < queries.cols(); ++i) queries.col(i) << next() * 40, next() * 40, next() * 5;
+    for (int k : {1, 7, 900, 1500}) {
+        const auto full = baysor::knn_parallel(tree, queries, k);
+        std::vector<int> seen(static_cast<std::size_t>(queries.cols()), 0);
+        std::vector<char> equal(static_cast<std::size_t>(queries.cols()), 1);
+        baysor::knn_distance_rows<baysor::NarrowMoleculeIndex>(
+            tree, queries, k, [&](std::int64_t i, const double* dist, int k_used) {
+                ++seen[static_cast<std::size_t>(i)];
+                if (k_used != full.k) equal[static_cast<std::size_t>(i)] = 0;
+                for (int j = 0; j < k_used; ++j) {
+                    if (dist[j] != full.dist_row(i)[j]) equal[static_cast<std::size_t>(i)] = 0;
+                }
+            });
+        for (int i = 0; i < queries.cols(); ++i) {
+            ASSERT_EQ(seen[static_cast<std::size_t>(i)], 1) << "k=" << k << " i=" << i;
+            ASSERT_TRUE(equal[static_cast<std::size_t>(i)]) << "k=" << k << " i=" << i;
+        }
+    }
+    int calls = 0;
+    baysor::knn_distance_rows<baysor::WideMoleculeIndex>(
+        tree, Eigen::MatrixXd(3, 0), 5, [&](std::int64_t, const double*, int) { ++calls; });
+    baysor::knn_distance_rows<baysor::WideMoleculeIndex>(
+        Eigen::MatrixXd(3, 0), queries, 5, [&](std::int64_t, const double*, int) { ++calls; });
+    EXPECT_EQ(calls, 0);
+}
+
 TEST(Cov3Data_Utils, KnnKthDistancesMatchesFullKnnResult) {
     // Deterministic pseudo-random points with duplicated columns (distance
     // ties): the streamed kth-distance result must be bitwise equal to the

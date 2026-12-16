@@ -265,22 +265,26 @@ double fast_ncv_target_spread_sum(
         sample_pos.col(s) = pos.col(sample[static_cast<std::size_t>(s)]);
     }
     const int k = static_cast<int>(std::min<std::int64_t>(std::max(k_neighbors, 1), n));
-    const auto knn = with_molecule_index(n, [&](auto tag) {
-        using IdxT = typename decltype(tag)::type;
-        return knn_parallel<IdxT>(pos, sample_pos, k).distances;
-    });
     const double floor = dist_floor > 0 ? dist_floor : 1e-15;
+    // One value per sample molecule, summed in sample order below: the k x
+    // n_sample neighbour table is never held (k comes from -m and can be
+    // thousands: 20,000 x 2,000 x 12 B is 480 MiB).
+    std::vector<double> spread(static_cast<std::size_t>(n_sample), 0.0);
+    with_molecule_index(n, [&](auto tag) {
+        using IdxT = typename decltype(tag)::type;
+        knn_distance_rows<IdxT>(pos, sample_pos, k,
+            [&](std::int64_t s, const double* dist, int k_used) {
+                double w_sum = 0.0, wd2 = 0.0;
+                for (int j = 0; j < k_used; ++j) {
+                    const double w = 1.0 / std::max(dist[j], floor);
+                    w_sum += w;
+                    wd2 += w * dist[j] * dist[j];
+                }
+                if (w_sum > 0) spread[static_cast<std::size_t>(s)] = wd2 / w_sum;
+            });
+    });
     double target = 0.0;
-    for (std::int64_t s = 0; s < n_sample; ++s) {
-        const double* dist = knn.data() + static_cast<std::size_t>(s) * static_cast<std::size_t>(k);
-        double w_sum = 0.0, wd2 = 0.0;
-        for (int j = 0; j < k; ++j) {
-            const double w = 1.0 / std::max(dist[j], floor);
-            w_sum += w;
-            wd2 += w * dist[j] * dist[j];
-        }
-        if (w_sum > 0) target += wd2 / w_sum;
-    }
+    for (const double value : spread) target += value;
     return target;
 }
 

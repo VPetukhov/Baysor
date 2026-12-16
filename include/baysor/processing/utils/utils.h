@@ -4,6 +4,7 @@
 
 #include <Eigen/Dense>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <utility>
 #include <vector>
@@ -51,6 +52,16 @@ std::vector<double> knn_kth_distances(
     int kth
 );
 
+/// The k nearest-neighbour distances of every column of `query_points`
+/// against `tree_points`, as knn_parallel(tree_points, query_points, k)'s
+/// distance rows (ordered by (distance, index)), but computed in blocks of
+/// knn_block_size<IdxT>(k) queries without the n_query x k table.
+/// `row_fn(i, distances, k_used)` is called once per query, in parallel and in
+/// no particular order (k_used = k clamped to the number of tree points).
+template<class IdxT = NarrowMoleculeIndex>
+void knn_distance_rows(const Eigen::MatrixXd& tree_points, const Eigen::MatrixXd& query_points,
+                       int k, const std::function<void(std::int64_t, const double*, int)>& row_fn);
+
 /// Appends the (lo, hi) pairs of every point with its k - 1 nearest
 /// neighbours (entry 0 of each row is the point itself) to `edges`, without
 /// building the n x k neighbour table. Queries run in blocks of
@@ -85,6 +96,12 @@ extern template void knn_append_edge_pairs<NarrowMoleculeIndex>(
     const Eigen::MatrixXd&, int, std::vector<std::pair<NarrowMoleculeIndex, NarrowMoleculeIndex>>&);
 extern template void knn_append_edge_pairs<WideMoleculeIndex>(
     const Eigen::MatrixXd&, int, std::vector<std::pair<WideMoleculeIndex, WideMoleculeIndex>>&);
+extern template void knn_distance_rows<NarrowMoleculeIndex>(
+    const Eigen::MatrixXd&, const Eigen::MatrixXd&, int,
+    const std::function<void(std::int64_t, const double*, int)>&);
+extern template void knn_distance_rows<WideMoleculeIndex>(
+    const Eigen::MatrixXd&, const Eigen::MatrixXd&, int,
+    const std::function<void(std::int64_t, const double*, int)>&);
 extern template int knn_block_size<NarrowMoleculeIndex>(int);
 extern template int knn_block_size<WideMoleculeIndex>(int);
 extern template void sort_tied_runs_by_index<NarrowMoleculeIndex>(

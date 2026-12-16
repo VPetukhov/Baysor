@@ -8,7 +8,9 @@
 #include "baysor/processing/data_processing/neighborhood_composition.h"
 #include "baysor/processing/models/molecule_graph.h"
 #include "baysor/processing/ncv_fast.h"
+#include "baysor/processing/utils/utils.h"
 #include "baysor/utils/options.h"
+#include "baysor/utils/resource_estimate.h"
 #include "baysor/utils/thread_pool.h"
 #include "test_cov_helpers.h"
 
@@ -400,6 +402,61 @@ TEST(NcvFast, ChunkedCalibrationCurveMatchesTheWholeGraph) {
     // rounding.
     EXPECT_NEAR(chunked.target_spread, whole.target_spread, 1e-12 * whole.target_spread);
     EXPECT_NEAR(chunked.graph_spread, whole.graph_spread, 1e-6 * whole.graph_spread);
+}
+
+// The target spread is summed over the sample without holding the sample's
+// whole k-NN table (k comes from -m and can be thousands): the sum is bitwise
+// the one over the full knn_parallel table, in a k where the queries need more
+// than one block.
+TEST(NcvFast, TargetSpreadSumEqualsTheFullNeighbourTableSum) {
+    std::mt19937_64 rng(7);
+    std::uniform_real_distribution<double> unit(0.0, 1.0);
+    Eigen::MatrixXd pos(3, 3000);
+    for (int i = 0; i < pos.cols(); ++i) pos.col(i) << unit(rng) * 50, unit(rng) * 50, unit(rng) * 4;
+    pos.col(10) = pos.col(11);  // a zero distance exercises the floor
+    const std::vector<std::int64_t> sample =
+        baysor::even_sample_ids(static_cast<std::int64_t>(pos.cols()), 2500);
+    Eigen::MatrixXd sample_pos(3, static_cast<Eigen::Index>(sample.size()));
+    for (std::size_t s = 0; s < sample.size(); ++s) {
+        sample_pos.col(static_cast<Eigen::Index>(s)) = pos.col(sample[s]);
+    }
+    for (int k : {5, 1500, 5000}) {
+        const double floor = 0.05;
+        const int k_used = std::min<int>(k, static_cast<int>(pos.cols()));
+        const auto full = baysor::knn_parallel<NarrowMoleculeIndex>(pos, sample_pos, k_used);
+        double expected = 0.0;
+        for (std::size_t s = 0; s < sample.size(); ++s) {
+            const double* dist = full.dist_row(static_cast<std::int64_t>(s));
+            double w_sum = 0.0, wd2 = 0.0;
+            for (int j = 0; j < k_used; ++j) {
+                const double w = 1.0 / std::max(dist[j], floor);
+                w_sum += w;
+                wd2 += w * dist[j] * dist[j];
+            }
+            if (w_sum > 0) expected += wd2 / w_sum;
+        }
+        EXPECT_EQ(baysor::fast_ncv_target_spread_sum(pos, sample, k, floor), expected)
+            << "k=" << k;
+    }
+}
+
+// The point of the block: the table of the old code (12,000 queries x k = 1,500
+// x 12 B = 206 MiB) is not held at any time, so the high-water mark of the call
+// stays within a few blocks (2,048 queries x 1,500 x 12 B = 35 MiB) of where it
+// started.
+TEST(NcvFast, TargetSpreadSumDoesNotHoldTheNeighbourTable) {
+    std::mt19937_64 rng(11);
+    std::uniform_real_distribution<double> unit(0.0, 1.0);
+    Eigen::MatrixXd pos(3, 12000);
+    for (int i = 0; i < pos.cols(); ++i) pos.col(i) << unit(rng) * 80, unit(rng) * 80, unit(rng) * 4;
+    const std::vector<std::int64_t> sample =
+        baysor::even_sample_ids(static_cast<std::int64_t>(pos.cols()), 12000);
+    if (!baysor::reset_process_high_water_rss()) GTEST_SKIP() << "VmHWM cannot be reset here";
+    const std::int64_t before = baysor::process_high_water_rss_bytes();
+    const double sum = baysor::fast_ncv_target_spread_sum(pos, sample, 1500, 0.05);
+    const std::int64_t after = baysor::process_high_water_rss_bytes();
+    EXPECT_GT(sum, 0.0);
+    EXPECT_LT(after - before, std::int64_t(110) << 20);
 }
 
 TEST(NcvFast, CalibrationOvershootUsesOneRound) {
