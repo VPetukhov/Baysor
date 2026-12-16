@@ -393,6 +393,10 @@ struct ChunkParams {
     /// --chunks-force: no region is cut, every piece is one chunk whatever its
     /// mass (the plan notes say which pieces are above the budget).
     bool single_chunk = false;
+    /// Components kept as one chunk even when the soft target would ask for
+    /// several: pieces below the core cap whose monolith estimate is above the
+    /// memory limit (E-1). Empty leaves every component to the budget.
+    std::vector<int> single_chunk_components;
 };
 
 /// The plan grid's bin in coordinate units and the halo per unit of scale

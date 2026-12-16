@@ -25,6 +25,7 @@
 #include <vector>
 
 #include "baysor/chunked/chunks.h"
+#include "baysor/utils/resource_estimate.h"
 #include "test_cov_helpers.h"
 #include "test_chunk_helpers.h"
 #include "test_image_helpers.h"
@@ -1009,6 +1010,43 @@ TEST(ChunkCli, OneChunkPieceWithImageOrBoundaryPriorWritesTheMonolithsOutputs) {
         EXPECT_EQ(toml_value(mono_dump, "scale"), toml_value(chunk_dump, "scale")) << kind;
         EXPECT_EQ(toml_value(mono_dump, "scale_std"), toml_value(chunk_dump, "scale_std")) << kind;
     }
+}
+
+// E-1: a piece below the chunk core cap whose monolith estimate is above
+// --memory-limit is routed to the chunk line as one chunk; just below the limit
+// it stays a monolith. The limit is the model's own estimate of the fixture
+// (a Leiden fixed block puts the monolith above the chunk line's floor).
+TEST(ChunkCli, TheMemoryLimitWindowRoutesAPieceToOneChunk) {
+    TempDir tmp("chunk_limit_window");
+    const std::string f = write_field(tmp, "field.csv", 20, 15, 17, 400);
+    SegmentationOptions seg;
+    seg.cluster_method = ClusterMethod::Leiden;
+    const ResourceEstimate mono = estimate_for_run(20 * 15 * 40 + 400, /*n_genes=*/4, 2,
+                                                    /*n_threads=*/1, "no", false, seg);
+    const auto bytes_arg = [](double bytes) {
+        return std::to_string(static_cast<long long>(bytes)) + "B";
+    };
+    const std::string limit_routes = bytes_arg(std::floor(mono.peak_rss_bytes) - 1.0);
+    const std::string limit_monolith = bytes_arg(std::ceil(mono.peak_rss_bytes) + 4.0);
+    const std::string opts = " -m 5 -s 6 --iters 8 -t 1 --skip-ncv-color --cluster-method leiden";
+    const auto dry = [&](const std::string& limit, const std::string& out) {
+        return run_cli(tmp, "run '" + f + "'" + opts + " --memory-limit " + limit +
+                               " --dry-run -o '" + out + "'");
+    };
+    // A limit just above the estimate: the piece is a monolith, as before.
+    auto r = dry(limit_monolith, tmp.file("monolith"));
+    ASSERT_EQ(r.exit_code, 0) << r.all();
+    EXPECT_EQ(r.all().find("runs as one chunk"), std::string::npos) << r.all();
+    EXPECT_EQ(r.all().find("Chunk plan (dry run"), std::string::npos) << r.all();
+    // Just below it: the piece is routed to the chunk line as one chunk and the
+    // dry run names the routing.
+    r = dry(limit_routes, tmp.file("routes"));
+    ASSERT_EQ(r.exit_code, 0) << r.all();
+    EXPECT_NE(r.all().find("Piece 1 runs as one chunk: its monolith estimate"),
+              std::string::npos) << r.all();
+    EXPECT_NE(r.all().find("is above --memory-limit"), std::string::npos) << r.all();
+    EXPECT_NE(r.all().find("Chunk plan (dry run"), std::string::npos) << r.all();
+    EXPECT_NE(r.all().find("1 chunk for "), std::string::npos) << r.all();
 }
 
 }  // namespace

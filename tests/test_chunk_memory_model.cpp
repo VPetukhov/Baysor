@@ -65,6 +65,26 @@ TEST(ChunkMemoryModel, DefaultMemoryLimitOnTheStudySlides) {
     }
 }
 
+// E-1 (RUNCTL-1): a piece goes through the chunk line when it is above the core
+// cap or its monolith estimate is above --memory-limit; the boundary is strict
+// (a peak equal to the limit still fits).
+TEST(ChunkMemoryModel, PiecesAboveTheMonolithLimitRouteToTheChunkLine) {
+    constexpr double kGiB = 1024.0 * 1024.0 * 1024.0;
+    ResourceEstimate estimate;
+    estimate.peak_rss_bytes = 1.5 * kGiB;
+    const std::vector<std::int64_t> masses{0, 1000, 2000, 3000};
+    const std::vector<double> peaks{0.0, estimate.peak_rss_bytes, 1.0 * kGiB, 0.5 * kGiB};
+    // Piece 1 is below the core cap (2500) but above the limit; piece 2 is at
+    // the limit exactly (fits); piece 3 is above the core cap.
+    EXPECT_EQ(pieces_needing_chunks(masses, peaks, 2500, 1.0 * kGiB),
+              (std::vector<int>{1, 3}));
+    EXPECT_TRUE(piece_needs_chunks(1000, 1.0 * kGiB + 1.0, 2500, 1.0 * kGiB));
+    EXPECT_FALSE(piece_needs_chunks(1000, 1.0 * kGiB, 2500, 1.0 * kGiB));
+    EXPECT_FALSE(piece_needs_chunks(1000, 1.5 * kGiB, 2500, 0.0));
+    EXPECT_TRUE(piece_needs_chunks(2501, 0.5 * kGiB, 2500, 1.0 * kGiB));
+    EXPECT_FALSE(piece_needs_chunks(2500, 0.5 * kGiB, 2500, 1.0 * kGiB));
+}
+
 // The memory-limit option: its size grammar, its config key and the
 // --chunk-size override of the derived core cap.
 TEST(ChunkMemoryModel, MemorySizeGrammarAndCoreCapOverride) {

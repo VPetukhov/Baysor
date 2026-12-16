@@ -509,10 +509,15 @@ as one run.
 ### Chunks of a large tissue piece {#chunks}
 
 A tissue piece that holds more than the chunk cap is cut into chunks, so that
-the later steps segment it in bounded memory. A piece below the cap runs
-exactly as before and writes no scratch; separate pieces stay independent, and
-the plan is a pure function of the piece's 16-unit grids and the options: the
-input row order, the thread count and the machine do not change it.
+the later steps segment it in bounded memory. A piece below the cap whose
+monolith memory estimate is above `--memory-limit` also goes through the chunk
+line, as a single chunk: its stages are then bounded by the limit and it writes
+the monolith's data outputs (the one-chunk identity), while the dry run says
+that it runs as one chunk because its monolith estimate is above the limit.
+Pieces outside that window run as before and write no scratch; `--no-chunks`
+keeps the monolith for every piece. Separate pieces stay independent, and the
+plan is a pure function of the piece's 16-unit grids and the options: the input
+row order, the thread count and the machine do not change it.
 
 **`--memory-limit` (default 6 GiB) is the primary control, not a molecule
 count.** Every per-chunk stage is predicted to run within the limit by its own
@@ -694,11 +699,13 @@ chunks.
   in `run_info.json`; each stage resets the process's high-water mark, so
   without the trace `/usr/bin/time` is exact.
 
-A chunked `--dry-run` prints the plan: per chunk the predicted initial cells,
-the predicted peak and the stage that binds it, the EM residency (what the
-noise and MRF fits are expected to keep in memory under the limit; a real run
-logs instead the residency the fits choose), the piece-wide stages' peaks and
-the estimated scratch space:
+A chunked `--dry-run` prints the plan: first the routing line of every piece
+that runs as one chunk because its monolith estimate is above `--memory-limit`
+(`Piece N runs as one chunk: its monolith estimate X is above --memory-limit
+Y.`), then per chunk the predicted initial cells, the predicted peak and the
+stage that binds it, the EM residency (what the noise and MRF fits are expected
+to keep in memory under the limit; a real run logs instead the residency the
+fits choose), the piece-wide stages' peaks and the estimated scratch space:
 
 ```
 chunk  component  core molecules  halo molecules  initial cells  predicted peak  binding stage

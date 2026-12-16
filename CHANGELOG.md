@@ -98,6 +98,15 @@ All notable changes to the C++ line of Baysor are documented here.
 
 ### Changed
 
+- **A piece whose monolith estimate is above `--memory-limit` runs as one
+  chunk.** A tissue piece below the chunk core cap used to run as a monolith
+  even when the monolith estimate predicted a peak above the limit, ignoring
+  `--memory-limit` with only a warning. It now goes through the chunk line as
+  a single chunk (its stages are bounded by the limit) and writes the
+  monolith's data outputs; `--dry-run` names the routing. Pieces whose monolith
+  estimate fits the limit are unchanged, and `--no-chunks` keeps the monolith.
+  See
+  [Chunks of a large tissue piece](https://kharchenkolab.github.io/Baysor/latest/resources/#chunks).
 - **Chunked runs accept every prior type and, on a one-chunk piece, every
   clustering method.** Image label masks and boundary tables are labelled in
   the store pass and behave like a column prior for cut pieces too; a piece
