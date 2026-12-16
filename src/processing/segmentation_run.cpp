@@ -758,9 +758,7 @@ int segment_dataset(
             data.n_molecules(), data.n_genes(), data.n_dims(),
             n_threads, opts.plotting.ncv_method, plot, opts.segmentation);
         spdlog::info("{}", format_estimate_summary(estimate));
-        warn_if_estimate_exceeds_memory(
-            estimate, "Resource check", plot,
-            opts.chunks.enabled ? static_cast<double>(opts.chunks.memory_limit) : 0.0);
+        warn_if_estimate_exceeds_memory(estimate, "Resource check", plot);
     }
 
     // The parameters are final from here on.

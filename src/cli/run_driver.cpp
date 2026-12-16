@@ -183,17 +183,8 @@ void write_run_info(const std::string& path, const std::string& cli_cmd,
 void warn_if_estimate_exceeds_memory(
     const ResourceEstimate& estimate,
     const std::string& stage,
-    bool include_plot_advice,
-    double memory_limit_bytes
+    bool include_plot_advice
 ) {
-    // A piece below the chunk cap runs in one piece, whatever --memory-limit says.
-    if (memory_limit_bytes > 0 && estimate.peak_rss_bytes > memory_limit_bytes) {
-        spdlog::warn(
-            "{}: this piece is below the chunk cap and runs in one piece, but its predicted peak "
-            "memory ({}) exceeds --memory-limit ({}). Pass --chunk-size N or lower -m to cut it "
-            "into chunks.", stage, format_bytes(estimate.peak_rss_bytes),
-            format_bytes(memory_limit_bytes));
-    }
     const MemoryBudget budget = query_memory_budget();
     if (!budget.known) return;
     if (estimate.peak_rss_bytes <= budget.available_bytes) return;
@@ -515,6 +506,7 @@ int dry_run(
             const ChunkPreparation chunks = prepare_chunks(
                 tissue.tissue(), coordinates, opts, /*need_tables=*/false);
             if (chunks.needed) {
+                for (const auto& line : chunks.routing_lines) std::cout << line << "\n";
                 const std::vector<std::string> plan_lines = chunk_plan_lines(chunks.plan);
                 std::cout << "\nChunk plan (dry run, written nowhere): " << plan_lines.front() << "\n";
                 for (std::size_t i = 1; i < plan_lines.size(); ++i) std::cout << plan_lines[i] << "\n";

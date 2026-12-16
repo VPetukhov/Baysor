@@ -25,12 +25,18 @@ struct ChunkPreparation {
     ChunkTableResult tables;  ///< the tables pass (empty when it did not run)
     bool has_tables = false;
     bool needed = false;
+    /// The routing lines of the pieces that would run as a monolith but whose
+    /// monolith estimate is above --memory-limit, so they run as one chunk: the
+    /// --dry-run prints them (E-1).
+    std::vector<std::string> routing_lines;
     /// Set instead of `needed` when a piece is above the cap but the chunk line cannot
     /// serve the run (an image or boundary prior): why, for the fall-back to the monolith.
     std::string monolith_reason;
 };
 
-/// Plan the chunks of the pieces above the budget. For a store (`need_tables`)
+/// Plan the chunks of the pieces routed to the chunk line (above the core cap
+/// or with a monolith estimate above the memory limit; a piece in the latter
+/// case only is planned as a single chunk). For a store (`need_tables`)
 /// the gene and prior tables and, when the halo needs it, the scale are
 /// computed in streaming passes over the input. For --dry-run the tables are
 /// read only when the scale cannot be resolved from the options. Throws when

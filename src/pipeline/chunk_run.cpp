@@ -23,6 +23,7 @@
 
 #include "git_commit.h"  // written at build time by cmake/git_commit.cmake
 
+#include <fmt/format.h>
 #include <spdlog/spdlog.h>
 
 #include <algorithm>
@@ -57,14 +58,18 @@ static bool prior_has_labels(const PriorInputOptions& prior) {
     return prior.type == PriorInputType::Image || prior.type == PriorInputType::Boundary;
 }
 
-/// The components whose molecule count is above the chunk budget.
-static std::vector<int> components_above_budget(const std::vector<std::int64_t>& masses,
-                                                std::int64_t budget) {
-    std::vector<int> out;
-    for (std::size_t c = 1; c < masses.size(); ++c) {
-        if (masses[c] > budget) out.push_back(static_cast<int>(c));
+/// The monolith estimate of every piece, indexed by component id like
+/// `masses`: the detection pass already called estimate_for_run for each piece.
+static std::vector<double> monolith_peaks_by_component(const TissueComponents& tissue,
+                                                       std::size_t n_components) {
+    std::vector<double> peaks(n_components, 0.0);
+    for (std::size_t k = 0; k < tissue.det.components.size() &&
+                            k < tissue.peaks.per_component.size(); ++k) {
+        const int id = tissue.det.components[k].id;
+        if (id > 0 && static_cast<std::size_t>(id) < peaks.size())
+            peaks[static_cast<std::size_t>(id)] = tissue.peaks.per_component[k];
     }
-    return out;
+    return peaks;
 }
 
 /// The input pass of the chunk tables and of the store: every piece of the
@@ -202,7 +207,7 @@ void read_chunk_tables(const TissueComponents& tissue, const std::string& coordi
     spec.plan_grid = &tissue.plan_grid;
     const auto t0 = std::chrono::steady_clock::now();
     spdlog::info("Chunk tables: a pass over the input for the genes and the prior labels of "
-                 "{} piece(s) above the budget...", n_above);
+                 "{} piece(s) routed to the chunks...", n_above);
     out.tables = scan_chunk_tables(spec);
     out.has_tables = true;
     const double seconds = std::chrono::duration<double>(
@@ -246,6 +251,8 @@ ChunkPreparation prepare_chunks(
                          tissue.n_dims, tissue.n_genes);
     std::int64_t plan_row_cap = 0;
     const std::vector<std::int64_t> masses = tissue.plan_grid.component_masses();
+    const std::vector<double> monolith_peaks = monolith_peaks_by_component(tissue, masses.size());
+    const double memory_limit = static_cast<double>(opts.chunks.memory_limit);
     if (opts.chunks.force_single) {
         // --chunks-force: one chunk per piece. The budget only has to be below
         // every piece's mass (the smallest piece's) for plan_chunks() to plan
@@ -256,13 +263,14 @@ ChunkPreparation prepare_chunks(
         }
         plan_budget = std::max<std::int64_t>(1, smallest - 1);
     }
-    const std::vector<int> above = components_above_budget(masses, plan_budget);
-    if (above.empty()) return out;
+    const std::vector<int> routed = pieces_needing_chunks(
+        masses, monolith_peaks, plan_budget, opts.chunks.force_single ? 0.0 : memory_limit);
+    if (routed.empty()) return out;
     out.needed = true;
     const bool halo_from_scale = opts.chunks.halo <= 0;
     double scale = chunk_scale_from_options(opts);
     const bool need_prior_cells = opts.chunks.prior_cells && prior_has_labels(opts.prior);
-    read_chunk_tables(tissue, coordinates, opts, above.size(), need_tables, need_prior_cells,
+    read_chunk_tables(tissue, coordinates, opts, routed.size(), need_tables, need_prior_cells,
                       halo_from_scale, scale, out);
     if (halo_from_scale && scale <= 0) {
         throw std::runtime_error(
@@ -270,7 +278,7 @@ ChunkPreparation prepare_chunks(
             "--scale or a column prior (the scale is then "
             "estimated from the prior segments).");
     }
-    const double cells_per_row = chunk_cells_per_row(masses, above, out.tables, opts);
+    const double cells_per_row = chunk_cells_per_row(masses, routed, out.tables, opts);
     std::int64_t core_cap = option_core_cap;
     std::int64_t row_cap = chunk_row_cap(static_cast<double>(opts.chunks.memory_limit),
                                          cells_per_row, tissue.n_dims, tissue.n_genes);
@@ -290,6 +298,7 @@ ChunkPreparation prepare_chunks(
             " B per row. Use --memory-limit " + std::to_string((need.bytes + mib - 1) / mib) +
             "M or more, or --no-chunks.");
     }
+    std::vector<int> single_chunk_components;
     if (!opts.chunks.force_single) {
         // An explicit --chunk-size is the user's core budget; otherwise the
         // limit's cap, with the per-cell term, is.
@@ -299,11 +308,23 @@ ChunkPreparation prepare_chunks(
         }
         plan_budget = core_cap;
         plan_row_cap = row_cap;
-        if (components_above_budget(masses, plan_budget).empty()) {
-            // The per-cell term brought the cap above every piece: it fits the
-            // limit as it is.
+        if (pieces_needing_chunks(masses, monolith_peaks, core_cap, memory_limit).empty()) {
+            // The per-cell term brought the cap above every piece and every
+            // monolith estimate fits the limit: it fits as it is.
             out.needed = false;
             return out;
+        }
+        // A piece below the core cap whose monolith estimate is above the limit
+        // runs as one chunk through the chunk line (E-1): it is not cut by the
+        // soft target, and the dry run names the routing.
+        for (std::size_t c = 1; c < masses.size(); ++c) {
+            const double peak = c < monolith_peaks.size() ? monolith_peaks[c] : 0.0;
+            if (masses[c] <= core_cap && peak > memory_limit) {
+                single_chunk_components.push_back(static_cast<int>(c));
+                out.routing_lines.push_back(fmt::format(
+                    "Piece {} runs as one chunk: its monolith estimate {} is above "
+                    "--memory-limit {}.", c, format_bytes(peak), format_bytes(memory_limit)));
+            }
         }
     }
     const std::int64_t target = std::max<std::int64_t>(
@@ -319,6 +340,7 @@ ChunkPreparation prepare_chunks(
     // of its outputs here.
     params.chunk_every_component = true;
     params.single_chunk = opts.chunks.force_single;
+    params.single_chunk_components = std::move(single_chunk_components);
     params.halo_um = opts.chunks.halo > 0 ? opts.chunks.halo : -1.0;
     params.prior_cells = opts.chunks.prior_cells;
     if (!opts.chunks.force_single) {

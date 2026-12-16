@@ -1652,6 +1652,11 @@ static ChunkPlan plan_chunks_impl(const ChunkGrid& grid, const ChunkParams& para
     const std::int64_t target = params.target_molecules > 0 ? params.target_molecules
                                                             : params.molecule_budget;
     const CutOptions cut_opts{params.molecule_budget, target, plan.margin_bins};
+    const auto keep_single = [&params](int component) {
+        return std::find(params.single_chunk_components.begin(),
+                         params.single_chunk_components.end(), component) !=
+               params.single_chunk_components.end();
+    };
 
 
     const std::vector<std::int64_t> component_mass = grid.component_masses();
@@ -1702,12 +1707,14 @@ static ChunkPlan plan_chunks_impl(const ChunkGrid& grid, const ChunkParams& para
                 }
             }
         }
-        const std::int64_t roots = std::max<std::int64_t>(1, static_cast<std::int64_t>(std::ceil(
+        const bool keep = keep_single(c);
+        const std::int64_t roots = keep ? 1 : std::max<std::int64_t>(1,
+            static_cast<std::int64_t>(std::ceil(
                    static_cast<double>(component_mass[idx(c)]) /
                    static_cast<double>(target))));
         std::vector<std::string> cut_notes;
-        emit_leaves(grid.nx, std::move(root), roots, cut_opts, params.single_chunk, &next_label,
-                    &plan.map.labels, &plan.notes, &cut_notes);
+        emit_leaves(grid.nx, std::move(root), roots, cut_opts, params.single_chunk || keep,
+                    &next_label, &plan.map.labels, &plan.notes, &cut_notes);
         for (const auto& note : cut_notes) {
             plan.notes.push_back("component " + std::to_string(c) + ": " + note);
         }
@@ -1781,6 +1788,8 @@ static ChunkPlan plan_chunks_impl(const ChunkGrid& grid, const ChunkParams& para
                     }
                 }
                 if (bins.size() < 2 || i1 <= i0 || j1 <= j0) continue;
+                if (!params.single_chunk &&
+                    keep_single(plan.chunks[idx(id - 1)].component)) continue;
                 const std::int64_t core = plan.chunks[idx(id - 1)].core_molecules;
                 std::int64_t children = std::max<std::int64_t>(
                     2, static_cast<std::int64_t>(std::ceil(

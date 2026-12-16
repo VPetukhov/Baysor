@@ -121,8 +121,7 @@ spdlog::level::level_enum resolve_log_level();
 void warn_if_estimate_exceeds_memory(
     const ResourceEstimate& estimate,
     const std::string& stage,
-    bool include_plot_advice,
-    double memory_limit_bytes = 0.0);
+    bool include_plot_advice);
 
 /// Predicted peak memory of each component run alone and of the whole dataset.
 /// A component's gene count is not known before loading; the dataset's is an

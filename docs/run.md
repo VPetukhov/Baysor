@@ -333,8 +333,10 @@ uncertainty band and compares the peak with the available memory, without
 segmenting anything. A monolith run logs the same estimate after loading and
 warns (with remedies) when the prediction does not fit into the available
 memory or the cgroup limit; a chunked run logs the chunk plan instead, with
-every chunk's predicted peak and a warning about the largest one (see
-[chunks](resources.md#chunks)).
+every chunk's predicted peak and a warning about the largest one. A piece
+below the chunk cap whose monolith estimate is above `--memory-limit` runs as
+one chunk through the chunk line and the dry run names that routing; pieces
+outside that window run as before (see [chunks](resources.md#chunks)).
 
 To compare scale, minimum-molecule, prior-confidence or clustering settings
 before a full run, segment a representative crop:

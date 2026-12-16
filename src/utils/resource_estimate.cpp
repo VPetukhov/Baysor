@@ -59,6 +59,25 @@ ResourceEstimate estimate_for_run(std::int64_t n_molecules, int n_genes, int n_d
     return estimate_resources(inputs);
 }
 
+bool piece_needs_chunks(std::int64_t molecules, double monolith_peak_bytes,
+                        std::int64_t core_cap, double memory_limit_bytes) {
+    return molecules > core_cap ||
+           (memory_limit_bytes > 0 && monolith_peak_bytes > memory_limit_bytes);
+}
+
+std::vector<int> pieces_needing_chunks(const std::vector<std::int64_t>& masses,
+                                       const std::vector<double>& monolith_peaks,
+                                       std::int64_t core_cap,
+                                       double memory_limit_bytes) {
+    std::vector<int> out;
+    for (std::size_t c = 1; c < masses.size(); ++c) {
+        const double peak = c < monolith_peaks.size() ? monolith_peaks[c] : 0.0;
+        if (piece_needs_chunks(masses[c], peak, core_cap, memory_limit_bytes))
+            out.push_back(static_cast<int>(c));
+    }
+    return out;
+}
+
 ResourceEstimate estimate_resources(const ResourceEstimateInputs& inputs) {
     ResourceEstimate e;
     e.inputs = inputs;

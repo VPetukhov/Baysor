@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <string>
+#include <vector>
 
 #include "baysor/utils/options.h"
 #include "baysor/utils/strings.h"   // format_count / format_bytes / format_duration
@@ -116,6 +117,20 @@ ResourceEstimate estimate_resources(const ResourceEstimateInputs& inputs);
 ResourceEstimate estimate_for_run(std::int64_t n_molecules, int n_genes, int n_dims,
                                   int n_threads, const std::string& ncv_method, bool plot,
                                   const SegmentationOptions& seg_opts);
+
+/// True when a piece goes through the chunk line: it holds more than the core
+/// cap, or its monolith estimate is above the memory limit (strictly: at the
+/// limit it still fits). `memory_limit_bytes` <= 0 disables the estimate rule.
+bool piece_needs_chunks(std::int64_t molecules, double monolith_peak_bytes,
+                        std::int64_t core_cap, double memory_limit_bytes);
+
+/// The pieces that go through the chunk line (see piece_needs_chunks): above
+/// the core cap or with a monolith estimate above the limit. `monolith_peaks`
+/// is indexed like `masses` by component id.
+std::vector<int> pieces_needing_chunks(const std::vector<std::int64_t>& masses,
+                                       const std::vector<double>& monolith_peaks,
+                                       std::int64_t core_cap,
+                                       double memory_limit_bytes);
 
 /// Parse `/proc/meminfo` text; returns MemAvailable in bytes or -1 if absent.
 double parse_meminfo_mem_available(const std::string& text);
