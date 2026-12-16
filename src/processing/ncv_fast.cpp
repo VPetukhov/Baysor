@@ -328,14 +328,15 @@ void accumulate_fast_ncv_calibration(
     const std::vector<double>& z,
     const std::vector<std::int64_t>& sample,
     FastNcvCalibrationCurve& curve,
-    int max_rounds
+    int max_rounds,
+    double stop_at
 ) {
     const std::int64_t n = graph.n_molecules();
     if (n == 0 || sample.empty() || static_cast<std::int64_t>(x.size()) != n ||
         static_cast<std::int64_t>(y.size()) != n) {
         return;
     }
-    accumulate_spreads(graph, x, y, z, sample, max_rounds, /*stop_at=*/-1.0, curve.spread_sum);
+    accumulate_spreads(graph, x, y, z, sample, max_rounds, stop_at, curve.spread_sum);
     curve.sample_size += static_cast<std::int64_t>(sample.size());
 }
 

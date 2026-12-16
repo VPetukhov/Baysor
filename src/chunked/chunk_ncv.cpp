@@ -225,6 +225,7 @@ ChunkNcvFitResult fit_chunk_ncv_model(const std::string& dir, int component,
         if (calibration_selected[ci]) calibration_core += phase1[ci].core_rows;
     }
 
+    const bool one_chunk = phase1.size() == 1;
     const auto t_anchor = clock_type::now();
     for (std::size_t ci = 0; ci < phase1.size(); ++ci) {
         const auto& info = phase1[ci];
@@ -269,10 +270,25 @@ ChunkNcvFitResult fit_chunk_ncv_model(const std::string& dir, int component,
             const auto t_cal = clock_type::now();
             const MoleculeGraph graph =
                 chunk_filtered_graph(dir, info.chunk_id, rows.data.n_molecules(), options.graph);
+            // A one-chunk piece's calibration sample is the whole curve, so its
+            // target spread is known before the rounds and they stop at it
+            // (the monolith's stop); a cut piece adds the chunks' per-round
+            // sums, so every chunk runs all the rounds.
+            double stop_at = -1.0;
+            if (one_chunk) {
+                const double floor = shared_fast
+                    ? shared_basis->distance_floor
+                    : median_closest_nonzero_distances(pooled_floor_distances);
+                const Eigen::MatrixXd pos = rows.data.position_matrix();
+                const double target_sum =
+                    fast_ncv_target_spread_sum(pos, cal_sample, spatial_k, floor);
+                curve.target_sum += target_sum;
+                stop_at = target_sum / static_cast<double>(cal_sample.size());
+            }
             static const std::vector<double> kNoZ;
             accumulate_fast_ncv_calibration(
                 graph, rows.data.x, rows.data.y, rows.data.is_3d() ? rows.data.z : kNoZ,
-                cal_sample, curve);
+                cal_sample, curve, kFastNcvMaxRounds, stop_at);
             ++calibration_chunks;
             calibration_seconds += seconds_since(t_cal);
             // The graph and the rounds' moment buffers of this chunk are gone:
@@ -336,6 +352,7 @@ ChunkNcvFitResult fit_chunk_ncv_model(const std::string& dir, int component,
         // monolith's `fast_ncv_colors()` with its shared NCV basis.
         static const std::vector<std::int64_t> kNoIds;
         for (const auto& info : phase1) {
+            if (one_chunk) break;
             const std::size_t ci = static_cast<std::size_t>(&info - phase1.data());
             if (!calibration_selected[ci]) continue;
             ChunkProcessingRows rows = load_chunk_processing_rows(store, dir, info.chunk_id, /*processing_order=*/true);
@@ -421,7 +438,7 @@ ChunkNcvFitResult fit_chunk_ncv_model(const std::string& dir, int component,
         ChunkProcessingRows rows = load_chunk_processing_rows(store, dir, info.chunk_id, /*processing_order=*/true);
         const Eigen::MatrixXd pos = rows.data.position_matrix();
         const std::vector<std::int64_t> ids = core_ids(rows);
-        if (options.fast && calibration_selected[ci] != 0 && !ids.empty()) {
+        if (!one_chunk && options.fast && calibration_selected[ci] != 0 && !ids.empty()) {
             curve.target_sum += fast_ncv_target_spread_sum(
                 pos, calibration_sample(ids, calibration_core), spatial_k, distance_floor);
         }

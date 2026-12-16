@@ -309,7 +309,7 @@ struct GraphImage {
 /// graph, so every E-step sum keeps its bits.
 GraphImage build_graph_image(std::int64_t n_rows, const std::int32_t* src,
                              const std::int32_t* dst, const double* weights,
-                             std::int64_t n_edges) {
+                             std::int64_t n_edges, bool with_table = true) {
     if (n_rows > std::numeric_limits<std::int32_t>::max())
         throw std::runtime_error("chunk fits: a chunk of " + std::to_string(n_rows) +
                                  " rows does not fit the 32-bit fit graph");
@@ -317,10 +317,10 @@ GraphImage build_graph_image(std::int64_t n_rows, const std::int32_t* src,
     out.n_edges = n_edges;
     for (std::int64_t e = 0; e < n_edges; ++e) {
         if (weights[e] == 1.0) continue;
-        out.table.collect(weights[e]);
+        if (with_table) out.table.collect(weights[e]);
         ++out.n_slots;
     }
-    out.table.finish();
+    if (with_table) out.table.finish();
     if (n_rows > 0) {
         auto weight_of = [weights](std::int64_t e) { return weights[e]; };
         out.arrays = MoleculeGraph::from_sorted_edges(
@@ -611,8 +611,19 @@ ChunkProcessingRows load_chunk_processing_rows(const ChunkStore& store,
 
 namespace {
 
+/// The phase-1 arrays a one-chunk piece keeps for its noise fit: they are the
+/// same values the `.nbr` file holds, so the fit needs no cache file.
+struct Phase1Memory {
+    std::vector<double> distances;
+    std::vector<std::uint8_t> core;
+    std::vector<std::int32_t> prior;
+    std::vector<std::int32_t> src;
+    std::vector<std::int32_t> dst;
+    std::vector<double> lengths;
+};
+
 ChunkPhase1Info phase1_one(const std::string& dir, const ChunkStore& store, int chunk_id,
-                           int nn_id) {
+                           int nn_id, Phase1Memory* keep) {
     const auto t0 = clock_type::now();
     ChunkPhase1Info info;
     info.chunk_id = chunk_id;
@@ -754,6 +765,15 @@ ChunkPhase1Info phase1_one(const std::string& dir, const ChunkStore& store, int 
     std::error_code ec;
     fs::remove(chunk_mrf_fit_graph_path(dir, chunk_id), ec);
     fs::remove(chunk_noise_cache_path(dir, chunk_id), ec);
+
+    if (keep != nullptr) {
+        keep->distances = std::move(distances);
+        keep->core = std::move(core);
+        keep->prior = std::move(prior);
+        keep->src = std::move(edges.edge_src);
+        keep->dst = std::move(edges.edge_dst);
+        keep->lengths = std::move(edges.edge_dists);
+    }
 
     info.seconds = seconds_since(t0);
     return info;
@@ -2996,9 +3016,11 @@ int piece_n_cells_init(std::int64_t n_molecules,
     return std::min(inferred, prior_based);
 }
 
-std::vector<ChunkPhase1Info> write_chunk_phase1(const std::string& dir,
-                                                const std::vector<int>& chunk_ids,
-                                                int nn_id) {
+namespace {
+
+std::vector<ChunkPhase1Info> write_chunk_phase1_impl(const std::string& dir,
+                                                     const std::vector<int>& chunk_ids,
+                                                     int nn_id, Phase1Memory* keep) {
     ChunkStore store(dir);
     std::vector<ChunkPhase1Info> out;
     out.reserve(chunk_ids.size());
@@ -3015,9 +3037,17 @@ std::vector<ChunkPhase1Info> write_chunk_phase1(const std::string& dir,
             throw std::runtime_error("chunk fits: the store has no chunk " + std::to_string(chunk_id));
         }
         const MemoryStage stage("phase 1", piece, chunk_id, rows);
-        out.push_back(phase1_one(dir, store, chunk_id, nn_id));
+        out.push_back(phase1_one(dir, store, chunk_id, nn_id, keep));
     }
     return out;
+}
+
+}  // namespace
+
+std::vector<ChunkPhase1Info> write_chunk_phase1(const std::string& dir,
+                                                const std::vector<int>& chunk_ids,
+                                                int nn_id) {
+    return write_chunk_phase1_impl(dir, chunk_ids, nn_id, nullptr);
 }
 
 double piece_normalization_factor(const std::vector<ChunkPhase1Info>& chunks) {
@@ -3693,7 +3723,13 @@ ChunkComponentFit fit_chunk_component(const std::string& dir, int component,
 
     // ------------------------------------------------------------- phase 1
     const auto t1 = clock_type::now();
-    std::vector<ChunkPhase1Info> phase1 = write_chunk_phase1(dir, ids, opts.nn_id);
+    const bool one_chunk = ids.size() == 1;
+    Phase1Memory p1mem;
+    std::vector<ChunkPhase1Info> phase1 =
+        one_chunk ? write_chunk_phase1_impl(dir, ids, opts.nn_id, &p1mem)
+                  : write_chunk_phase1(dir, ids, opts.nn_id);
+    const bool p1mem_ok = one_chunk;
+    if (p1mem_ok && !inputs.has_prior) std::vector<std::int32_t>().swap(p1mem.prior);
     out.phase1_seconds = seconds_since(t1);
     if (opts.log) {
         for (const auto& info : phase1) {
@@ -3753,27 +3789,87 @@ ChunkComponentFit fit_chunk_component(const std::string& dir, int component,
     sizes.reserve(phase1.size());
     for (const auto& info : phase1) sizes.push_back(info.rows);
     const std::int64_t probs_bytes = noise_probability_bytes(sizes);
-    // The graphs and distances, cached once next to the phase-1 files.
-    for (const auto& info : phase1) {
-        const double ratio = piece_factor / info.normalization_factor;
-        write_noise_fit_cache(
-            dir, info, out.quantiles.noise_min_edge_length * ratio, inputs.has_prior,
-            opts.prior_confidence);
+    // The graphs and distances: a one-chunk piece whose rows are all core and
+    // whose cache the fill rule keeps resident builds the graph in memory and
+    // skips the `.nzg` cache file; every other fit uses the cache files.
+    bool noise_in_memory = false;
+    MoleculeGraph noise_memory_graph;
+    std::vector<double> noise_memory_floor;
+    std::int64_t noise_memory_resident = 0;
+    if (p1mem_ok && phase1[0].core_rows == phase1[0].rows &&
+        opts.noise_graphs_in_memory != 0) {
+        const ChunkPhase1Info& info = phase1[0];
+        const double min_edge =
+            out.quantiles.noise_min_edge_length * (piece_factor / info.normalization_factor);
+        for (double& w : p1mem.lengths) w = edge_weight_from_length(w, min_edge);
+        GraphImage image = build_graph_image(
+            info.rows, p1mem.src.data(), p1mem.dst.data(), p1mem.lengths.data(),
+            static_cast<std::int64_t>(p1mem.lengths.size()), /*with_table=*/false);
+        GraphArrays arrays = std::move(image.arrays);
+        if (arrays.weights.size() > 1) arrays.weights.resize(arrays.weights.size() - 1);
+        const std::int64_t words = arrays.words.size() >= 8
+            ? static_cast<std::int64_t>(arrays.words.size() - 8) : 0;
+        const std::int64_t image_bytes =
+            static_cast<std::int64_t>(arrays.records.size()) +
+            words * static_cast<std::int64_t>(sizeof(std::uint16_t)) +
+            8 * static_cast<std::int64_t>(sizeof(std::uint16_t)) +
+            static_cast<std::int64_t>(arrays.weights.size()) *
+                static_cast<std::int64_t>(sizeof(double));
+        noise_memory_resident =
+            info.rows * static_cast<std::int64_t>(sizeof(double)) + info.rows +
+            (inputs.has_prior ? info.rows * static_cast<std::int64_t>(sizeof(double)) : 0) +
+            image_bytes;
+        const std::vector<std::int64_t> probe_prob{
+            info.rows * static_cast<std::int64_t>(sizeof(std::uint16_t))};
+        const std::vector<std::int64_t> probe_resident{noise_memory_resident};
+        const std::vector<std::int64_t> probe_stream{0};
+        const ChunkEmLoopResidency probe = em_residency(
+            "EM streamed chunk (noise)", opts.memory_limit_bytes, info.rows, probe_prob,
+            probe_resident, probe_stream, /*probabilities_mode=*/1,
+            opts.noise_graphs_in_memory);
+        if (probe.probabilities_in_memory && probe.resident_chunks == 1) {
+            noise_in_memory = true;
+            if (arrays.n > 0)
+                noise_memory_graph = MoleculeGraph::from_arrays(std::move(arrays));
+            if (inputs.has_prior) {
+                const double pc2 = opts.prior_confidence * opts.prior_confidence;
+                noise_memory_floor.resize(static_cast<std::size_t>(info.rows));
+                for (std::int64_t i = 0; i < info.rows; ++i)
+                    noise_memory_floor[static_cast<std::size_t>(i)] =
+                        p1mem.prior[static_cast<std::size_t>(i)] > 0 ? pc2 : 0.0;
+            }
+        }
+    }
+    if (!noise_in_memory) {
+        for (const auto& info : phase1) {
+            const double ratio = piece_factor / info.normalization_factor;
+            write_noise_fit_cache(
+                dir, info, out.quantiles.noise_min_edge_length * ratio, inputs.has_prior,
+                opts.prior_confidence);
+        }
     }
     std::vector<std::int64_t> chunk_cache_bytes;
     std::vector<std::int64_t> chunk_cache_stream;
     chunk_cache_bytes.reserve(phase1.size());
     chunk_cache_stream.reserve(phase1.size());
     std::int64_t cache_bytes = 0;
-    for (const auto& info : phase1) {
-        NoiseFitCacheHeader header;
-        if (!read_noise_fit_cache_header(chunk_noise_cache_path(dir, info.chunk_id), &header))
-            throw std::runtime_error("chunk fits: cannot read the noise graph cache of chunk " +
-                                     std::to_string(info.chunk_id));
-        chunk_cache_bytes.push_back(
-            noise_fit_cache_resident_bytes(header, inputs.has_prior));
-        chunk_cache_stream.push_back(header.file_bytes);
-        cache_bytes += header.file_bytes;
+    if (noise_in_memory) {
+        chunk_cache_bytes.push_back(noise_memory_resident);
+        chunk_cache_stream.push_back(0);
+        cache_bytes = noise_memory_resident;
+    } else {
+        for (const auto& info : phase1) {
+            NoiseFitCacheHeader header;
+            if (!read_noise_fit_cache_header(chunk_noise_cache_path(dir, info.chunk_id),
+                                             &header))
+                throw std::runtime_error(
+                    "chunk fits: cannot read the noise graph cache of chunk " +
+                    std::to_string(info.chunk_id));
+            chunk_cache_bytes.push_back(
+                noise_fit_cache_resident_bytes(header, inputs.has_prior));
+            chunk_cache_stream.push_back(header.file_bytes);
+            cache_bytes += header.file_bytes;
+        }
     }
     // The fill rule of chunks.h: the posteriors (always in memory, 2 B/row),
     // then whole chunks' caches, within what the limit leaves after one
@@ -3810,13 +3906,38 @@ ChunkComponentFit fit_chunk_component(const std::string& dir, int component,
         shared_chunks(phase1, n_core, piece_cells, NoiseParams{});
     const auto t3 = clock_type::now();
     stage.emplace("noise fit", component, 0, largest_rows);
-    const BlockNoiseFitResult fit =
-        fit_shared_blocks(dir, phase1, out.quantiles, piece_factor, residency, opts,
-                          opts.prior_confidence, inputs.has_prior, &chunks);
+    BlockNoiseFitResult fit;
+    if (noise_in_memory) {
+        InMemoryNoiseBlock block(p1mem.distances, noise_memory_graph,
+                                 inputs.has_prior ? &noise_memory_floor : nullptr);
+        std::vector<NoiseFitBlock*> blocks{&block};
+        BlockNoiseFitOptions fit_options;
+        fit_options.max_iters = opts.max_iters;
+        fit_options.tolerance = opts.tolerance;
+        fit_options.verbose = opts.verbose;
+        fit_options.log = opts.log;
+        fit_options.q10 = out.quantiles.q10;
+        fit_options.q90 = out.quantiles.q90;
+        fit = fit_noise_probabilities_blocks(blocks, fit_options);
+        for (auto& chunk : chunks) chunk.iterations = fit.n_iters;
+    } else {
+        fit = fit_shared_blocks(dir, phase1, out.quantiles, piece_factor, residency, opts,
+                                opts.prior_confidence, inputs.has_prior, &chunks);
+    }
     out.noise_bytes_per_iteration = fit.bytes_per_iteration;
     out.noise_bytes_read = fit.bytes_read;
     out.fit_seconds = seconds_since(t3);
     stage.reset();
+    if (p1mem_ok) {
+        noise_memory_graph = MoleculeGraph();
+        std::vector<double>().swap(noise_memory_floor);
+        std::vector<double>().swap(p1mem.distances);
+        std::vector<std::uint8_t>().swap(p1mem.core);
+        std::vector<std::int32_t>().swap(p1mem.prior);
+        std::vector<std::int32_t>().swap(p1mem.src);
+        std::vector<std::int32_t>().swap(p1mem.dst);
+        std::vector<double>().swap(p1mem.lengths);
+    }
     out.params = piece_global_params(inputs, opts, n_core, piece_cells, fit.params,
                                     out.quantiles);
     out.chunks = std::move(chunks);
