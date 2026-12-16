@@ -85,7 +85,8 @@ chunked at 4 GiB). The constants are in
 
 ```
 RSS = 88 MiB
-    + molecules x 219 B           (+ 120 B per molecule in 3D)
+    + molecules x 219 B           (3D: +13 MiB and -61 B per molecule, a smaller
+                                   k-nearest-neighbour graph than the 2D Delaunay one)
     + molecules x 36 B            (2D) or x 68 B (3D): only above 2^31
                                    molecules or with BAYSOR_FORCE_WIDE_INDICES=1
                                    (64-bit molecule-ID arrays; the cost follows
@@ -553,7 +554,8 @@ when the stage starts.
 
 | stage | floor | per core + halo row | per initial cell |
 |---|---:|---:|---:|
-| phase 1 (3D / 2D: k-d tree, neighbours, adjacency) | 88 MiB | 328 B | 7.3 kB |
+| phase 1 (2D: k-d tree, neighbours, adjacency) | 88 MiB | 328 B | 7.3 kB |
+| phase 1 (3D) | 111 MiB | 188 B | – |
 | exact far distances | 150 MiB | 150 B | – |
 | quantiles | 186 MiB | 150 B | – |
 | noise fit | 168 MiB | 150 B | – |
@@ -568,6 +570,12 @@ when the stage starts.
 | NCV colours (piece-wide) | 177 MiB | 150 B | – |
 | `.seg` write | 109 MiB | 237 B | 5.6 kB |
 | finalisation (cell stats, counts, polygons of one chunk) | 94 MiB | 105 B | 9.1 kB |
+
+The phase-1 (3D) row is its own fit (mem3d): 111 MiB + 188 B per row and no
+cell term, from the traces of 3D pieces of 130 k to 1.65 M molecules cut into 1
+to 11 chunks (313 to 1,022 genes); the 2D row keeps the C8 fit. The memory of a
+run does not depend on `-m`: the neighbour searches of the colour fits and their
+calibration are streamed in blocks of about 32 MiB whatever the neighbour count.
 
 The floors are 88-240 MiB on the ladder's 130 k-470 k rows and ~340 MiB on the
 31 M colon (the resident set of the piece and the whole input pass the trace

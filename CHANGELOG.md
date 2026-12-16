@@ -166,7 +166,7 @@ All notable changes to the C++ line of Baysor are documented here.
   polygons are loaded once).
 - **The resource estimate is refitted to the current code.** `--dry-run` and
   the after-load estimate predict peak memory, CPU and wall time from the
-  measurements of this build: 88 MiB + 219 B per molecule (120 B in 3D), the
+  measurements of this build: 88 MiB + 219 B per molecule (in 3D 13 MiB more and 61 B per molecule less, since the 3D graph is smaller), the
   NCV colour block (44 MiB + 12 B per molecule and 21.8 or 0.53 B per gene²,
   dense or sparse; `--ncv-method no` drops it, `full` adds no memory over
   `fast`), 305 MiB for `louvain`/`leiden` clustering and a 1.02 factor for
@@ -342,6 +342,17 @@ All notable changes to the C++ line of Baysor are documented here.
 
 ### Fixed
 
+- **`--memory-limit` is honoured when `-m` (`--min-molecules-per-cell`) is large.**
+  The fast NCV colours' calibration held the neighbour table of its 20,000
+  sample molecules (20,000 x k x 12 B, k from `-m`: 480 MiB at `-m 2000`), so a
+  run with `-m 2000` peaked at 570-690 MiB whatever the plan predicted (820 k
+  3D molecules at `--memory-limit 410M`: 685 MiB; now 279 MiB). The table is
+  streamed in blocks of about 32 MiB with the same sums, so the colours are
+  unchanged. The 3D chunk model's phase-1 row is refitted (111 MiB + 188 B per
+  row, no cell term; it over-predicted a 3D chunk of 850 k rows by 1.7x), so a
+  3D piece is cut into fewer, larger chunks, and the monolith estimate of 3D
+  data is refitted (+13 MiB and -61 B per molecule instead of +120 B; it
+  over-predicted 820 k to 4.4 M molecules by 1.4-1.7x).
 - A report without the run's stability statistics (a chunked piece) shows no
   cell-count drift and no drift warning instead of the report's own estimate.
 - Report quantiles use the shared linear-interpolation helper; a report number

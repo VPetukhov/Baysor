@@ -219,8 +219,37 @@ TEST(EstimateModel, NcvMethodSpecificCosts) {
 
     ResourceEstimateInputs three_d = inputs(n, 500, 4);
     three_d.n_dims = 3;
-    EXPECT_GT(baysor::estimate_resources(three_d).peak_rss_bytes,
-              baysor::estimate_resources(inputs(n, 500, 4)).peak_rss_bytes);
+    // mem3d: 3D is a fixed block plus a negative per-molecule term over 2D (the
+    // 3D graph is smaller than the Delaunay graph), so it is above 2D below the
+    // crossing molecule count and under it above; the difference is the model's
+    // own constants, which also give the crossing.
+    const auto rss_3d_minus_2d = [&](std::int64_t molecules) {
+        ResourceEstimateInputs d3 = inputs(molecules, 500, 4);
+        d3.n_dims = 3;
+        return baysor::estimate_resources(d3).peak_rss_bytes -
+               baysor::estimate_resources(inputs(molecules, 500, 4)).peak_rss_bytes;
+    };
+    // (In wide mode the molecule-ID arrays add their own 2D / 3D terms.)
+    const auto per_molecule_3d_minus_2d = [&](std::int64_t molecules) {
+        return baysor::resource_model::rss_per_molecule_z_bytes +
+               (baysor::use_wide_molecule_ids(molecules)
+                    ? baysor::resource_model::rss_per_molecule_wide_3d_bytes -
+                          baysor::resource_model::rss_per_molecule_wide_2d_bytes
+                    : 0.0);
+    };
+    for (const std::int64_t molecules : {std::int64_t{100000}, n, std::int64_t{4000000}}) {
+        EXPECT_NEAR(rss_3d_minus_2d(molecules),
+                    baysor::resource_model::rss_3d_base_bytes +
+                        static_cast<double>(molecules) * per_molecule_3d_minus_2d(molecules),
+                    1e-3)
+            << molecules;
+    }
+    const double crossing = -baysor::resource_model::rss_3d_base_bytes /
+                            baysor::resource_model::rss_per_molecule_z_bytes;
+    if (!baysor::use_wide_molecule_ids(static_cast<std::int64_t>(crossing))) {
+        EXPECT_GT(rss_3d_minus_2d(static_cast<std::int64_t>(crossing) - 1000), 0.0);
+        EXPECT_LT(rss_3d_minus_2d(static_cast<std::int64_t>(crossing) + 1000), 0.0);
+    }
     EXPECT_GT(baysor::estimate_resources(three_d).cpu_seconds,
               baysor::estimate_resources(inputs(n, 500, 4)).cpu_seconds);
 }

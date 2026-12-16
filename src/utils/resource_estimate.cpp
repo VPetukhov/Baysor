@@ -88,6 +88,7 @@ ResourceEstimate estimate_resources(const ResourceEstimateInputs& inputs) {
 
     // --- Peak RSS ---------------------------------------------------------
     double rss = resource_model::rss_base_bytes
+               + (inputs.n_dims >= 3 ? resource_model::rss_3d_base_bytes : 0.0)
                + n * (resource_model::rss_per_molecule_bytes
                       + (inputs.n_dims >= 3 ? resource_model::rss_per_molecule_z_bytes : 0.0)
                       + (use_wide_molecule_ids(inputs.n_molecules)
@@ -332,7 +333,10 @@ std::string format_estimate_report(const ResourceEstimate& e, bool verdict) {
        << (use_wide_molecule_ids(in.n_molecules)
                ? " (+ " + format_bytes(wide_per_molecule_bytes(in.n_dims)) + " in wide mode)"
                : "")
-       << (in.n_dims >= 3 ? " (+" + format_number(resource_model::rss_per_molecule_z_bytes, 10) + " B for z)" : "");
+       << (in.n_dims >= 3 ? " (3D: " + format_bytes(resource_model::rss_3d_base_bytes) + " more and " +
+                                format_number(resource_model::rss_per_molecule_z_bytes, 10) +
+                                " B per molecule)"
+                          : "");
     if (in.ncv_colors) {
         os << " + NCV colours (" << (in.ncv_full ? "full" : "fast") << "): "
            << format_bytes(resource_model::rss_ncv_base_bytes) << " + molecules x "

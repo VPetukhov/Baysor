@@ -31,7 +31,15 @@ namespace resource_model {
 // Peak RSS: base + n_molecules * per_molecule + gene term.
 inline constexpr double rss_base_bytes = 88.0 * 1048576.0;
 inline constexpr double rss_per_molecule_bytes = 219.0;
-inline constexpr double rss_per_molecule_z_bytes = 120.0;  ///< extra per molecule for a z coordinate in 3D
+/// 3D against 2D (mem3d): a fixed block plus a per-molecule term that is
+/// negative, since the 3D k-nearest-neighbour graph is smaller than the 2D
+/// Delaunay graph at the same molecules. Fitted to the 3D monolith runs of
+/// 130 k (Xenium z crop), 149 k, 820 k (MERFISH ileum), 1.18 M (STARmap
+/// spinal cord) and 4.4 M molecules (seqFISH embryo) against the 2D model:
+/// residuals +16, +11, -39, -71, -236 MiB (the previous +120 B per molecule
+/// over-predicted the last three by 1.44, 1.54 and 1.74; the 2D terms stay).
+inline constexpr double rss_3d_base_bytes = 13.0 * 1048576.0;
+inline constexpr double rss_per_molecule_z_bytes = -61.0;  ///< extra per molecule in 3D (negative)
 /// Extra per molecule in wide mode (64-bit molecule IDs, i.e. above
 /// 2^31 - 1 molecules or with BAYSOR_FORCE_WIDE_INDICES=1): the molecule-ID
 /// arrays (kNN/Delaunay edge list, CSR neighbour IDs, per-cell groupings,
