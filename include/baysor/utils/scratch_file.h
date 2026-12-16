@@ -28,6 +28,7 @@ enum class ScratchKind : int {
     ChunkMol,
     StoreJson,
     StoreFingerprint,
+    RunParams,
     // fits
     ChunkNbr,
     ChunkNoiseCache,
@@ -71,7 +72,8 @@ enum ScratchStage : unsigned {
     kScratchStitch = 1u << 3,
     kScratchReport = 1u << 4,
     kScratchFinal = 1u << 5,
-    kScratchAll = (1u << 6) - 1,
+    kScratchRun = 1u << 6,
+    kScratchAll = (1u << 7) - 1,
 };
 
 struct ScratchKindInfo {

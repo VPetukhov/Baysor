@@ -9,7 +9,7 @@
 #include "baysor/processing/models/expected_counts.h"
 #include "baysor/processing/models/molecule_index.h"
 #include "baysor/chunked/chunk_report.h"
-#include "baysor/chunked/component_merge.h"
+#include "baysor/chunked/chunk_polygon_merge.h"
 #include "baysor/reporting/output.h"
 #include "baysor/reporting/output_stage.h"
 #include "baysor/reporting/report_image.h"
@@ -1219,7 +1219,7 @@ ChunkFinalizeRunResult finalize_run_impl(const std::string& dir,
     }
     if (pieces.empty()) throw std::runtime_error("chunk finalize: no pieces to write");
 
-    const bool multi = pieces.size() >= 2;
+    const bool multi = options.multi_piece || pieces.size() >= 2;
     std::int64_t cell_offset = 0;
     std::vector<std::vector<std::string>> piece_genes;
     piece_genes.reserve(pieces.size());

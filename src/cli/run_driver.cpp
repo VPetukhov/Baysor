@@ -2,7 +2,6 @@
 
 #include "baysor/chunked/chunks.h"
 #include "baysor/pipeline/chunk_run.h"
-#include "baysor/pipeline/split_run.h"
 #include "baysor/processing/bmm_algorithm/checkpoint.h"
 #include "baysor/processing/segmentation_run.h"
 #include "baysor/utils/progress.h"
@@ -237,16 +236,17 @@ TissueDetection detect_tissue(const std::string& coordinates, const RunOptions& 
         coordinates, opts.molecules, params, &out.summary, params.mask ? &fine : nullptr);
     const ComponentDetection det = detect_components(grid, params.mask ? &fine : nullptr, params);
     out.peaks = component_peaks(det, out.summary, n_threads, ncv_method, plot, opts.segmentation);
-    if (opts.chunks.enabled) out.plan_grid = chunk_grid_from_detection(det.grid, det);
+    if (opts.chunks.enabled || det.components.size() >= 2)
+        out.plan_grid = chunk_grid_from_detection(det.grid, det);
     out.det = std::move(det);
     return out;
 }
 
 /// `baysor run`: find the disconnected tissue pieces with one streaming pass
 /// over the input, log the table and write components.png / components.json
-/// into the output directory. With two or more components the run is split
-/// (run_split). A failure stops the run (`--no-components` runs without the
-/// detection): going on as one run would ignore --memory-limit.
+/// into the output directory. With two or more pieces the run goes through
+/// the chunk store. A failure stops the run (`--no-components` runs without
+/// the detection): going on as one run would ignore --memory-limit.
 TissueComponents report_tissue_components(
     const std::string& coordinates,
     const RunOptions& opts,
@@ -396,10 +396,11 @@ int cmd_run(
                                               n_threads);
     }
     std::optional<ChunkPreparation> chunk_work;
-    if (components && opts.chunks.enabled) {
-        // prepare_chunks decides whether any piece is above the cap (itself
-        // depends on the piece's initial cells per molecule, which the tables
-        // pass supplies); a dataset below it runs as before.
+    if (components &&
+        (opts.chunks.enabled || components->det.components.size() >= 2)) {
+        // Every multi-piece run goes through the chunk store (those below the
+        // chunk thresholds as one chunk per piece); a single piece below them
+        // runs as before.
         set_stage("planning the chunks");
         chunk_work = prepare_chunks(*components, coordinates, opts, /*need_tables=*/true);
     }
@@ -426,20 +427,16 @@ int cmd_run(
     }
 
     if (!checkpoints.options().resume) {
-        const bool split = components && components->det.components.size() >= 2 &&
-                           !(chunk_work && chunk_work->needed);
-        remove_stale_component_dirs(args.output, split ? components->det.components.size() : 0);
+        // No run writes per-piece components/<id>/ directories any more; a
+        // directory holding an older multi-piece run's directories is cleaned.
+        remove_stale_component_dirs(args.output, 0);
     }
     if (chunk_work && chunk_work->needed) {
         return run_chunked_run(coordinates, opts, args, out_paths, cli_cmd, checkpoints,
                                n_threads, stain_specs, *components, *chunk_work);
     }
-    if (components && components->det.components.size() >= 2) {
-        return run_split(coordinates, opts, args, out_paths, cli_cmd, checkpoints, n_threads, stain_specs,
-                         *components);
-    }
-    return segment_dataset(coordinates, opts, args, out_paths, cli_cmd, checkpoints, n_threads, stain_specs,
-                           nullptr);
+    return segment_dataset(coordinates, opts, args, out_paths, cli_cmd, checkpoints, n_threads,
+                           stain_specs);
 }
 
 // `baysor run --dry-run`: the same option checks and crop as a run, then the
@@ -464,33 +461,15 @@ int dry_run(
     const DatasetSummary& summary = tissue.summary;
     const std::optional<ComponentDetection>& components = tissue.det;
     const int n_dims = summary.has_z ? 3 : 2;
-    const bool split = components && components->components.size() >= 2;
-    if (split) {
-        // A split run's peak is that of its largest component (component 1,
-        // the one with the most molecules); its time is the sum over the
-        // components.
-        double cpu = 0, wall = 0;
-        for (const auto& c : components->components) {
-            const ResourceEstimate e = estimate_for_run(c.n_molecules, summary.n_genes, n_dims, n_threads,
-                                                        opts.plotting.ncv_method, args.plot, opts.segmentation);
-            cpu += e.cpu_seconds;
-            wall += e.wall_seconds;
-        }
-        const auto& largest = components->components.front();
-        std::cout << "The dataset has " << components->components.size() << " tissue pieces (components, "
-                  << format_count(summary.n_molecules) << " molecules): `baysor run` segments them one at a "
-                  << "time, each on its own (--no-components: one run).\nThe estimate below is for the "
-                  << "largest component (component " << largest.id << ", " << format_count(largest.n_molecules)
-                  << " molecules), which sets the peak memory. The whole run takes about the sum over the "
-                  << "components: CPU " << format_duration(cpu) << ", wall " << format_duration(wall)
-                  << " at " << n_threads << " thread" << (n_threads == 1 ? "" : "s") << ".\n\n";
-    }
     const ResourceEstimate estimate = estimate_for_run(
-        split ? components->components.front().n_molecules : summary.n_molecules, summary.n_genes, n_dims,
-        n_threads, opts.plotting.ncv_method, args.plot, opts.segmentation);
-    // A run that will be chunked gets its verdict from the chunk plan below:
-    // the monolith peak (and its "crop" advice) says nothing about it.
-    const bool chunk_plan_attempt = components && opts.chunks.enabled;
+        summary.n_molecules, summary.n_genes, n_dims, n_threads, opts.plotting.ncv_method, args.plot,
+        opts.segmentation);
+    // A run that goes through the chunk store (every multi-piece run and a
+    // single piece above the chunk thresholds) gets its verdict from the chunk
+    // plan below: the monolith peak (and its "crop" advice) says nothing about
+    // it.
+    const bool chunk_plan_attempt =
+        components && (opts.chunks.enabled || components->components.size() >= 2);
     std::cout << format_estimate_report(estimate, /*verdict=*/!chunk_plan_attempt);
     const MemoryBudget budget = query_memory_budget();
     if (components) {
@@ -629,8 +608,8 @@ int run_command(
     for (const auto& note : args.notes) spdlog::info("{}", note);
 
     RunCheckpoints checkpoints(checkpoint_opts, resume_cmd, BAYSOR_VERSION);
-    // The resume hint of the checkpoint, else the note the run set (a split or
-    // chunked run keeps no top-level checkpoint and says what is kept).
+    // The resume hint of the checkpoint, else the note the run set (a chunked
+    // run keeps no top-level checkpoint and says what is kept).
     auto log_hint = [&]() {
         checkpoints.sync();
         const std::string hint = checkpoints.resume_hint();

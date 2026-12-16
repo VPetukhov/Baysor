@@ -21,7 +21,6 @@ baysor run -m 30 -s 8 --output-style parquet -o out molecules.csv
 | Provenance record | `run_info.json` | `run_info.json` |
 | Log | `segmentation_log.log` | `run.log` |
 | [Tissue pieces](resources.md#tissue-pieces): map and table | `components.png`, `components.json` | `components.png`, `components.json` |
-| Per-component outputs of a plain [split run](resources.md#split-runs) | `components/<id>/` | `components/<id>/` |
 
 While a run is in progress, the directory also holds the run's checkpoint in
 `checkpoint/` (removed after a successful run, see
@@ -29,12 +28,13 @@ While a run is in progress, the directory also holds the run's checkpoint in
 `.tmp` suffix until they are complete. Of the molecule table, cell statistics
 and count matrix, the count matrix is written last.
 
-When the dataset has several disconnected tissue pieces, each is segmented on
-its own: molecules and cells get a `component` column, cells are renumbered to
-be unique over the dataset, and `cluster` / `ncv_color` are per component. A
-plain split run writes each piece's complete outputs to `components/<id>/` and
-merges them; a chunked multi-piece run writes the top-level files directly
-from the chunk fragments and keeps no `components/<id>/` directories (see
+When the dataset has several disconnected tissue pieces, every piece goes
+through the chunk store and the run writes one set of outputs directly: the
+molecule table, cell statistics, polygons, count matrices and report carry a
+`component` column or per-piece numbering, cells are renumbered to be unique
+over the dataset, and `cluster` / `ncv_color` are per component. There are no
+per-piece `components/<id>/` directories or logs; scratch space of about the
+input size is used while the run is in progress (see
 [Split runs](resources.md#split-runs) and
 [the formats](output_files.md#split-runs)).
 

@@ -41,8 +41,8 @@ struct RunArgs {
     std::vector<std::string> notes;
 };
 
-/// What one segmentation produced: the numbers of a split run's merge,
-/// run_info.json and overview report.
+/// What one segmentation or tissue piece produced: the numbers of
+/// run_info.json and the reports.
 struct SegmentationSummary {
     std::int64_t n_molecules = 0;
     int n_genes = 0;
@@ -68,14 +68,14 @@ struct TissueComponents {
 };
 
 /// The tissue pieces of an input and the dataset summary, from one streaming
-/// pass: the numbers `--dry-run` prints and the run's own detection and split.
+/// pass: the numbers `--dry-run` prints and the run's own detection and pieces.
 struct TissueDetection {
     DatasetSummary summary;
     std::optional<ComponentDetection> det;  ///< empty with --no-components
     ComponentPeaks peaks;
     ChunkGrid plan_grid;                    ///< empty when chunking is off
 
-    /// The pieces as the chunk planner and the split run see them.
+    /// The pieces as the chunk planner sees them.
     TissueComponents tissue() const {
         return {*det, peaks, plan_grid, summary.has_z ? 3 : 2, summary.n_genes};
     }
@@ -136,9 +136,9 @@ ComponentPeaks component_peaks(
 
 /// `baysor run`: find the disconnected tissue pieces with one streaming pass
 /// over the input, log the table and write components.png / components.json
-/// into the output directory. With two or more components the run is split
-/// (run_split). A failure stops the run (`--no-components` runs without the
-/// detection): going on as one run would ignore --memory-limit.
+/// into the output directory. With two or more pieces the run goes through
+/// the chunk store. A failure stops the run (`--no-components` runs without
+/// the detection): going on as one run would ignore --memory-limit.
 TissueComponents report_tissue_components(
     const std::string& coordinates,
     const RunOptions& opts,
@@ -186,7 +186,7 @@ void fill_and_check_chunk_options(const RunOptions& opts);
 void fill_and_check_component_options(const RunOptions& opts);
 
 /// `baysor run`: the automatic crop, the tissue-piece detection, the chunk plan
-/// and the dispatch to the chunked run, the split run or one segmentation.
+/// and the dispatch to the chunked run or one segmentation.
 int cmd_run(
     const std::string& coordinates,
     RunOptions& opts,

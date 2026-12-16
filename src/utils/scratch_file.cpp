@@ -17,6 +17,7 @@ const ScratchKindInfo kKinds[] = {
     {".mol", "chunk-", "BAYSORCHUNK", kScratchStore, true, false, "chunk store file"},
     {"", "chunks.json", nullptr, kScratchStore, false, false, "chunk store metadata"},
     {"", "chunks.fingerprint", nullptr, kScratchStore, false, false, "chunk store fingerprint"},
+    {"", "run_params.toml", nullptr, kScratchRun, false, false, "chunk run parameter dump"},
     {".nbr", "chunk-", "BAYSORNBR", kScratchFits, true, false, "phase-1 neighbour file"},
     {".nzg", "chunk-", "BAYSORNZGRF", kScratchFits, true, false, "noise graph cache"},
     {".mrf", "chunk-", "BAYSORMRF", kScratchFits, true, false, "MRF input file"},

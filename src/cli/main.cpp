@@ -1,7 +1,6 @@
 #include <third_party/CLI11.hpp>
 #include "baysor/cli/run_driver.h"
 #include "baysor/pipeline/chunk_run.h"
-#include "baysor/pipeline/split_run.h"
 #include "baysor/processing/segmentation_run.h"
 #include "baysor/utils/docs_links.h"
 #include <spdlog/spdlog.h>
@@ -34,7 +33,6 @@
 #include "baysor/processing/models/expected_counts.h"
 #include "baysor/processing/color_utils.h"
 #include "baysor/processing/bmm_algorithm/gene_structure.h"
-#include "baysor/chunked/component_merge.h"
 #include "baysor/processing/ncv_fast.h"
 #include "baysor/reporting/output.h"
 #include "baysor/reporting/output_stage.h"
@@ -566,15 +564,16 @@ void register_subcommands(CLI::App& app, CliArgs& args, RunOptions& opts, bool h
         "Comma-separated list of genes or patterns to exclude (e.g. 'Blank*,MALAT1')");
     add_flag_off(opts_run, "--no-components", opts.components.detect,
         "Do not look for disconnected tissue pieces: segment the whole dataset in one run "
-        "(no components.png / components.json)");
+        "(no multi-piece run, no components.png / components.json)");
     add_flag_off(opts_run, "--no-component-mask", opts.components.mask,
         "Do not remove the sparse molecules of ambient RNA from the tissue map before the "
         "pieces are linked (the mask is on by default)");
     opts_run->add_option("--component-gap", opts.components.gap,
         "Tissue pieces closer than this (coordinate units, default 150) are one component");
     add_flag_off(opts_run, "--no-chunks", opts.chunks.enabled,
-        "Do not plan chunks inside a tissue piece: segment a piece above the chunk size in one "
-        "run (needs its whole memory)");
+        "Do not cut tissue pieces into chunks: one piece runs as one monolith run, and several "
+        "pieces still go through the chunk store with one chunk per piece (each needs its whole "
+        "memory)");
     opts_run->add_option("--memory-limit", args.run_memory_limit,
         "Memory limit of one chunk (default 6G, a fixed plan for a 16 GB machine): a chunk's "
         "core + halo is predicted to run within it in every per-chunk stage, and the chunk "

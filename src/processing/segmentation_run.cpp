@@ -215,7 +215,6 @@ struct SegmentationRun {
     const std::string& cli_cmd;
     RunCheckpoints& checkpoints;
     const std::vector<StainImageSpec>& stain_specs;
-    SegmentationSummary* summary;
     const CheckpointStage resume_stage;
     const double prior_confidence;
 
@@ -633,21 +632,6 @@ struct SegmentationRun {
         }
     }
 
-    /// The summary a split run's merge, run_info.json and overview report read.
-    void fill_summary(int n_cell_names) {
-        if (!summary) return;
-        summary->n_molecules = data.n_molecules();
-        summary->n_genes = data.n_genes();
-        summary->n_dims = N;
-        summary->n_cells = seg.n_cells;
-        summary->max_cell_label = n_cell_names;
-        summary->scale = opts.segmentation.scale;
-        summary->scale_std = opts.segmentation.scale_std;
-        summary->n_cells_init = opts.segmentation.n_cells_init;
-        summary->n_iters = seg.stability.n_iters_run > 0 ? seg.stability.n_iters_run
-                                                         : opts.segmentation.iters;
-    }
-
     /// The whole pipeline, in the order the outputs depend on.
     void run() {
         using run_control::set_stage;
@@ -696,7 +680,6 @@ struct SegmentationRun {
         restore_input_order();
         outputs_stage();
         report_stage();
-        fill_summary(n_cell_names);
         spdlog::info("Results saved to '{}' in {} style", args.output, to_string(args.output_style));
     }
 };
@@ -711,8 +694,7 @@ int segment_dataset(
     const std::string& cli_cmd,
     RunCheckpoints& checkpoints,
     int n_threads,
-    const std::vector<StainImageSpec>& stain_specs,
-    SegmentationSummary* summary
+    const std::vector<StainImageSpec>& stain_specs
 ) {
     using run_control::set_stage;
     const bool plot = args.plot;
@@ -727,9 +709,6 @@ int segment_dataset(
     auto data = load_molecules(
         coordinates, opts.molecules, opts.prior);
     spdlog::info("Loaded {} transcripts, {} genes.", data.n_molecules(), data.n_genes());
-    // A component of a split run read the whole input to load its rows:
-    // release the reader's buffers before the segmentation.
-    if (opts.molecules.keep_xy) release_reader_memory();
 
     fill_and_check_plotting_options(opts.plotting, opts.molecules.min_molecules_per_cell, data.n_genes());
 
@@ -777,7 +756,7 @@ int segment_dataset(
         using IdxT = typename decltype(idx_tag)::type;
         SegmentationRun<N, IdxT> run{
             data, opts, args, out_paths, coordinates, cli_cmd, checkpoints, stain_specs,
-            summary, checkpoints.resume_stage(), opts.segmentation.prior_segmentation_confidence};
+            checkpoints.resume_stage(), opts.segmentation.prior_segmentation_confidence};
         run.run();
         n_optional_failures = run.n_optional_failures;
     };

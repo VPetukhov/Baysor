@@ -11,19 +11,13 @@ loaded from the network. Identical image payloads, such as the outlines shared
 by gene and cluster maps or molecule-support images shared by viewers, are
 embedded once. Thumbnails and different-resolution views are distinct images.
 
-When a run is [split into tissue pieces](resources.md#split-runs) and no
-piece is cut into chunks, each component gets its own `report.html` in
-`components/<id>/`, and the top-level `report.html` is a small overview: the
-map of the components with their ids (as `components.png`), a table of the
-components (molecules, genes, cells, the range of their merged cell names,
-scale, iterations, time) and links to each component's report. It does not
-load the molecules, so it costs nothing on a whole slide.
-
-A piece that is cut into chunks (and every piece of a partly chunked run) has
-no per-piece report or per-piece directory: the top-level `report.html` covers
-the whole run, with the same tabs and sections as a monolith's. The dataset
-insets of a multi-piece chunked report read the run's one merged molecule
-table.
+A run with [several tissue pieces](resources.md#split-runs) writes one
+`report.html` for the whole run, with the same tabs and sections as a
+monolith's plus a *Split run* section (pieces, chunks and shared parameters).
+There are no per-piece reports or `components/<id>/` directories. A
+multi-piece run may keep a sample of the molecules in the report when the run
+exceeds the report memory cap; the dataset insets then read the run's one
+merged molecule table to draw every molecule in their windows.
 
 ### Layout
 
@@ -98,7 +92,7 @@ summary.
 The **NCV manifold** covers the whole piece: each chunk adds its core
 molecules' projected NCV vectors to a per-gene sum during the colour pass, and
 the report averages them per gene. A chunk boundary therefore cannot drop a
-gene; the caption counts the genes without molecules. A split run has one
+gene; the caption counts the genes without molecules. A multi-piece run has one
 manifold, and it is the one of the piece with the most molecules — as are the
 noise model and the convergence chart, which are piece-wide fits. The *Split
 run* section names that piece ("Charts from").

@@ -237,6 +237,7 @@ add_library(baysor_lib
     src/chunked/chunk_fits.cpp
     src/chunked/chunk_ncv.cpp
     src/pipeline/chunk_run.cpp
+    src/chunked/chunk_polygon_merge.cpp
     src/chunked/chunk_runner.cpp
     src/chunked/chunk_stitch.cpp
     src/chunked/chunk_outputs.cpp
@@ -247,7 +248,6 @@ add_library(baysor_lib
     src/data_loading/data.cpp
     src/data_loading/platform.cpp
     src/data_loading/prior_segmentation.cpp
-    src/pipeline/split_run.cpp
 
     # Processing - distributions
     src/processing/distributions/mv_normal.cpp
@@ -291,7 +291,6 @@ add_library(baysor_lib
     src/processing/bmm_algorithm/gene_structure.cpp
     src/reporting/output.cpp
     src/reporting/output_stage.cpp
-    src/chunked/component_merge.cpp
     src/reporting/qc_flags.cpp
     src/reporting/report_image.cpp
     src/reporting/report_raster.cpp
@@ -299,7 +298,6 @@ add_library(baysor_lib
     src/reporting/stain_image.cpp
     src/reporting/svg_charts.cpp
     src/reporting/report_html.cpp
-    src/reporting/components_report.cpp
     src/chunked/chunk_report.cpp
     src/reporting/reports.cpp
     src/reporting/dataset_report.cpp
@@ -421,7 +419,7 @@ if(BAYSOR_WITH_TESTS)
     # ctest entry, so `ctest -L cli` selects them.  The filter follows the
     # suite names (mostly `*Cli`) plus the tests that run the binary under a
     # different name.
-    set(BAYSOR_CLI_TESTS "CliCheckpoints.*:CliDryRun.*:CliCrop.*:CliEstimateCrop.*:ItersAutoCli.*:Cov5Cli*:NcvColorCli.*:Bug1_Cli.*:ChunkCli.*:ChunkReportCli.*:ComponentSplitCli.*:ComponentsCli.*:DetCli.*:MoleculeOrderCli.*:NcvFastCli.*:PlatformCli.*:Bug2IcaFallback.Cli*:Bug117PriorConsistency.*:Atera.PresetResolvesManifestLogsAndCliCanRunIt")
+    set(BAYSOR_CLI_TESTS "CliCheckpoints.*:CliDryRun.*:CliCrop.*:CliEstimateCrop.*:ItersAutoCli.*:Cov5Cli*:NcvColorCli.*:Bug1_Cli.*:ChunkCli.*:ChunkReportCli.*:ComponentsCli.*:DetCli.*:MoleculeOrderCli.*:NcvFastCli.*:PlatformCli.*:Bug2IcaFallback.Cli*:Bug117PriorConsistency.*:Atera.PresetResolvesManifestLogsAndCliCanRunIt")
     add_test(NAME baysor_tests COMMAND baysor_tests --gtest_filter=-${BAYSOR_CLI_TESTS})
     set_tests_properties(baysor_tests PROPERTIES TIMEOUT 900
         ENVIRONMENT "TMPDIR=${CMAKE_BINARY_DIR}/test-tmp")

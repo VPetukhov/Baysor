@@ -24,8 +24,12 @@
 #include <string>
 #include <vector>
 
+#include "baysor/chunked/chunk_polygon_merge.h"
 #include "baysor/chunked/chunks.h"
+#include "baysor/data_loading/components.h"
+#include "baysor/data_loading/data.h"
 #include "baysor/utils/resource_estimate.h"
+#include "test_components_helpers.h"
 #include "test_cov_helpers.h"
 #include "test_chunk_helpers.h"
 #include "test_image_helpers.h"
@@ -36,6 +40,7 @@ namespace {
 using namespace baysor;
 using baysor_test::TempDir;
 using baysor_test::lines_of;
+using baysor_test::csv_column;
 using baysor_test::read_text_file;
 using baysor_test::write_field;
 using baysor_test::cli::run_cli;
@@ -1266,5 +1271,455 @@ TEST(ChunkCli, ThreeDimensionalMultiPieceChunkedRunReadsBackMergedCells) {
     EXPECT_GT(polygons, 0u);
 }
 
+
+
+// ---------------------------------------------------------------------------
+// Surviving polygon/Parquet merge helpers and multi-piece runs through the
+// chunk store (moved from the removed split-run tests).
+// ---------------------------------------------------------------------------
+
+TEST(ChunkPolygonMerge, CellNamesAndGeneUnion) {
+    EXPECT_EQ(offset_cell_name("cell_7", 100), "cell_107");
+    EXPECT_EQ(offset_cell_name("cell_7", 0), "cell_7");
+    EXPECT_EQ(offset_cell_name("0", 100), "0");
+    EXPECT_EQ(offset_cell_name("", 100), "");
+    EXPECT_THROW(offset_cell_name("cell_x", 1), std::runtime_error);
+    EXPECT_THROW(offset_cell_name("C1", 1), std::runtime_error);
+    EXPECT_EQ(union_gene_names({{"B", "D"}, {"A", "B", "C"}, {}}),
+              (std::vector<std::string>{"A", "B", "C", "D"}));
+}
+
+TEST(ChunkPolygonMerge, ParquetTables) {
+    TempDir tmp("merge_parquet");
+    MoleculeData d;
+    d.x = {1, 2, 3};
+    d.y = {4, 5, 6};
+    d.gene = {1, 2, 1};
+    d.gene_names = {"A", "B"};
+    d.confidence = {0.5, 0.6, 0.7};
+    const std::vector<double> ac = {0.9, 0.8, 0.7};
+    save_molecule_table(d, {1, 0, 2}, d.gene_names, OutputStyle::Parquet,
+                        tmp.file("a.parquet"), nullptr, &ac);
+    save_molecule_table(d, {2, 2, 0}, d.gene_names, OutputStyle::Parquet, tmp.file("b.parquet"));
+    const auto out = tmp.file("m.parquet");
+    EXPECT_EQ(merge_parquet_tables({{tmp.file("a.parquet"), 1, 0}, {tmp.file("b.parquet"), 2, 5}}, out), 6);
+    const auto cols = peek_table_columns(out);
+    std::vector<std::string> names;
+    for (const auto& c : cols) names.push_back(c.name);
+    EXPECT_EQ(names, (std::vector<std::string>{"cell", "gene", "x", "y", "confidence",
+                                               "assignment_confidence", "component", "is_noise"}));
+    EXPECT_EQ(read_string_column(out, "cell"),
+              (std::vector<std::string>{"cell_1", "0", "cell_2", "cell_7", "cell_7", "0"}));
+    EXPECT_EQ(read_double_column(out, "component"),
+              (std::vector<double>{1, 1, 1, 2, 2, 2}));
+    EXPECT_EQ(read_double_column(out, "x"), (std::vector<double>{1, 2, 3, 1, 2, 3}));
+}
+
+PolygonCollection square_polygon(std::int64_t cell, double x0) {
+    Eigen::MatrixXd p(2, 4);
+    p << x0, x0 + 1, x0 + 1, x0, 0, 0, 1, 1;
+    PolygonCollection c;
+    c.push_back(baysor_test::cell_polygon(cell, p));
+    return c;
+}
+
+std::vector<std::pair<std::string, double>> polygon_cells(const nlohmann::json& coll) {
+    std::vector<std::pair<std::string, double>> out;
+    if (coll.contains("features")) {
+        for (const auto& f : coll["features"]) {
+            EXPECT_EQ(f["id"], f["properties"]["cell"]);
+            out.emplace_back(f["id"].get<std::string>(),
+                             f["geometry"]["coordinates"][0][0][0].get<double>());
+        }
+    } else {
+        for (const auto& g : coll["geometries"]) {
+            const std::string cell = g["cell"].is_string()
+                ? g["cell"].get<std::string>() : "cell_" + std::to_string(g["cell"].get<int>());
+            out.emplace_back(cell, g["coordinates"][0][0][0].get<double>());
+        }
+    }
+    return out;
+}
+
+TEST(ChunkPolygonMerge, GeoJsonPolygons) {
+    TempDir tmp("merge_geojson");
+    using Cells = std::vector<std::pair<std::string, double>>;
+    for (const std::string format : {"FeatureCollection", "GeometryCollection", "GeometryCollectionLegacy"}) {
+        const baysor::PolygonFormat fmt = baysor::parse_polygon_format(format);
+        save_polygons_geojson(square_polygon(1, 0), tmp.file("a.json"), fmt);
+        save_polygons_geojson(square_polygon(2, 10), tmp.file("b.json"), fmt);
+        const auto out = tmp.file("m.json");
+        merge_geojson_polygons({{tmp.file("a.json"), 1, 0}, {tmp.file("b.json"), 2, 3}}, out, fmt, false);
+        const auto merged = nlohmann::json::parse(read_text_file(out));
+        EXPECT_EQ(polygon_cells(merged), (Cells{{"cell_1", 0.0}, {"cell_5", 10.0}})) << format;
+        const auto single = nlohmann::json::parse(read_text_file(tmp.file("a.json")));
+        EXPECT_EQ(merged.size(), single.size());
+        EXPECT_EQ(merged["type"], single["type"]);
+        if (format == "GeometryCollectionLegacy") EXPECT_TRUE(merged["geometries"][1]["cell"].is_number_integer());
+    }
+    OutputPaths pa, pb;
+    pa.polygons_2d = tmp.file("a2.json");
+    pa.polygons_3d = tmp.file("a3.json");
+    pb.polygons_2d = tmp.file("b2.json");
+    pb.polygons_3d = tmp.file("b3.json");
+    PolygonStack a = {{"2d", square_polygon(1, 0)}, {"1.5", square_polygon(1, 0)},
+                      {"2.5", square_polygon(1, 0)}};
+    PolygonStack b = {{"2d", square_polygon(1, 5)}, {"2.5", square_polygon(1, 5)},
+                      {"3.5", square_polygon(1, 5)}};
+    save_polygon_stack_geojson(a, pa, baysor::PolygonFormat::FeatureCollection);
+    save_polygon_stack_geojson(b, pb, baysor::PolygonFormat::FeatureCollection);
+    merge_geojson_polygons({{pa.polygons_3d, 1, 0}, {pb.polygons_3d, 2, 2}}, tmp.file("m3.json"),
+                           baysor::PolygonFormat::FeatureCollection, true);
+    const auto merged = nlohmann::json::parse(read_text_file(tmp.file("m3.json")));
+    ASSERT_EQ(merged.size(), 3u);
+    EXPECT_EQ(polygon_cells(merged["1.5"]), (Cells{{"cell_1", 0.0}}));
+    EXPECT_EQ(polygon_cells(merged["2.5"]), (Cells{{"cell_1", 0.0}, {"cell_3", 5.0}}));
+    EXPECT_EQ(polygon_cells(merged["3.5"]), (Cells{{"cell_3", 5.0}}));
+    EXPECT_EQ(merged["2.5"]["type"], "FeatureCollection");
+    EXPECT_FALSE(fs::exists(tmp.file("m3.json.layer0.tmp")));
+}
+
+/// Two square pieces 400 um apart with spatially structured genes.
+std::string write_two_pieces_split(const TempDir& tmp, const std::string& name) {
+    std::mt19937 rng(5);
+    std::uniform_real_distribution<double> u(0, 1);
+    std::ofstream f(tmp.path / name);
+    f.precision(10);
+    f << "x,y,gene,transcript_id\n";
+    std::int64_t id = 1;
+    auto piece = [&](double x0, int n, int gene_shift) {
+        for (int k = 0; k < n; ++k) {
+            const double x = x0 + 150 * u(rng), y = 150 * u(rng);
+            const int type = (static_cast<int>(x / 12) + static_cast<int>(y / 12)) % 2;
+            const int g = (u(rng) < 0.8 ? type * 3 : static_cast<int>(6 * u(rng))) % 6 + gene_shift;
+            f << x << "," << y << ",G" << g << "," << id++ << "\n";
+        }
+    };
+    piece(0, 6000, 0);
+    piece(550, 4000, 2);
+    return tmp.file(name);
+}
+
+TEST(ChunkCli, MultiPieceRunsGoThroughTheChunkStoreAndMergeDirectly) {
+    TempDir tmp("chunk_multi_pieces");
+    const std::string f = write_two_pieces_split(tmp, "m.csv");
+    const std::string opts = " -m 10 -s 6 --iters 20 -t 1 --n-clusters 2";
+    const std::string out = tmp.file("out");
+    auto r = run_cli(tmp, "run '" + f + "'" + opts + " -o '" + out + "'");
+    ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
+    const fs::path o(out);
+    EXPECT_FALSE(fs::exists(o / "components"));
+    const ComponentMap map = baysor_test::component_map_from_json(read_text_file(o / "components.json"));
+    ASSERT_EQ(map.n_components, 2);
+
+    // The merged table has both pieces, the component column and unique cells.
+    const auto mol = lines_of(read_text_file(o / "segmentation.csv"));
+    ASSERT_GT(mol.size(), 1u);
+    EXPECT_NE(mol[0].find(",component,is_noise"), std::string::npos) << mol[0];
+    const auto mol_cell = csv_column(o / "segmentation.csv", "cell");
+    const auto mol_x = csv_column(o / "segmentation.csv", "x");
+    const auto mol_y = csv_column(o / "segmentation.csv", "y");
+    const auto mol_component = csv_column(o / "segmentation.csv", "component");
+    const auto mol_noise = csv_column(o / "segmentation.csv", "is_noise");
+    std::map<std::string, int> cell_component;
+    for (std::size_t k = 0; k < mol_cell.size(); ++k) {
+        EXPECT_TRUE(mol_noise[k] == "true" || mol_noise[k] == "false") << mol[k + 1];
+        const int c = std::stoi(mol_component[k]);
+        EXPECT_EQ(map.component_of(std::stod(mol_x[k]), std::stod(mol_y[k])), c);
+        if (mol_cell[k] != "0") {
+            auto [it, inserted] = cell_component.emplace(mol_cell[k], c);
+            EXPECT_EQ(it->second, c) << mol_cell[k];
+        }
+    }
+    EXPECT_EQ(mol_cell.size() + 1, lines_of(read_text_file(f)).size());
+    const auto cells = lines_of(read_text_file(o / "segmentation_cell_stats.csv"));
+    std::set<std::string> names;
+    std::int64_t cells1 = 0, cells2 = 0;
+    for (std::size_t k = 1; k < cells.size(); ++k) {
+        const std::string name = cells[k].substr(0, cells[k].find(','));
+        EXPECT_TRUE(names.insert(name).second) << name;
+        const int c = std::stoi(cells[k].substr(cells[k].rfind(',') + 1));
+        if (c == 1) ++cells1; else ++cells2;
+    }
+    EXPECT_GT(cells1, 0);
+    EXPECT_GT(cells2, 0);
+    // The union gene list of both pieces (piece 1 has G0..G5, piece 2 G2..G7).
+    {
+        hid_t h = H5Fopen((o / "segmentation_counts.loom").c_str(), H5F_ACC_RDONLY, H5P_DEFAULT);
+        ASSERT_GE(h, 0);
+        EXPECT_EQ(h5_strings(h, "row_attrs/Name"),
+                  (std::vector<std::string>{"G0", "G1", "G2", "G3", "G4", "G5", "G6", "G7"}));
+        H5Fclose(h);
+    }
+    const auto info = nlohmann::json::parse(read_text_file(o / "run_info.json"));
+    ASSERT_EQ(info["components"]["count"], 2);
+    const auto& list = info["components"]["list"];
+    ASSERT_EQ(list.size(), 2u);
+    for (std::size_t k = 0; k < 2; ++k) {
+        EXPECT_EQ(list[k]["status"], "complete");
+        EXPECT_TRUE(list[k].contains("molecules"));
+        EXPECT_TRUE(list[k].contains("cells"));
+        EXPECT_TRUE(list[k].contains("genes"));
+        EXPECT_TRUE(list[k].contains("scale"));
+        EXPECT_TRUE(list[k].contains("iterations"));
+        EXPECT_TRUE(list[k].contains("seconds"));
+        EXPECT_TRUE(list[k].contains("cell_offset"));
+        EXPECT_FALSE(list[k].contains("directory"));
+    }
+    EXPECT_EQ(list[1]["cell_offset"], cells1);
+    EXPECT_TRUE(info.contains("chunks"));
+
+    // --no-components: one monolith run, no component column or directories.
+    const std::string single = tmp.file("single");
+    r = run_cli(tmp, "run '" + f + "'" + opts + " --no-components -o '" + single + "'");
+    ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
+    EXPECT_FALSE(fs::exists(fs::path(single) / "components"));
+    EXPECT_EQ(lines_of(read_text_file(fs::path(single) / "segmentation.csv"))[0].find("component"),
+              std::string::npos);
+
+    // --no-chunks with several pieces still goes through the store, with one
+    // chunk per piece and no cut (even with a tiny --chunk-size).
+    const std::string no_chunks = tmp.file("no_chunks");
+    r = run_cli(tmp, "run '" + f + "'" + opts + " --no-chunks --chunk-size 100 -o '" + no_chunks + "'");
+    ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
+    const fs::path nc(no_chunks);
+    EXPECT_FALSE(fs::exists(nc / "components"));
+    const auto nc_info = nlohmann::json::parse(read_text_file(nc / "run_info.json"));
+    ASSERT_TRUE(nc_info.contains("chunks"));
+    EXPECT_EQ(nc_info["chunks"]["components"].size(), 2u);
+    for (const auto& c : nc_info["chunks"]["components"]) EXPECT_EQ(c["chunks"].size(), 1u);
+    for (const char* file : {"segmentation.csv", "segmentation_cell_stats.csv",
+                             "segmentation_polygons_2d.json"}) {
+        EXPECT_EQ(read_text_file(nc / file), read_text_file(o / file)) << file;
+    }
+
+    // PIECES-4: a run into a directory holding an older multi-piece run's
+    // components/<id>/ removes the numeric directories on a fresh run.
+    fs::create_directories(o / "components" / "1");
+    fs::create_directories(o / "components" / "2");
+    fs::create_directories(o / "components" / "notes");
+    r = run_cli(tmp, "run '" + f + "'" + opts + " -o '" + out + "'");
+    ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
+    EXPECT_FALSE(fs::exists(o / "components" / "1"));
+    EXPECT_FALSE(fs::exists(o / "components" / "2"));
+    EXPECT_TRUE(fs::exists(o / "components" / "notes"));
+}
+
+/// The two pieces of write_two_pieces_split with a prior column: cells on the
+/// 12 um lattice in piece 1, label 0 for every molecule of piece 2.
+std::string write_two_pieces_prior_in_one_split(const TempDir& tmp, const std::string& name) {
+    const auto lines = lines_of(read_text_file(write_two_pieces_split(tmp, "base_" + name)));
+    std::ofstream f(tmp.path / name);
+    f << lines[0] << ",cell\n";
+    for (std::size_t k = 1; k < lines.size(); ++k) {
+        double x, y;
+        char comma;
+        std::istringstream row(lines[k]);
+        row >> x >> comma >> y;
+        const double dx = std::fmod(x, 12) - 6, dy = std::fmod(y, 12) - 6;
+        const bool in_prior = x < 300 && dx * dx + dy * dy <= 25;
+        f << lines[k] << ","
+          << (in_prior ? static_cast<int>(y / 12) * 13 + static_cast<int>(x / 12) + 1 : 0) << "\n";
+    }
+    return tmp.file(name);
+}
+
+TEST(ChunkCli, PieceThatFailsADatasetCheckIsReportedAndTheOthersAreMerged) {
+    TempDir tmp("chunk_cli_failed_piece");
+    const std::string f = write_two_pieces_prior_in_one_split(tmp, "m.csv");
+    const std::string args = " :cell -m 10 -s 6 --iters 10 -t 1 --skip-ncv-color --unassigned-prior-label 0";
+    const std::string out = tmp.file("out");
+    auto r = run_cli(tmp, "run '" + f + "'" + args + " -o '" + out + "'");
+    ASSERT_EQ(r.exit_code, 3) << r.out << r.err;
+    const fs::path o(out);
+    EXPECT_FALSE(fs::exists(o / "components"));
+    const auto mol = lines_of(read_text_file(o / "segmentation.csv"));
+    ASSERT_GT(mol.size(), 1u);
+    for (std::size_t k = 1; k < mol.size(); ++k) {
+        EXPECT_NE(mol[k].find(",1,"), std::string::npos) << mol[k];
+    }
+    const auto info = nlohmann::json::parse(read_text_file(o / "run_info.json"));
+    ASSERT_EQ(info["components"]["count"], 2);
+    EXPECT_EQ(info["components"]["list"][0]["status"], "complete");
+    EXPECT_EQ(info["components"]["list"][1]["status"].get<std::string>()
+                  .rfind("failed: Prior segmentation covers only", 0), 0u)
+        << info["components"]["list"][1]["status"];
+    EXPECT_GT(info["components"]["list"][1]["molecules"].get<std::int64_t>(), 0);
+
+    // --resume keeps the finished work (the scratch and finished chunks) and
+    // retries the failed piece, which fails again.
+    const std::string merged = read_text_file(o / "segmentation.csv");
+    r = run_cli(tmp, "run '" + f + "'" + args + " -o '" + out + "' --resume");
+    EXPECT_EQ(r.exit_code, 3) << r.out << r.err;
+    EXPECT_EQ(read_text_file(o / "segmentation.csv"), merged);
+    EXPECT_NE((r.out + r.err).find("finished by an earlier run"), std::string::npos) << r.all();
+}
+
+TEST(ChunkCli, ResumeOfAFinishedMultiPieceRunComparesParametersLikeACheckpoint) {
+    TempDir tmp("chunk_cli_resume_params");
+    const std::string f = write_two_pieces_split(tmp, "m.csv");
+    const std::string args = " -m 10 -s 6 --iters 10 --n-clusters 2";
+    const std::string out = tmp.file("out");
+    const fs::path o(out);
+    auto r = run_cli(tmp, "run '" + f + "'" + args + " -t 1 --keep-scratch -o '" + out + "'");
+    ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
+    const std::string merged = read_text_file(o / "segmentation.csv");
+    std::size_t log_seen = read_text_file(o / "segmentation_log.log").size();
+    auto log_of_last_run = [&]() {
+        const std::string log = read_text_file(o / "segmentation_log.log");
+        const std::string last = log.substr(std::min(log_seen, log.size()));
+        log_seen = log.size();
+        return last;
+    };
+    r = run_cli(tmp, "run '" + f + "'" + args + " -t 2 --resume --keep-scratch -o '" + out + "'");
+    ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
+    EXPECT_EQ(read_text_file(o / "segmentation.csv"), merged);
+    EXPECT_NE(log_of_last_run().find("finished by an earlier run"), std::string::npos);
+
+    // E-17: an output-only option changed on resume re-runs the output steps
+    // (the NCV method is part of the chunk colour result, so the chunks are
+    // segmented with the new fits) and the outputs match it.
+    r = run_cli(tmp, "run '" + f + "'" + args + " -t 1 --ncv-method no --resume --keep-scratch -o '" +
+                     out + "'");
+    ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
+    EXPECT_EQ(lines_of(read_text_file(o / "segmentation.csv"))[0].find("ncv_color"), std::string::npos);
+    const std::string ncv_log = log_of_last_run();
+    EXPECT_NE(ncv_log.find("Output options changed ("), std::string::npos) << ncv_log;
+    EXPECT_NE(ncv_log.find("plotting.ncv_method = \"fast\" in the chunk scratch, \"no\" now"),
+              std::string::npos) << ncv_log;
+    const std::string fresh = tmp.file("fresh_ncv_no");
+    r = run_cli(tmp, "run '" + f + "'" + args + " -t 1 --ncv-method no -o '" + fresh + "'");
+    ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
+    for (const char* file : {"segmentation.csv", "segmentation_cell_stats.csv"}) {
+        EXPECT_EQ(read_text_file(o / file), read_text_file(fs::path(fresh) / file)) << file;
+    }
+
+    r = run_cli(tmp, "run '" + f + "'" + args + " -t 1 --ncv-method no -p --resume --keep-scratch -o '" + out + "'");
+    ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
+    EXPECT_TRUE(fs::exists(o / "report.html"));
+    EXPECT_NE(read_text_file(o / "report.html").find("Tissue pieces and chunks"), std::string::npos);
+
+    // A result-affecting parameter still refuses the resume and names it.
+    r = run_cli(tmp, "run '" + f + "' -m 10 -s 7 --iters 10 --n-clusters 2 -t 1 --ncv-method no -p --resume --keep-scratch -o '" +
+                     out + "'");
+    EXPECT_EQ(r.exit_code, 1);
+    EXPECT_NE(r.all().find("segmentation.scale = 6 in the chunk scratch, 7 now"), std::string::npos)
+        << r.all();
+}
+
+TEST(ChunkCli, ResumeAfterFailedOptionalStepsRedoesThem) {
+    TempDir tmp("chunk_cli_resume_exit3");
+    const std::string f = write_two_pieces_split(tmp, "m.csv");
+    const std::string args = " -m 10 -s 6 --iters 10 -t 1 --n-clusters 2";
+    const std::string out = tmp.file("out");
+    const fs::path o(out);
+    auto r = run_cli(tmp, "run '" + f + "'" + args + " -o '" + out + "'",
+                     "BAYSOR_TEST=fail_at=polygons");
+    ASSERT_EQ(r.exit_code, 3) << r.out << r.err;
+    EXPECT_TRUE(fs::exists(o / "segmentation.csv"));
+    EXPECT_FALSE(fs::exists(o / "segmentation_polygons_2d.json"));
+    EXPECT_TRUE(fs::exists(o / "chunks"));
+    r = run_cli(tmp, "run '" + f + "'" + args + " -o '" + out + "' --resume");
+    ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
+    EXPECT_TRUE(fs::exists(o / "segmentation_polygons_2d.json"));
+    EXPECT_FALSE(fs::exists(o / "chunks"));
+}
+
+void write_label_tiff_split(const std::string& path, std::uint32_t width, std::uint32_t height) {
+    std::vector<std::uint16_t> px(static_cast<std::size_t>(width) * height, 0);
+    const int nx = static_cast<int>(width) / 12;
+    for (std::uint32_t r = 0; r < height; ++r) {
+        for (std::uint32_t c = 0; c < width; ++c) {
+            const int i = static_cast<int>(c) / 12, j = static_cast<int>(r) / 12;
+            const double dx = c - (i * 12 + 6.0), dy = r - (j * 12 + 6.0);
+            if (dx * dx + dy * dy <= 16) px[r * width + c] = static_cast<std::uint16_t>(j * nx + i + 1);
+        }
+    }
+    baysor_test::write_tiff_mask(path, px, width, height);
+}
+
+TEST(ChunkCli, MultiPieceImagePriorWithEstimatedScale) {
+    TempDir tmp("chunk_cli_image");
+    const std::string f = write_two_pieces_split(tmp, "m.csv");
+    const std::string mask = tmp.file("mask.tif");
+    write_label_tiff_split(mask, 720, 160);
+    const std::string args = "-m 10 --iters 15 -t 1 --n-clusters 2 --skip-ncv-color";
+    const std::string out = tmp.file("out");
+    const auto r = run_cli(tmp, "run '" + f + "' '" + mask + "' " + args + " -o '" + out + "'");
+    ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
+    const fs::path o(out);
+    EXPECT_FALSE(fs::exists(o / "components"));
+    const auto comp = read_double_column((o / "segmentation_cell_stats.csv").string(), "component");
+    EXPECT_EQ(std::set<double>(comp.begin(), comp.end()), (std::set<double>{1, 2}));
+    const std::string log = r.out + r.err;
+    std::size_t diagnostics = 0;
+    for (std::size_t at = log.find("Prior diagnostics: type=image"); at != std::string::npos;
+         at = log.find("Prior diagnostics: type=image", at + 1)) {
+        ++diagnostics;
+    }
+    EXPECT_GE(diagnostics, 2u) << log;
+}
+
+TEST(ChunkCli, MultiPieceParquetTsvAndReport) {
+    TempDir tmp("chunk_cli_parquet");
+    const std::string f = write_two_pieces_split(tmp, "m.csv");
+    const std::string opts = " -m 10 -s 6 --iters 10 -t 2 --skip-ncv-color";
+    const std::string out = tmp.file("out");
+    auto r = run_cli(tmp, "run '" + f + "'" + opts + " --output-style parquet -p -o '" + out + "'");
+    ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
+    const fs::path o(out);
+    EXPECT_FALSE(fs::exists(o / "components"));
+    for (const char* file : {"molecules.parquet", "cells.parquet", "feature_matrix.h5",
+                             "feature_matrix_expected.h5", "cell_boundaries.parquet",
+                             "report.html", "components.png"}) {
+        EXPECT_TRUE(fs::exists(o / file)) << file;
+    }
+    const auto comp = read_double_column((o / "cells.parquet").string(), "component");
+    EXPECT_EQ(std::set<double>(comp.begin(), comp.end()), (std::set<double>{1, 2}));
+    const std::string html = read_text_file(o / "report.html");
+    EXPECT_NE(html.find("data:image/png;base64,"), std::string::npos);
+    EXPECT_NE(html.find("Tissue pieces and chunks"), std::string::npos);
+    EXPECT_FALSE(fs::exists(o / "components" / "1" / "report.html"));
+
+    const std::string tsv = tmp.file("tsv");
+    r = run_cli(tmp, "run '" + f + "'" + opts +
+                     " --count-matrix-format TSV --polygon-format none -p -o '" + tsv + "'");
+    ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
+    const std::string tsv_matrix = read_text_file(fs::path(tsv) / "segmentation_counts.tsv");
+    const auto header = tsv_matrix.substr(0, tsv_matrix.find('\n'));
+    EXPECT_NE(header.find("cell_1"), std::string::npos) << header;
+    EXPECT_TRUE(fs::exists(fs::path(tsv) / "segmentation_counts_expected.tsv"));
+    EXPECT_FALSE(fs::exists(fs::path(tsv) / "segmentation_polygons_2d.json"));
+
+    // --dry-run of a multi-piece dataset prints the plan of the path that runs.
+    r = run_cli(tmp, "run '" + f + "'" + opts + " --dry-run");
+    ASSERT_EQ(r.exit_code, 0) << r.err;
+    EXPECT_NE(r.out.find("Chunk plan (dry run"), std::string::npos) << r.out;
+    EXPECT_EQ(r.out.find("segments them one at a time"), std::string::npos) << r.out;
+}
+
+TEST(ChunkCli, MultiPieceCutWithGraphClusteringRunsEachCutPieceAsOneChunk) {
+    TempDir tmp("chunk_cli_graph_one_chunk");
+    const std::string f = write_two_blobs(tmp, "two.csv");
+    for (const char* method : {"leiden", "louvain"}) {
+        const std::string out = tmp.file(std::string("out_") + method);
+        const auto r = run_cli(tmp, "run '" + f + "' -m 5 -s 4 --iters 8 -t 1 --n-clusters 2 "
+                                    "--chunk-size 600 --component-gap 50 --ncv-method no "
+                                    "--cluster-basis-sample-size 200 --cluster-method " +
+                                    std::string(method) + " -o '" + out + "'");
+        ASSERT_EQ(r.exit_code, 0) << method << r.out << r.err;
+        const std::string log = r.out + r.err;
+        EXPECT_NE(log.find("runs as one chunk, predicted to peak at"), std::string::npos)
+            << method << log;
+        EXPECT_NE(log.find(std::string(method) +
+                           " clustering is not supported for a tissue piece cut into several chunks"),
+                  std::string::npos) << method << log;
+        EXPECT_FALSE(fs::exists(fs::path(out) / "components"));
+        const auto info = nlohmann::json::parse(read_text_file(fs::path(out) / "run_info.json"));
+        ASSERT_TRUE(info.contains("chunks"));
+        EXPECT_EQ(info["chunks"]["components"].size(), 2u);
+        for (const auto& c : info["chunks"]["components"]) EXPECT_EQ(c["chunks"].size(), 1u);
+    }
+}
 
 }  // namespace
