@@ -1,9 +1,11 @@
 #pragma once
 
-// Merging the outputs of a split run. A run on a dataset with several tissue
-// pieces (components, data_loading/components.h) segments each piece on its
-// own into <output>/components/<id>/; these functions combine the per-piece
-// files into the top-level files of the run.
+// Merging the outputs of a plain split run. A run on a dataset with several
+// tissue pieces (components, data_loading/components.h) segments each piece on
+// its own into <output>/components/<id>/; these functions combine the
+// per-piece files into the top-level files of the run. A chunked multi-piece
+// run writes its files directly from the chunk fragments and uses the Parquet
+// polygon merge and the gene union helpers too.
 //
 // Every merge streams its inputs: the memory is bounded by a block of rows,
 // cells or genes, or by one record batch, never by the whole dataset. Rows

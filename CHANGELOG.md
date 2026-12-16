@@ -98,6 +98,19 @@ All notable changes to the C++ line of Baysor are documented here.
 
 ### Changed
 
+- **A chunked run with several tissue pieces writes the merged output files
+  directly.** The pieces are segmented and stitched from the chunk store and
+  the run writes one molecule table, cell statistics, count matrix, polygon
+  files and report for the whole run, piece after piece, instead of writing
+  per-piece copies under `components/<id>/` and merging them. The merged files
+  have the same bytes (the same `component` columns, union gene list and cell
+  numbering), and a multi-piece slide no longer keeps those per-piece copies:
+  no per-piece logs, parameter dumps, reports, `component.json` or directory
+  field in `run_info.json`. `--plot` writes the run's one `report.html`, and
+  `--resume` keeps the chunk results and rewrites the shared files from them.
+  The plain split run (no piece cut into chunks) keeps its per-piece
+  directories. See
+  [Split runs](https://kharchenkolab.github.io/Baysor/latest/resources/#split-runs).
 - **A piece whose monolith estimate is above `--memory-limit` runs as one
   chunk.** A tissue piece below the chunk core cap used to run as a monolith
   even when the monolith estimate predicted a peak above the limit, ignoring

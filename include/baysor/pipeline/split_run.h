@@ -1,9 +1,10 @@
 #pragma once
 
-// The split run: a dataset with several tissue pieces is segmented one piece at
-// a time into <output>/components/<id>/ (each as a separate `baysor run` would
-// segment its molecules), then the per-piece outputs are merged into the
-// top-level files. The chunked run reuses the same merge for its pieces.
+// The plain split run: a dataset with several tissue pieces (none cut into
+// chunks) is segmented one piece at a time into <output>/components/<id>/
+// (each as a separate `baysor run` would segment its molecules), then the
+// per-piece outputs are merged into the top-level files. A chunked multi-piece
+// run writes its merged files directly and does not use this merge.
 
 #include "baysor/cli/run_driver.h"
 #include "baysor/reporting/output.h"
@@ -68,9 +69,8 @@ void assign_cell_offsets(std::vector<ComponentRun>& runs);
 nlohmann::json summary_to_json(const SegmentationSummary& s);
 SegmentationSummary summary_from_json(const nlohmann::json& j);
 
-/// Merge the per-component outputs of a split run into the top-level files,
-/// write run_info.json and (with --plot) the overview report. Shared by the
-/// plain split run and the chunked one (whose chunked pieces are components).
+/// Merge the per-component outputs of a plain split run into the top-level
+/// files, write run_info.json and (with --plot) the overview report.
 int merge_split_runs(
     const std::string& coordinates,
     const RunOptions& opts,
@@ -80,8 +80,7 @@ int merge_split_runs(
     int n_threads,
     const TissueComponents& tissue,
     std::vector<ComponentRun>& runs,
-    RunCheckpoints& checkpoints,
-    const nlohmann::json& chunks_block = nlohmann::json());
+    RunCheckpoints& checkpoints);
 
 /// A dataset with several tissue pieces: segment each on its own, as a
 /// separate `baysor run` on its molecules would (its own gene filter, scale,

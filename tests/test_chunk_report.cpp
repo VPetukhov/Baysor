@@ -427,9 +427,11 @@ TEST(ChunkReportCli, TwoPiecesWriteOneReportForTheWholeRun) {
                                "' --keep-scratch -o '" + out + "'");
     ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
     const fs::path o(out);
-    for (int component = 1; component <= 2; ++component) {
-        EXPECT_TRUE(fs::exists(o / "components" / std::to_string(component) /
-                               "segmentation_cell_stats.csv"));
+    // The pieces share the run's files: there are no per-piece directories.
+    EXPECT_FALSE(fs::exists(o / "components"));
+    for (const char* file : {"segmentation.csv", "segmentation_cell_stats.csv",
+                             "segmentation_counts.loom", "report.html"}) {
+        EXPECT_TRUE(fs::exists(o / file)) << file;
     }
     const std::string html = read_text_file(o / "report.html");
     // One report for the whole run, covering both pieces and their chunks.

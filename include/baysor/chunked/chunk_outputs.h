@@ -1,7 +1,7 @@
 #pragma once
 
-// Finalising the stitched chunks of a tissue piece and writing its outputs
-// (notes/limited-memory/design.md §3.6; C5b in impl-stitch.md).
+// Finalising the stitched chunks of a tissue piece and writing the run's
+// outputs (notes/limited-memory/design.md §3.6; C5b in impl-stitch.md).
 //
 // Every piece is finalised chunk by chunk (a piece of one chunk included):
 //
@@ -10,11 +10,14 @@
 //   keeps (the kept versions that are its own cells): the cell stats, the QC
 //   inputs, the gene counts, the expected-count rows of its versions and the
 //   polygons;
-// - the piece's files are then assembled from the chunks' fragments: the
-//   molecule table streams the chunks in input row order, the cell stats are
-//   ordered by cell, the count matrix rows are the chunks' rows and the
-//   expected rows are summed over the versions of a cell, the polygons are
-//   merged.
+// - the run's output files are then written directly from the chunks'
+//   fragments, one set for every piece (cell ids of piece c offset by the
+//   cells of pieces 1..c-1; the union gene list; a `component` column and
+//   offsets for several pieces): the molecule table streams the chunks of
+//   each piece in input row order, the cell stats are ordered by cell, the
+//   count matrix rows are the chunks' rows and the expected rows are summed
+//   over the versions of a cell, the polygons are merged. No per-piece copies
+//   are written.
 //
 // The fragments live in `<store>/final/`: `final-<id>.cells`, the polygon
 // fragments `final-<id>.polygons2d.json|parquet` and
@@ -52,8 +55,8 @@ struct ChunkFinalizeOptions {
     /// fingerprint matches.
     bool resume = false;
     bool log = true;
-    /// Where the piece's output files go (the top-level files for a run of one
-    /// piece, `components/<id>/` for a split run).
+    /// Where the run's output files go (the top-level files; the same paths
+    /// are fed with every piece of a multi-piece run).
     OutputPaths paths;
 };
 
@@ -83,10 +86,26 @@ struct ChunkFinalizeResult {
     QcFlagSummary qc_summary;
 };
 
-/// Finalise and write the outputs of the stitched piece `component` of the
-/// store in `dir`. The piece must have been stitched (`chunk_stitch.h`).
-/// Throws std::runtime_error on a missing stitch, a missing `.seg` or an
-/// inconsistent fragment.
+/// The finalisation of every piece of a run: the pieces' results and the
+/// run's optional-stage failures (a chunk's polygons, the polygon merge).
+struct ChunkFinalizeRunResult {
+    std::vector<ChunkFinalizeResult> pieces;
+    int n_optional_failures = 0;
+};
+
+/// Finalise the stitched pieces `components` of the store in `dir` and write
+/// the run's output files once, piece after piece, into `options.paths`. The
+/// pieces must have been stitched (`chunk_stitch.h`). Several pieces get the
+/// `component` column in the tables, the union gene list in the count
+/// matrices and the pieces' cell ids offset in sequence. Throws
+/// std::runtime_error on a missing stitch, a missing `.seg` or an inconsistent
+/// fragment.
+ChunkFinalizeRunResult finalize_chunk_run(const std::string& dir,
+                                          const std::vector<int>& components,
+                                          const ChunkFinalizeOptions& options);
+
+/// Finalise one stitched piece `component`: a single-piece run (the same
+/// writer as `finalize_chunk_run` with one piece).
 ChunkFinalizeResult finalize_chunks(const std::string& dir, int component,
                                     const ChunkFinalizeOptions& options);
 

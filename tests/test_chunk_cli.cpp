@@ -468,18 +468,15 @@ TEST(ChunkCli, SeveralChunksWriteOneSetOfOutputsAndResume) {
         const std::string name = feature["properties"]["cell"];
         EXPECT_EQ(names.count(name), 1u) << name;
     }
-    // --resume: the chunk work is kept and the outputs are the same.
+    // --resume: the chunk work is kept and the shared output files are
+    // rewritten from the fragments byte for byte.
     const std::string molecules = read_text_file(o / "segmentation.csv");
     const std::string stats = read_text_file(o / "segmentation_cell_stats.csv");
     r = run_cli(tmp, "run '" + f + "'" + opts + " --chunk-scratch '" + scratch +
                                "' --keep-scratch --resume -o '" + out + "'");
     ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
-    // CHUNKOUT-21: the piece's own marker keeps the merge of every finished
-    // piece (the chunks' markers only keep their fragments).
-    EXPECT_NE((r.out + r.err).find("finalised by an earlier run"), std::string::npos)
-        << r.out << r.err;
-    // TCHUNK-1: the resumed run keeps every chunk and the stitch instead of
-    // recomputing them -- one "finished by an earlier run" per chunk.
+    // The resumed run keeps every chunk's fragments and the stitch, and
+    // rewrites the run's shared files from them (no per-piece copy or marker).
     const std::string log = r.out + r.err;
     std::size_t kept_chunks = 0;
     for (std::size_t at = log.find("finished by an earlier run"); at != std::string::npos;
@@ -487,8 +484,9 @@ TEST(ChunkCli, SeveralChunksWriteOneSetOfOutputsAndResume) {
         ++kept_chunks;
     }
     EXPECT_EQ(kept_chunks, chunks.size()) << log;
+    EXPECT_NE(log.find("finalised by an earlier run"), std::string::npos) << log;
     EXPECT_NE(log.find("stitched by an earlier run"), std::string::npos) << log;
-    EXPECT_TRUE(fs::exists(fs::path(scratch) / "final" / "piece-1.json"));
+    EXPECT_FALSE(fs::exists(o / "components"));
     EXPECT_EQ(read_text_file(o / "segmentation.csv"), molecules);
     EXPECT_EQ(read_text_file(o / "segmentation_cell_stats.csv"), stats);
     // A piece of several chunks writes no chunk cell column: the tables are
@@ -658,17 +656,83 @@ TEST(ChunkCli, SplitChunkedParquetMergesThePolygons) {
         for (std::int64_t i = 0; i < values.length(); ++i) components.insert(values.Value(i));
     }
     EXPECT_EQ(components, (std::set<std::int32_t>{1, 2}));
-    std::int64_t polygons = 0;
-    for (int piece = 1; piece <= 2; ++piece) {
-        const fs::path dir = o / "components" / std::to_string(piece);
-        const auto own = read_parquet_table((dir / "cell_boundaries.parquet").string());
-        EXPECT_EQ(own->schema()->GetFieldIndex("component"), -1) << piece;
-        EXPECT_GT(own->num_rows(), 0) << piece;
-        polygons += own->num_rows();
-        const auto cells = read_parquet_table((dir / "cells.parquet").string());
-        EXPECT_EQ(cells->num_rows(), own->num_rows()) << piece;
+    // The cells and polygons of the two pieces are written straight into the
+    // run's files: no per-piece directories, one polygon per cell.
+    const auto cells = read_parquet_table((o / "cells.parquet").string());
+    ASSERT_TRUE(cells);
+    const auto cell_component = cells->GetColumnByName("component");
+    ASSERT_TRUE(cell_component);
+    std::set<std::int32_t> cell_components;
+    for (const auto& chunk : cell_component->chunks()) {
+        const auto& values = static_cast<const arrow::Int32Array&>(*chunk);
+        for (std::int64_t i = 0; i < values.length(); ++i) cell_components.insert(values.Value(i));
     }
-    EXPECT_EQ(top->num_rows(), polygons);
+    EXPECT_EQ(cell_components, (std::set<std::int32_t>{1, 2}));
+    EXPECT_GT(top->num_rows(), 0);
+    EXPECT_EQ(top->num_rows(), cells->num_rows());
+    EXPECT_FALSE(fs::exists(o / "components"));
+    // Cell ids are the merged numbering: cell_1 .. cell_<cells>.
+    const auto cell_ids = top->GetColumnByName("cell");
+    ASSERT_TRUE(cell_ids);
+    EXPECT_EQ(cell_ids->length(), cells->num_rows());
+    std::set<std::string> cell_names;
+    for (const auto& chunk : cell_ids->chunks()) {
+        const auto& values = static_cast<const arrow::StringArray&>(*chunk);
+        for (std::int64_t i = 0; i < values.length(); ++i) {
+            const std::string name(values.GetView(i));
+            cell_names.insert(name);
+        }
+    }
+    EXPECT_EQ(cell_names.size(), cells->num_rows());
+    for (std::int64_t i = 0; i < cells->num_rows(); ++i) {
+        EXPECT_EQ(cell_names.count("cell_" + std::to_string(i + 1)), 1u)
+            << "missing merged cell_" << (i + 1);
+    }
+    // The merged molecule table has both pieces and only existing cells.
+    const auto molecules = read_parquet_table((o / "molecules.parquet").string());
+    ASSERT_TRUE(molecules);
+    ASSERT_GE(molecules->schema()->GetFieldIndex("component"), 0);
+    ASSERT_GE(molecules->schema()->GetFieldIndex("is_noise"), 0);
+    EXPECT_GT(molecules->schema()->GetFieldIndex("is_noise"),
+              molecules->schema()->GetFieldIndex("component"));
+    const auto mol_component = molecules->GetColumnByName("component");
+    const auto mol_cell = molecules->GetColumnByName("cell");
+    ASSERT_TRUE(mol_component);
+    ASSERT_TRUE(mol_cell);
+    std::set<std::int32_t> mol_components;
+    for (const auto& chunk : mol_component->chunks()) {
+        const auto& values = static_cast<const arrow::Int32Array&>(*chunk);
+        for (std::int64_t i = 0; i < values.length(); ++i) mol_components.insert(values.Value(i));
+    }
+    EXPECT_EQ(mol_components, (std::set<std::int32_t>{1, 2}));
+    for (const auto& chunk : mol_cell->chunks()) {
+        const auto& values = static_cast<const arrow::StringArray&>(*chunk);
+        for (std::int64_t i = 0; i < values.length(); ++i) {
+            const std::string cell(values.GetView(i));
+            if (cell != "0") EXPECT_EQ(cell_names.count(cell), 1u) << cell;
+        }
+    }
+    // The 10x HDF5 count matrix carries the same merged cell names and shape.
+    const auto h5_matrix = [&](const char* file) {
+        const auto h = baysor_test::h5_open((o / file).string());
+        EXPECT_GE(h.id, 0) << file;
+        const auto barcodes = h5_strings(h, "matrix/barcodes");
+        EXPECT_EQ(barcodes.size(), cell_names.size()) << file;
+        for (std::size_t i = 0; i < barcodes.size(); ++i) {
+            EXPECT_EQ(barcodes[i], "cell_" + std::to_string(i + 1)) << file;
+        }
+        const auto shape = baysor_test::h5_numbers<std::int64_t>(h, "matrix/shape");
+        EXPECT_EQ(shape.size(), 2u) << file;
+        if (shape.size() == 2) {
+            EXPECT_GT(shape[0], 0) << file;
+            EXPECT_EQ(shape[1], static_cast<std::int64_t>(cell_names.size())) << file;
+        }
+        const auto indptr = baysor_test::h5_numbers<std::int64_t>(h, "matrix/indptr");
+        EXPECT_EQ(indptr.size(), cell_names.size() + 1) << file;
+        return indptr.empty() ? std::int64_t{0} : indptr.back();
+    };
+    EXPECT_GT(h5_matrix("feature_matrix.h5"), 0);
+    EXPECT_GT(h5_matrix("feature_matrix_expected.h5"), 0);
 }
 
 /// `write_field` with a z column of 25 distinct values (uniform in [0, 12]).
@@ -815,21 +879,35 @@ TEST(ChunkCli, EveryChunkedPieceHasItsOwnScaleFromItsPriorCells) {
                                 "--unassigned-prior-label 0 -o '" + out + "'");
     ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
     const fs::path o(out);
-    const std::string dump1 =
-        read_text_file(o / "components" / "1" / "segmentation_params.dump.toml");
-    const std::string dump2 =
-        read_text_file(o / "components" / "2" / "segmentation_params.dump.toml");
-    const std::string scale1 = toml_value(dump1, "scale"), scale2 = toml_value(dump2, "scale");
-    ASSERT_FALSE(scale1.empty());
-    ASSERT_FALSE(scale2.empty());
-    EXPECT_GT(std::stod(scale1), 0.0);
-    EXPECT_GT(std::stod(scale2), std::stod(scale1) * 1.3) << scale1 << " vs " << scale2;
-    EXPECT_NE(toml_value(dump1, "scale_std"), toml_value(dump2, "scale_std"));
-    EXPECT_EQ(toml_value(dump2, "scale_std").find('%'), std::string::npos) << dump2;
-    // The chunks log the scale of their piece.
+    EXPECT_FALSE(fs::exists(o / "components"));
+    // The chunk line logs the effective scale and scale_std of every piece.
     const std::string log = r.out + r.err;
-    EXPECT_NE(log.find("Scale: " + std::to_string(std::stod(scale1)).substr(0, 4)),
-              std::string::npos) << log;
+    std::vector<std::pair<std::string, std::string>> scales;
+    const std::string key = "Initializing algorithm. Scale: ";
+    for (std::size_t at = log.find(key); at != std::string::npos;
+         at = log.find(key, at + key.size())) {
+        const std::size_t end = log.find('\n', at);
+        const std::string line = log.substr(at, end == std::string::npos ? std::string::npos
+                                                                        : end - at);
+        const std::size_t comma = line.find(", scale_std: ");
+        if (comma == std::string::npos) continue;
+        scales.emplace_back(line.substr(key.size(), comma - key.size()),
+                            line.substr(comma + std::string(", scale_std: ").size()));
+    }
+    ASSERT_GE(scales.size(), 2u) << log;
+    const auto piece1 = scales.front();
+    std::string piece2_scale, piece2_std;
+    for (const auto& [scale, std] : scales) {
+        if (scale != piece1.first) {
+            piece2_scale = scale;
+            piece2_std = std;
+        }
+    }
+    ASSERT_FALSE(piece2_scale.empty()) << log;
+    EXPECT_GT(std::stod(piece2_scale), std::stod(piece1.first) * 1.3)
+        << piece1.first << " vs " << piece2_scale;
+    EXPECT_NE(piece1.second, piece2_std);
+    EXPECT_EQ(piece2_std.find('%'), std::string::npos) << piece2_std;
 }
 
 TEST(ChunkCli, TheMemoryTraceFollowsTheValueOfItsVariable) {
@@ -1048,5 +1126,145 @@ TEST(ChunkCli, TheMemoryLimitWindowRoutesAPieceToOneChunk) {
     EXPECT_NE(r.all().find("Chunk plan (dry run"), std::string::npos) << r.all();
     EXPECT_NE(r.all().find("1 chunk for "), std::string::npos) << r.all();
 }
+
+/// Two 3D tissue blobs far enough apart for two pieces, with 25 distinct z
+/// values so the 3D polygons use the layer breaks.
+std::string write_two_blobs_3d(const TempDir& tmp, const std::string& name) {
+    std::mt19937 rng(13);
+    std::normal_distribution<double> jitter(0.0, 2.5);
+    std::uniform_int_distribution<int> z_index(0, 24);
+    std::ofstream f(tmp.path / name);
+    f.precision(10);
+    f << "x,y,z,gene\n";
+    for (int blob = 0; blob < 2; ++blob) {
+        const double x0 = 240.0 * blob;
+        for (int cj = 0; cj < 5; ++cj) {
+            for (int ci = 0; ci < 5; ++ci) {
+                const int g0 = (ci + cj) % 2 == 0 ? 1 : 3;
+                for (int m = 0; m < 40; ++m) {
+                    f << x0 + ci * 12.0 + 6.0 + jitter(rng) << ','
+                      << cj * 12.0 + 6.0 + jitter(rng) << ','
+                      << 0.5 * static_cast<double>(z_index(rng)) << ",G" << g0 << "\n";
+                }
+            }
+        }
+    }
+    return tmp.file(name);
+}
+
+// D3 (PIECES-OD-1): an interrupted multi-piece chunked run resumes at every
+// named point (the store pass, a piece's fit, the stitch, the finalisation of
+// the second piece) and writes the bytes of an uninterrupted run. The shared
+// output files are written once for the whole run, so resume reuses the kept
+// chunk fragments and rewrites them.
+TEST(ChunkCli, ResumeOfInterruptedMultiPieceChunkedRunsGivesTheUninterruptedBytes) {
+    TempDir tmp("chunk_multi_resume_points");
+    const std::string f = write_two_blobs(tmp, "two.csv");
+    const std::string opts =
+        " -m 5 -s 4 --iters 8 -t 1 --n-clusters 2 --chunk-size 600 --component-gap 50 "
+        "--ncv-method no --count-matrix-format tsv";
+    const std::string ref_out = tmp.file("ref_out");
+    const std::string ref_scratch = tmp.file("ref_scratch");
+    const auto make_run = [&](const std::string& out, const std::string& scratch,
+                              const std::string& extra) -> std::string {
+        return "run '" + f + "'" + opts + " --chunk-scratch '" + scratch +
+               "' --keep-scratch " + extra + " -o '" + out + "'";
+    };
+    auto r = run_cli(tmp, make_run(ref_out, ref_scratch, ""));
+    ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
+    const fs::path ro(ref_out);
+    const auto info = nlohmann::json::parse(read_text_file(ro / "run_info.json"));
+    ASSERT_TRUE(info.contains("chunks"));
+    const auto& chunk_components = info["chunks"]["components"];
+    ASSERT_EQ(chunk_components.size(), 2u);
+    std::vector<int> piece2_chunks;
+    for (const auto& component : chunk_components) {
+        if (component["id"].get<int>() != 2) continue;
+        for (const auto& chunk : component["chunks"]) piece2_chunks.push_back(chunk["id"].get<int>());
+    }
+    ASSERT_GE(piece2_chunks.size(), 2u) << info["chunks"].dump();
+    const std::vector<std::string> points = {
+        "store", "fit:1", "fit:2", "stitch:1", "stitch:2",
+        "finalize:" + std::to_string(piece2_chunks.front()),
+        "finalize:" + std::to_string(piece2_chunks.back()),
+    };
+    const std::vector<std::string> files = {
+        "segmentation.csv", "segmentation_cell_stats.csv", "segmentation_polygons_2d.json",
+        "segmentation_counts.tsv", "segmentation_counts_expected.tsv",
+    };
+    for (const std::string& point : points) {
+        std::string tag = point;
+        std::replace(tag.begin(), tag.end(), ':', '_');
+        const std::string out = tmp.file("out_" + tag);
+        const std::string scratch = tmp.file("scratch_" + tag);
+        const auto first = run_cli(tmp, make_run(out, scratch, ""),
+                                   "BAYSOR_TEST=interrupt_at=" + point);
+        EXPECT_EQ(first.exit_code, 143) << point << first.out << first.err;
+        EXPECT_FALSE(fs::exists(fs::path(out) / "segmentation.csv")) << point;
+        const auto resumed = run_cli(tmp, make_run(out, scratch, "--resume"));
+        ASSERT_EQ(resumed.exit_code, 0) << point << resumed.out << resumed.err;
+        for (const auto& file : files) {
+            EXPECT_EQ(read_text_file(fs::path(out) / file), read_text_file(ro / file))
+                << point << ' ' << file;
+        }
+        EXPECT_FALSE(fs::exists(fs::path(out) / "components")) << point;
+    }
+}
+
+// D3: a 3D multi-piece chunked run writes the merged 3D polygons and tables
+// with contiguous cell numbering and the pieces' component values.
+TEST(ChunkCli, ThreeDimensionalMultiPieceChunkedRunReadsBackMergedCells) {
+    TempDir tmp("chunk_3d_pieces");
+    const std::string f = write_two_blobs_3d(tmp, "two3d.csv");
+    const std::string out = tmp.file("out");
+    const auto r = run_cli(tmp, "run '" + f + "' -z z -m 5 -s 4 --iters 10 -t 1 "
+                                "--skip-ncv-color --n-clusters 2 --chunk-size 800 "
+                                "--component-gap 50 --ncv-method no -o '" + out + "'");
+    ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
+    const fs::path o(out);
+    EXPECT_FALSE(fs::exists(o / "components"));
+    const auto mol = lines_of(read_text_file(o / "segmentation.csv"));
+    ASSERT_GT(mol.size(), 1u);
+    EXPECT_NE(mol[0].find(",z,"), std::string::npos) << mol[0];
+    EXPECT_NE(mol[0].find(",component,is_noise"), std::string::npos) << mol[0];
+    EXPECT_EQ(mol.size() - 1, lines_of(read_text_file(f)).size() - 1);
+    const auto cells = lines_of(read_text_file(o / "segmentation_cell_stats.csv"));
+    ASSERT_GT(cells.size(), 1u);
+    std::vector<std::string> cell_names;
+    std::set<int> components;
+    for (std::size_t k = 1; k < cells.size(); ++k) {
+        std::vector<std::string> fields;
+        std::istringstream row(cells[k]);
+        std::string field;
+        while (std::getline(row, field, ',')) fields.push_back(field);
+        if (!cells[k].empty() && cells[k].back() == ',') fields.emplace_back();
+        ASSERT_FALSE(fields.empty());
+        cell_names.push_back(fields.front());
+        EXPECT_EQ(fields.front(), "cell_" + std::to_string(k)) << cells[k];
+        ASSERT_FALSE(fields.back().empty());
+        components.insert(std::stoi(fields.back()));
+    }
+    EXPECT_EQ(components, (std::set<int>{1, 2}));
+    const std::set<std::string> names(cell_names.begin(), cell_names.end());
+    const auto stack =
+        nlohmann::json::parse(read_text_file(o / "segmentation_polygons_3d.json"));
+    ASSERT_TRUE(stack.is_object());
+    EXPECT_GT(stack.size(), 1u);
+    // Every piece shares one set of z layers across its chunks: at most
+    // max_z_slices layers per piece (the old per-chunk bisection gave one set
+    // per chunk).
+    EXPECT_LE(stack.size(), 20u);
+    std::size_t polygons = 0;
+    for (const auto& [layer, collection] : stack.items()) {
+        ASSERT_TRUE(collection.contains("features")) << layer;
+        for (const auto& feature : collection["features"]) {
+            EXPECT_EQ(names.count(feature["properties"]["cell"].get<std::string>()), 1u)
+                << layer;
+            ++polygons;
+        }
+    }
+    EXPECT_GT(polygons, 0u);
+}
+
 
 }  // namespace

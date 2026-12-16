@@ -433,6 +433,7 @@ ChunkStoreMeta store_chunks(
     }
     const ChunkStoreMeta meta =
         reused ? *reused : write_chunk_store(chunks.plan, spec, chunks.tables, dir);
+    run_control::test_interrupt_point("store");
     const double seconds = std::chrono::duration<double>(
         std::chrono::steady_clock::now() - t0).count();
     spdlog::info("Chunk store {}: {} rows ({} core, {} halo), {}, {:.1f} s.",
@@ -582,19 +583,16 @@ struct ChunkedRun {
     bool split = false;
     bool resume = false;
 
-    /// The pieces' outputs go into <output>/components/<id> for several pieces
-    /// (like a split run) and into the top-level directory for one.
-    void create_piece_paths() {
+    /// The run's pieces: they share the top-level output files (no per-piece
+    /// directory, log or parameter dump).
+    void create_runs() {
         const int n_components = static_cast<int>(tissue.det.components.size());
         split = n_components >= 2;
         runs.assign(static_cast<std::size_t>(n_components), ComponentRun{});
         for (int c = 1; c <= n_components; ++c) {
             ComponentRun& run = runs[static_cast<std::size_t>(c - 1)];
             run.id = c;
-            run.dir = split
-                ? (std::filesystem::path(args.output) / "components" / std::to_string(c)).string()
-                : args.output;
-            run.paths = get_output_paths(run.dir, args.output_style, args.count_matrix_format);
+            run.dir = args.output;
         }
     }
 
@@ -661,6 +659,7 @@ struct ChunkedRun {
         fits.reserve(components.size());
         for (int component : components) {
             fits.push_back(fit_chunk_component(scratch_dir, component, fit_options_for(component)));
+            run_control::test_interrupt_point("fit:" + std::to_string(component));
             release_free_heap();
         }
         write_chunk_fits_json(scratch_dir, fits);
@@ -756,22 +755,18 @@ struct ChunkedRun {
         }
     }
 
-    /// One piece: segment its chunks, its fast colours, the stitch and its
-    /// outputs, into its own directory.
+    /// One piece: segment its chunks, its fast colours and the stitch. The
+    /// run's output files are written once for every piece afterwards.
     void run_piece(int c) {
         using run_control::set_stage;
-        namespace fs = std::filesystem;
         ComponentRun& run = runs[static_cast<std::size_t>(c - 1)];
         const int n_components = static_cast<int>(runs.size());
         const auto piece_start = std::chrono::steady_clock::now();
         const ChunkStoreComponent& piece = piece_of(c);
         const ChunkComponentFit* fit = fit_of(c);
-        std::error_code ec;
-        fs::create_directories(run.dir, ec);
-        if (ec) throw std::runtime_error("cannot create '" + run.dir + "': " + ec.message());
         // The piece's own parameters: the user's scale, else the one its prior
-        // cells give, and the initial cells of its fit. The piece's dump states
-        // them, as a single run's does.
+        // cells give, and the initial cells of its fit. A single-piece run's
+        // dump states them, as the monolith's does.
         const double piece_scale = fit && fit->params.scale > 0 ? fit->params.scale
                                                                 : opts.segmentation.scale;
         const std::string piece_scale_std = fit && !fit->params.scale_std.empty()
@@ -781,18 +776,7 @@ struct ChunkedRun {
         piece_opts.segmentation.scale_std = piece_scale_std;
         if (fit && fit->n_cells_init > 0) piece_opts.segmentation.n_cells_init = fit->n_cells_init;
         if (fit) check_chunked_scale(*fit, piece, chunk_work.plan, opts);
-        save_params_toml(piece_opts, cli_cmd, run.paths.params_dump);
-        std::optional<ComponentLogScope> log_scope;
-        if (split) {
-            log_scope.emplace(run.paths.log_file, resume);
-            const auto [n_chunks, peak] = piece_chunks(c);
-            spdlog::info("Baysor {} (git {}): {}", BAYSOR_VERSION, BAYSOR_GIT_COMMIT, cli_cmd);
-            spdlog::info("==================== piece {}/{}: {} molecules, {} chunks, predicted peak {} "
-                         "====================", c, n_components, format_count(piece.n_molecules),
-                         n_chunks, format_bytes(static_cast<double>(peak)));
-            write_run_info(run.paths.run_info, cli_cmd, n_threads, coordinates, opts.prior,
-                           {{"component", c}, {"components", n_components}});
-        }
+        if (!split) save_params_toml(piece_opts, cli_cmd, out_paths.params_dump);
         // Phase 2: the segmentation of every chunk of this piece.
         ChunkSegOptions seg_opts;
         seg_opts.scale = piece_scale;
@@ -819,41 +803,20 @@ struct ChunkedRun {
             const MemoryStage stitch_stage("stitch", c, 0, piece.n_molecules);
             stitch = stitch_chunks(scratch_dir, c, stitch_opts);
         }
-        // The piece's outputs.
-        set_stage("writing the outputs of piece " + std::to_string(c));
-        ChunkFinalizeOptions fin_opts;
-        fin_opts.output_style = args.output_style;
-        fin_opts.polygon_format = args.polygon_format;
-        fin_opts.count_matrix_format = args.count_matrix_format;
-        fin_opts.max_z_slices = opts.plotting.max_z_slices;
-        fin_opts.polygon_style = parse_polygon_style(opts.plotting.polygon_style);
-        fin_opts.resume = resume;
-        fin_opts.plot = args.plot;
-        fin_opts.report_sample_stride = report_sample_stride;
-        fin_opts.report_extra_rows = &report_extra_rows;
-        fin_opts.paths = run.paths;
-        const ChunkFinalizeResult fin = finalize_chunks(scratch_dir, c, fin_opts);
-        run.summary.n_molecules = fin.molecules;
+        run_control::test_interrupt_point("stitch:" + std::to_string(c));
         run.summary.n_genes = static_cast<int>(piece.gene_names.size());
         run.summary.n_dims = piece.is_3d ? 3 : 2;
-        run.summary.n_cells = fin.n_cells;
-        run.summary.max_cell_label = fin.n_cells;
-        run.qc = fin.qc_summary;
         run.summary.scale = piece_scale;
         run.summary.scale_std = piece_scale_std;
         run.summary.n_cells_init = fit ? fit->n_cells_init : opts.segmentation.n_cells_init;
         run.summary.n_iters = opts.segmentation.iters;
         run.summary.seconds = std::chrono::duration<double>(
             std::chrono::steady_clock::now() - piece_start).count();
-        run.exit_code = fin.n_optional_failures > 0 ? kExitCompletedWithErrors : 0;
-        total_cells += fin.n_cells;
-        spdlog::info("Piece {}/{}: stitch and finalisation process peak RSS {}.", c, n_components,
-                     format_bytes(static_cast<double>(process_peak_rss_bytes())));
-        spdlog::info("Piece {}/{}: {} molecules, {} cells ({} noise), stitch: {} cells from {} "
-                     "versions ({} matched pairs, {} translated, {} orphaned of which {} rescued, "
-                     "{} left unassigned); {}s.", c, n_components, format_count(fin.molecules),
-                     format_count(fin.n_cells), format_count(fin.noise_molecules), stitch.n_cells,
-                     format_count(stitch.diag.versions), stitch.diag.matched_pairs,
+        spdlog::info("Piece {}/{}: {} molecules, stitch: {} cells from {} versions ({} matched "
+                     "pairs, {} translated, {} orphaned of which {} rescued, {} left unassigned); "
+                     "{}s.", c, n_components, format_count(piece.n_molecules),
+                     format_count(stitch.n_cells), format_count(stitch.diag.versions),
+                     stitch.diag.matched_pairs,
                      format_count(stitch.diag.translated_molecules),
                      format_count(stitch.diag.orphaned_molecules),
                      format_count(stitch.diag.rescued_molecules),
@@ -866,6 +829,47 @@ struct ChunkedRun {
                          format_count(stitch.diag.far_molecules));
         }
         release_free_heap();
+    }
+
+    /// Finalise every piece's chunks and write the run's shared output files
+    /// directly (molecule table, cell stats, polygons and count matrix). The
+    /// chunks' fragments are kept in the scratch, so a resumed run reuses
+    /// finished chunks and writes the same files again.
+    int finalize_outputs() {
+        ChunkFinalizeOptions fin_opts;
+        fin_opts.output_style = args.output_style;
+        fin_opts.polygon_format = args.polygon_format;
+        fin_opts.count_matrix_format = args.count_matrix_format;
+        fin_opts.max_z_slices = opts.plotting.max_z_slices;
+        fin_opts.polygon_style = parse_polygon_style(opts.plotting.polygon_style);
+        fin_opts.resume = resume;
+        fin_opts.plot = args.plot;
+        fin_opts.report_sample_stride = report_sample_stride;
+        fin_opts.report_extra_rows = &report_extra_rows;
+        fin_opts.paths = out_paths;
+        std::vector<int> components;
+        components.reserve(runs.size());
+        for (const auto& run : runs) components.push_back(run.id);
+        const auto t0 = std::chrono::steady_clock::now();
+        ChunkFinalizeRunResult finalized =
+            finalize_chunk_run(scratch_dir, components, fin_opts);
+        const double seconds = std::chrono::duration<double>(
+            std::chrono::steady_clock::now() - t0).count();
+        total_cells = 0;
+        for (std::size_t i = 0; i < runs.size() && i < finalized.pieces.size(); ++i) {
+            ComponentRun& run = runs[i];
+            const ChunkFinalizeResult& fin = finalized.pieces[i];
+            run.summary.n_molecules = fin.molecules;
+            run.summary.n_cells = fin.n_cells;
+            run.summary.max_cell_label = fin.n_cells;
+            run.qc = fin.qc_summary;
+            run.exit_code = fin.n_optional_failures > 0 ? kExitCompletedWithErrors : 0;
+            total_cells += fin.n_cells;
+        }
+        spdlog::info("Piece {}/{}: output files written in {:.1f} s (process peak RSS {}).",
+                     runs.size(), runs.size(), seconds,
+                     format_bytes(static_cast<double>(process_peak_rss_bytes())));
+        return finalized.n_optional_failures > 0 ? kExitCompletedWithErrors : 0;
     }
 
     /// The HTML reports of the run; false when they failed. The page states the
@@ -894,11 +898,11 @@ struct ChunkedRun {
             ri.memory_limit = opts.chunks.memory_limit;
             ri.peak_rss_bytes = process_peak_rss_bytes();
             ri.notes = chunk_work.plan.notes;
+            ri.molecules = out_paths.segmented_df;
             for (const auto& run : runs) {
                 ChunkReportComponentOutputs c;
                 c.component = run.id;
                 c.cell_offset = run.cell_offset;
-                c.molecules = run.paths.segmented_df;
                 c.qc = run.qc;
                 ri.components.push_back(std::move(c));
             }
@@ -926,23 +930,40 @@ struct ChunkedRun {
         }
     }
 
-    /// The run's results: the pieces' merge for several pieces, the top-level
-    /// files of the only piece otherwise.
-    int merge() {
+    /// The run's provenance record: the chunks block and, for several pieces,
+    /// the pieces' summaries and their cell offsets. The data files were
+    /// written directly by `finalize_outputs`.
+    int finish_run() {
         const nlohmann::json chunks =
             nlohmann::json::parse(chunks_run_info_json(chunk_work.plan, &store));
-        if (split) {
-            const MemoryStage merge_stage("merge: pieces", 0, 0, 0);
-            return merge_split_runs(coordinates, opts, args, out_paths, cli_cmd, n_threads,
-                                    tissue, runs, checkpoints, chunks);
+        if (!split) {
+            // One piece: its outputs are the top-level files.
+            write_run_info(out_paths.run_info, cli_cmd, n_threads, coordinates, opts.prior,
+                           {{"chunks", chunks},
+                            {"peak_rss_bytes", process_peak_rss_bytes()}});
+            spdlog::info("Results of the piece saved to '{}' in {} style ({} cells).", args.output,
+                         to_string(args.output_style), format_count(total_cells));
+            return runs.front().exit_code;
         }
-        // One piece: its outputs are the top-level files.
-        write_run_info(out_paths.run_info, cli_cmd, n_threads, coordinates, opts.prior,
-                       {{"chunks", chunks},
-                        {"peak_rss_bytes", process_peak_rss_bytes()}});
-        spdlog::info("Results of the piece saved to '{}' in {} style ({} cells).", args.output,
-                     to_string(args.output_style), format_count(total_cells));
-        return runs.front().exit_code;
+        nlohmann::json list = nlohmann::json::array();
+        int n_with_errors = 0;
+        for (const auto& run : runs) {
+            if (run.exit_code == kExitCompletedWithErrors) ++n_with_errors;
+            nlohmann::json item = summary_to_json(run.summary);
+            item["id"] = run.id;
+            item["cell_offset"] = run.cell_offset;
+            item["status"] = run.exit_code == 0 ? "complete" : "completed with errors";
+            list.push_back(std::move(item));
+        }
+        nlohmann::json extra = {{"components", {{"count", runs.size()},
+                                                 {"molecule_order", "grouped by component, input order within each"},
+                                                 {"list", list}}},
+                                {"chunks", chunks},
+                                {"peak_rss_bytes", process_peak_rss_bytes()}};
+        write_run_info(out_paths.run_info, cli_cmd, n_threads, coordinates, opts.prior, extra);
+        spdlog::info("Results of {} pieces saved to '{}' in {} style ({} cells).", runs.size(),
+                     args.output, to_string(args.output_style), format_count(total_cells));
+        return n_with_errors > 0 ? kExitCompletedWithErrors : 0;
     }
 
     /// A run with a failed step keeps its scratch: --resume reuses the chunk
@@ -980,24 +1001,26 @@ struct ChunkedRun {
         // stops the run here, before the fits.
         check_chunked_prior(store, chunk_work, opts);
 
-        create_piece_paths();
+        create_runs();
         fit_pieces();
         plan_report_sample();
 
-        // Every piece: segment its chunks, stitch them, finalise and write its
-        // outputs.
+        // Every piece: segment its chunks, fit its fast colours and stitch it.
         run_control::set_exit_note(
             "The finished chunks are kept: re-run with --resume to continue the run.");
         for (int c = 1; c <= static_cast<int>(runs.size()); ++c) run_piece(c);
-        // The pieces' cell numbers: the run report and the merge number them
-        // the same way (a piece's cells come after the earlier pieces').
-        assign_cell_offsets(runs);
         run_control::set_exit_note(
             "The pieces are complete and kept; --resume finishes the run: " +
             checkpoints.resume_command());
+        // The run's shared output files, written once from the chunks'
+        // fragments; then the pieces' cell offsets (the same numbering) for the
+        // report and run_info.
+        const int finalize_rc = finalize_outputs();
+        assign_cell_offsets(runs);
 
         const bool report_failed = args.plot && !write_reports();
-        const int rc = merge();
+        const int finish_rc = finish_run();
+        const int rc = finalize_rc != 0 ? finalize_rc : finish_rc;
         // The true peak of the whole process: every stage was measured with the
         // trace's VmHWM resets, which forget the earlier peaks, so this line (and
         // run_info.json) is the run's own answer, not a stage's.

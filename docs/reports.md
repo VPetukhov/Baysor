@@ -20,8 +20,10 @@ scale, iterations, time) and links to each component's report. It does not
 load the molecules, so it costs nothing on a whole slide.
 
 A piece that is cut into chunks (and every piece of a partly chunked run) has
-no per-piece report: the top-level `report.html` covers the whole run, with
-the same tabs and sections as a monolith's.
+no per-piece report or per-piece directory: the top-level `report.html` covers
+the whole run, with the same tabs and sections as a monolith's. The dataset
+insets of a multi-piece chunked report read the run's one merged molecule
+table.
 
 ### Layout
 

@@ -71,13 +71,14 @@ struct MoleculeTableColumns {
     bool ncv_color = false;
     bool assignment_confidence = false;
     bool prior = false;
+    bool component = false;  ///< multi-piece run: the `component` column before `is_noise`
 };
 
 /// One molecule of the table; `cell` 0 is noise, `gene` is 1-based into the
 /// writer's gene names (another value is written as its number).
 struct MoleculeTableRow {
     std::uint64_t transcript_id = 0;
-    std::int32_t cell = 0;
+    std::int64_t cell = 0;
     int gene = 0;
     double x = 0, y = 0, z = 0;
     double confidence = 0;
@@ -85,6 +86,7 @@ struct MoleculeTableRow {
     std::uint32_t ncv_color = 0;  ///< packed 0xRRGGBB; the writers format #RRGGBB
     double assignment_confidence = 0;
     std::int32_t prior = 0;
+    std::int32_t component = 0;
 };
 
 /// The molecule table of both run modes, written row by row: `segmentation.csv`
@@ -104,6 +106,10 @@ public:
     MoleculeTableWriter& operator=(const MoleculeTableWriter&) = delete;
 
     void add(const MoleculeTableRow& row);
+    /// Flush the buffered record batch (row-group rows are unaffected; the
+    /// writer of a multi-piece run uses it at a piece boundary so its batches
+    /// match the merge of the pieces' rows).
+    void flush_batch() { flush(); }
     void finish();
 
 private:
@@ -147,6 +153,7 @@ struct CellStatsTableRow {
     std::string name;
     std::vector<double> values;
     std::string qc_flags;
+    std::int32_t component = 0;
 };
 
 /// A forward-only source of cell rows in output order (cell_1, cell_2, ...).
@@ -179,7 +186,8 @@ private:
 /// string column (empty for clean cells) and row groups of
 /// `kParquetRowGroupRows`.
 void save_cell_stats_rows(CellStatsRowSource& rows, const std::vector<std::string>& col_names,
-                          OutputStyle style, const std::string& path);
+                          OutputStyle style, const std::string& path,
+                          bool with_component = false);
 
 /// Per-column attributes that can be written into a Loom col_attrs group.
 /// Each value is either a vector of strings or a vector of doubles.
