@@ -2554,6 +2554,89 @@ void finish_prior_tables(const ChunkScanSpec& spec, const std::vector<ComponentA
     }
 }
 
+struct ImageGeneWindow {
+    std::uint32_t row0 = std::numeric_limits<std::uint32_t>::max();
+    std::uint32_t row1 = 0, col0 = std::numeric_limits<std::uint32_t>::max(), col1 = 0;
+    bool valid() const { return row0 <= row1; }
+    void add(std::uint32_t row, std::uint32_t col) {
+        if (!valid()) { row0 = row1 = row; col0 = col1 = col; return; }
+        row0 = std::min(row0, row); row1 = std::max(row1, row);
+        col0 = std::min(col0, col); col1 = std::max(col1, col);
+    }
+};
+
+struct PendingPriorRow { int label; double x, y, z; std::int32_t bin; };
+
+/// Greedy batches of image label windows in piece order, a quarter of
+/// --memory-limit (5 B per pixel; 512 MiB without a limit); one oversized window alone.
+std::vector<std::vector<int>> image_window_batches(
+    const std::vector<std::pair<int, PriorImageWindow>>& windows,
+    std::int64_t memory_limit_bytes) {
+    const std::int64_t budget = memory_limit_bytes > 0
+        ? memory_limit_bytes / 4 : (std::int64_t{512} << 20);
+    std::vector<std::vector<int>> batches;
+    std::int64_t used = 0;
+    for (const auto& [component, window] : windows) {
+        const std::int64_t pixels = static_cast<std::int64_t>(window.width()) *
+                                    static_cast<std::int64_t>(window.height());
+        const std::int64_t bytes = pixels * 5;
+        if (!batches.empty() && used + bytes > budget) {
+            batches.emplace_back();
+            used = 0;
+        }
+        if (batches.empty()) batches.emplace_back();
+        batches.back().push_back(component);
+        used += bytes;
+    }
+    return batches;
+}
+
+struct ImageLabelerBatch {
+    std::vector<std::unique_ptr<ImagePriorLabeler>> labelers;
+    std::vector<ImagePriorLabeler*> by_component;
+
+    ImageLabelerBatch(const std::string& path, const std::vector<int>& batch,
+                      const std::vector<PriorImageWindow>& windows, int max_component)
+        : by_component(static_cast<std::size_t>(max_component) + 1, nullptr) {
+        labelers.reserve(batch.size());
+        for (int c : batch) {
+            labelers.push_back(std::make_unique<ImagePriorLabeler>(path));
+            labelers.back()->prepare(windows[idx(c)]);
+            by_component[idx(c)] = labelers.back().get();
+        }
+    }
+};
+
+PriorBounds union_prior_bounds(const std::vector<PriorBounds>& bounds) {
+    PriorBounds out;
+    for (const PriorBounds& b : bounds) {
+        if (!b.valid) continue;
+        if (!out.valid) { out = b; continue; }
+        out.min_x = std::min(out.min_x, b.min_x); out.max_x = std::max(out.max_x, b.max_x);
+        out.min_y = std::min(out.min_y, b.min_y); out.max_y = std::max(out.max_y, b.max_y);
+    }
+    return out;
+}
+
+/// The union of the pieces' plan-grid boxes (a superset of the molecule bounds).
+PriorBounds grid_prior_bounds(const ChunkGrid* grid, int max_component) {
+    PriorBounds out;
+    if (grid == nullptr) return out;
+    const auto boxes = grid->component_boxes();
+    for (int c = 1; c <= max_component && static_cast<std::size_t>(c) < boxes.size(); ++c) {
+        const ChunkGrid::Box& b = boxes[static_cast<std::size_t>(c)];
+        if (b.i1 <= b.i0 || b.j1 <= b.j0) continue;
+        const double x0 = static_cast<double>(grid->origin_x + b.i0) * grid->bin_um;
+        const double x1 = static_cast<double>(grid->origin_x + b.i1) * grid->bin_um;
+        const double y0 = static_cast<double>(grid->origin_y + b.j0) * grid->bin_um;
+        const double y1 = static_cast<double>(grid->origin_y + b.j1) * grid->bin_um;
+        out = out.valid ? PriorBounds{true, std::min(out.min_x, x0), std::max(out.max_x, x1),
+                                      std::min(out.min_y, y0), std::max(out.max_y, y1)}
+                        : PriorBounds{true, x0, x1, y0, y1};
+    }
+    return out;
+}
+
 } // namespace
 
 ChunkTableResult scan_chunk_tables(const ChunkScanSpec& spec) {
@@ -2674,29 +2757,44 @@ ChunkTableResult scan_chunk_tables(const ChunkScanSpec& spec) {
         label.sum.note(row.x, row.y, row.z, static_cast<std::int32_t>(bin));
     };
 
+    const std::int64_t min_genes = std::max<std::int64_t>(1, spec.molecules.min_molecules_per_gene);
     const PriorImageWindow image_meta = image_prior ? image_prior_window(spec.prior.path)
                                                     : PriorImageWindow{};
-    std::vector<PriorImageWindow> image_windows(static_cast<std::size_t>(max_component) + 1);
     std::vector<PriorBounds> prior_bounds(static_cast<std::size_t>(max_component) + 1);
-    if (image_prior) {
-        for (int c = 1; c <= max_component; ++c) image_windows[idx(c)] = image_meta;
+    std::vector<std::vector<ImageGeneWindow>> gene_windows;
+    if (image_prior) gene_windows.resize(static_cast<std::size_t>(max_component) + 1);
+    std::vector<std::vector<std::vector<PendingPriorRow>>> pending;
+    std::unique_ptr<BoundaryPriorLabeler> boundary_scan_labeler;
+    if (boundary_prior) {
+        const PriorBounds bounds = grid_prior_bounds(spec.plan_grid, max_component);
+        boundary_scan_labeler = std::make_unique<BoundaryPriorLabeler>(
+            spec.prior.path, bounds.valid ? &bounds : nullptr);
+        pending.resize(static_cast<std::size_t>(max_component) + 1);
     }
-    auto note_bounds_row = [&](int c, const TableRow& row) {
-        if (image_prior) {
-            note_image_window_point(image_windows[idx(c)], row.x, row.y);
-        } else if (boundary_prior) {
-            PriorBounds& b = prior_bounds[idx(c)];
-            if (!b.valid) {
-                b.valid = true;
-                b.min_x = b.max_x = row.x;
-                b.min_y = b.max_y = row.y;
-            } else {
-                b.min_x = std::min(b.min_x, row.x);
-                b.max_x = std::max(b.max_x, row.x);
-                b.min_y = std::min(b.min_y, row.y);
-                b.max_y = std::max(b.max_y, row.y);
-            }
+    auto accumulate_file_prior = [&](ComponentAcc& a, int label, double x, double y, double z,
+                                     std::int32_t bin, std::size_t area) {
+        if (label <= 0) {
+            if (need_prior_cells) ++a.unassigned_prior_rows;
+            return;
         }
+        const int index = label_index_value(a, label);
+        PriorLabel& pl = a.labels[idx(index)];
+        ++pl.count;
+        if (image_prior) pl.pixel_area = area;
+        if (!(need_prior_cells || want_scale)) return;
+        if (need_prior_cells && bin < 0) return;
+        pl.sum.note(x, y, z, bin);
+    };
+    auto note_prior_bounds = [&](int c, const TableRow& row) {
+        PriorBounds& b = prior_bounds[idx(c)];
+        if (!b.valid) {
+            b = PriorBounds{true, row.x, row.x, row.y, row.y};
+            return;
+        }
+        b.min_x = std::min(b.min_x, row.x);
+        b.max_x = std::max(b.max_x, row.x);
+        b.min_y = std::min(b.min_y, row.y);
+        b.max_y = std::max(b.max_y, row.y);
     };
 
     result.n_rows = 0;
@@ -2713,7 +2811,38 @@ ChunkTableResult scan_chunk_tables(const ChunkScanSpec& spec) {
         }
         if (has_z) a.note_z(row.z);
         if (file_prior) {
-            if (keep_gene) note_bounds_row(c, row);
+            if (!keep_gene) return;
+            const auto g = idx(row.gene);
+            if (image_prior) {
+                std::uint32_t r = 0, col = 0;
+                if (image_window_pixel(row.x, row.y, image_meta.full_width,
+                                       image_meta.full_height, &r, &col)) {
+                    auto& gw = gene_windows[idx(c)];
+                    if (g >= gw.size()) gw.resize(g + 1);
+                    gw[g].add(r, col);
+                }
+                return;
+            }
+            note_prior_bounds(c, row);
+            const int label = boundary_scan_labeler->label(row.x, row.y);
+            const std::int64_t count = a.genes[g];
+            std::int32_t bin = -1;
+            if (need_prior_cells) {
+                bin = static_cast<std::int32_t>(spec.plan_grid->index_of(row.x, row.y));
+            }
+            auto& pg = pending[idx(c)];
+            if (g >= pg.size()) pg.resize(g + 1);
+            if (count < min_genes) {
+                pg[g].push_back(PendingPriorRow{label, row.x, row.y, row.z, bin});
+                return;
+            }
+            if (count == min_genes) {
+                for (const PendingPriorRow& p : pg[g]) {
+                    accumulate_file_prior(a, p.label, p.x, p.y, p.z, p.bin, 0);
+                }
+                pg[g].clear();
+            }
+            accumulate_file_prior(a, label, row.x, row.y, row.z, bin, 0);
             return;
         }
         if (!need_prior && !need_prior_cells) return;
@@ -2722,11 +2851,11 @@ ChunkTableResult scan_chunk_tables(const ChunkScanSpec& spec) {
         // rows); otherwise the rescan recounts them.
         accumulate_prior(a, row, need_prior && keep_gene, keep_gene);
     });
+    pending.clear();
     input.check_input(false);  // the store pass reports the dropped rows
     result.n_rows = input.n_rows();
 
     // The gene tables decide which rows the store keeps.
-    const std::int64_t min_genes = std::max<std::int64_t>(1, spec.molecules.min_molecules_per_gene);
     finish_gene_tables(spec, input, acc, max_component, any_prior, file_prior, result);
 
     // A second pass is needed only when --min-molecules-per-gene drops rows:
@@ -2745,78 +2874,71 @@ ChunkTableResult scan_chunk_tables(const ChunkScanSpec& spec) {
         }
     }
     if (file_prior) {
-        const std::int64_t n_table_genes = static_cast<std::int64_t>(input.gene_names().size());
-        std::vector<std::vector<char>> kept_genes(idx(max_component) + 1);
-        for (int c = 1; c <= max_component; ++c) {
-            const ComponentAcc& a = acc[idx(c)];
-            auto& kept = kept_genes[idx(c)];
-            kept.assign(idx(n_table_genes), 0);
-            for (std::size_t g = 0; g < a.genes.size() && g < kept.size(); ++g) {
-                kept[g] = a.genes[g] >= min_genes ? 1 : 0;
-            }
-        }
-        if (genes_dropped) {
-            if (image_prior) {
-                for (int c = 1; c <= max_component; ++c) image_windows[idx(c)] = image_meta;
-            } else {
-                std::fill(prior_bounds.begin(), prior_bounds.end(), PriorBounds{});
-            }
-            ScanColumns bounds_cols = scan_cols;
-            bounds_cols.transcript_id = bounds_cols.confidence = bounds_cols.cluster = false;
-            input.for_each_row(bounds_cols, [&](const TableRow& row) {
-                const int c = spec.components.component_of(row.x, row.y);
-                if (c <= 0 || c > max_component) return;
-                const auto& kept = kept_genes[idx(c)];
-                const auto g = idx(row.gene);
-                if (g >= kept.size() || !kept[g]) return;
-                note_bounds_row(c, row);
-            });
-            ++result.passes;
-        }
-        for (int c = 1; c <= max_component; ++c) {
-            acc[idx(c)].image_window = image_prior ? image_windows[idx(c)] : PriorImageWindow{};
-            acc[idx(c)].prior_bounds = prior_bounds[idx(c)];
-        }
-        const bool centroid = need_prior_cells || want_scale;
-        ScanColumns prior_cols = scan_cols;
-        prior_cols.transcript_id = prior_cols.confidence = prior_cols.cluster = false;
-        for (int target = 1; target <= max_component; ++target) {
-            const auto& kept = kept_genes[idx(target)];
-            if (std::find(kept.begin(), kept.end(), static_cast<char>(1)) == kept.end()) continue;
-            std::unique_ptr<ImagePriorLabeler> image_labeler;
-            std::unique_ptr<BoundaryPriorLabeler> boundary_labeler;
-            if (image_prior) {
-                image_labeler = std::make_unique<ImagePriorLabeler>(spec.prior.path);
-                image_labeler->prepare(image_windows[idx(target)]);
-            } else {
-                boundary_labeler = std::make_unique<BoundaryPriorLabeler>(
-                    spec.prior.path, &prior_bounds[idx(target)]);
-            }
-            input.for_each_row(prior_cols, [&](const TableRow& row) {
-                const int c = spec.components.component_of(row.x, row.y);
-                if (c != target) return;
-                const auto g = idx(row.gene);
-                if (g >= kept.size() || !kept[g]) return;
-                const int label = image_prior ? image_labeler->label(row.x, row.y)
-                                              : boundary_labeler->label(row.x, row.y);
-                ComponentAcc& a = acc[idx(target)];
-                if (label <= 0) {
-                    if (need_prior_cells) ++a.unassigned_prior_rows;
-                    return;
+        if (image_prior) {
+            const std::int64_t n_table_genes = static_cast<std::int64_t>(input.gene_names().size());
+            std::vector<std::vector<char>> kept_genes(idx(max_component) + 1);
+            std::vector<PriorImageWindow> windows(static_cast<std::size_t>(max_component) + 1);
+            std::vector<std::pair<int, PriorImageWindow>> batch_windows;
+            for (int c = 1; c <= max_component; ++c) {
+                const ComponentAcc& a = acc[idx(c)];
+                auto& kept = kept_genes[idx(c)];
+                kept.assign(idx(n_table_genes), 0);
+                for (std::size_t g = 0; g < a.genes.size() && g < kept.size(); ++g) {
+                    kept[g] = a.genes[g] >= min_genes ? 1 : 0;
                 }
-                const int index = label_index_value(a, label);
-                PriorLabel& pl = a.labels[idx(index)];
-                ++pl.count;
-                if (image_prior) pl.pixel_area = image_labeler->area(label);
-                if (!centroid) return;
-                std::int64_t bin = -1;
-                if (need_prior_cells) {
-                    bin = spec.plan_grid->index_of(row.x, row.y);
-                    if (bin < 0) return;
+                PriorImageWindow window = image_meta;
+                const auto& gw = gene_windows[idx(c)];
+                for (std::size_t g = 0; g < gw.size() && g < kept.size(); ++g) {
+                    if (!kept[g] || !gw[g].valid()) continue;
+                    if (!window.valid) {
+                        window.valid = true;
+                        window.row0 = gw[g].row0;
+                        window.row1 = gw[g].row1;
+                        window.col0 = gw[g].col0;
+                        window.col1 = gw[g].col1;
+                    } else {
+                        window.row0 = std::min(window.row0, gw[g].row0);
+                        window.row1 = std::max(window.row1, gw[g].row1);
+                        window.col0 = std::min(window.col0, gw[g].col0);
+                        window.col1 = std::max(window.col1, gw[g].col1);
+                    }
                 }
-                pl.sum.note(row.x, row.y, row.z, static_cast<std::int32_t>(bin));
-            });
-            ++result.passes;
+                windows[idx(c)] = window;
+                acc[idx(c)].image_window = window;
+                acc[idx(c)].prior_bounds = prior_bounds[idx(c)];
+                if (std::find(kept.begin(), kept.end(), static_cast<char>(1)) != kept.end()) {
+                    batch_windows.emplace_back(c, window);
+                }
+            }
+            std::vector<std::vector<ImageGeneWindow>>().swap(gene_windows);
+            const auto batches = image_window_batches(batch_windows, spec.memory_limit_bytes);
+            ScanColumns prior_cols = scan_cols;
+            prior_cols.transcript_id = prior_cols.confidence = prior_cols.cluster = false;
+            for (const auto& components : batches) {
+                ImageLabelerBatch batch(spec.prior.path, components, windows, max_component);
+                input.for_each_row(prior_cols, [&](const TableRow& row) {
+                    const int c = spec.components.component_of(row.x, row.y);
+                    if (c <= 0 || c > max_component) return;
+                    ImagePriorLabeler* labeler = batch.by_component[idx(c)];
+                    if (labeler == nullptr) return;
+                    const auto& kept = kept_genes[idx(c)];
+                    const auto g = idx(row.gene);
+                    if (g >= kept.size() || !kept[g]) return;
+                    const int label = labeler->label(row.x, row.y);
+                    std::int32_t bin = -1;
+                    if (need_prior_cells) {
+                        bin = static_cast<std::int32_t>(
+                            spec.plan_grid->index_of(row.x, row.y));
+                    }
+                    accumulate_file_prior(acc[idx(c)], label, row.x, row.y, row.z, bin,
+                                          label > 0 ? labeler->area(label) : 0);
+                });
+                ++result.passes;
+            }
+        } else {
+            for (int c = 1; c <= max_component; ++c) {
+                acc[idx(c)].prior_bounds = prior_bounds[idx(c)];
+            }
         }
     } else if ((defer_prior || need_prior_cells || want_scale) && genes_dropped) {
         result.passes = 2;
@@ -3362,12 +3484,19 @@ ChunkStoreMeta write_chunk_store(const ChunkPlan& plan, const ChunkScanSpec& spe
     std::vector<int> halo_candidates;
     const bool file_prior = spec.prior.type == PriorInputType::Image ||
                             spec.prior.type == PriorInputType::Boundary;
-    auto process_row = [&](const TableRow& row, int only_component,
-                           ImagePriorLabeler* image_labeler,
+    std::vector<char> has_chunk(static_cast<std::size_t>(max_component) + 1, 0);
+    for (const auto& chunk : plan.chunks) {
+        if (chunk.component >= 1 && chunk.component <= max_component) {
+            has_chunk[idx(chunk.component)] = 1;
+        }
+    }
+    auto process_row = [&](const TableRow& row,
+                           const std::vector<ImagePriorLabeler*>* image_labelers,
                            BoundaryPriorLabeler* boundary_labeler) {
         const int c = spec.components.component_of(row.x, row.y);
         if (c <= 0 || c > max_component) return;
-        if (only_component > 0 && c != only_component) return;
+        if (file_prior && !has_chunk[idx(c)]) return;
+        if (image_labelers != nullptr && (*image_labelers)[idx(c)] == nullptr) return;
         Lookup* lookup = nullptr;
         const auto lit = lookups.find(c);
         if (lit != lookups.end()) lookup = &lit->second;
@@ -3395,8 +3524,8 @@ ChunkStoreMeta write_chunk_store(const ChunkPlan& plan, const ChunkScanSpec& spe
         int prior_index = -1;
         if (lookup->has_prior) {
             if (file_prior) {
-                const int label = image_labeler != nullptr
-                    ? image_labeler->label(row.x, row.y)
+                const int label = image_labelers != nullptr
+                    ? (*image_labelers)[idx(c)]->label(row.x, row.y)
                     : boundary_labeler->label(row.x, row.y);
                 if (label > 0) {
                     const auto it = lookup->prior_index_by_value.find(label);
@@ -3462,30 +3591,40 @@ ChunkStoreMeta write_chunk_store(const ChunkPlan& plan, const ChunkScanSpec& spe
         }
     };
     if (file_prior) {
-        const bool image_prior = spec.prior.type == PriorInputType::Image;
-        for (const auto& table : tables) {
-            bool has_chunk = false;
-            for (const auto& chunk : plan.chunks) {
-                if (chunk.component == table.component) { has_chunk = true; break; }
+        if (spec.prior.type == PriorInputType::Image) {
+            std::vector<PriorImageWindow> windows(static_cast<std::size_t>(max_component) + 1);
+            std::vector<std::pair<int, PriorImageWindow>> batch_windows;
+            for (const auto& table : tables) {
+                if (table.component < 1 || table.component > max_component ||
+                    !has_chunk[idx(table.component)]) continue;
+                windows[idx(table.component)] = table.image_window;
+                batch_windows.emplace_back(table.component, table.image_window);
             }
-            if (!has_chunk) continue;
-            std::unique_ptr<ImagePriorLabeler> image_labeler;
-            std::unique_ptr<BoundaryPriorLabeler> boundary_labeler;
-            if (image_prior) {
-                image_labeler = std::make_unique<ImagePriorLabeler>(spec.prior.path);
-                image_labeler->prepare(table.image_window);
-            } else {
-                boundary_labeler = std::make_unique<BoundaryPriorLabeler>(
-                    spec.prior.path, &table.prior_bounds);
+            const auto batches = image_window_batches(batch_windows, spec.memory_limit_bytes);
+            for (const auto& components : batches) {
+                ImageLabelerBatch batch(spec.prior.path, components, windows, max_component);
+                input.for_each_row(scan_cols, [&](const TableRow& row) {
+                    process_row(row, &batch.by_component, nullptr);
+                });
+                flush_all();
             }
+        } else {
+            std::vector<PriorBounds> bounds(static_cast<std::size_t>(max_component) + 1);
+            for (const auto& table : tables) {
+                if (table.component >= 1 && table.component <= max_component) {
+                    bounds[idx(table.component)] = table.prior_bounds;
+                }
+            }
+            const PriorBounds ub = union_prior_bounds(bounds);
+            BoundaryPriorLabeler boundary_labeler(spec.prior.path, ub.valid ? &ub : nullptr);
             input.for_each_row(scan_cols, [&](const TableRow& row) {
-                process_row(row, table.component, image_labeler.get(), boundary_labeler.get());
+                process_row(row, nullptr, &boundary_labeler);
             });
             flush_all();
         }
     } else {
         input.for_each_row(scan_cols, [&](const TableRow& row) {
-            process_row(row, 0, nullptr, nullptr);
+            process_row(row, nullptr, nullptr);
         });
     }
     // The loader's verdict on the invalid rows: dropped with a warning, or the

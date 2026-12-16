@@ -721,13 +721,21 @@ struct ChunkScanSpec {
     /// counts the `.seg` expected block).
     bool expected_counts = false;
     const ChunkGrid* plan_grid = nullptr;
+    /// The run's `--memory-limit` (0: a 512 MiB default). Image prior label
+    /// windows are batched into a quarter of it; the input is read once per
+    /// batch.
+    std::int64_t memory_limit_bytes = 0;
 };
 
-/// One pass over the input for the gene tables of the chunked components and,
-/// when needed, the prior centroids, the prior counts and the prior-cell
-/// geometry. A second pass runs only when `--min-molecules-per-gene` drops
-/// rows: the kept-gene prior rule and the prior-cell geometry then cover the
-/// stored rows, not every row of a kept gene (`ChunkTableResult::passes`).
+/// The gene tables of the chunked components and, when needed, the prior
+/// labels, counts, scale and prior-cell geometry, in streaming passes over the
+/// input. A column prior takes one pass, plus a second when
+/// `--min-molecules-per-gene` drops rows (the kept-gene prior counts and
+/// geometry are then the stored rows'). A boundary prior is labelled and
+/// counted in the first pass (rows of genes below the threshold are held until
+/// the gene reaches it). An image prior takes the census/bounds pass and one
+/// label pass per batch of piece windows that fits the window budget
+/// (`ChunkTableResult::passes`).
 ChunkTableResult scan_chunk_tables(const ChunkScanSpec& spec);
 
 /// Flatten the prior geometry of the scanned tables into the planner's input.

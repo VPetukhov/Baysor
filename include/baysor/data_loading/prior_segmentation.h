@@ -70,12 +70,7 @@ std::pair<double, double> load_prior_segmentation(
     int min_molecules_per_cell = 3
 );
 
-// ============================================================================
-// Reusable label queries of image and boundary priors (for streaming passes)
-// ============================================================================
-
-/// The bounding box of a piece's loaded molecules, for a boundary prior's
-/// polygon filter.
+// Reusable label queries of image and boundary priors (for streaming passes).
 struct PriorBounds {
     bool valid = false;
     double min_x = 0, max_x = 0, min_y = 0, max_y = 0;
@@ -97,21 +92,19 @@ struct PriorImageWindow {
     bool empty() const { return width() == 0 || height() == 0; }
 };
 
-/// Read a TIFF label mask's metadata and return an empty window with its size.
 PriorImageWindow image_prior_window(const std::string& path);
 
-/// Include one molecule's pixel in the window (the loader's rounded, in-bounds rule).
-void note_image_window_point(PriorImageWindow& window, double x, double y);
+/// The loader's rounded, in-bounds pixel of one molecule; false outside the image.
+bool image_window_pixel(double x, double y, std::uint32_t full_width,
+                        std::uint32_t full_height, std::uint32_t* row,
+                        std::uint32_t* col);
 
-/// A TIFF label mask queried one molecule at a time in the monolith loader's
-/// molecule order. A binary mask labels its connected components in the order
-/// the first molecule of each component is seen (as `load_prior_from_image`).
+/// A TIFF label mask queried one molecule at a time in loader molecule order
+/// (binary components numbered in first-seen order, as `load_prior_from_image`).
 class ImagePriorLabeler {
 public:
     explicit ImagePriorLabeler(const std::string& path);
     ~ImagePriorLabeler();
-    ImagePriorLabeler(ImagePriorLabeler&&) noexcept;
-    ImagePriorLabeler& operator=(ImagePriorLabeler&&) noexcept;
     ImagePriorLabeler(const ImagePriorLabeler&) = delete;
     ImagePriorLabeler& operator=(const ImagePriorLabeler&) = delete;
 
@@ -135,21 +128,16 @@ private:
     std::unique_ptr<Impl> impl_;
 };
 
-/// A boundary table queried one molecule at a time: the same owning polygon
-/// (smallest bounding box) as `assign_molecules_to_boundaries`, with the
-/// loader's label numbering.
+/// A boundary table queried one molecule at a time with the loader's polygon
+/// ownership (smallest bounding box) and label numbering.
 class BoundaryPriorLabeler {
 public:
     explicit BoundaryPriorLabeler(const std::string& path, const PriorBounds* bounds = nullptr);
     ~BoundaryPriorLabeler();
-    BoundaryPriorLabeler(BoundaryPriorLabeler&&) noexcept;
-    BoundaryPriorLabeler& operator=(BoundaryPriorLabeler&&) noexcept;
     BoundaryPriorLabeler(const BoundaryPriorLabeler&) = delete;
     BoundaryPriorLabeler& operator=(const BoundaryPriorLabeler&) = delete;
 
     int label(double x, double y) const;
-    std::size_t polygon_count() const;
-    std::size_t kept_polygon_count() const;
 
 private:
     struct Impl;

@@ -645,9 +645,14 @@ chunks.
   the monolith's rule: a column prior or a boundary table from the median half
   distance to the nearest segment centroid, an image mask from the
   `sqrt(area/pi)` radii of its cell areas. An image mask is read in its
-  molecule window (not the whole slide); the window is loaded one piece at a
-  time for the tables and the store, and a piece's labels keep the mask's own
-  label ids.
+  molecule window (not the whole slide), and a piece's labels keep the mask's
+  own label ids. The label image window is held in memory during the tables and
+  store passes: the windows of pieces are batched greedily in piece order up to
+  a quarter of `--memory-limit` (5 B per pixel; 512 MiB without a limit, and a
+  single larger window is loaded alone), so the input is read once per batch
+  and stays bounded. A boundary table loads its polygons once for the union of
+  the pieces' bounds and labels all pieces in one tables pass and one store
+  pass.
 - **Approximation at the seams.** A molecule near a seam sees its chunk's
   halo, not the whole piece, so its NCV neighbourhood is truncated at `h`; the
   measured colour profile across a chunk border shows no step, and a piece of
@@ -673,14 +678,17 @@ chunks.
   recomputed (they are deterministic and identical).
 - **Restrictions.** A one-chunk piece accepts every clustering method (`mrf`,
   `none`, `louvain`, `leiden`) and every prior type (none, column, image mask,
-  boundary table). A piece cut into several chunks accepts every prior type and
-  `mrf`/`none` clustering; `louvain` and `leiden` need the shared clusters
-  across chunks, so a run whose piece is cut with them falls back to
-  segmenting each piece in one run, with a warning that states the predicted
-  peak memory, and stops only when that peak is above the memory the machine
-  has available. An `mrf`/`none` one-chunk piece keeps the chunk line's bounded
-  stages; a one-chunk piece with `louvain`/`leiden` holds the piece's graph
-  clustering and NCV basis and may peak like a monolith run of that piece.
+  boundary table). A single-piece run with an image or boundary prior above the
+  chunk cap is now cut into chunks (it used to fall back to the monolith above
+  the limit), so its results come from the chunk line. A piece cut into
+  several chunks accepts every prior type and `mrf`/`none` clustering;
+  `louvain` and `leiden` need the shared clusters across chunks, so a run whose
+  piece is cut with them falls back to segmenting each piece in one run, with a
+  warning that states the predicted peak memory, and stops only when that peak
+  is above the memory the machine has available. An `mrf`/`none` one-chunk
+  piece keeps the chunk line's bounded stages; a one-chunk piece with
+  `louvain`/`leiden` holds the piece's graph clustering and NCV basis and may
+  peak like a monolith run of that piece.
 - **Measuring.** `BAYSOR_CHUNK_MEM_TRACE=1` makes a chunked run log the peak
   RSS of every stage (`Memory stage '<stage>' ...`) and its own true run peak
   in `run_info.json`; each stage resets the process's high-water mark, so

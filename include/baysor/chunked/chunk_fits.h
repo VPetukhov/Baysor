@@ -109,6 +109,19 @@ struct ChunkEdgeFile {
 /// missing or inconsistent file.
 ChunkEdgeFile load_chunk_edge_file(const std::string& dir, int chunk_id);
 
+/// A chunk's rows with its core flags and fitted confidence, in store order
+/// (default) or in phase-1 processing order.
+struct ChunkProcessingRows {
+    MoleculeData data;
+    std::vector<std::uint8_t> core;
+    std::vector<double> confidence;
+};
+ChunkProcessingRows load_chunk_processing_rows(const ChunkStore& store,
+                                               const std::string& dir, int chunk_id,
+                                               bool processing_order = true);
+std::vector<double> read_chunk_confidence(const std::string& dir, int chunk_id,
+                                          std::int64_t n);
+
 /// The k-th neighbour distance of every row of `chunk-<id>.nbr`, in the
 /// chunk's processing order (after the fits' correction of the isolated core
 /// molecules).

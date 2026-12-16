@@ -577,6 +577,40 @@ void walk_chunk_values(const std::string& dir, const std::vector<ChunkPhase1Info
 // Phase 1
 // ============================================================================
 
+}  // namespace
+
+std::vector<double> read_chunk_confidence(const std::string& dir, int chunk_id,
+                                          std::int64_t n) {
+    ScratchReader in(chunk_confidence_path(dir, chunk_id));
+    in.prefix(ScratchKind::ChunkConfidence);
+    if (in.bytes() != static_cast<std::int64_t>(sizeof(ScratchPrefix)) +
+                          n * static_cast<std::int64_t>(sizeof(double))) {
+        throw std::runtime_error("chunk fits: truncated confidence of chunk " +
+                                 std::to_string(chunk_id));
+    }
+    return in.get_vector<double>(static_cast<std::size_t>(n), "confidence");
+}
+
+ChunkProcessingRows load_chunk_processing_rows(const ChunkStore& store,
+                                               const std::string& dir, int chunk_id,
+                                               bool processing_order) {
+    ChunkProcessingRows rows;
+    rows.data = store.load_chunk(chunk_id, &rows.core);
+    const std::int64_t n = rows.data.n_molecules();
+    rows.confidence = read_chunk_confidence(dir, chunk_id, n);
+    if (!processing_order) return rows;
+    const std::vector<NarrowMoleculeIndex> order =
+        spatial_molecule_order<NarrowMoleculeIndex>(rows.data);
+    if (!order.empty()) {
+        permute_molecules(rows.data, order);
+        permute_to_order(rows.core, order);
+        permute_to_order(rows.confidence, order);
+    }
+    return rows;
+}
+
+namespace {
+
 ChunkPhase1Info phase1_one(const std::string& dir, const ChunkStore& store, int chunk_id,
                            int nn_id) {
     const auto t0 = clock_type::now();
@@ -3835,23 +3869,9 @@ ChunkComponentFit fit_chunk_component(const std::string& dir, int component,
         const auto tp = clock_type::now();
         const MemoryStage graph_stage("graph clustering", component, 0, largest_rows);
         const ChunkPhase1Info& info = phase1.front();
-        MoleculeData data = store.load_chunk(info.chunk_id);
-        const std::int64_t n_rows = data.n_molecules();
-        ScratchReader conf_in(chunk_confidence_path(dir, info.chunk_id));
-        conf_in.prefix(ScratchKind::ChunkConfidence);
-        if (conf_in.bytes() != static_cast<std::int64_t>(sizeof(ScratchPrefix)) +
-                                    n_rows * static_cast<std::int64_t>(sizeof(double))) {
-            throw std::runtime_error("chunk fits: truncated confidence of chunk " +
-                                     std::to_string(info.chunk_id));
-        }
-        std::vector<double> confidence =
-            conf_in.get_vector<double>(static_cast<std::size_t>(n_rows), "confidence");
-        std::vector<NarrowMoleculeIndex> order =
-            spatial_molecule_order<NarrowMoleculeIndex>(data);
-        if (!order.empty()) {
-            permute_molecules(data, order);
-            permute_to_order(confidence, order);
-        }
+        ChunkProcessingRows rows =
+            load_chunk_processing_rows(store, dir, info.chunk_id);
+        const std::int64_t n_rows = rows.data.n_molecules();
         std::vector<std::int32_t> store_row;
         {
             NbrFile nbr(chunk_nbr_path(dir, info.chunk_id));
@@ -3871,9 +3891,9 @@ ChunkComponentFit fit_chunk_component(const std::string& dir, int component,
         clustering.tolerance = opts.cluster_tolerance;
         clustering.mrf_weight = opts.cluster_mrf_weight;
         clustering.max_iters = opts.cluster_max_iters;
-        const Eigen::MatrixXd pos = data.position_matrix();
+        const Eigen::MatrixXd pos = rows.data.position_matrix();
         ClusteringResult result = cluster_molecules<NarrowMoleculeIndex>(
-            pos, data.gene, MoleculeGraph{}, confidence, clustering, opts.verbose);
+            pos, rows.data.gene, MoleculeGraph{}, rows.confidence, clustering, opts.verbose);
         if (!result.assignment.empty()) {
             write_chunk_labels_from_assignment(dir, info.chunk_id, n_rows, store_row,
                                                result.assignment);

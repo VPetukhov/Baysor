@@ -80,6 +80,7 @@ static ChunkScanSpec chunk_scan_spec(const TissueComponents& tissue,
     spec.min_molecules_per_cell = opts.molecules.min_molecules_per_cell;
     spec.need_prior_counts = prior_has_labels(opts.prior);
     spec.expected_counts = opts.segmentation.expected_counts;
+    spec.memory_limit_bytes = opts.chunks.memory_limit;
     return spec;
 }
 

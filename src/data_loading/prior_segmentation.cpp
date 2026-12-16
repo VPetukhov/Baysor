@@ -33,20 +33,12 @@ struct BoundaryPolygon {
     double bbox_area = 0.0;
 };
 
-struct MoleculeBounds2D {
-    bool valid = false;
-    double min_x = 0.0;
-    double max_x = 0.0;
-    double min_y = 0.0;
-    double max_y = 0.0;
-};
-
 /// The molecules' bounding box (invalid for an empty input).
-MoleculeBounds2D compute_molecule_bounds(
+PriorBounds compute_molecule_bounds(
     const std::vector<double>& mol_x,
     const std::vector<double>& mol_y)
 {
-    MoleculeBounds2D bounds;
+    PriorBounds bounds;
     if (mol_x.empty() || mol_y.empty()) return bounds;
     const auto x = std::minmax_element(mol_x.begin(), mol_x.end());
     const auto y = std::minmax_element(mol_y.begin(), mol_y.end());
@@ -61,7 +53,7 @@ MoleculeBounds2D compute_molecule_bounds(
 /// Drops the polygons whose box does not overlap the molecules' box.
 void filter_boundary_polygons_to_molecule_bounds(
     std::vector<BoundaryPolygon>& polygons,
-    const MoleculeBounds2D& bounds)
+    const PriorBounds& bounds)
 {
     if (!bounds.valid || polygons.empty()) return;
     const std::size_t before = polygons.size();
@@ -257,29 +249,20 @@ std::vector<int> assign_molecules_to_boundaries(
 
 struct BoundaryPriorLabeler::Impl {
     BoundaryQuery query;
-    std::size_t all_polygons = 0;
     explicit Impl(const std::string& path, const PriorBounds* bounds)
         : query([&]() {
               auto polygons = load_boundary_polygons(path);
               if (bounds != nullptr && bounds->valid) {
-                  filter_boundary_polygons_to_molecule_bounds(
-                      polygons, MoleculeBounds2D{true, bounds->min_x, bounds->max_x,
-                                                 bounds->min_y, bounds->max_y});
+                  filter_boundary_polygons_to_molecule_bounds(polygons, *bounds);
               }
               return polygons;
-          }()) {
-        all_polygons = query.polygons.size();
-    }
+          }()) {}
 };
 
 BoundaryPriorLabeler::BoundaryPriorLabeler(const std::string& path, const PriorBounds* bounds)
     : impl_(std::make_unique<Impl>(path, bounds)) {}
 BoundaryPriorLabeler::~BoundaryPriorLabeler() = default;
-BoundaryPriorLabeler::BoundaryPriorLabeler(BoundaryPriorLabeler&&) noexcept = default;
-BoundaryPriorLabeler& BoundaryPriorLabeler::operator=(BoundaryPriorLabeler&&) noexcept = default;
 int BoundaryPriorLabeler::label(double x, double y) const { return impl_->query.label_at(x, y); }
-std::size_t BoundaryPriorLabeler::polygon_count() const { return impl_->all_polygons; }
-std::size_t BoundaryPriorLabeler::kept_polygon_count() const { return impl_->query.polygons.size(); }
 
 // A column of NaN/UNASSIGNED values would otherwise encode as one huge prior
 // segment instead of no assignment.
@@ -484,26 +467,6 @@ std::pair<double, double> estimate_scale_from_image_areas(
     return median_and_mad(std::move(radii));
 }
 
-static void filter_component_pixel_areas_by_molecules(
-    std::vector<size_t>& component_pixel_areas,
-    const std::vector<int>& segment_per_molecule,
-    int min_molecules_per_segment
-) {
-    if (min_molecules_per_segment <= 0 || component_pixel_areas.empty()) return;
-
-    std::vector<std::int64_t> molecule_counts(component_pixel_areas.size(), 0);
-    for (int label : segment_per_molecule) {
-        if (label > 0 && label <= static_cast<int>(molecule_counts.size())) {
-            molecule_counts[static_cast<std::size_t>(label - 1)]++;
-        }
-    }
-
-    for (std::size_t i = 0; i < component_pixel_areas.size(); ++i) {
-        if (molecule_counts[i] < min_molecules_per_segment) {
-            component_pixel_areas[i] = 0;
-        }
-    }
-}
 
 // ============================================================================
 // Image-based segmentation loading (TIFF label mask)
@@ -558,49 +521,29 @@ static std::tuple<TIFF*, uint32_t, uint32_t, uint16_t> open_tiff_with_metadata(
     return {tif, w, h, bps};
 }
 
-static TiffWindow compute_tiff_window_from_molecules(
+static PriorImageWindow image_window_from_molecules(
     const std::vector<double>& mol_x,
     const std::vector<double>& mol_y,
     uint32_t full_width,
     uint32_t full_height)
 {
-    TiffWindow window;
+    PriorImageWindow window;
     window.full_width = full_width;
     window.full_height = full_height;
-    if (full_width == 0 || full_height == 0 || mol_x.empty()) {
-        return window;
-    }
-
-    bool saw_in_bounds = false;
-    uint32_t min_row = full_height;
-    uint32_t max_row = 0;
-    uint32_t min_col = full_width;
-    uint32_t max_col = 0;
-
-    for (size_t i = 0; i < mol_x.size(); ++i) {
-        int col = static_cast<int>(std::round(mol_x[i])) - 1;
-        int row = static_cast<int>(std::round(mol_y[i])) - 1;
-        if (row < 0 || col < 0 ||
-            row >= static_cast<int>(full_height) ||
-            col >= static_cast<int>(full_width)) {
+    for (std::size_t i = 0; i < mol_x.size() && i < mol_y.size(); ++i) {
+        std::uint32_t row = 0, col = 0;
+        if (!image_window_pixel(mol_x[i], mol_y[i], full_width, full_height, &row, &col)) continue;
+        if (!window.valid) {
+            window.valid = true;
+            window.row0 = window.row1 = row;
+            window.col0 = window.col1 = col;
             continue;
         }
-        saw_in_bounds = true;
-        min_row = std::min(min_row, static_cast<uint32_t>(row));
-        max_row = std::max(max_row, static_cast<uint32_t>(row));
-        min_col = std::min(min_col, static_cast<uint32_t>(col));
-        max_col = std::max(max_col, static_cast<uint32_t>(col));
+        window.row0 = std::min(window.row0, row);
+        window.row1 = std::max(window.row1, row);
+        window.col0 = std::min(window.col0, col);
+        window.col1 = std::max(window.col1, col);
     }
-
-    if (!saw_in_bounds) {
-        return window;
-    }
-
-    window.valid = true;
-    window.row0 = min_row;
-    window.row1 = max_row;
-    window.col0 = min_col;
-    window.col1 = max_col;
     return window;
 }
 
@@ -840,31 +783,23 @@ PriorImageWindow image_prior_window(const std::string& path) {
     return window;
 }
 
-void note_image_window_point(PriorImageWindow& window, double x, double y) {
-    if (window.full_width == 0 || window.full_height == 0) return;
-    const int col = static_cast<int>(std::round(x)) - 1;
-    const int row = static_cast<int>(std::round(y)) - 1;
-    if (row < 0 || col < 0 || row >= static_cast<int>(window.full_height) ||
-        col >= static_cast<int>(window.full_width)) {
-        return;
-    }
-    if (!window.valid) {
-        window.valid = true;
-        window.row0 = window.row1 = static_cast<std::uint32_t>(row);
-        window.col0 = window.col1 = static_cast<std::uint32_t>(col);
-        return;
-    }
-    window.row0 = std::min(window.row0, static_cast<std::uint32_t>(row));
-    window.row1 = std::max(window.row1, static_cast<std::uint32_t>(row));
-    window.col0 = std::min(window.col0, static_cast<std::uint32_t>(col));
-    window.col1 = std::max(window.col1, static_cast<std::uint32_t>(col));
+bool image_window_pixel(double x, double y, std::uint32_t full_width,
+                        std::uint32_t full_height, std::uint32_t* row,
+                        std::uint32_t* col) {
+    if (full_width == 0 || full_height == 0) return false;
+    const int c = static_cast<int>(std::round(x)) - 1;
+    const int r = static_cast<int>(std::round(y)) - 1;
+    if (r < 0 || c < 0 || r >= static_cast<int>(full_height) ||
+        c >= static_cast<int>(full_width)) return false;
+    *row = static_cast<std::uint32_t>(r);
+    *col = static_cast<std::uint32_t>(c);
+    return true;
 }
+
 
 ImagePriorLabeler::ImagePriorLabeler(const std::string& path)
     : impl_(std::make_unique<Impl>(path)) {}
 ImagePriorLabeler::~ImagePriorLabeler() = default;
-ImagePriorLabeler::ImagePriorLabeler(ImagePriorLabeler&&) noexcept = default;
-ImagePriorLabeler& ImagePriorLabeler::operator=(ImagePriorLabeler&&) noexcept = default;
 std::uint32_t ImagePriorLabeler::full_width() const { return impl_->full_width; }
 std::uint32_t ImagePriorLabeler::full_height() const { return impl_->full_height; }
 void ImagePriorLabeler::prepare(const PriorImageWindow& window) { impl_->prepare(window); }
@@ -915,19 +850,7 @@ ImageSegResult load_prior_from_image(
                      image_path, full_width, full_height, *min_x, *max_x, *min_y, *max_y);
     }
 
-    const TiffWindow window = compute_tiff_window_from_molecules(
-        mol_x, mol_y, full_width, full_height);
-    PriorImageWindow div_window;
-    div_window.full_width = full_width;
-    div_window.full_height = full_height;
-    if (!window.is_empty()) {
-        div_window.valid = true;
-        div_window.row0 = window.row0;
-        div_window.row1 = window.row1;
-        div_window.col0 = window.col0;
-        div_window.col1 = window.col1;
-    }
-    labeler.prepare(div_window);
+    labeler.prepare(image_window_from_molecules(mol_x, mol_y, full_width, full_height));
 
     const std::int64_t n_mols = static_cast<std::int64_t>(mol_x.size());
     std::vector<int> segment_per_molecule(static_cast<std::size_t>(n_mols), 0);
@@ -939,17 +862,13 @@ ImageSegResult load_prior_from_image(
         segment_per_molecule[static_cast<std::size_t>(i)] = lab;
         if (lab > 0) ++n_assigned;
     }
+    std::unordered_map<int, std::int64_t> molecule_counts;
+    for (int label : segment_per_molecule) if (label > 0) ++molecule_counts[label];
+    filter_segmentation_labels(segment_per_molecule, min_molecules_per_segment);
+    const auto all_areas = labeler.label_areas();
+    std::vector<std::size_t> pixel_areas;
     if (labeler.multi_label()) {
         spdlog::info("{}/{} molecules overlap a prior segment", n_assigned, n_mols);
-        std::unordered_map<int, std::int64_t> molecule_counts;
-        for (int label : segment_per_molecule) if (label > 0) ++molecule_counts[label];
-        for (int& label : segment_per_molecule) {
-            if (label <= 0) continue;
-            const auto it = molecule_counts.find(label);
-            if (it == molecule_counts.end() || it->second < min_molecules_per_segment) label = 0;
-        }
-        std::vector<std::size_t> pixel_areas;
-        const auto all_areas = labeler.label_areas();
         pixel_areas.reserve(all_areas.size());
         for (const auto& [label, area] : all_areas) {
             const auto it = molecule_counts.find(label);
@@ -957,23 +876,18 @@ ImageSegResult load_prior_from_image(
                 pixel_areas.push_back(area);
             }
         }
-        return {segment_per_molecule, pixel_areas};
+    } else {
+        int max_label = 0;
+        for (const auto& [label, area] : all_areas) max_label = std::max(max_label, label);
+        pixel_areas.assign(static_cast<std::size_t>(max_label), 0);
+        for (const auto& [label, area] : all_areas) {
+            const auto it = molecule_counts.find(label);
+            const bool kept = min_molecules_per_segment <= 0 ||
+                              (it != molecule_counts.end() &&
+                               it->second >= min_molecules_per_segment);
+            if (kept && label >= 1) pixel_areas[static_cast<std::size_t>(label - 1)] = area;
+        }
     }
-    std::unordered_map<int, std::int64_t> molecule_counts;
-    for (int label : segment_per_molecule) if (label > 0) ++molecule_counts[label];
-    std::vector<std::size_t> pixel_areas;
-    const auto all_areas = labeler.label_areas();
-    int max_label = 0;
-    for (const auto& [label, area] : all_areas) max_label = std::max(max_label, label);
-    pixel_areas.assign(static_cast<std::size_t>(max_label), 0);
-    for (const auto& [label, area] : all_areas) {
-        const auto it = molecule_counts.find(label);
-        const bool kept = min_molecules_per_segment <= 0 ||
-                          (it != molecule_counts.end() &&
-                           it->second >= min_molecules_per_segment);
-        if (kept && label >= 1) pixel_areas[static_cast<std::size_t>(label - 1)] = area;
-    }
-    filter_segmentation_labels(segment_per_molecule, min_molecules_per_segment);
     return {segment_per_molecule, pixel_areas};
 }
 
