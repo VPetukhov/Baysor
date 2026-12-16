@@ -27,6 +27,7 @@
 #include "baysor/chunked/chunks.h"
 #include "test_cov_helpers.h"
 #include "test_chunk_helpers.h"
+#include "test_image_helpers.h"
 #include "test_h5_helpers.h"
 
 namespace {
@@ -870,19 +871,144 @@ TEST(ChunkCli, AResumeWithPlotFinalisesTheChunksThatHaveNoOutlines) {
 }
 
 TEST(ChunkCli, ARunTheChunkLineCannotServeFallsBackToTheMonolith) {
-    // E-32 (b): a run that would be chunked but asks for Leiden clustering (or has an image or
-    // boundary prior) stopped with an error; it now segments in one run and says so.
+    // E-32 (b) / D1: a cut piece with Leiden or Louvain clustering cannot share
+    // the clusters across chunks; it falls back to one monolith per piece and
+    // says so. A one-chunk piece accepts both methods (the tests below).
     TempDir tmp("chunk_monolith_fallback");
     const std::string f = write_field(tmp, "field.csv", 20, 15, 22, 400);
-    const std::string out = tmp.file("out");
-    const auto r = run_cli(tmp, "run '" + f + "' -m 5 -s 4 --iters 6 -t 1 --skip-ncv-color "
-                                "--chunks-force --cluster-method leiden -o '" + out + "'");
-    ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
-    const std::string log = r.out + r.err;
-    EXPECT_NE(log.find("It falls back to segmenting"), std::string::npos) << log;
-    EXPECT_NE(log.find("predicted to peak at"), std::string::npos) << log;
-    EXPECT_TRUE(fs::exists(fs::path(out) / "segmentation.csv"));
-    EXPECT_FALSE(fs::exists(fs::path(out) / "chunks"));
+    for (const char* method : {"leiden", "louvain"}) {
+        const std::string out = tmp.file(std::string("out_") + method);
+        const auto r = run_cli(tmp, "run '" + f + "' -m 5 -s 4 --iters 6 -t 1 --skip-ncv-color "
+                                    "--chunk-size 2000 --cluster-method " + method +
+                                    " -o '" + out + "'");
+        ASSERT_EQ(r.exit_code, 0) << method << r.out << r.err;
+        const std::string log = r.out + r.err;
+        EXPECT_NE(log.find("It falls back to segmenting"), std::string::npos) << method << log;
+        EXPECT_NE(log.find("predicted to peak at"), std::string::npos) << method << log;
+        EXPECT_NE(log.find(std::string(method) + " clustering is not supported for a tissue "
+                           "piece cut into several chunks"), std::string::npos) << method << log;
+        EXPECT_TRUE(fs::exists(fs::path(out) / "segmentation.csv"));
+        EXPECT_FALSE(fs::exists(fs::path(out) / "chunks"));
+    }
+}
+
+// D1: a one-chunk piece accepts Leiden and Louvain and writes the monolith's
+// data outputs (the graph clustering runs on the loaded chunk and its NCV
+// basis is shared with the colours, as in the monolith).
+TEST(ChunkCli, OneChunkPieceWithGraphClusteringWritesTheMonolithsOutputs) {
+    TempDir tmp("chunk_identity_graph_clustering");
+    const std::string f = write_field(tmp, "field.csv", 8, 6, 31, 120);
+    for (const char* method : {"leiden", "louvain"}) {
+        const std::string opts = " -m 5 -s 6 --iters 8 -t 1 --cluster-basis-sample-size 200 "
+                                 "--n-clusters 3 --cluster-method " + std::string(method);
+        const std::string mono = tmp.file(std::string("mono_") + method);
+        const std::string chunk = tmp.file(std::string("chunk_") + method);
+        auto r = run_cli(tmp, "run '" + f + "'" + opts + " --no-chunks -o '" + mono + "'");
+        ASSERT_EQ(r.exit_code, 0) << method << r.out << r.err;
+        r = run_cli(tmp, "run '" + f + "'" + opts + " --chunks-force -o '" + chunk + "'");
+        ASSERT_EQ(r.exit_code, 0) << method << r.out << r.err;
+        EXPECT_EQ((r.out + r.err).find("It falls back to segmenting"), std::string::npos)
+            << method;
+        for (const char* file : {"segmentation.csv", "segmentation_cell_stats.csv",
+                                 "segmentation_polygons_2d.json", "segmentation_counts.tsv"}) {
+            EXPECT_EQ(read_text_file(fs::path(mono) / file),
+                      read_text_file(fs::path(chunk) / file)) << method << ' ' << file;
+        }
+    }
+}
+
+// A small lattice field with a labelled-image prior or a boundary-table prior.
+struct PriorFixture {
+    std::string csv;
+    std::string mask;
+    std::string boundaries;
+};
+
+PriorFixture write_prior_fixture(const TempDir& tmp) {
+    PriorFixture out;
+    const int nx = 4, ny = 3;
+    const int width = nx * 20 + 20, height = ny * 20 + 20;
+    std::mt19937 rng(41);
+    std::normal_distribution<double> jitter(0.0, 2.0);
+    std::ofstream f(tmp.path / "prior_field.csv");
+    f.precision(10);
+    f << "x,y,gene\n";
+    for (int cj = 0; cj < ny; ++cj) {
+        for (int ci = 0; ci < nx; ++ci) {
+            const int label = cj * nx + ci + 1;
+            for (int m = 0; m < 20; ++m) {
+                f << ci * 20.0 + 10.0 + jitter(rng) << ',' << cj * 20.0 + 10.0 + jitter(rng)
+                  << ",G" << (m % 2 == 0 ? 1 : 2) << '\n';
+            }
+            (void)label;
+        }
+    }
+    out.csv = tmp.file("prior_field.csv");
+    std::vector<std::uint16_t> labels(static_cast<std::size_t>(width) * height, 0);
+    for (int cj = 0; cj < ny; ++cj) {
+        for (int ci = 0; ci < nx; ++ci) {
+            const int label = cj * nx + ci + 1;
+            const int cx = ci * 20 + 10, cy = cj * 20 + 10;
+            for (int y = cy - 8; y <= cy + 8; ++y) {
+                for (int x = cx - 8; x <= cx + 8; ++x) {
+                    if (y >= 0 && y < height && x >= 0 && x < width) {
+                        labels[static_cast<std::size_t>(y) * width + x] =
+                            static_cast<std::uint16_t>(label);
+                    }
+                }
+            }
+        }
+    }
+    out.mask = tmp.file("prior_mask.tif");
+    baysor_test::write_tiff_mask(out.mask, labels, static_cast<std::uint32_t>(width),
+                                 static_cast<std::uint32_t>(height));
+    std::ofstream b(tmp.path / "prior_boundaries.csv");
+    b << "vertex_x,vertex_y,label_id\n";
+    for (int cj = 0; cj < ny; ++cj) {
+        for (int ci = 0; ci < nx; ++ci) {
+            const int label = cj * nx + ci + 1;
+            const double x0 = ci * 20.0 + 2.0, y0 = cj * 20.0 + 2.0;
+            const double x1 = x0 + 17.0, y1 = y0 + 17.0;
+            b << x0 << ',' << y0 << ',' << label << '\n'
+              << x1 << ',' << y0 << ',' << label << '\n'
+              << x1 << ',' << y1 << ',' << label << '\n'
+              << x0 << ',' << y1 << ',' << label << '\n';
+        }
+    }
+    out.boundaries = tmp.file("prior_boundaries.csv");
+    return out;
+}
+
+// D1: a one-chunk piece accepts an image label mask and a boundary table and
+// writes the monolith's data outputs; the image scale comes from the mask
+// areas exactly as in the monolith (no --scale here).
+TEST(ChunkCli, OneChunkPieceWithImageOrBoundaryPriorWritesTheMonolithsOutputs) {
+    TempDir tmp("chunk_identity_file_prior");
+    const PriorFixture fixture = write_prior_fixture(tmp);
+    for (const char* kind : {"image", "boundary"}) {
+        const std::string prior = std::string(kind) == "image" ? fixture.mask : fixture.boundaries;
+        const std::string opts = " -m 5 --iters 8 -t 1 --skip-ncv-color";
+        const std::string mono = tmp.file(std::string("mono_") + kind);
+        const std::string chunk = tmp.file(std::string("chunk_") + kind);
+        auto r = run_cli(tmp, "run '" + fixture.csv + "' '" + prior + "'" + opts +
+                              " --no-chunks -o '" + mono + "'");
+        ASSERT_EQ(r.exit_code, 0) << kind << r.out << r.err;
+        r = run_cli(tmp, "run '" + fixture.csv + "' '" + prior + "'" + opts +
+                              " --chunks-force -o '" + chunk + "'");
+        ASSERT_EQ(r.exit_code, 0) << kind << r.out << r.err;
+        EXPECT_EQ((r.out + r.err).find("It falls back to segmenting"), std::string::npos)
+            << kind;
+        for (const char* file : {"segmentation.csv", "segmentation_cell_stats.csv",
+                                 "segmentation_polygons_2d.json", "segmentation_counts.tsv"}) {
+            EXPECT_EQ(read_text_file(fs::path(mono) / file),
+                      read_text_file(fs::path(chunk) / file)) << kind << ' ' << file;
+        }
+        // The same estimated scale in both run modes (image areas / centroids).
+        const std::string mono_dump = read_text_file(fs::path(mono) / "segmentation_params.dump.toml");
+        const std::string chunk_dump = read_text_file(fs::path(chunk) / "segmentation_params.dump.toml");
+        EXPECT_EQ(toml_value(mono_dump, "scale"), toml_value(chunk_dump, "scale")) << kind;
+        EXPECT_EQ(toml_value(mono_dump, "scale_std"), toml_value(chunk_dump, "scale_std")) << kind;
+    }
 }
 
 }  // namespace

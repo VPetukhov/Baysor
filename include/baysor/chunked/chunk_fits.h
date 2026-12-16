@@ -109,6 +109,19 @@ struct ChunkEdgeFile {
 /// missing or inconsistent file.
 ChunkEdgeFile load_chunk_edge_file(const std::string& dir, int chunk_id);
 
+/// A chunk's rows with its core flags and fitted confidence, in store order
+/// (default) or in phase-1 processing order.
+struct ChunkProcessingRows {
+    MoleculeData data;
+    std::vector<std::uint8_t> core;
+    std::vector<double> confidence;
+};
+ChunkProcessingRows load_chunk_processing_rows(const ChunkStore& store,
+                                               const std::string& dir, int chunk_id,
+                                               bool processing_order = true);
+std::vector<double> read_chunk_confidence(const std::string& dir, int chunk_id,
+                                          std::int64_t n);
+
 /// The k-th neighbour distance of every row of `chunk-<id>.nbr`, in the
 /// chunk's processing order (after the fits' correction of the isolated core
 /// molecules).
@@ -215,6 +228,13 @@ struct ChunkFitOptions {
     double cluster_tolerance = 0.01;
     double cluster_mrf_weight = 1.0;
     int cluster_max_iters = -1;
+    /// The graph clustering options (Louvain/Leiden); one-chunk pieces run the
+    /// monolith's clustering on the loaded chunk and share its NCV basis.
+    double cluster_resolution = 1.0;
+    int cluster_graph_k = 15;
+    int cluster_spatial_k = 0;
+    int cluster_n_dims = 20;
+    int cluster_basis_sample_size = 100000;
     /// Today's ICA switch: dense gene-pair matrix and dense whitening up to
     /// this many genes, the sparse matrix and truncated whitening above.
     int dense_whitening_max_genes = 3000;

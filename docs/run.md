@@ -66,7 +66,8 @@ baysor run -m 30 --prior-segmentation-confidence 0.5 \
 ```
 
 The prior can also be a TIFF mask or a CSV / Parquet boundary table. Without
-`-s`, Baysor estimates scale from the prior. Confidence `0` removes the
+`-s`, Baysor estimates scale from the prior. A chunked run accepts all three
+prior types (column, image mask and boundary table). Confidence `0` removes the
 prior's assignment penalty; `1` keeps each retained prior segment together,
 but allows cells to merge or grow. See [Prior segmentation](priors.md) for
 formats, unassigned labels and the confidence-1 guarantee.
@@ -111,8 +112,10 @@ cell segmentation. The default is `mrf` with `4` clusters. Alternatives are
 
 For very large, high-gene-panel runs, try `--cluster-method louvain
 --n-clusters 10`. For graph methods, the cluster count is a target after
-merging communities; for `mrf` it is the fitted count. See the
-[CLI reference](cli.md#clustering) for advanced controls.
+merging communities; for `mrf` it is the fitted count. A chunked run accepts
+all four methods for a piece that fits one chunk; a piece cut into several
+chunks uses `mrf`/`none` and falls back to one run per piece for `louvain` and
+`leiden`. See the [CLI reference](cli.md#clustering) for advanced controls.
 
 The MRF EM stops after 21 consecutive iterations in which at most 0.1 % of the
 molecules change their confidence-weighted cluster probabilities by 0.01 or

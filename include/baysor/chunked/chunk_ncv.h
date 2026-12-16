@@ -19,6 +19,7 @@
 
 #include "baysor/chunked/chunk_fits.h"
 #include "baysor/processing/global_params.h"
+#include "baysor/processing/color_utils.h"
 #include "baysor/processing/ncv_model.h"
 #include "baysor/processing/ncv_fast.h"
 
@@ -71,7 +72,8 @@ struct ChunkNcvFitResult {
 ChunkNcvFitResult fit_chunk_ncv_model(const std::string& dir, int component,
                                       const std::vector<ChunkPhase1Info>& phase1,
                                       const std::vector<std::string>& gene_names,
-                                      const ChunkNcvOptions& options);
+                                      const ChunkNcvOptions& options,
+                                      const NcvBasisModel* shared_basis = nullptr);
 
 /// The fast colours' calibration of T, which fit_chunk_ncv_model() runs
 /// within its passes: checks that `model` has it and returns 0 seconds.
