@@ -81,8 +81,9 @@ benchmarks. They are not a supported interface; they can change at any time:
   `fail_at=<point>` throws there (`fail_at=<point>:oom` throws an
   out-of-memory error). The points are the `run_control::test_*_point()` calls
   in the code, e.g. `bmm:<iteration>`, `chunk:<id>`, `clustering`, `load`,
-  `ncv`, `polygons`, `counts`, `finalize:<chunk id>` (a chunk finalisation).
-  Example: `BAYSOR_TEST=interrupt_at=bmm:5` or
+  `ncv`, `polygons`, `counts`, `store` (the chunk store pass), `fit:<piece>`
+  (a piece's parameter fit), `stitch:<piece>` and `finalize:<chunk id>` (a
+  chunk finalisation). Example: `BAYSOR_TEST=interrupt_at=bmm:5` or
   `BAYSOR_TEST=interrupt_at=chunk:2,fail_at=ncv`. `seed=<n>` adds n to every
   seed of the run's random streams (the global stream, the E-step streams, the
   ICA start): replicates of a benchmark run with one binary.

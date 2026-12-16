@@ -187,6 +187,10 @@ struct ChunkedReportInputs {
     std::vector<ChunkComponentFit> fits;  ///< noise model, NCV model, clustering trace
     std::string input_path;
     std::string command;
+    /// The run's one molecule table (top-level; the same file for every piece)
+    /// when the finalisation wrote the pieces' outputs directly. Empty = the
+    /// per-piece tables in `components[].molecules`.
+    std::string molecules;
     std::vector<StainImageSpec> stains;
     double scale = -1.0;
     std::string scale_std;

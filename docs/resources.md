@@ -762,29 +762,60 @@ of rows or cells at a time, never the whole dataset):
   within each component;
 - cells are renamed so that they are unique over the dataset and stay
   integers (`GeometryCollectionLegacy`): the cells of component *c* are
-  numbered after those of components 1 to *c* - 1, i.e. `cell_<n>` of
-  `components/<c>/` is `cell_<n + offset>` at the top level, with the offsets
-  in `run_info.json`;
+  numbered after those of components 1 to *c* - 1, i.e. `cell_<n>` of a piece
+  is `cell_<n + offset>` at the top level, with the offsets in
+  `run_info.json` (in the plain split run `cell_<n>` is in
+  `components/<c>/`);
 - the count matrices have the union of the components' gene lists, in the
   usual (sorted) order; a gene a component does not have counts 0 in its
   cells;
 - `run_info.json` has a `components` block (each component's molecules,
   genes, cells, cell offset, scale, iterations and time);
-- with `-p` and a chunked piece, the top-level `report.html` is the whole
-  run's report (the split section shows the pieces and chunks; see
-  [HTML reports](reports.md#chunked-runs)); without a chunked piece it is one
-  overview: the map of the components with their ids, a table of the
-  components and links to their own `report.html` (it does not load the
-  molecules).
+- `report.html` (`-p`): for a run whose pieces are cut into chunks, the
+  top-level `report.html` is the whole run's report (the split section shows
+  the pieces and chunks; see [HTML reports](reports.md#chunked-runs));
+  otherwise it is one overview: the map of the components with their ids, a
+  table of the components and links to their own `report.html` (it does not
+  load the molecules).
 
 Molecule clusters (`cluster`) and NCV colours (`ncv_color`) are computed per
 component: cluster 2 of one component has nothing to do with cluster 2 of
 another, and the colours of two components cannot be compared.
 
-The per-component directories are kept: they are the components' own results,
-the source of the merge and the unit of `--resume`. They take as much disk
-space as the merged files (the outputs are stored twice); delete
-`components/` after the run if the merged files are all you need.
+**A plain split run keeps the per-component directories:** they are the
+components' own results, the source of the merge and the unit of `--resume`.
+They take as much disk space as the merged files (the outputs are stored
+twice); delete `components/` after the run if the merged files are all you
+need.
+
+**A chunked multi-piece run writes the merged files directly.** When any piece
+is cut into chunks (or goes through the chunk line as one chunk), the pieces
+are segmented and stitched from the chunk store and the run writes the
+top-level files once, piece after piece, without per-piece copies under
+`components/<id>/`. The files and their bytes are the same as a split run's
+merged files (the `component` columns, the union gene list and the offset cell
+numbers); the differences are:
+
+- there are no `components/<id>/` directories, so no per-piece logs, parameter
+  dumps, `report.html`, `component.json` or `run_info.json`; the top-level
+  parameter dump has the parameters as given (no per-piece effective dumps);
+- `run_info.json`'s `components` block lists the pieces without a `directory`;
+- with `-p`, `report.html` covers the whole run (see
+  [HTML reports](reports.md#chunked-runs));
+- `--resume` keeps the finished chunk results (their `.seg`, stitch and
+  finalisation fragments in the chunk scratch) and the shared fits are
+  recomputed; the shared output files are written again from the kept
+  fragments. There is no per-piece marker or checkpoint to keep a finished
+  piece on its own.
+
+The run therefore writes each output file once instead of writing per-piece
+copies and merging them: it needs half the output disk and one less read and
+write of every merged file (on a multi-piece slide, of the molecule table,
+count matrix and polygons too). Per-piece outputs for a TMA core or a separate
+re-run of one piece are not written; run on a table of that piece's molecules
+if you need them. The scratch store of the chunk line remains in
+`<output>/chunks` (or `--chunk-scratch`) while the run is in progress and is
+removed at the end unless `--keep-scratch` is given.
 
 **Memory and time.** The memory check before loading uses the largest
 component, and so does `--dry-run`: it says that the run will be split, prints

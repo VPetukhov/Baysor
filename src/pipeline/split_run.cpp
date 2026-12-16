@@ -126,9 +126,8 @@ void assign_cell_offsets(std::vector<ComponentRun>& runs) {
     }
 }
 
-/// Merge the per-component outputs of a split run into the top-level files,
-/// write run_info.json and (with --plot) the overview report. Shared by the
-/// plain split run and the chunked one (whose chunked pieces are components).
+/// Merge the per-component outputs of a plain split run into the top-level
+/// files, write run_info.json and (with --plot) the overview report.
 int merge_split_runs(
     const std::string& coordinates,
     const RunOptions& opts,
@@ -138,8 +137,7 @@ int merge_split_runs(
     int n_threads,
     const TissueComponents& tissue,
     std::vector<ComponentRun>& runs,
-    RunCheckpoints& checkpoints,
-    const nlohmann::json& chunks_block
+    RunCheckpoints& checkpoints
 ) {
     using run_control::set_stage;
     namespace fs = std::filesystem;
@@ -225,13 +223,9 @@ int merge_split_runs(
     nlohmann::json extra = {{"components", {{"count", n_components},
                                              {"molecule_order", "grouped by component, input order within each"},
                                              {"list", list}}}};
-    if (!chunks_block.empty()) {  // a chunked run: its plan and the process peak, merges included
-        extra["chunks"] = chunks_block;
-        extra["peak_rss_bytes"] = process_peak_rss_bytes();
-    }
     write_run_info(out_paths.run_info, cli_cmd, n_threads, coordinates, opts.prior, extra);
 
-    if (args.plot && chunks_block.empty()) {
+    if (args.plot) {
         optional_merge("overview report", [&]() {
             ComponentsReportInputs report;
             report.schematic_png_uri = png_data_uri(component_schematic(det));

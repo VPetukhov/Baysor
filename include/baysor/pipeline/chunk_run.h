@@ -2,9 +2,9 @@
 
 // The chunked run: the plan of a tissue piece's chunks, the scratch store that
 // holds their core and halo rows, the shared fits, the per-chunk segmentation,
-// the stitch, the per-piece finalisation and the reports of the run. A dataset
-// of one piece writes the top-level files; several pieces are written per piece
-// into components/<id>/ and merged like a split run.
+// the stitch, the finalisation of every piece and the reports of the run. The
+// run's output files are written once for all pieces, directly from the chunk
+// fragments (no per-piece copies under components/<id>/).
 
 #include "baysor/cli/run_driver.h"
 #include "baysor/chunked/chunks.h"
@@ -60,11 +60,11 @@ ChunkStoreMeta store_chunks(
     bool reuse = false);
 
 /// The chunked path: every piece of the dataset goes through the chunk store,
-/// the shared fits, the per-chunk segmentation, the stitch and the per-chunk
-/// finalisation. A dataset of one piece writes the top-level files; several
-/// pieces are written per piece into components/<id>/ and merged like a split
-/// run. `--resume` restarts at the last completed step (finished chunks are
-/// not segmented again, a finished stitch and finalisation are kept).
+/// the shared fits, the per-chunk segmentation, the stitch and the finalisation
+/// of its chunks; the run's output files are then written once for all pieces.
+/// `--resume` restarts at the last completed step (finished chunks are not
+/// segmented again, a finished stitch and the chunk finalisation fragments are
+/// kept; the shared output files are written again from them).
 int run_chunked_run(
     const std::string& coordinates,
     RunOptions& opts,

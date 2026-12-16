@@ -45,7 +45,6 @@ const ScratchKindInfo kKinds[] = {
     {".polygons3d.json", "final-", nullptr, kScratchFinal, true, true, "3D polygon fragment"},
     {".polygons2d.parquet", "final-", nullptr, kScratchFinal, true, true, "2D polygon fragment"},
     {".polygons3d.parquet", "final-", nullptr, kScratchFinal, true, true, "3D polygon fragment"},
-    {".json", "piece-", nullptr, kScratchFinal, true, true, "piece finalisation marker"},
 };
 static_assert(sizeof(kKinds) / sizeof(kKinds[0]) == static_cast<std::size_t>(ScratchKind::Count),
               "the scratch kind table and ScratchKind disagree");
@@ -71,8 +70,7 @@ bool matches_kind(const ScratchKindInfo& info, const std::string& name, int piec
     const std::string digits =
         base.substr(prefix.size(), base.size() - prefix.size() - suffix.size());
     if (!is_digits(digits)) return false;
-    if (piece > 0 && (prefix == "centres-" || prefix == "global-params-" ||
-                      (info.in_final_dir && prefix == "piece-"))) {
+    if (piece > 0 && (prefix == "centres-" || prefix == "global-params-")) {
         return std::stoi(digits) == piece;
     }
     return true;

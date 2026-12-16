@@ -1232,9 +1232,13 @@ ChunkedReportOutputs generate_chunked_reports(const ChunkedReportInputs& inputs)
             opt.want_ncv = any_ncv;
             opt.want_clusters = any_cluster;
             std::vector<ChunkInsetMoleculeSource> sources;
-            for (const auto& c : inputs.components) {
-                if (!in_run(c.component)) continue;
-                sources.push_back({c.component, c.molecules});
+            if (!inputs.molecules.empty()) {
+                sources.push_back({-1, inputs.molecules});
+            } else {
+                for (const auto& c : inputs.components) {
+                    if (!in_run(c.component)) continue;
+                    sources.push_back({c.component, c.molecules});
+                }
             }
             const auto t_inset = clock::now();
             const std::size_t rows = read_inset_molecules(inputs.scratch_dir, meta, sources,

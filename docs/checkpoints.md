@@ -51,15 +51,24 @@ and options, and segments only the others. A result written by another run
 of being reused, and a truncated file is segmented again.
 
 The same applies to the two steps after the segmentation: the stitch
-and a chunk's finalisation are kept when their fingerprints and markers match
-the chunk results and the output options, and only then are the piece's files
-assembled again. The store is kept when it was written from the same input
-file, options and chunk plan and every chunk file is complete (the tables pass
-over the input that plans the chunks still runs); otherwise it is written
-again. The shared fits are deterministic and are recomputed on resume. A
-completed run removes the whole chunk scratch unless
+and a chunk's finalisation fragments (its cells, polygons, report summary and
+marker) are kept when their fingerprints and markers match the chunk results
+and the output options. The store is kept when it was written from the same
+input file, options and chunk plan and every chunk file is complete (the
+tables pass over the input that plans the chunks still runs); otherwise it is
+written again. The shared fits are deterministic and are recomputed on
+resume. A completed run removes the whole chunk scratch unless
 `--keep-scratch` is given, so `--resume` only helps a run left interrupted (or
 one run with `--keep-scratch`).
+
+A chunked run writes its output files directly, one set for the whole run
+(also for several tissue pieces; see
+[Split runs](resources.md#split-runs)). There is no per-piece output marker:
+on resume the shared files are written again from the kept chunk fragments
+(the chunk fragments are not recomputed when their markers match), and an
+interruption while the outputs are being written restarts that output stage.
+The writers replace each file atomically, so a resumed run leaves no partial
+output file.
 
 ## Size and cost
 
