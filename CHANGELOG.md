@@ -133,6 +133,13 @@ All notable changes to the C++ line of Baysor are documented here.
   `run_info.json` carries the per-piece record (molecules, genes, cells,
   offsets, scale, iterations, time and status). See
   [Split runs](https://kharchenkolab.github.io/Baysor/latest/resources/#split-runs).
+- **A piece that fits one chunk no longer pays the chunk line's full
+  copy-and-read overhead.** Its fast NCV calibration stops at its target round
+  as the monolith's does instead of running all 100 rounds, and its resident
+  noise fit builds the graph and distances in memory instead of writing and
+  reading the `.nzg` cache. The data outputs stay byte-identical; a cut piece
+  and the streamed files under a tight `--memory-limit` keep the existing
+  cache-file path.
 - **A piece whose monolith estimate is above `--memory-limit` runs as one
   chunk.** A tissue piece below the chunk core cap used to run as a monolith
   even when the monolith estimate predicted a peak above the limit, ignoring

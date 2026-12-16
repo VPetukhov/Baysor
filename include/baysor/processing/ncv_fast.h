@@ -146,7 +146,10 @@ void accumulate_fast_ncv_calibration(
     const std::vector<double>& z,
     const std::vector<std::int64_t>& sample,
     FastNcvCalibrationCurve& curve,
-    int max_rounds = kFastNcvMaxRounds
+    int max_rounds = kFastNcvMaxRounds,
+    /// Stop the rounds at the first one whose mean spread reaches `stop_at`
+    /// (negative: run all `max_rounds`). A one-chunk piece passes its target.
+    double stop_at = -1.0
 );
 
 /// Turns accumulated sums into the piece's T: the smallest t whose mean spread
