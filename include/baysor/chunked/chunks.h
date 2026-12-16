@@ -123,8 +123,14 @@ inline constexpr double kChunkModelGiB = 1024.0 * 1024.0 * 1024.0;
 inline constexpr std::array<ChunkStageModel, 16> kChunkStageModels = {{
     // stage, floor, base, per row, per initial cell, dims, per gene^2
     // The phase-1 graph (k-d tree, neighbours, adjacency) is the same in 2D and
-    // 3D in the C8 traces (105 MiB at 56 k rows, 109 MiB at 62 k 3D rows).
-    {"phase 1 (3D)", 0.086 * kChunkModelGiB, 0.0, 328.0, 7.3e3, 3, 0.0},
+    // 3D at 60 k rows (105 MiB at 56 k rows, 109 MiB at 62 k 3D rows). The 3D
+    // row is refitted on the traced 3D ladder of `mem3d` (130 k-1.65 M molecules,
+    // 3-11 chunks per piece, 1,022 and 313 genes): the peak grows with the rows
+    // only (the fit gives the cell term zero; 10 k cells in 140 k rows and 130
+    // cells in 130 k rows peak alike), 111 MiB + 188 B per row, where the 2D
+    // row's 328 B + 7.3 kB per cell over-predicted a 3D chunk of 850 k rows by
+    // 1.7x.
+    {"phase 1 (3D)", 0.1088 * kChunkModelGiB, 0.0, 188.0, 0.0, 3, 0.0},
     {"phase 1 (2D)", 0.086 * kChunkModelGiB, 0.0, 328.0, 7.3e3, 2, 0.0},
     {"far distances", 0.147 * kChunkModelGiB, 0.0, 150.0},
     {"quantiles", 0.182 * kChunkModelGiB, 0.0, 150.0},

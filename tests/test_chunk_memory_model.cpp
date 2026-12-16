@@ -278,6 +278,45 @@ TEST(ChunkMemoryModel, TheCellTermShrinksTheRowCap) {
     EXPECT_EQ(chunk_stage_peak_bytes(chunk_stage_model("phase 1 (2D)"), 1000, 0, 3), -1);
 }
 
+// mem3d: the 3D phase-1 row is the rows-only fit of the traced 3D ladder (111
+// MiB + 188 B per row; the fit gives the cell term zero), written from the
+// model's own constants: the peak is the floor plus the rows' bytes whatever
+// the cells, and at a large 3D chunk it is below the 2D row (328 B + 7.3 kB per
+// cell), which over-predicted such a chunk by 1.7x. The 2D row is untouched.
+TEST(ChunkMemoryModel, ThreeDPhaseOneIsTheRowsOnlyFit) {
+    const ChunkStageModel& p3 = chunk_stage_model("phase 1 (3D)");
+    const ChunkStageModel& p2 = chunk_stage_model("phase 1 (2D)");
+    EXPECT_EQ(p3.bytes_per_cell, 0.0);
+    constexpr std::int64_t rows = 850'000;
+    const std::int64_t expected =
+        static_cast<std::int64_t>(std::llround(p3.floor_bytes + p3.bytes_per_row * rows));
+    EXPECT_EQ(chunk_stage_peak_bytes(p3, rows, 0, 3), expected);
+    EXPECT_EQ(chunk_stage_peak_bytes(p3, rows, 17'000, 3), expected);
+    EXPECT_LT(expected, chunk_stage_peak_bytes(p2, rows, 17'000, 2));
+    EXPECT_EQ(p2.bytes_per_row, 328.0);
+    EXPECT_EQ(p2.bytes_per_cell, 7.3e3);
+}
+
+// mem3d boundary: the row cap of a 3D piece is the exact largest chunk whose
+// binding stage fits the limit. The limit is the model's own peak of a 800 k-row
+// chunk of 241 genes: a MiB above it the whole piece is one chunk, a MiB below it
+// the cap is under the piece (the cap rounds to whole rows and the cells it
+// carries, so the exact byte is not the boundary).
+TEST(ChunkMemoryModel, AThreeDChunkAtTheLimitOfItsPredictedPeakFitsAndOneByteBelowDoesNot) {
+    constexpr std::int64_t rows = 800'000;
+    constexpr int genes = 241;
+    constexpr double cells_per_row = 0.001;
+    const std::int64_t cells = static_cast<std::int64_t>(std::ceil(cells_per_row * rows));
+    const std::int64_t peak = chunk_peak_bytes(rows, cells, 3, genes);
+    ASSERT_GT(peak, 0);
+    constexpr double kMiB = 1024.0 * 1024.0;
+    EXPECT_GE(chunk_row_cap(static_cast<double>(peak) + kMiB, cells_per_row, 3, genes), rows);
+    EXPECT_LT(chunk_row_cap(static_cast<double>(peak) - kMiB, cells_per_row, 3, genes), rows);
+    // The same rows in 2D are another model: the 3D row does not bind a 2D piece.
+    EXPECT_NE(chunk_peak_stage(rows, cells, 3, genes).stage, std::string("phase 1 (2D)"));
+    EXPECT_NE(chunk_peak_stage(rows, cells, 2, genes).stage, std::string("phase 1 (3D)"));
+}
+
 // The planner predicts every chunk's initial cells from the piece's cells per
 // molecule (the same proportional share the fits give the chunks) and names the
 // binding stage.

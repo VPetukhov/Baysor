@@ -19,6 +19,7 @@
 #include <fstream>
 #include <map>
 #include <random>
+#include <regex>
 #include <set>
 #include <sstream>
 #include <string>
@@ -1130,6 +1131,45 @@ TEST(ChunkCli, TheMemoryLimitWindowRoutesAPieceToOneChunk) {
     EXPECT_NE(r.all().find("is above --memory-limit"), std::string::npos) << r.all();
     EXPECT_NE(r.all().find("Chunk plan (dry run"), std::string::npos) << r.all();
     EXPECT_NE(r.all().find("1 chunk for "), std::string::npos) << r.all();
+}
+
+// mem3d: the same window for a 3D piece: its monolith estimate (with the z
+// term) just above the limit is a monolith, just below it one chunk whose plan
+// is printed with a predicted peak not below the smallest 3D chunk stage's
+// fixed block. The dry run says "3D" and the plan names the dimension's rows.
+TEST(ChunkCli, TheMemoryLimitWindowRoutesAThreeDPieceToOneChunk) {
+    TempDir tmp("chunk_limit_window_3d");
+    const std::string f = write_field_3d(tmp, "field3d.csv", 21);
+    SegmentationOptions seg;
+    seg.cluster_method = ClusterMethod::Leiden;
+    const ResourceEstimate mono = estimate_for_run(30 * 40 * 40, /*n_genes=*/4, 3,
+                                                    /*n_threads=*/1, "no", false, seg);
+    const auto bytes_arg = [](double bytes) {
+        return std::to_string(static_cast<long long>(bytes)) + "B";
+    };
+    const std::string opts =
+        " -z z -m 5 -s 4 --iters 8 -t 1 --skip-ncv-color --cluster-method leiden";
+    const auto dry = [&](const std::string& limit, const std::string& out) {
+        return run_cli(tmp, "run '" + f + "'" + opts + " --memory-limit " + limit +
+                               " --dry-run -o '" + out + "'");
+    };
+    auto r = dry(bytes_arg(std::ceil(mono.peak_rss_bytes) + 4.0), tmp.file("monolith"));
+    ASSERT_EQ(r.exit_code, 0) << r.all();
+    EXPECT_NE(r.all().find("dimensions       3D"), std::string::npos) << r.all();
+    EXPECT_EQ(r.all().find("runs as one chunk"), std::string::npos) << r.all();
+    r = dry(bytes_arg(std::floor(mono.peak_rss_bytes) - 1.0), tmp.file("routes"));
+    ASSERT_EQ(r.exit_code, 0) << r.all();
+    EXPECT_NE(r.all().find("Piece 1 runs as one chunk: its monolith estimate"),
+              std::string::npos) << r.all();
+    EXPECT_NE(r.all().find("1 chunk for 48,000 molecules"), std::string::npos) << r.all();
+    // The chunk's predicted peak is the model's: the 3D chunk stages' largest
+    // fixed block (the NCV fit's floor, 235 MiB) is below it.
+    const std::regex peak_re(R"(\n\s*1\s+1\s+48,000\s+0\s+[\d,]+\s+(\d+) MiB)");
+    std::smatch m;
+    const std::string text = r.all();
+    ASSERT_TRUE(std::regex_search(text, m, peak_re)) << text;
+    EXPECT_GE(std::stoi(m[1].str()),
+              static_cast<int>(chunk_stage_model("NCV fit").floor_bytes / (1024.0 * 1024.0))) << text;
 }
 
 /// Two 3D tissue blobs far enough apart for two pieces, with 25 distinct z
