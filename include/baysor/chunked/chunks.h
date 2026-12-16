@@ -61,6 +61,7 @@
 
 #include "baysor/data_loading/components.h"
 #include "baysor/data_loading/data.h"
+#include "baysor/data_loading/prior_segmentation.h"
 #include "baysor/utils/options.h"
 #include "baysor/utils/scratch_file.h"
 #include "baysor/utils/bbox.h"
@@ -663,6 +664,15 @@ struct ChunkComponentTable {
     std::vector<std::int64_t> prior_counts;
     /// 0 when the label is filtered out by --min-molecules-per-segment.
     std::vector<int> prior_ids;
+    /// Image and boundary priors keep the loader's own label values (a text
+    /// column prior is numbered 1..N; an image mask or boundary table keeps its
+    /// label ids). `prior_values` is parallel to `prior_names` then.
+    bool labels_are_values = false;
+    std::vector<int> prior_values;
+    /// The saved bounds of the piece's stored molecules, for the store pass's
+    /// label query of an image or boundary prior.
+    PriorImageWindow image_window;
+    PriorBounds prior_bounds;
     /// Parallel to prior_names when `prior_geometry` is set; empty otherwise.
     ChunkPriorGeometry prior_geometry;
     bool prior_geometry_set = false;

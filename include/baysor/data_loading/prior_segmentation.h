@@ -1,6 +1,10 @@
 #pragma once
 
+#include <cstddef>
+#include <cstdint>
+#include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 #include <Eigen/Sparse>
 #include "baysor/data_loading/data.h"
@@ -65,6 +69,92 @@ std::pair<double, double> load_prior_segmentation(
     const PriorInputOptions& prior_opts,
     int min_molecules_per_cell = 3
 );
+
+// ============================================================================
+// Reusable label queries of image and boundary priors (for streaming passes)
+// ============================================================================
+
+/// The bounding box of a piece's loaded molecules, for a boundary prior's
+/// polygon filter.
+struct PriorBounds {
+    bool valid = false;
+    double min_x = 0, max_x = 0, min_y = 0, max_y = 0;
+};
+
+/// The molecule-bounded window of a TIFF label mask, in image pixels.
+struct PriorImageWindow {
+    bool valid = false;
+    std::uint32_t full_width = 0;
+    std::uint32_t full_height = 0;
+    std::uint32_t row0 = 0, row1 = 0, col0 = 0, col1 = 0;
+
+    std::uint32_t width() const {
+        return (valid && row1 >= row0 && col1 >= col0) ? (col1 - col0 + 1) : 0;
+    }
+    std::uint32_t height() const {
+        return (valid && row1 >= row0 && col1 >= col0) ? (row1 - row0 + 1) : 0;
+    }
+    bool empty() const { return width() == 0 || height() == 0; }
+};
+
+/// Read a TIFF label mask's metadata and return an empty window with its size.
+PriorImageWindow image_prior_window(const std::string& path);
+
+/// Include one molecule's pixel in the window (the loader's rounded, in-bounds rule).
+void note_image_window_point(PriorImageWindow& window, double x, double y);
+
+/// A TIFF label mask queried one molecule at a time in the monolith loader's
+/// molecule order. A binary mask labels its connected components in the order
+/// the first molecule of each component is seen (as `load_prior_from_image`).
+class ImagePriorLabeler {
+public:
+    explicit ImagePriorLabeler(const std::string& path);
+    ~ImagePriorLabeler();
+    ImagePriorLabeler(ImagePriorLabeler&&) noexcept;
+    ImagePriorLabeler& operator=(ImagePriorLabeler&&) noexcept;
+    ImagePriorLabeler(const ImagePriorLabeler&) = delete;
+    ImagePriorLabeler& operator=(const ImagePriorLabeler&) = delete;
+
+    std::uint32_t full_width() const;
+    std::uint32_t full_height() const;
+    /// Load the mask window and prepare its labels. A window without valid
+    /// pixels labels every molecule 0.
+    void prepare(const PriorImageWindow& window);
+    /// The label of one molecule (0 outside the window or the mask).
+    int label(double x, double y);
+    /// The pixel area of a label (binary components: the assigned label;
+    /// multi-label masks: the raw pixel value).
+    std::size_t area(int label) const;
+    /// Every (label, pixel area) pair the window holds.
+    std::vector<std::pair<int, std::size_t>> label_areas() const;
+    bool multi_label() const;
+    bool empty() const;
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
+
+/// A boundary table queried one molecule at a time: the same owning polygon
+/// (smallest bounding box) as `assign_molecules_to_boundaries`, with the
+/// loader's label numbering.
+class BoundaryPriorLabeler {
+public:
+    explicit BoundaryPriorLabeler(const std::string& path, const PriorBounds* bounds = nullptr);
+    ~BoundaryPriorLabeler();
+    BoundaryPriorLabeler(BoundaryPriorLabeler&&) noexcept;
+    BoundaryPriorLabeler& operator=(BoundaryPriorLabeler&&) noexcept;
+    BoundaryPriorLabeler(const BoundaryPriorLabeler&) = delete;
+    BoundaryPriorLabeler& operator=(const BoundaryPriorLabeler&) = delete;
+
+    int label(double x, double y) const;
+    std::size_t polygon_count() const;
+    std::size_t kept_polygon_count() const;
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
 
 /// Filter segments with too few molecules. Zeros out labels for small segments.
 void filter_segmentation_labels(std::vector<int>& labels, int min_molecules_per_segment);

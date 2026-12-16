@@ -1753,6 +1753,24 @@ void write_chunk_labels(const std::string& dir, int chunk_id, std::int64_t n_row
     out.commit();
 }
 
+void write_chunk_labels_from_assignment(const std::string& dir, int chunk_id,
+                                        std::int64_t n_rows,
+                                        const std::vector<std::int32_t>& store_row,
+                                        const std::vector<int>& assignment) {
+    std::vector<std::int32_t> labels(static_cast<std::size_t>(n_rows), 0);
+    for (std::int64_t i = 0; i < n_rows; ++i) {
+        const std::size_t row = static_cast<std::size_t>(store_row[static_cast<std::size_t>(i)]);
+        labels[row] = static_cast<std::int32_t>(assignment[static_cast<std::size_t>(i)]);
+    }
+    const std::string path = chunk_labels_path(dir, chunk_id);
+    ScratchWriter out(path, std::size_t{1} << 20);
+    out.prefix(ScratchKind::ChunkLabels);
+    out.put_vector(labels);
+    out.set_expected_bytes(static_cast<std::int64_t>(sizeof(ScratchPrefix)) +
+                           static_cast<std::int64_t>(labels.size() * sizeof(std::int32_t)));
+    out.commit();
+}
+
 
 /// Result of one profile fit over a list of chunks (shared piece or one chunk).
 struct ProfileFitResult {
@@ -3632,6 +3650,7 @@ ChunkComponentFit fit_chunk_component(const std::string& dir, int component,
     out.component = component;
     const PieceInputs inputs = piece_inputs(store, component);
     const std::vector<int> ids = component_chunks(store, component);
+    std::shared_ptr<NcvProjectedModel> clustering_projected;
 
     ChunkFitOptions opts = options;
     if (opts.nn_id <= 0) {
@@ -3804,7 +3823,67 @@ ChunkComponentFit fit_chunk_component(const std::string& dir, int component,
     } else {
         remove_if_exists(chunk_component_centres_path(dir, component));
     }
-    if (opts.cluster_method == ClusterMethod::Mrf && opts.n_clusters > 1) {
+    const bool graph_clustering = opts.cluster_method == ClusterMethod::Louvain ||
+                                  opts.cluster_method == ClusterMethod::Leiden;
+    if (graph_clustering) {
+        if (phase1.size() != 1) {
+            throw std::runtime_error(
+                "chunk fits: " + cluster_method_to_string(opts.cluster_method) +
+                " clustering of piece " + std::to_string(component) + " needs one chunk (the "
+                "run falls back to one monolith per piece when a piece is cut)");
+        }
+        const auto tp = clock_type::now();
+        const MemoryStage graph_stage("graph clustering", component, 0, largest_rows);
+        const ChunkPhase1Info& info = phase1.front();
+        MoleculeData data = store.load_chunk(info.chunk_id);
+        const std::int64_t n_rows = data.n_molecules();
+        ScratchReader conf_in(chunk_confidence_path(dir, info.chunk_id));
+        conf_in.prefix(ScratchKind::ChunkConfidence);
+        if (conf_in.bytes() != static_cast<std::int64_t>(sizeof(ScratchPrefix)) +
+                                    n_rows * static_cast<std::int64_t>(sizeof(double))) {
+            throw std::runtime_error("chunk fits: truncated confidence of chunk " +
+                                     std::to_string(info.chunk_id));
+        }
+        std::vector<double> confidence =
+            conf_in.get_vector<double>(static_cast<std::size_t>(n_rows), "confidence");
+        std::vector<NarrowMoleculeIndex> order =
+            spatial_molecule_order<NarrowMoleculeIndex>(data);
+        if (!order.empty()) {
+            permute_molecules(data, order);
+            permute_to_order(confidence, order);
+        }
+        std::vector<std::int32_t> store_row;
+        {
+            NbrFile nbr(chunk_nbr_path(dir, info.chunk_id));
+            nbr.read(nbr.header().row_offset, 0, nbr.header().n_rows, &store_row);
+        }
+        ClusteringOptions clustering;
+        clustering.method = opts.cluster_method;
+        clustering.n_clusters = opts.n_clusters;
+        clustering.resolution = opts.cluster_resolution;
+        clustering.graph_k = opts.cluster_graph_k;
+        clustering.spatial_k = opts.cluster_spatial_k > 0
+            ? opts.cluster_spatial_k
+            : default_param_value("composition_neighborhood", opts.min_molecules_per_cell, -1,
+                                  static_cast<int>(inputs.gene_names.size()));
+        clustering.n_dims = opts.cluster_n_dims;
+        clustering.basis_sample_size = opts.cluster_basis_sample_size;
+        clustering.tolerance = opts.cluster_tolerance;
+        clustering.mrf_weight = opts.cluster_mrf_weight;
+        clustering.max_iters = opts.cluster_max_iters;
+        const Eigen::MatrixXd pos = data.position_matrix();
+        ClusteringResult result = cluster_molecules<NarrowMoleculeIndex>(
+            pos, data.gene, MoleculeGraph{}, confidence, clustering, opts.verbose);
+        if (!result.assignment.empty()) {
+            write_chunk_labels_from_assignment(dir, info.chunk_id, n_rows, store_row,
+                                               result.assignment);
+        } else {
+            remove_if_exists(chunk_labels_path(dir, info.chunk_id));
+        }
+        clustering_projected = std::move(result.ncv_projected_model);
+        out.profile_seconds = seconds_since(tp);
+        out.profile_iterations = 0;
+    } else if (opts.cluster_method == ClusterMethod::Mrf && opts.n_clusters > 1) {
         const auto tp = clock_type::now();
         const MemoryStage mrf_stage("mrf fit", component, 0, largest_rows);
         ProfileFitResult profile =
@@ -3847,7 +3926,9 @@ ChunkComponentFit fit_chunk_component(const std::string& dir, int component,
             // The stage ends before the calibration starts: a nested stage
             // would reset the peak this one reports.
             const MemoryStage ncv_stage("ncv fit", component, 0, largest_rows);
-            ncv = fit_chunk_ncv_model(dir, component, phase1, inputs.gene_names, ncv_opts);
+            ncv = fit_chunk_ncv_model(
+                dir, component, phase1, inputs.gene_names, ncv_opts,
+                clustering_projected ? &clustering_projected->basis : nullptr);
         }
         out.ncv_seconds = ncv.seconds;
         out.ncv_anchor_seconds = ncv.anchors_seconds;

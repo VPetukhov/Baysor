@@ -45,9 +45,16 @@ namespace baysor {
 // ============================================================================
 
 /// The scale a chunk plan can use before the molecules are loaded: --scale,
-/// or -1 (it must then be estimated from a column prior).
+/// or -1 (it must then be estimated from the prior).
 static double chunk_scale_from_options(const RunOptions& opts) {
     return opts.segmentation.scale > 0 ? opts.segmentation.scale : -1.0;
+}
+
+/// True when the prior produces a label for every molecule (a column prior,
+/// an image mask or a boundary table).
+static bool prior_has_labels(const PriorInputOptions& prior) {
+    if (prior.type == PriorInputType::Column) return !prior.column_name.empty();
+    return prior.type == PriorInputType::Image || prior.type == PriorInputType::Boundary;
 }
 
 /// The components whose molecule count is above the chunk budget.
@@ -71,8 +78,7 @@ static ChunkScanSpec chunk_scan_spec(const TissueComponents& tissue,
     spec.components = tissue.det.map;
     spec.min_molecules_per_segment = opts.prior.min_molecules_per_segment;
     spec.min_molecules_per_cell = opts.molecules.min_molecules_per_cell;
-    spec.need_prior_counts = opts.prior.type == PriorInputType::Column &&
-                             !opts.prior.column_name.empty();
+    spec.need_prior_counts = prior_has_labels(opts.prior);
     spec.expected_counts = opts.segmentation.expected_counts;
     return spec;
 }
@@ -182,14 +188,13 @@ void read_chunk_tables(const TissueComponents& tissue, const std::string& coordi
                        const RunOptions& opts, std::size_t n_above, bool need_tables,
                        bool need_prior_cells, bool halo_from_scale, double& scale,
                        ChunkPreparation& out) {
-    const bool prior_column = opts.prior.type == PriorInputType::Column &&
-                              !opts.prior.column_name.empty();
-    if (!need_tables && !(halo_from_scale && scale <= 0 && prior_column) && !need_prior_cells) {
+    const bool prior_labels = prior_has_labels(opts.prior);
+    if (!need_tables && !(halo_from_scale && scale <= 0 && prior_labels) && !need_prior_cells) {
         return;
     }
     ChunkScanSpec spec = chunk_scan_spec(tissue, coordinates, opts);
     spec.estimate_scale_from_prior = opts.prior.estimate_scale_from_prior &&
-                                     opts.prior.type == PriorInputType::Column &&
+                                     prior_labels &&
                                      opts.segmentation.scale <= 0;
     spec.table_scale = opts.segmentation.scale;
     spec.need_prior_cells = need_prior_cells;
@@ -252,17 +257,10 @@ ChunkPreparation prepare_chunks(
     }
     const std::vector<int> above = components_above_budget(masses, plan_budget);
     if (above.empty()) return out;
-    if (opts.prior.type == PriorInputType::Image || opts.prior.type == PriorInputType::Boundary) {
-        out.monolith_reason = "an image or boundary prior is loaded with the molecules, after "
-                              "the chunk store, so a chunked piece cannot have one";
-        return out;
-    }
     out.needed = true;
     const bool halo_from_scale = opts.chunks.halo <= 0;
     double scale = chunk_scale_from_options(opts);
-    const bool need_prior_cells =
-        opts.chunks.prior_cells && opts.prior.type == PriorInputType::Column &&
-        !opts.prior.column_name.empty();
+    const bool need_prior_cells = opts.chunks.prior_cells && prior_has_labels(opts.prior);
     read_chunk_tables(tissue, coordinates, opts, above.size(), need_tables, need_prior_cells,
                       halo_from_scale, scale, out);
     if (halo_from_scale && scale <= 0) {
@@ -437,7 +435,7 @@ ChunkStoreMeta store_chunks(
 /// numbers.
 void check_chunked_prior(const ChunkStoreMeta& store, const ChunkPreparation& chunk_work,
                          const RunOptions& opts) {
-    if (opts.prior.type != PriorInputType::Column || opts.prior.column_name.empty()) return;
+    if (!prior_has_labels(opts.prior)) return;
     PriorFigures figures;
     figures.total = std::accumulate(store.components.begin(), store.components.end(),
                                     std::int64_t{0},
@@ -592,6 +590,11 @@ struct ChunkedRun {
         fit_opts.profile_probabilities_in_memory = -1;
         fit_opts.cluster_method = opts.segmentation.cluster_method;
         fit_opts.n_clusters = opts.segmentation.n_clusters;
+        fit_opts.cluster_resolution = opts.segmentation.cluster_resolution;
+        fit_opts.cluster_graph_k = opts.segmentation.cluster_graph_k;
+        fit_opts.cluster_spatial_k = opts.plotting.gene_composition_neighborhood;
+        fit_opts.cluster_n_dims = opts.segmentation.cluster_n_dims;
+        fit_opts.cluster_basis_sample_size = opts.segmentation.cluster_basis_sample_size;
         fit_opts.dense_whitening_max_genes = ica_dense_whitening_max_genes;
         // The piece's shared NCV colour model: anchors over the whole piece,
         // fitted once, then projected by every chunk.
@@ -1027,9 +1030,9 @@ bool fall_back_to_the_monolith(const TissueComponents& tissue, const std::string
     if (budget.known && peak > budget.available_bytes) {
         spdlog::error(
             "The run needs chunks, but {}. Segmenting {} in one run is predicted to peak at {}, "
-            "above the available memory ({}). Use a column prior and --cluster-method mrf or "
-            "none to keep the chunks, or run on a crop (--crop auto) or a machine with more "
-            "memory.", reason, which, format_bytes(peak), format_bytes(budget.available_bytes));
+            "above the available memory ({}). Use --cluster-method mrf or none to keep the "
+            "chunks, or run on a crop (--crop auto) or a machine with more memory.", reason,
+            which, format_bytes(peak), format_bytes(budget.available_bytes));
         return false;
     }
     spdlog::warn(
@@ -1068,9 +1071,7 @@ void remove_stale_component_dirs(const std::string& output, std::size_t n_pieces
 std::int64_t store_record_bytes(const std::string& input, const RunOptions& opts,
                                        bool has_z) {
     int flags = has_z && !opts.molecules.force_2d ? kChunkHasZ : 0;
-    if (opts.prior.type == PriorInputType::Column && !opts.prior.column_name.empty()) {
-        flags |= kChunkHasPrior;
-    }
+    if (prior_has_labels(opts.prior)) flags |= kChunkHasPrior;
     const OptionalColumns optional = probe_optional_columns(input);
     if (optional.transcript_id) flags |= kChunkHasTranscriptId;
     if (optional.confidence) flags |= kChunkHasConfidence;

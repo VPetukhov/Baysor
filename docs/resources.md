@@ -578,10 +578,15 @@ prints their predicted peak next to the chunk's.
 
 **What a chunked run does.** One pass over the input writes the store: per
 chunk its core rows and the halo, and per piece its gene and prior tables built
-exactly as the monolith loader builds them. The piece's shared parameters are
+exactly as the monolith loader builds them. Column, image-mask and
+boundary-table prior labels are all assigned once in the tables/store passes,
+so they travel through the chunk line alike. The piece's shared parameters are
 then fitted from all chunks with the monolith's rules and exact values: the
 k-th neighbour distances and the graph thresholds, one noise model, one set of
 MRF cluster profiles and labels (with MRF clustering) and one NCV colour model.
+On a piece that fits one chunk, Leiden or Louvain clustering runs the
+monolith's graph clustering on the loaded chunk and shares its NCV basis with
+the colours.
 Each chunk is segmented in memory with those parameters and with the piece's
 initial cells — the monolith's selection, merged from the chunks' candidates —
 and its local cells, confidences, clusters, cell statistics and expected counts are
@@ -621,11 +626,11 @@ chunks.
   the nearest occupied bin of the same piece, so every molecule belongs to
   exactly one chunk core. The halo of a chunk is every molecule of the piece
   within the Euclidean distance `h = 6 × scale` of the chunk's core sources
-  (its territory bins and, with a column prior, the bounding box of every prior
+  (its territory bins and, with a prior, the bounding box of every prior
   cell snapped into it): a molecule within `h` of a core molecule is never
   missed, whole bins beyond `h` are not copied, and a chunk's halo stays inside
   its own tissue piece. `--chunk-halo` sets `h` explicitly.
-- **Prior cells.** With a column prior, an eligible prior cell is never cut by
+- **Prior cells.** With a column, image or boundary prior, an eligible prior cell is never cut by
   a chunk seam: all its molecules are the core of one chunk and of no other.
   The cell goes to the chunk of its centroid's bin (or, when that bin has none,
   the chunk holding most of the cell's molecules). A cell is eligible when its
@@ -636,11 +641,13 @@ chunks.
   cross, how many are snapped whole and how many keep the geometric rule and
   why. `--no-chunk-prior-cells` turns the snapping off.
 - **Scale.** `h` needs the scale before the molecules are loaded. An explicit
-  `--scale` is used as is; otherwise the scale is estimated from a **column
-  prior** (the median half distance to the nearest segment centroid, the same
-  rule as the prior scale estimate). Image and boundary priors are loaded
-  together with the molecules after the store, so the chunk line cannot run
-  them (see Restrictions).
+  `--scale` is used as is; otherwise the scale is estimated from the prior with
+  the monolith's rule: a column prior or a boundary table from the median half
+  distance to the nearest segment centroid, an image mask from the
+  `sqrt(area/pi)` radii of its cell areas. An image mask is read in its
+  molecule window (not the whole slide); the window is loaded one piece at a
+  time for the tables and the store, and a piece's labels keep the mask's own
+  label ids.
 - **Approximation at the seams.** A molecule near a seam sees its chunk's
   halo, not the whole piece, so its NCV neighbourhood is truncated at `h`; the
   measured colour profile across a chunk border shows no step, and a piece of
@@ -664,12 +671,16 @@ chunks.
   finalised again; the store is kept when the input file, the options and the
   plan are the same (otherwise it is written again), and the fits are
   recomputed (they are deterministic and identical).
-- **Restrictions.** Louvain and Leiden clustering and image or boundary
-  priors are not available for a chunked piece. A run with them that would be
-  chunked falls back to segmenting each piece in one run, with a warning that
-  states the predicted peak memory, and stops only when that peak is above the
-  memory the machine has available. Use `--cluster-method mrf` or `none` and a
-  column prior to keep the chunks.
+- **Restrictions.** A one-chunk piece accepts every clustering method (`mrf`,
+  `none`, `louvain`, `leiden`) and every prior type (none, column, image mask,
+  boundary table). A piece cut into several chunks accepts every prior type and
+  `mrf`/`none` clustering; `louvain` and `leiden` need the shared clusters
+  across chunks, so a run whose piece is cut with them falls back to
+  segmenting each piece in one run, with a warning that states the predicted
+  peak memory, and stops only when that peak is above the memory the machine
+  has available. An `mrf`/`none` one-chunk piece keeps the chunk line's bounded
+  stages; a one-chunk piece with `louvain`/`leiden` holds the piece's graph
+  clustering and NCV basis and may peak like a monolith run of that piece.
 - **Measuring.** `BAYSOR_CHUNK_MEM_TRACE=1` makes a chunked run log the peak
   RSS of every stage (`Memory stage '<stage>' ...`) and its own true run peak
   in `run_info.json`; each stage resets the process's high-water mark, so

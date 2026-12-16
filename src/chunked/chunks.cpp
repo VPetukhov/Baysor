@@ -2366,7 +2366,9 @@ struct LabelSum {
 struct PriorLabel {
     std::uint64_t key = 0;      ///< the Atera cell id (0 for a table's label)
     int name = -1;              ///< its text in `ComponentAcc::label_names`
+    int value = 0;              ///< the loader's label value (image/boundary)
     std::int64_t count = 0;     ///< the rows the tables keep
+    std::size_t pixel_area = 0; ///< image prior: the label's pixel area
     LabelSum sum;               ///< geometry and scale sums of its stored rows
 };
 
@@ -2380,8 +2382,12 @@ struct ComponentAcc {
     /// unassigned test runs once per distinct label, not once per row.
     std::vector<int> label_of_name;
     std::unordered_map<std::uint64_t, int> label_of_id;
+    std::unordered_map<int, int> label_of_value;
     StringInterner label_names;
     bool labels_are_ids = false;
+    bool labels_are_values = false;
+    PriorImageWindow image_window;
+    PriorBounds prior_bounds;
     std::int64_t unassigned_prior_rows = 0;
     bool saw_z = false;
     double first_z = 0;
@@ -2405,7 +2411,7 @@ ScanColumns prior_scan_columns(const ChunkScanSpec& spec) {
 /// piece's own counts (excluded genes were never counted).
 void finish_gene_tables(const ChunkScanSpec& spec, const MoleculeTable& input,
                         const std::vector<ComponentAcc>& acc, int max_component,
-                        bool prior_column, ChunkTableResult& result) {
+                        bool any_prior, bool labels_are_values, ChunkTableResult& result) {
     for (int c = 1; c <= max_component; ++c) {
         ChunkComponentTable table;
         table.component = c;
@@ -2413,7 +2419,8 @@ void finish_gene_tables(const ChunkScanSpec& spec, const MoleculeTable& input,
                                      spec.molecules.min_molecules_per_gene);
         table.gene_names = std::move(genes.names);
         table.gene_counts = std::move(genes.molecules);
-        table.has_prior_column = prior_column;
+        table.has_prior_column = any_prior;
+        table.labels_are_values = labels_are_values;
         result.components.push_back(std::move(table));
     }
 }
@@ -2429,6 +2436,10 @@ void finish_prior_tables(const ChunkScanSpec& spec, const std::vector<ComponentA
         table.prior_keys.clear();
         table.prior_counts.clear();
         table.prior_ids.clear();
+        table.prior_values.clear();
+        table.labels_are_values = a.labels_are_values;
+        table.image_window = a.image_window;
+        table.prior_bounds = a.prior_bounds;
         // The labels the tables keep (a label may have lost every row to
         // --min-molecules-per-gene), in the order of their names. The text of
         // an Atera label is built here, once, not per row.
@@ -2437,8 +2448,10 @@ void finish_prior_tables(const ChunkScanSpec& spec, const std::vector<ComponentA
         order.reserve(a.labels.size());
         for (std::size_t i = 0; i < a.labels.size(); ++i) {
             if (a.labels[i].count == 0) continue;
-            names[i] = a.labels_are_ids ? atera_cell_label(a.labels[i].key)
-                                        : a.label_names.names()[idx(a.labels[i].name)];
+            names[i] = a.labels_are_values
+                ? std::to_string(a.labels[i].value)
+                : (a.labels_are_ids ? atera_cell_label(a.labels[i].key)
+                                    : a.label_names.names()[idx(a.labels[i].name)]);
             order.push_back(i);
         }
         std::sort(order.begin(), order.end(),
@@ -2447,14 +2460,21 @@ void finish_prior_tables(const ChunkScanSpec& spec, const std::vector<ComponentA
         table.prior_names.reserve(n);
         table.prior_counts.reserve(n);
         table.prior_ids.reserve(n);
+        table.prior_values.reserve(a.labels_are_values ? n : 0);
         table.prior_keys.reserve(a.labels_are_ids ? n : 0);
         for (std::size_t rank = 0; rank < n; ++rank) {
             const PriorLabel& label = a.labels[order[rank]];
             table.prior_names.push_back(std::move(names[order[rank]]));
             table.prior_counts.push_back(label.count);
+            if (a.labels_are_values) table.prior_values.push_back(label.value);
             if (a.labels_are_ids) table.prior_keys.push_back(label.key);
-            table.prior_ids.push_back(label.count >= spec.min_molecules_per_segment
-                                      ? static_cast<int>(rank) + 1 : 0);
+            if (a.labels_are_values) {
+                table.prior_ids.push_back(label.count >= spec.min_molecules_per_segment
+                                          ? label.value : 0);
+            } else {
+                table.prior_ids.push_back(label.count >= spec.min_molecules_per_segment
+                                          ? static_cast<int>(rank) + 1 : 0);
+            }
         }
         if (need_prior_cells) {
             ChunkPriorGeometry& g = table.prior_geometry;
@@ -2493,6 +2513,22 @@ void finish_prior_tables(const ChunkScanSpec& spec, const std::vector<ComponentA
 
         table.scale = spec.table_scale;
         if (!want_scale) continue;
+        if (spec.prior.type == PriorInputType::Image) {
+            std::vector<std::size_t> areas;
+            for (std::size_t rank = 0; rank < n; ++rank) {
+                if (table.prior_ids[rank] <= 0) continue;
+                const std::size_t area = a.labels[order[rank]].pixel_area;
+                if (area > 0) areas.push_back(area);
+            }
+            try {
+                std::tie(table.scale, table.scale_std) = estimate_scale_from_image_areas(areas);
+            } catch (const std::exception& e) {
+                spdlog::warn("Could not estimate scale from prior: {}", e.what());
+                table.scale = -1.0;
+                table.scale_std = -1.0;
+            }
+            continue;
+        }
         // The monolith's estimate: the centroid of the label's stored rows, for
         // the labels with enough of them.
         std::vector<std::size_t> centres;
@@ -2531,14 +2567,20 @@ ChunkTableResult scan_chunk_tables(const ChunkScanSpec& spec) {
         throw std::runtime_error("chunk tables: prior column '" + spec.prior.column_name +
                                  "' not found in '" + spec.input + "'");
     }
-    const bool want_scale = spec.estimate_scale_from_prior && prior_column;
-    const bool need_prior_cells = spec.need_prior_cells && prior_column;
+    const bool file_prior = spec.prior.type == PriorInputType::Image ||
+                            spec.prior.type == PriorInputType::Boundary;
+    const bool image_prior = spec.prior.type == PriorInputType::Image;
+    const bool boundary_prior = spec.prior.type == PriorInputType::Boundary;
+    const bool any_prior = prior_column || file_prior;
+    const bool want_scale = spec.estimate_scale_from_prior && any_prior;
+    const bool need_prior_cells = spec.need_prior_cells && any_prior;
     if (need_prior_cells && spec.plan_grid == nullptr) {
         throw std::invalid_argument(
             "chunk tables: prior-cell geometry needs the plan grid (ChunkScanSpec::plan_grid)");
     }
-    const bool need_prior = (spec.need_prior_counts || want_scale || need_prior_cells) &&
-                            prior_column;
+    const bool need_prior = file_prior ||
+                            ((spec.need_prior_counts || want_scale || need_prior_cells) &&
+                             prior_column);
     // The prior labels are counted over the stored rows (the loader's rule):
     // the counts of the first pass are final unless --min-molecules-per-gene
     // drops genes, and the rescan below recounts them then.
@@ -2597,6 +2639,17 @@ ChunkTableResult scan_chunk_tables(const ChunkScanSpec& spec) {
         }
         return a.label_of_name[idx(id)];
     };
+    auto label_index_value = [&](ComponentAcc& a, int value) -> int {
+        a.labels_are_values = true;
+        const auto it = a.label_of_value.find(value);
+        if (it != a.label_of_value.end()) return it->second;
+        const int index = static_cast<int>(a.labels.size());
+        a.label_of_value.emplace(value, index);
+        PriorLabel label;
+        label.value = value;
+        a.labels.push_back(label);
+        return index;
+    };
     // One row's label: its count (the first pass counts the kept genes, the
     // rescan the stored rows) and/or the sums of its stored row (the scale
     // estimate's centroids and, with `need_prior_cells`, the geometry), with the
@@ -2621,6 +2674,31 @@ ChunkTableResult scan_chunk_tables(const ChunkScanSpec& spec) {
         label.sum.note(row.x, row.y, row.z, static_cast<std::int32_t>(bin));
     };
 
+    const PriorImageWindow image_meta = image_prior ? image_prior_window(spec.prior.path)
+                                                    : PriorImageWindow{};
+    std::vector<PriorImageWindow> image_windows(static_cast<std::size_t>(max_component) + 1);
+    std::vector<PriorBounds> prior_bounds(static_cast<std::size_t>(max_component) + 1);
+    if (image_prior) {
+        for (int c = 1; c <= max_component; ++c) image_windows[idx(c)] = image_meta;
+    }
+    auto note_bounds_row = [&](int c, const TableRow& row) {
+        if (image_prior) {
+            note_image_window_point(image_windows[idx(c)], row.x, row.y);
+        } else if (boundary_prior) {
+            PriorBounds& b = prior_bounds[idx(c)];
+            if (!b.valid) {
+                b.valid = true;
+                b.min_x = b.max_x = row.x;
+                b.min_y = b.max_y = row.y;
+            } else {
+                b.min_x = std::min(b.min_x, row.x);
+                b.max_x = std::max(b.max_x, row.x);
+                b.min_y = std::min(b.min_y, row.y);
+                b.max_y = std::max(b.max_y, row.y);
+            }
+        }
+    };
+
     result.n_rows = 0;
     result.passes = 1;
     input.for_each_row(scan_cols, [&](const TableRow& row) {
@@ -2634,6 +2712,10 @@ ChunkTableResult scan_chunk_tables(const ChunkScanSpec& spec) {
             ++a.genes[g];
         }
         if (has_z) a.note_z(row.z);
+        if (file_prior) {
+            if (keep_gene) note_bounds_row(c, row);
+            return;
+        }
         if (!need_prior && !need_prior_cells) return;
         // The kept-gene rule's counts are exact only when every counted gene
         // survives the gene table (then the second scan selects exactly these
@@ -2645,7 +2727,7 @@ ChunkTableResult scan_chunk_tables(const ChunkScanSpec& spec) {
 
     // The gene tables decide which rows the store keeps.
     const std::int64_t min_genes = std::max<std::int64_t>(1, spec.molecules.min_molecules_per_gene);
-    finish_gene_tables(spec, input, acc, max_component, prior_column, result);
+    finish_gene_tables(spec, input, acc, max_component, any_prior, file_prior, result);
 
     // A second pass is needed only when --min-molecules-per-gene drops rows:
     // the kept-gene prior rule then counts only the stored rows, and the scale
@@ -2662,7 +2744,81 @@ ChunkTableResult scan_chunk_tables(const ChunkScanSpec& spec) {
             }
         }
     }
-    if ((defer_prior || need_prior_cells || want_scale) && genes_dropped) {
+    if (file_prior) {
+        const std::int64_t n_table_genes = static_cast<std::int64_t>(input.gene_names().size());
+        std::vector<std::vector<char>> kept_genes(idx(max_component) + 1);
+        for (int c = 1; c <= max_component; ++c) {
+            const ComponentAcc& a = acc[idx(c)];
+            auto& kept = kept_genes[idx(c)];
+            kept.assign(idx(n_table_genes), 0);
+            for (std::size_t g = 0; g < a.genes.size() && g < kept.size(); ++g) {
+                kept[g] = a.genes[g] >= min_genes ? 1 : 0;
+            }
+        }
+        if (genes_dropped) {
+            if (image_prior) {
+                for (int c = 1; c <= max_component; ++c) image_windows[idx(c)] = image_meta;
+            } else {
+                std::fill(prior_bounds.begin(), prior_bounds.end(), PriorBounds{});
+            }
+            ScanColumns bounds_cols = scan_cols;
+            bounds_cols.transcript_id = bounds_cols.confidence = bounds_cols.cluster = false;
+            input.for_each_row(bounds_cols, [&](const TableRow& row) {
+                const int c = spec.components.component_of(row.x, row.y);
+                if (c <= 0 || c > max_component) return;
+                const auto& kept = kept_genes[idx(c)];
+                const auto g = idx(row.gene);
+                if (g >= kept.size() || !kept[g]) return;
+                note_bounds_row(c, row);
+            });
+            ++result.passes;
+        }
+        for (int c = 1; c <= max_component; ++c) {
+            acc[idx(c)].image_window = image_prior ? image_windows[idx(c)] : PriorImageWindow{};
+            acc[idx(c)].prior_bounds = prior_bounds[idx(c)];
+        }
+        const bool centroid = need_prior_cells || want_scale;
+        ScanColumns prior_cols = scan_cols;
+        prior_cols.transcript_id = prior_cols.confidence = prior_cols.cluster = false;
+        for (int target = 1; target <= max_component; ++target) {
+            const auto& kept = kept_genes[idx(target)];
+            if (std::find(kept.begin(), kept.end(), static_cast<char>(1)) == kept.end()) continue;
+            std::unique_ptr<ImagePriorLabeler> image_labeler;
+            std::unique_ptr<BoundaryPriorLabeler> boundary_labeler;
+            if (image_prior) {
+                image_labeler = std::make_unique<ImagePriorLabeler>(spec.prior.path);
+                image_labeler->prepare(image_windows[idx(target)]);
+            } else {
+                boundary_labeler = std::make_unique<BoundaryPriorLabeler>(
+                    spec.prior.path, &prior_bounds[idx(target)]);
+            }
+            input.for_each_row(prior_cols, [&](const TableRow& row) {
+                const int c = spec.components.component_of(row.x, row.y);
+                if (c != target) return;
+                const auto g = idx(row.gene);
+                if (g >= kept.size() || !kept[g]) return;
+                const int label = image_prior ? image_labeler->label(row.x, row.y)
+                                              : boundary_labeler->label(row.x, row.y);
+                ComponentAcc& a = acc[idx(target)];
+                if (label <= 0) {
+                    if (need_prior_cells) ++a.unassigned_prior_rows;
+                    return;
+                }
+                const int index = label_index_value(a, label);
+                PriorLabel& pl = a.labels[idx(index)];
+                ++pl.count;
+                if (image_prior) pl.pixel_area = image_labeler->area(label);
+                if (!centroid) return;
+                std::int64_t bin = -1;
+                if (need_prior_cells) {
+                    bin = spec.plan_grid->index_of(row.x, row.y);
+                    if (bin < 0) return;
+                }
+                pl.sum.note(row.x, row.y, row.z, static_cast<std::int32_t>(bin));
+            });
+            ++result.passes;
+        }
+    } else if ((defer_prior || need_prior_cells || want_scale) && genes_dropped) {
         result.passes = 2;
         // Discard what the first pass counted under the wider row set; the
         // scan below recomputes it in the same (input) order.
@@ -2979,6 +3135,11 @@ std::string store_fingerprint(const ChunkPlan& plan, const ChunkScanSpec& spec,
     } else {
         files.emplace_back(spec.input);
     }
+    if ((spec.prior.type == PriorInputType::Image || spec.prior.type == PriorInputType::Boundary) &&
+        !spec.prior.path.empty() && fs::is_regular_file(spec.prior.path, ec)) {
+        files.emplace_back(spec.prior.path);
+    }
+    std::sort(files.begin(), files.end());
     for (const fs::path& file : files) {
         h.update_string(file.string());
         const std::uint64_t size = fs::file_size(file, ec);
@@ -2989,13 +3150,15 @@ std::string store_fingerprint(const ChunkPlan& plan, const ChunkScanSpec& spec,
     const MoleculeInputOptions& m = spec.molecules;
     for (const std::string* text : {&m.x_col, &m.y_col, &m.z_col, &m.gene_col, &m.qv_col,
                                     &m.exclude_genes, &spec.prior.column_name,
-                                    &spec.prior.unassigned_label, &spec.prior.fov_column}) {
+                                    &spec.prior.unassigned_label, &spec.prior.fov_column,
+                                    &spec.prior.path}) {
         h.update_string(*text);
     }
     hash_doubles(h, {m.min_qv, m.x_min, m.x_max, m.y_min, m.y_max, m.z_min, m.z_max,
                      m.coordinate_scale, m.z_coordinate_scale});
     const std::int64_t ints[] = {m.force_2d, m.min_molecules_per_gene, m.ignore_input_errors,
                                  static_cast<std::int64_t>(spec.prior.type),
+                                 spec.min_molecules_per_segment,
                                  plan.params.chunk_every_component};
     h.update(ints, sizeof(ints));
     h.update_string(spec.components.to_json());
@@ -3023,7 +3186,9 @@ std::string store_fingerprint(const ChunkPlan& plan, const ChunkScanSpec& spec,
         h.update_vector(t.gene_counts);
         h.update_vector(t.prior_keys);
         h.update_vector(t.prior_ids);
-        hash_doubles(h, {t.scale, t.scale_std, t.has_prior_column ? 1.0 : 0.0});
+        h.update_vector(t.prior_values);
+        hash_doubles(h, {t.scale, t.scale_std, t.has_prior_column ? 1.0 : 0.0,
+                         t.labels_are_values ? 1.0 : 0.0});
     }
     char hex[17];
     std::snprintf(hex, sizeof(hex), "%016llx", static_cast<unsigned long long>(h.digest()));
@@ -3074,7 +3239,9 @@ ChunkStoreMeta write_chunk_store(const ChunkPlan& plan, const ChunkScanSpec& spe
     if (table_info.input_has_transcript_id) meta.flags |= kChunkHasTranscriptId;
     if (table_info.input_has_confidence) meta.flags |= kChunkHasConfidence;
     if (table_info.input_has_cluster) meta.flags |= kChunkHasCluster;
-    if (spec.prior.type == PriorInputType::Column && !spec.prior.column_name.empty()) {
+    if ((spec.prior.type == PriorInputType::Column && !spec.prior.column_name.empty()) ||
+        spec.prior.type == PriorInputType::Image ||
+        spec.prior.type == PriorInputType::Boundary) {
         meta.flags |= kChunkHasPrior;
     }
     const ChunkRecordLayout layout = ChunkRecordLayout::from_flags(meta.flags);
@@ -3096,11 +3263,13 @@ ChunkStoreMeta write_chunk_store(const ChunkPlan& plan, const ChunkScanSpec& spe
         /// pass), so one lookup per row and no string per row.
         std::unordered_map<std::string_view, int> prior_index_by_name;
         std::unordered_map<std::uint64_t, int> prior_index_by_id;
+        std::unordered_map<int, int> prior_index_by_value;
         /// The snapped chunk of every prior label, parallel to prior_names
         /// (0: the label keeps the geometric rule).
         std::vector<std::int32_t> prior_chunk;
         bool has_prior = false;
         bool by_id = false;
+        bool by_value = false;
         bool is_3d = false;
     };
     std::unordered_map<int, Lookup> lookups;
@@ -3113,8 +3282,10 @@ ChunkStoreMeta write_chunk_store(const ChunkPlan& plan, const ChunkScanSpec& spe
         l.has_prior = t.has_prior_column;
         l.prior_chunk.assign(t.prior_names.size(), 0);
         l.by_id = !t.prior_keys.empty();
+        l.by_value = t.labels_are_values;
         for (std::size_t i = 0; i < t.prior_names.size(); ++i) {
-            if (l.by_id) l.prior_index_by_id.emplace(t.prior_keys[i], static_cast<int>(i));
+            if (l.by_value) l.prior_index_by_value.emplace(t.prior_values[i], static_cast<int>(i));
+            else if (l.by_id) l.prior_index_by_id.emplace(t.prior_keys[i], static_cast<int>(i));
             else l.prior_index_by_name.emplace(t.prior_names[i], static_cast<int>(i));
         }
         for (const auto& r : plan.prior_results) {
@@ -3189,9 +3360,14 @@ ChunkStoreMeta write_chunk_store(const ChunkPlan& plan, const ChunkScanSpec& spe
     // own boxes.
     const ChunkHaloProbe halo_probe(plan);
     std::vector<int> halo_candidates;
-    input.for_each_row(scan_cols, [&](const TableRow& row) {
+    const bool file_prior = spec.prior.type == PriorInputType::Image ||
+                            spec.prior.type == PriorInputType::Boundary;
+    auto process_row = [&](const TableRow& row, int only_component,
+                           ImagePriorLabeler* image_labeler,
+                           BoundaryPriorLabeler* boundary_labeler) {
         const int c = spec.components.component_of(row.x, row.y);
         if (c <= 0 || c > max_component) return;
+        if (only_component > 0 && c != only_component) return;
         Lookup* lookup = nullptr;
         const auto lit = lookups.find(c);
         if (lit != lookups.end()) lookup = &lit->second;
@@ -3218,7 +3394,15 @@ ChunkStoreMeta write_chunk_store(const ChunkPlan& plan, const ChunkScanSpec& spe
         int prior = 0;
         int prior_index = -1;
         if (lookup->has_prior) {
-            if (lookup->by_id) {
+            if (file_prior) {
+                const int label = image_labeler != nullptr
+                    ? image_labeler->label(row.x, row.y)
+                    : boundary_labeler->label(row.x, row.y);
+                if (label > 0) {
+                    const auto it = lookup->prior_index_by_value.find(label);
+                    if (it != lookup->prior_index_by_value.end()) prior_index = it->second;
+                }
+            } else if (lookup->by_id) {
                 if (row.has_prior_id &&
                     row.prior_id != std::numeric_limits<std::uint64_t>::max()) {
                     const auto it = lookup->prior_index_by_id.find(row.prior_id);
@@ -3276,7 +3460,34 @@ ChunkStoreMeta write_chunk_store(const ChunkPlan& plan, const ChunkScanSpec& spe
                 write_row(halo_chunk, true);
             }
         }
-    });
+    };
+    if (file_prior) {
+        const bool image_prior = spec.prior.type == PriorInputType::Image;
+        for (const auto& table : tables) {
+            bool has_chunk = false;
+            for (const auto& chunk : plan.chunks) {
+                if (chunk.component == table.component) { has_chunk = true; break; }
+            }
+            if (!has_chunk) continue;
+            std::unique_ptr<ImagePriorLabeler> image_labeler;
+            std::unique_ptr<BoundaryPriorLabeler> boundary_labeler;
+            if (image_prior) {
+                image_labeler = std::make_unique<ImagePriorLabeler>(spec.prior.path);
+                image_labeler->prepare(table.image_window);
+            } else {
+                boundary_labeler = std::make_unique<BoundaryPriorLabeler>(
+                    spec.prior.path, &table.prior_bounds);
+            }
+            input.for_each_row(scan_cols, [&](const TableRow& row) {
+                process_row(row, table.component, image_labeler.get(), boundary_labeler.get());
+            });
+            flush_all();
+        }
+    } else {
+        input.for_each_row(scan_cols, [&](const TableRow& row) {
+            process_row(row, 0, nullptr, nullptr);
+        });
+    }
     // The loader's verdict on the invalid rows: dropped with a warning, or the
     // run stops above 0.1 % (unless --ignore-input-errors).
     input.check_input(true);

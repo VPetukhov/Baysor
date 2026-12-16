@@ -98,6 +98,14 @@ All notable changes to the C++ line of Baysor are documented here.
 
 ### Changed
 
+- **Chunked runs accept every prior type and, on a one-chunk piece, every
+  clustering method.** Image label masks and boundary tables are labelled in
+  the store pass and behave like a column prior for cut pieces too; a piece
+  that fits one chunk runs `louvain` and `leiden` on the loaded chunk and
+  writes the monolith's outputs bit for bit. Only a piece cut into several
+  chunks with `louvain`/`leiden` still falls back to one monolith run per
+  piece with a warning. A one-chunk `louvain`/`leiden` run may peak like the
+  monolith of that piece.
 - **The resource estimate is refitted to the current code.** `--dry-run` and
   the after-load estimate predict peak memory, CPU and wall time from the
   measurements of this build: 88 MiB + 219 B per molecule (120 B in 3D), the

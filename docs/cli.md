@@ -97,8 +97,8 @@ also apply to `preview` and `segfree`.
 | `--chunk-size` | from `--memory-limit` | Molecules in a chunk core, the hard core cap: a [tissue piece](resources.md#chunks) above it is cut into chunks, whose core and halo rows are written to a scratch store, and their shared parameters are fitted from all chunks together. An explicit value overrides the derived core cap but not the memory limit's cap on core + halo. `run` only. |
 | `--chunk-target` | `0.9` | Target chunk core as a fraction of the derived core cap. The plan aims below the cap so the seams can move mass up to it; `1` targets the cap itself, which gives the fewest chunks the cap allows. `run` only. |
 | `--chunk-scratch` | `<output>/chunks` | Scratch directory of the chunk store. `run` only. |
-| `--chunk-halo` | `6 x scale` | Halo of a chunk in coordinate units; by default six times the scale (estimated from a column prior when it is not given). `run` only. |
-| `--no-chunk-prior-cells` | off | Do not snap whole prior cells into one chunk: with a column prior, every eligible cell is normally kept whole (all its molecules are core in one chunk) and the seams prefer not to cross cells; this flag restores the pure geometric rule. `run` only. |
+| `--chunk-halo` | `6 x scale` | Halo of a chunk in coordinate units; by default six times the scale (estimated from the prior when it is not given). `run` only. |
+| `--no-chunk-prior-cells` | off | Do not snap whole prior cells into one chunk: with a prior, every eligible cell is normally kept whole (all its molecules are core in one chunk) and the seams prefer not to cross cells; this flag restores the pure geometric rule. `run` only. |
 | `--no-chunks` | off | Do not plan chunks: a piece above the chunk cap is segmented in one run, which needs its whole memory. `run` only. |
 | `--keep-scratch` | off | Keep the chunk store when a run no longer needs it. `run` only. |
 

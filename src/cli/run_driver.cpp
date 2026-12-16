@@ -32,6 +32,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <map>
 #include <sstream>
 #include <stdexcept>
 
@@ -412,13 +413,21 @@ int cmd_run(
         chunk_work = prepare_chunks(*components, coordinates, opts, /*need_tables=*/true);
     }
     if (chunk_work && chunk_work->needed &&
-        opts.segmentation.cluster_method != ClusterMethod::None &&
-        opts.segmentation.cluster_method != ClusterMethod::Mrf) {
-        chunk_work->needed = false;
-        chunk_work->monolith_reason = fmt::format(
-            "{} clustering is not supported for a tissue piece that is cut into chunks (the "
-            "shared molecule clusters of a chunked piece are fitted with the MRF method)",
-            cluster_method_to_string(opts.segmentation.cluster_method));
+        (opts.segmentation.cluster_method == ClusterMethod::Louvain ||
+         opts.segmentation.cluster_method == ClusterMethod::Leiden)) {
+        std::map<int, int> chunks_per_piece;
+        for (const auto& chunk : chunk_work->plan.chunks) ++chunks_per_piece[chunk.component];
+        bool cut_piece = false;
+        for (const auto& [component, n_chunks] : chunks_per_piece) {
+            if (n_chunks > 1) { cut_piece = true; break; }
+        }
+        if (cut_piece) {
+            chunk_work->needed = false;
+            chunk_work->monolith_reason = fmt::format(
+                "{} clustering is not supported for a tissue piece cut into several chunks (a "
+                "one-chunk piece accepts it; the clusters are fitted per piece, not across the "
+                "chunks of a cut piece)", cluster_method_to_string(opts.segmentation.cluster_method));
+        }
     }
     if (chunk_work && !chunk_work->monolith_reason.empty() &&
         !fall_back_to_the_monolith(*components, chunk_work->monolith_reason)) {

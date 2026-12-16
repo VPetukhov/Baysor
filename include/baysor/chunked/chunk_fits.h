@@ -215,6 +215,13 @@ struct ChunkFitOptions {
     double cluster_tolerance = 0.01;
     double cluster_mrf_weight = 1.0;
     int cluster_max_iters = -1;
+    /// The graph clustering options (Louvain/Leiden); one-chunk pieces run the
+    /// monolith's clustering on the loaded chunk and share its NCV basis.
+    double cluster_resolution = 1.0;
+    int cluster_graph_k = 15;
+    int cluster_spatial_k = 0;
+    int cluster_n_dims = 20;
+    int cluster_basis_sample_size = 100000;
     /// Today's ICA switch: dense gene-pair matrix and dense whitening up to
     /// this many genes, the sparse matrix and truncated whitening above.
     int dense_whitening_max_genes = 3000;
