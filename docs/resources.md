@@ -361,10 +361,11 @@ only.
 Slides often carry several separate sections, and a tissue microarray carries
 dozens of cores. Before it loads the molecules, `baysor run` finds these
 disconnected tissue pieces (*components*) with one streaming pass over the
-input. When there are two or more, it segments them one at a time, each on its
-own, so the peak memory is that of the largest piece instead of the whole
-slide (see [Split runs](#split-runs) below). A dataset with one piece runs
-exactly as before.
+input. When there are two or more, every piece goes through the chunk store:
+a small piece is one chunk, a large piece is cut into chunks, and the pieces
+are fitted and segmented one at a time (see [Split runs](#split-runs) below).
+A dataset with one piece runs exactly as before (a monolith, or chunks above
+the chunk thresholds).
 
 When the data is one piece, the log has one line:
 
@@ -514,10 +515,19 @@ monolith memory estimate is above `--memory-limit` also goes through the chunk
 line, as a single chunk: its stages are then bounded by the limit and it writes
 the monolith's data outputs (the one-chunk identity), while the dry run says
 that it runs as one chunk because its monolith estimate is above the limit.
-Pieces outside that window run as before and write no scratch; `--no-chunks`
-keeps the monolith for every piece. Separate pieces stay independent, and the
-plan is a pure function of the piece's 16-unit grids and the options: the input
-row order, the thread count and the machine do not change it.
+A single piece outside that window runs as before, as a monolith, and writes
+no scratch. **Every multi-piece run goes through the chunk store**: a piece
+below the thresholds is one chunk (`--no-chunks` with several pieces keeps
+each piece as one chunk and cuts none, but still writes the store), and
+`--no-components` segments the whole dataset as one monolith run. Separate
+pieces stay independent, and the plan is a pure function of the piece's
+16-unit grids and the options: the input row order, the thread count and the
+machine do not change it. A multi-piece run with `louvain`/`leiden` clustering
+keeps a piece that would be cut as one chunk (the whole piece in memory) with
+a warning that states its estimated peak; it stops only when that estimate is
+above the active memory the machine has. A single piece that would be cut with
+`louvain`/`leiden` falls back to the monolith with the same warning, as
+before.
 
 **`--memory-limit` (default 6 GiB) is the primary control, not a molecule
 count.** Every per-chunk stage is predicted to run within the limit by its own
@@ -687,19 +697,19 @@ chunks.
   chunk cap is now cut into chunks (it used to fall back to the monolith above
   the limit), so its results come from the chunk line. A piece cut into
   several chunks accepts every prior type and `mrf`/`none` clustering;
-  `louvain` and `leiden` need the shared clusters across chunks, so a run whose
-  piece is cut with them falls back to segmenting each piece in one run, with a
-  warning that states the predicted peak memory, and stops only when that peak
-  is above the memory the machine has available. An `mrf`/`none` one-chunk
-  piece keeps the chunk line's bounded stages; a one-chunk piece with
-  `louvain`/`leiden` holds the piece's graph clustering and NCV basis and may
-  peak like a monolith run of that piece.
+  `louvain` and `leiden` need the shared clusters across chunks, so in a
+  multi-piece run a cut piece runs as one chunk with a warning that states its
+  estimated peak and stops only when that estimate is above the available
+  memory; a single piece cut into chunks falls back to the monolith with the
+  same warning. An `mrf`/`none` one-chunk piece keeps the chunk line's bounded
+  stages; a one-chunk piece with `louvain`/`leiden` holds the piece's graph
+  clustering and NCV basis and may peak like a monolith run of that piece.
 - **Measuring.** `BAYSOR_CHUNK_MEM_TRACE=1` makes a chunked run log the peak
   RSS of every stage (`Memory stage '<stage>' ...`) and its own true run peak
   in `run_info.json`; each stage resets the process's high-water mark, so
   without the trace `/usr/bin/time` is exact.
 
-A chunked `--dry-run` prints the plan: first the routing line of every piece
+A chunked or multi-piece `--dry-run` prints the plan: first the routing line of every piece
 that runs as one chunk because its monolith estimate is above `--memory-limit`
 (`Piece N runs as one chunk: its monolith estimate X is above --memory-limit
 Y.`), then per chunk the predicted initial cells, the predicted peak and the
@@ -722,126 +732,89 @@ crop; the run measured 312 MiB and 297 MiB of stage peak in the trace).
 
 ### Split runs {#split-runs}
 
-With two or more components, `baysor run` segments each component on its own,
-one after the other, and then merges the outputs:
+With two or more tissue pieces, `baysor run` sends every piece through the
+chunk store and writes the run's output files once:
 
-```
-[info] The run is split into 2 components: each is segmented on its own, one at a time, into 'out/components', then the outputs are merged. Predicted peak memory: 7.39 GiB (the largest component; 13.8 GiB for the whole dataset at once).
-[info] ==================== component 1/2: 11,384,343 molecules, predicted peak 7.39 GiB ====================
-...
-[info] Component 1/2 done: 11,384,343 molecules, 17776 genes, 43,334 cells, scale 4.00 (939 s).
-```
+- each piece is fitted and segmented on its own rows, with its own gene list
+  and `--min-molecules-per-gene` filter, scale (from the prior unless
+  `--scale` is given), initial cell count, noise model, graph, clustering and
+  NCV colours; no parameter is shared between pieces;
+- a piece below the chunk thresholds is one chunk; a piece above them is cut
+  into chunks and stitched as [described above](#chunks);
+- the run writes the molecule table, cell statistics, polygons (2D and 3D),
+  count matrices (with the expected counts) and, with `-p`, one HTML report
+  directly from the chunks' fragments, piece after piece.
 
-**Each component is a separate run.** Its results are those of a separate
-`baysor run` with the same options on a table that holds only the
-component's rows, in input order: the run loads only those rows (one pass
-over the input per component, with the component map as a row filter) and
-estimates everything on them, i.e. its own gene list and
-`--min-molecules-per-gene` filter, scale (from the prior, unless `--scale` is
-given), initial cell count, noise model, molecule graph, molecule clusters,
-NCV colours and iteration stop. No parameter is shared between components.
-This is what makes the split safe: the components are farther apart than every
-neighbourhood Baysor uses (see the gap above), so the segmentation of a
-component does not depend on the others.
+**What the outputs contain.** Every molecule and every cell has the id of its
+piece in a column `component` (in the molecule table right before `is_noise`,
+which stays last; the last column of the cell statistics), and the Loom count
+matrix in the column attribute `component`. Molecules are grouped by piece
+(piece 1 first), in input order within each. Cells are numbered after those
+of the previous pieces (`cell_<n>` of a piece is `cell_<n + cell_offset>`;
+the offsets are in `run_info.json`), so they are unique over the dataset and
+stay integers (`GeometryCollectionLegacy` too). The count matrices have the
+union of the pieces' genes, sorted, with 0 counts for a gene a piece does not
+have. `run_info.json` lists each piece with its molecules, genes, cells, cell
+offset, scale, iterations, time and status (`complete`, `completed with
+errors`, or `failed: <message>`). The parameters are the run's; there are no
+per-piece dumps. Molecule clusters (`cluster`) and NCV colours (`ncv_color`)
+are computed per piece and cannot be compared across pieces.
 
-**Outputs.** Each component's complete outputs, in the selected output style
-and usable on their own (a TMA core, for example), are written to
-`<output>/components/<id>/`, with its own log, parameter dump (the effective
-parameters of that component) and, with `-p`, its own HTML reports. Then the
-top-level files are merged from them by streaming (the merge holds one block
-of rows or cells at a time, never the whole dataset):
+**What changes for a user of a multi-piece run.**
 
-- the molecule table, cell statistics, polygons (2D and 3D) and count
-  matrices (with the expected counts) of the whole dataset, in the usual
-  names and formats;
-- every molecule and every cell has the id of its component in a column
-  `component` (in the molecule table right before `is_noise`, which stays
-  last; the last column of the cell statistics), and the Loom count matrix in
-  the column attribute `component`;
-- the molecules are grouped by component (component 1 first), in input order
-  within each component;
-- cells are renamed so that they are unique over the dataset and stay
-  integers (`GeometryCollectionLegacy`): the cells of component *c* are
-  numbered after those of components 1 to *c* - 1, i.e. `cell_<n>` of a piece
-  is `cell_<n + offset>` at the top level, with the offsets in
-  `run_info.json` (in the plain split run `cell_<n>` is in
-  `components/<c>/`);
-- the count matrices have the union of the components' gene lists, in the
-  usual (sorted) order; a gene a component does not have counts 0 in its
-  cells;
-- `run_info.json` has a `components` block (each component's molecules,
-  genes, cells, cell offset, scale, iterations and time);
-- `report.html` (`-p`): for a run whose pieces are cut into chunks, the
-  top-level `report.html` is the whole run's report (the split section shows
-  the pieces and chunks; see [HTML reports](reports.md#chunked-runs));
-  otherwise it is one overview: the map of the components with their ids, a
-  table of the components and links to their own `report.html` (it does not
-  load the molecules).
+- **No per-piece output directories or logs.** There is no `components/<id>/`
+  directory, per-piece `component.json` or `report.html`, or per-piece
+  `run_info.json`; the top-level files are the only outputs. A fresh run into
+  a directory that still holds an older build's numeric `components/<id>/`
+  directories removes them (other files there are left alone).
+- **One report, from a sample.** With `-p`, `report.html` covers the whole run:
+  its *Split run* section shows the pieces, chunks and shared parameters. A
+  multi-piece run can sample the report molecules (one in K when the run
+  exceeds the report memory cap) instead of writing one report per piece.
+- **Scratch space of about the input size.** Every multi-piece run writes the
+  chunk store plus the fits, stitch and finalisation scratch under
+  `<output>/chunks` (or `--chunk-scratch`), about as large as the input rows,
+  and removes it at the end unless `--keep-scratch` is given. There is no
+  checkpoint inside a piece's BMM iteration loop: the resume unit is a chunk.
+  `--no-chunks` with several pieces still uses the store with one chunk per
+  piece (nothing is cut), so its scratch cost stays.
+- **One input pass.** The detection, tables and store passes read the input a
+  fixed number of times whatever the number of pieces, instead of once more
+  per piece.
+- **Failed piece.** A piece that fails a dataset-level check (for example a
+  prior that covers less than 1 % of its molecules, or a segmentation with 0
+  cells) is recorded as `failed: <message>`, left out of the written files,
+  and the other pieces are written; the run exits with code 3. `--resume`
+  keeps the finished chunks of the other pieces and retries the failed one.
+- **Resume.** `--resume` keeps completed chunk results (`.seg`, stitch and
+  finalisation fragments) whose fingerprints match and writes the shared
+  files again from them. Another thread count is accepted; other
+  result-affecting parameters are refused and named. Output-only changes
+  redo the output steps: polygon style, report and output style changes
+  rewrite the affected files from the kept chunk results, while a changed
+  `--ncv-method` (or neighbourhood size) segments the chunks again with the
+  new fits. A completed run removes the scratch unless `--keep-scratch`, so
+  `--resume` needs an interrupted run or `--keep-scratch`; a run with a
+  failed step keeps its scratch.
+- **Errors and exit codes.** With `-p` a failed report, a failed optional
+  polygon stage or a failed piece ends with exit code 3 and keeps the scratch
+  so `--resume` can redo the failed step. With `louvain`/`leiden`, a cut piece
+  of a multi-piece run runs as one chunk with a warning stating its estimated
+  peak and stops only if that estimate exceeds available memory; a single
+  piece cut into chunks falls back to the monolith with a warning, as before.
+- **`--dry-run`** of a multi-piece dataset prints the chunk plan of the run
+  that will execute (one chunk per small piece, cuts of large pieces, predicted
+  peaks and scratch estimate), not a separate split plan.
 
-Molecule clusters (`cluster`) and NCV colours (`ncv_color`) are computed per
-component: cluster 2 of one component has nothing to do with cluster 2 of
-another, and the colours of two components cannot be compared.
+**Memory and time.** The chunk plan bounds every chunk, and the pieces are
+fitted and segmented one at a time; `--dry-run` prints the plan and its
+predicted chunk peaks. The store and tables passes scan the input once, and
+each output file is written once without per-piece copies.
 
-**A plain split run keeps the per-component directories:** they are the
-components' own results, the source of the merge and the unit of `--resume`.
-They take as much disk space as the merged files (the outputs are stored
-twice); delete `components/` after the run if the merged files are all you
-need.
-
-**A chunked multi-piece run writes the merged files directly.** When any piece
-is cut into chunks (or goes through the chunk line as one chunk), the pieces
-are segmented and stitched from the chunk store and the run writes the
-top-level files once, piece after piece, without per-piece copies under
-`components/<id>/`. The files and their bytes are the same as a split run's
-merged files (the `component` columns, the union gene list and the offset cell
-numbers); the differences are:
-
-- there are no `components/<id>/` directories, so no per-piece logs, parameter
-  dumps, `report.html`, `component.json` or `run_info.json`; the top-level
-  parameter dump has the parameters as given (no per-piece effective dumps);
-- `run_info.json`'s `components` block lists the pieces without a `directory`;
-- with `-p`, `report.html` covers the whole run (see
-  [HTML reports](reports.md#chunked-runs));
-- `--resume` keeps the finished chunk results (their `.seg`, stitch and
-  finalisation fragments in the chunk scratch) and the shared fits are
-  recomputed; the shared output files are written again from the kept
-  fragments. There is no per-piece marker or checkpoint to keep a finished
-  piece on its own.
-
-The run therefore writes each output file once instead of writing per-piece
-copies and merging them: it needs half the output disk and one less read and
-write of every merged file (on a multi-piece slide, of the molecule table,
-count matrix and polygons too). Per-piece outputs for a TMA core or a separate
-re-run of one piece are not written; run on a table of that piece's molecules
-if you need them. The scratch store of the chunk line remains in
-`<output>/chunks` (or `--chunk-scratch`) while the run is in progress and is
-removed at the end unless `--keep-scratch` is given.
-
-**Memory and time.** The memory check before loading uses the largest
-component, and so does `--dry-run`: it says that the run will be split, prints
-the estimate of the largest component and the time summed over all
-components. Each component's own estimate is logged when it starts. Loading
-a component reads the input once more (the pass costs about as much as the
-detection pass above), and the merge reads and writes the outputs once.
-
-**Resume.** `--resume` keeps every component that finished (a
-`components/<id>/component.json` marker, written after its outputs) if the
-parameters and the partition are unchanged, continues the interrupted
-component from its checkpoint (in `components/<id>/checkpoint/`, or
-`<checkpoint-dir>/component_<id>/` with `--checkpoint-dir`) and runs the
-remaining ones, then merges. A component whose NCV colours, polygons or
-report failed (exit code 3) gets no marker: `--resume` redoes those steps from
-its post-segmentation checkpoint. A finished component is compared as a
-[checkpoint](checkpoints.md#resume) is: another thread count keeps it, other
-parameters that affect the results refuse the resume and are named, and other
-output options (the output-only keys, `--plot`, `--ncv-method`,
-`--output-style`, `--polygon-format`, `--count-matrix-format`) segment the
-component again, so that its outputs match them.
-
-The split works with every input (CSV, Parquet, Atera, the platform flags),
-2D and 3D data, priors from a column, an image mask or boundaries, a given or
-estimated `--scale`, `--crop` (the pieces are found inside the crop), both
-output styles, every polygon and count-matrix format and checkpoints.
+The multi-piece path works with every input (CSV, Parquet, Atera, the platform
+flags), 2D and 3D data, priors from a column, an image mask or boundaries, a
+given or estimated `--scale`, `--crop` (the pieces are found inside the crop),
+both output styles, every polygon and count-matrix format and checkpoints.
 
 ## Sizing a cluster job
 

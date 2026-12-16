@@ -34,7 +34,7 @@ One row per retained molecule (`N` rows). Column order:
 | `ncv_color` | NCV color as hex RGB, e.g. `#4F9BD5`, from [`--ncv-method`](reports.md#ncv-colours) `fast` (default) or `full`; absent with `--ncv-method no`. |
 | `assignment_confidence` | Assignment stability estimated from recent iteration history. |
 | `prior_segmentation` | Integer prior label the molecule was loaded with, as used by the segmentation; `0` means no prior label. Present whenever the run had a prior (`:column`, image or mask, or a platform preset's vendor cells). The value is the label from the input, not the BMM state. |
-| `component` | Only in a run with several tissue pieces (a [split run](#split-runs)): the id of the molecule's tissue piece. |
+| `component` | Only in a run with several tissue pieces (a [multi-piece run](#split-runs)): the id of the molecule's tissue piece. |
 | `is_noise` | Always last; `true` / `false`. |
 
 ### `segmentation_cell_stats.csv`
@@ -382,7 +382,7 @@ of bin `i = (floor(x / base_bin) >> level) - origin[0]`,
 
 When a [tissue piece is chunked](resources.md#chunks), the run's output files
 are written once for all pieces (see
-[chunked multi-piece runs](resources.md#split-runs)) and `components.json` gets a
+[multi-piece runs](resources.md#split-runs)) and `components.json` gets a
 top-level `chunks` block before `map`:
 
 ```json
@@ -428,8 +428,8 @@ format: their layouts are documented next to the code that reads them, and
 another build refuses them (run without `--resume`). The run estimates their
 peak size before the first byte is written and stops, with the estimate and the
 free space, instead of filling the disk; a successful run removes the scratch
-unless `--keep-scratch` is given. A chunked run's outputs are the usual files
-in the selected style (see [Split runs](#split-runs) for a run of several
+unless `--keep-scratch` is given. A chunked or multi-piece run writes the
+usual output files (see [Split runs](#split-runs) for a run of several
 pieces), and its `run_info.json` gets the block below.
 
 ### `run_info.json` chunks block {#run-info-chunks}
@@ -463,39 +463,26 @@ open by default. Dataset Overview keeps its stain/outline Insets.
 
 ## Split runs
 
-A dataset with two or more [tissue pieces](resources.md#split-runs) is
-segmented one piece at a time. In a **plain split run** (no piece cut into
-chunks) the output directory holds:
-
-- `components/<id>/`: the complete outputs of component `<id>` in the selected
-  style (as from a separate run on its molecules), with its own log,
-  parameter dump, `run_info.json` (with `component`), its `report.html`
-  with `--plot`, and `component.json`, the marker `--resume` uses (a later
-  run into the same directory without `--resume` removes the directories of
-  pieces it does not have);
-- the top-level files, merged from them, in the formats above with these
-  differences:
-
-A **chunked multi-piece run** (any piece cut into chunks or routed to the
-chunk line) writes the top-level files directly from the chunk fragments and
-has no `components/<id>/` directories, per-piece logs, parameter dumps,
-reports or markers (see
-[chunked multi-piece runs](resources.md#split-runs)). The top-level rules
-below are the same; its `components` list in `run_info.json` has no
-`directory` field.
+A dataset with two or more [tissue pieces](resources.md#split-runs) goes
+through the chunk store and the run writes one set of top-level files directly
+from the chunks' fragments. There are no `components/<id>/` directories,
+per-piece logs, parameter dumps, reports, `run_info.json` or `component.json`
+markers, and no per-piece effective parameter dumps (the top-level dump has
+the parameters as given). A fresh run into a directory holding an older run's
+numeric `components/<id>/` directories removes them.
 
 | File | Difference |
 | --- | --- |
 | molecule table (`segmentation.csv`, `molecules.parquet`) | A column `component` (int) right before `is_noise`, which stays the last column. Rows are grouped by component (1 first), in input order within each. |
 | cell statistics (`segmentation_cell_stats.csv`, `cells.parquet`) | A last column `component` (after `qc_flags`). |
-| polygon tables (`cell_boundaries.parquet`, `cell_boundaries_3d.parquet`) | A last column `component` (int), after `geometry`: `cell, n_vertices, geometry, component` (and `cell, layer, n_vertices, geometry, component` for the 3D file). The plain split run's per-piece files have no such column. |
-| all files with cells | Cells of component *c* are numbered after those of components 1 to *c* - 1: `cell_<n>` of a piece is `cell_<n + cell_offset>` (`cell_offset` in `run_info.json`; in the plain split run `cell_<n>` is in `components/<c>/`); `0` stays noise. `GeometryCollectionLegacy` ids are shifted the same way. |
+| polygon tables (`cell_boundaries.parquet`, `cell_boundaries_3d.parquet`) | A last column `component` (int), after `geometry`: `cell, n_vertices, geometry, component` (and `cell, layer, n_vertices, geometry, component` for the 3D file). |
+| all files with cells | Cells of component *c* are numbered after those of components 1 to *c* - 1: `cell_<n>` of a piece is `cell_<n + cell_offset>` (`cell_offset` in `run_info.json`); `0` stays noise. `GeometryCollectionLegacy` ids are shifted the same way. |
 | `segmentation_counts.loom` | `/row_attrs/Name` is the sorted union of the components' genes, with 0 counts for a gene a component does not have; `/col_attrs/component` (float64) is added; `CellID` is `1` … `C` over the merged cells; `/layers/expected` when every component has it. |
 | `feature_matrix*.h5`, `segmentation_counts*.tsv` | The union of the genes, as for Loom. |
 | `segmentation_polygons_3d.json` | The union of the components' layers; a layer holds the polygons of the components that have it (the z-bins of each component come from its own z range). |
 | `run_info.json` | A `components` block (below). |
-| `segmentation_params.dump.toml` / `run_params.toml` | The parameters as given; in the plain split run the effective ones (estimated scale, initial cells) are in each component's dump. A chunked run has one top-level dump. |
-| `report.html` (`--plot`) | The overview of the plain split run: the map of the components with their ids, a table of the components and links to `components/<id>/report.html`. A chunked multi-piece run writes the whole run's single `report.html` instead (see [Split runs](reports.md#chunked-runs)). |
+| `segmentation_params.dump.toml` / `run_params.toml` | The run's parameters as given (one top-level dump). |
+| `report.html` (`--plot`) | One report for the whole run, with a *Split run* section showing the pieces and chunks (see [Split runs](reports.md#chunked-runs)). |
 
 `cluster`, `max_cluster_frac` and `ncv_color` are computed per component:
 their values cannot be compared across components.
@@ -505,23 +492,22 @@ their values cannot be compared across components.
   "count": 2,
   "molecule_order": "grouped by component, input order within each",
   "list": [
-    {"id": 1, "directory": "components/1", "status": "complete", "molecules": 11384343,
+    {"id": 1, "status": "complete", "molecules": 11384343,
      "genes": 17776, "dims": 3, "cells": 43334, "max_cell_label": 43334, "cell_offset": 0,
      "scale": 4.0, "scale_std": "25%", "n_cells_init": 455372, "iterations": 100, "seconds": 939.3},
-    {"id": 2, "...": "..."}
+    {"id": 2, "status": "complete", "...": "..."}
   ]
 }
 ```
 
 `max_cell_label` is the largest cell number of the component (the next
 component's cells start after it); `status` is `complete`, `completed with
-errors` (an optional step failed, as for exit code 3), `failed: <message>` (a
-check of the piece's input failed, for example the prior covers less than 1 % of
-its molecules; the piece is absent from the merged files, the other pieces are
-merged and the run exits with code 3; `--resume` tries this piece again) or
-`kept from an earlier run` (`--resume`); `failed` and `kept` occur in the plain
-split run. A chunked multi-piece run lists its pieces without the `directory`
-field and has no per-piece `components/<id>/` files.
+errors` (an optional step failed, as for exit code 3) or `failed: <message>`
+(a check of the piece's input failed, for example the prior covers less than
+1 % of its molecules or its segmentation finished with 0 cells; the piece is
+absent from the written files, the other pieces are written and the run exits
+with code 3; `--resume` tries this piece again). There is no `directory`
+field; the pieces share the run's top-level files.
 
 ## Parquet bundle
 

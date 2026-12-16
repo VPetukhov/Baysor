@@ -84,8 +84,8 @@ int run_chunked_run(
 bool fall_back_to_the_monolith(const TissueComponents& tissue, const std::string& reason);
 
 /// Removes <output>/components/<id> for every id above `n_pieces` (all of them
-/// for a run that is not split): what an earlier run with more tissue pieces
-/// left in the output directory. Only directories named by a number.
+/// for `n_pieces == 0`): what an earlier build's multi-piece run left in the
+/// output directory. Only directories named by a number.
 void remove_stale_component_dirs(const std::string& output, std::size_t n_pieces);
 
 /// Bytes per stored molecule the chunk store would write: the flags of its

@@ -113,9 +113,11 @@ cell segmentation. The default is `mrf` with `4` clusters. Alternatives are
 For very large, high-gene-panel runs, try `--cluster-method louvain
 --n-clusters 10`. For graph methods, the cluster count is a target after
 merging communities; for `mrf` it is the fitted count. A chunked run accepts
-all four methods for a piece that fits one chunk; a piece cut into several
-chunks uses `mrf`/`none` and falls back to one run per piece for `louvain` and
-`leiden`. See the [CLI reference](cli.md#clustering) for advanced controls.
+all four methods for a piece that fits one chunk. A single piece cut into
+several chunks uses `mrf`/`none` and falls back to the monolith for `louvain`
+and `leiden` with a warning; in a multi-piece run a cut piece runs as one
+chunk with a warning stating its estimated peak and stops only if that
+estimate exceeds available memory. See the [CLI reference](cli.md#clustering) for advanced controls.
 
 The MRF EM stops after 21 consecutive iterations in which at most 0.1 % of the
 molecules change their confidence-weighted cluster probabilities by 0.01 or
@@ -335,8 +337,10 @@ warns (with remedies) when the prediction does not fit into the available
 memory or the cgroup limit; a chunked run logs the chunk plan instead, with
 every chunk's predicted peak and a warning about the largest one. A piece
 below the chunk cap whose monolith estimate is above `--memory-limit` runs as
-one chunk through the chunk line and the dry run names that routing; pieces
-outside that window run as before (see [chunks](resources.md#chunks)).
+one chunk through the chunk line and the dry run names that routing; a single
+piece outside that window runs as before, and every multi-piece run (or
+multi-piece `--no-chunks` run, one chunk per piece) prints its chunk plan (see
+[chunks](resources.md#chunks) and [split runs](resources.md#split-runs)).
 
 To compare scale, minimum-molecule, prior-confidence or clustering settings
 before a full run, segment a representative crop:

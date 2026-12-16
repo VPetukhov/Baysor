@@ -40,15 +40,17 @@ that finishes without errors removes the checkpoint (keep it with
 `--keep-checkpoints`). If a checkpoint cannot be written, for example
 because the disk is full, the run logs a warning and continues.
 
-## Chunked tissue pieces
+## Multi-piece and chunked runs
 
-A [piece cut into chunks](resources.md#chunks) is segmented chunk by chunk, and
+A multi-piece run or a piece cut into chunks is segmented chunk by chunk, and
 each finished chunk's segmentation is a result file of its own in the
 [chunk scratch](output_files.md#chunk-scratch-files). `--resume` keeps every
 chunk whose result is complete and was written with the same store, parameters
 and options, and segments only the others. A result written by another run
 (another store, other parameters or options) is reported as a mismatch instead
-of being reused, and a truncated file is segmented again.
+of being reused, and a truncated file is segmented again. The checkpoint inside
+the BMM iteration loop is for a monolith run only: in a multi-piece or chunked
+run the resume unit is a chunk.
 
 The same applies to the two steps after the segmentation: the stitch
 and a chunk's finalisation fragments (its cells, polygons, report summary and
@@ -59,16 +61,25 @@ tables pass over the input that plans the chunks still runs); otherwise it is
 written again. The shared fits are deterministic and are recomputed on
 resume. A completed run removes the whole chunk scratch unless
 `--keep-scratch` is given, so `--resume` only helps a run left interrupted (or
-one run with `--keep-scratch`).
+one with `--keep-scratch`). A run with a failed optional step or a failed
+piece keeps its scratch so `--resume` can redo it.
 
-A chunked run writes its output files directly, one set for the whole run
-(also for several tissue pieces; see
-[Split runs](resources.md#split-runs)). There is no per-piece output marker:
-on resume the shared files are written again from the kept chunk fragments
-(the chunk fragments are not recomputed when their markers match), and an
-interruption while the outputs are being written restarts that output stage.
-The writers replace each file atomically, so a resumed run leaves no partial
-output file.
+The run writes its output files directly, one set for the whole run (also for
+several tissue pieces; see [Split runs](resources.md#split-runs)). There is no
+per-piece output marker: on resume the shared files are written again from the
+kept chunk fragments, and an interruption while the outputs are being written
+restarts that output stage. The writers replace each file atomically, so a
+resumed run leaves no partial output file. A piece that fails a dataset-level
+check is recorded as `failed: <message>` in `run_info.json`; `--resume` keeps
+the other pieces' finished work and retries it.
+
+On resume the run compares its saved parameters with the current command.
+Another thread count is accepted. A result-affecting change is refused and
+named. An output-only change does not refuse the resume: polygon, output style
+and report changes rewrite the affected output steps from the kept chunk
+results, while a changed `--ncv-method` or neighbourhood size segments the
+chunks again with the new fits (the NCV model and colours are part of a
+chunk's result).
 
 ## Size and cost
 
@@ -222,7 +233,7 @@ directory of a failed job. Put checkpoints outside it with
 | ---: | --- |
 | `0` | Success. `run --dry-run` also exits with `0` after printing the estimate. |
 | `1` | Error. The log names the step and the file or the cause, including out of memory. If a checkpoint exists, the log gives the command to resume. Errors of the input are also printed on stderr (`Error: …`) and leave no checkpoint (a run with 0 cells removes it unless `--keep-checkpoints` is given): too many invalid input rows (the message suggests `--ignore-input-errors`), a prior that covers almost no molecules, and a segmentation that ends with 0 cells; see [input validation](inputs.md#validation-and-error-handling). Invalid option values are parse errors and exit with `105`, before the output directory is created (`--cluster-method`, `--output-style`, `--memory-limit`, `--checkpoint-interval`, `--crop`; the other enum-like values are checked by the parser too). |
-| `3` | Completed with errors: the molecule table, cell statistics and count matrix (with the expected counts) are written, but NCV colors, polygons or an HTML report failed. The progress is kept, so `--resume` (for example with `--ncv-method no`) redoes only the steps after the segmentation; a chunked run also recomputes the fits, as [Chunked tissue pieces](#chunked-tissue-pieces) says. |
+| `3` | Completed with errors: the molecule table, cell statistics and count matrix (with the expected counts) are written, but NCV colors, polygons or an HTML report failed. The progress is kept, so `--resume` (for example with `--ncv-method no`) redoes only the steps after the segmentation; a chunked run also recomputes the fits, as [Multi-piece and chunked runs](#multi-piece-and-chunked-runs) says. |
 | `130`, `143` | Interrupted by SIGINT or SIGTERM. During the segmentation iterations a checkpoint is saved first; the log and the console give the command to resume. |
 | `100`–`115` | The command line could not be parsed (codes of the CLI11 parser, for example `105` for an option value it rejects, `106` for a missing required argument, `109` for an unknown option). Nothing is written. |
 

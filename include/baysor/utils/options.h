@@ -58,11 +58,6 @@ struct MoleculeInputOptions {
     /// MoleculeData::input_row (tests and the chunk store; not an option of
     /// the parameter dump).
     bool record_input_rows = false;
-    /// Extra row filter on the (scaled) x and y, applied with the coordinate
-    /// bounds by every reader: a row is kept only when it returns true. Set by
-    /// a split run to load one tissue piece (component); empty = keep all.
-    /// Not a parameter: it is not written to the parameter dump.
-    std::function<bool(double x, double y)> keep_xy;
 };
 
 struct PriorInputOptions {

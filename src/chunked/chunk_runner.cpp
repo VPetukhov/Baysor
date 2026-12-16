@@ -685,11 +685,11 @@ ChunkSegResult segment_one(const std::string& dir, const ChunkStore& store,
         });
     result.n_cells = seg.n_cells;
     if (seg.n_cells <= 0) {
-        throw std::runtime_error("chunk runner: chunk " + std::to_string(chunk.id) +
-                                 " finished with 0 cells. This usually means the scale does not "
-                                 "match the coordinate units (for example a scale in pixels for "
-                                 "coordinates in um, or the reverse): check --scale and the input "
-                                 "units.");
+        throw InputValidationError(
+            "segmentation finished with 0 cells. This usually means --scale does not match the "
+            "coordinate units (for example a scale in pixels for coordinates in um, or the "
+            "reverse). Check --scale and the input units, or provide a valid prior segmentation. "
+            "Stopping before writing the segmentation outputs.");
     }
     // The per-chunk convergence trace of the HTML report (the report sums the
     // chunks' traces; a one-chunk piece gets the monolith's trace exactly).

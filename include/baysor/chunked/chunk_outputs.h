@@ -54,6 +54,10 @@ struct ChunkFinalizeOptions {
     /// `--resume`: keep the fragments and the stitch of an earlier run whose
     /// fingerprint matches.
     bool resume = false;
+    /// The run has several tissue pieces even if only one of them is written
+    /// (the others failed a dataset-level check): write the `component` column
+    /// and the union gene list of a multi-piece run.
+    bool multi_piece = false;
     bool log = true;
     /// Where the run's output files go (the top-level files; the same paths
     /// are fed with every piece of a multi-piece run).

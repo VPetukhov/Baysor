@@ -1,7 +1,7 @@
 #pragma once
 
-// Arrow and HDF5 helpers shared by the writers of output.cpp and the merges of
-// component_merge.cpp.
+// Arrow and HDF5 helpers shared by the writers of output.cpp and the polygon
+// merge of chunk_polygon_merge.cpp.
 
 #include "baysor/reporting/output.h"
 

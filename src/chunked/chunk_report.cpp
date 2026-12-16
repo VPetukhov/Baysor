@@ -806,8 +806,13 @@ ChunkedReportOutputs generate_chunked_reports(const ChunkedReportInputs& inputs)
     // gene, or 0 when the report's table does not hold it.
     std::vector<std::vector<int>> gene_maps(static_cast<std::size_t>(meta.components.size()) + 1);
     if (one_component && !meta.components.empty()) {
-        global_genes = meta.components.front().gene_names;
-        std::vector<int>& mapping = gene_maps[static_cast<std::size_t>(meta.components.front().id)];
+        const int only = inputs.components.front().component;
+        for (const auto& c : meta.components) {
+            if (c.id != only) continue;
+            global_genes = c.gene_names;
+            break;
+        }
+        std::vector<int>& mapping = gene_maps[static_cast<std::size_t>(only)];
         mapping.resize(global_genes.size());
         for (std::size_t g = 0; g < global_genes.size(); ++g) mapping[g] = static_cast<int>(g) + 1;
     } else {
