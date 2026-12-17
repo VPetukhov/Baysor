@@ -178,8 +178,8 @@ void write_run_info(const std::string& path, const std::string& cli_cmd,
 TissueDetection detect_tissue(const std::string& coordinates, const RunOptions& opts) {
     TissueDetection out;
     if (!opts.sections.independent) {
-        // No piece detection: count the molecules on a density grid and build one
-        // piece over the whole dataset (no detection, no mask, no files).
+        // No section detection: count the molecules on a density grid and build one
+        // section over the whole dataset (no detection, no mask, no files).
         const DensityGrid grid = scan_density_grid(coordinates, opts.molecules, SectionParams{},
                                                    &out.summary, nullptr);
         out.det = single_section_detection(grid);
@@ -196,8 +196,8 @@ TissueDetection detect_tissue(const std::string& coordinates, const RunOptions& 
     return out;
 }
 
-/// `baysor run`: find the disconnected tissue pieces with one streaming pass
-/// over the input. The table, its messages and components.png/json are logged
+/// `baysor run`: find the disconnected tissue sections with one streaming pass
+/// over the input. The table, its messages and sections.png/json are logged
 /// and written after the chunk plan, when the plan's one model has their
 /// predicted peaks.
 TissueSections report_tissue_sections(
@@ -210,7 +210,7 @@ TissueSections report_tissue_sections(
                             tissue.summary.has_z ? 3 : 2, tissue.summary.n_genes};
 }
 
-/// The component table's predicted peaks from the chunk plan's one model.
+/// The section table's predicted peaks from the chunk plan's one model.
 SectionPeaks peaks_from_prediction(const SectionDetection& det,
                                      const ChunkPlanPrediction& prediction) {
     SectionPeaks peaks;
@@ -222,7 +222,7 @@ SectionPeaks peaks_from_prediction(const SectionDetection& det,
     return peaks;
 }
 
-/// Log the piece table and messages and write components.json / components.png
+/// Log the section table and messages and write sections.json / sections.png
 /// with the chunk plan's predicted peaks.
 void write_planned_sections(TissueSections& sections,
                               const ChunkPlanPrediction& prediction,
@@ -383,8 +383,8 @@ int cmd_run(
     }
 
     if (!resume) {
-        // No run writes per-piece components/<id>/ directories any more; a
-        // directory holding an older multi-piece run's directories is cleaned.
+        // No run writes per-section sections/<id>/ directories any more; a
+        // directory holding an older multi-section run's directories is cleaned.
         remove_stale_section_dirs(args.output, 0);
     }
     return run_chunked_run(coordinates, opts, args, out_paths, cli_cmd, resume, resume_cmd,
@@ -408,7 +408,7 @@ int dry_run(
     if (!args.crop.empty()) {
         apply_auto_crop(coordinates, args.crop, opts);
     }
-    // The tissue pieces and the dataset summary, in one pass over the input.
+    // The tissue sections and the dataset summary, in one pass over the input.
     TissueDetection tissue = detect_tissue(coordinates, opts);
     const DatasetSummary& summary = tissue.summary;
     fill_and_check_plotting_options(opts.plotting, opts.molecules.min_molecules_per_cell,

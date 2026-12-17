@@ -11,10 +11,10 @@ All notable changes to the C++ line of Baysor are documented here.
   `<output>/chunks`), and `--resume` continues an interrupted or failed run
   from the kept store, finished chunks, stitch and finalisation fragments.
   **The resume unit is a chunk: there is no resume point inside a chunk's
-  segmentation loop.** With the default 6 GiB limit a tissue piece of up to
+  segmentation loop.** With the default 6 GiB limit a tissue section of up to
   about 16 million molecules is one chunk, whose loop can run for hours; to get
   closer resume points, lower `--memory-limit` or set a smaller `[chunks]
-  molecules` in the config, which cuts the piece into more chunks at the
+  molecules` in the config, which cuts the section into more chunks at the
   cost of seams. A scratch with no earlier run gets a plain warning and the
   run starts from the beginning. The scratch is about 220-300 B per molecule
   (measured: 38 MB for 130 k molecules, 589 MB for 2 M with `--plot`), its free
@@ -31,25 +31,25 @@ All notable changes to the C++ line of Baysor are documented here.
   representative 2D or 3D window; a run records its bounds in the parameter
   dump. See
   [Choosing a crop](https://kharchenkolab.github.io/Baysor/latest/resources/#choosing-a-crop-automatically-crop-auto).
-- **Tissue pieces.** Disconnected pieces of tissue are detected before loading
-  and segmented one at a time, which bounds the memory of a multi-piece slide.
-  A run writes `components.png` and `components.json` and merges the pieces'
-  outputs with `component` columns and unique cell names; `--no-components`
+- **Tissue sections.** Disconnected sections of tissue are detected before loading
+  and segmented one at a time, which bounds the memory of a multi-section slide.
+  A run writes `sections.png` and `sections.json` and merges the sections'
+  outputs with `section` columns and unique cell names; `--no-independent-sections`
   segments everything in one run; the ambient-RNA mask is always on, and the
-  piece gap is the `[components] gap` config key. A piece that fails a check of its input
+  section gap is the `[sections] gap` config key. A section that fails a check of its input
   (for example a prior that covers none of its molecules) is reported and left
-  out of the merged files; the other pieces are merged and the run exits with
+  out of the merged files; the other sections are merged and the run exits with
   code 3. See
-  [Tissue pieces](https://kharchenkolab.github.io/Baysor/latest/resources/#tissue-pieces).
-- **Chunks of a large tissue piece.** A piece larger than `--memory-limit`
+  [Tissue sections](https://kharchenkolab.github.io/Baysor/latest/resources/#tissue-sections).
+- **Chunks of a large tissue section.** A section larger than `--memory-limit`
   (default 6 GiB for one chunk) is cut into chunks whose seams follow the
   ambient RNA and always keep every eligible prior cell whole; the chunks share the
-  piece's parameters, are segmented one at a time and their cells are stitched
-  across the seams. The run writes the piece's usual outputs and one report;
+  section's parameters, are segmented one at a time and their cells are stitched
+  across the seams. The run writes the section's usual outputs and one report;
   `[chunks] molecules`, `[chunks] halo`, `--chunk-scratch` and
   `--keep-scratch` tune it; the soft target of a chunk core is fixed at 0.9 of
   the core cap. See
-  [Chunks of a large tissue piece](https://kharchenkolab.github.io/Baysor/latest/resources/#chunks).
+  [Chunks of a large tissue section](https://kharchenkolab.github.io/Baysor/latest/resources/#chunks).
 - **Platform flags `--xenium`, `--cosmx`, `--merscope` and `--atera`** for
   `run`, `preview` and `segfree` read a vendor bundle with its columns, units,
   control-gene filters and vendor cells as the prior. Presets set `-m 50`,
@@ -110,120 +110,120 @@ All notable changes to the C++ line of Baysor are documented here.
 ### Changed
 
 - **One memory model: the monolith estimate is gone.** `--dry-run`, the early
-  warnings, the whole-piece `louvain`/`leiden` warning, `components.json`
-  (`predicted_peak_bytes_whole` and per-component `predicted_peak_bytes`) and
+  warnings, the whole-section `louvain`/`leiden` warning, `sections.json`
+  (`predicted_peak_bytes_whole` and per-section `predicted_peak_bytes`) and
   `run_info.json` all use the chunk plan's peak now. The old `Resource
   estimate` / `Resource check` log lines, the monolith `Model:` line and
   verdict, CPU-time and wall-time estimates, and the E-1 `monolith estimate
   above --memory-limit` routing are removed. `--dry-run` prints the plan's
-  chunk table, the once-per-piece stage peaks, the scratch estimate and one
+  chunk table, the once-per-section stage peaks, the scratch estimate and one
   `Predicted peak RSS` with its binding stage and `Chunk verdict`; the early
   warning compares the run's predicted peak with --memory-limit and the
   available memory. The stage rows were refitted to the current code and are
   in `include/baysor/chunked/chunks.h`; the row cap uses the enabled per-chunk
   stages and the smallest workable limit is the larger of the per-chunk
   one-row floor (about 114 MiB with the default fast colours, set by the
-  `.seg` write stage) and the piece-wide stages' peaks of the piece (about
+  `.seg` write stage) and the section-wide stages' peaks of the section (about
   200 MiB on the 130 k crop, set by the NCV fit stage); a limit below it is
   refused. The molecule table output stage is charged 3.4 MiB per chunk
-  stream. A piece cut into
-  many chunks is charged its halo rows in the piece-wide fits, and a one-chunk
-  piece is predicted at its piece rows; every one-chunk and chunked row of the
+  stream. A section cut into
+  many chunks is charged its halo rows in the section-wide fits, and a one-chunk
+  section is predicted at its section rows; every one-chunk and chunked row of the
   E3 ladder is within predicted/measured 0.90-1.25. See
   [Large datasets and resources](https://kharchenkolab.github.io/Baysor/latest/resources/).
 
-- **A single one-chunk piece run through the chunk line looks like the
+- **A single one-chunk section run through the chunk line looks like the
   monolith to the user.** Its prior diagnostics (the retained-label counts and
   the molecule bounding box), the loader's prior lines, `scale` and
   `scale_std`, Morton-order, convergence, stability, expected-count, NCV
   calibration/variance and per-flag QC log lines keep the monolith's wording
   and values; the parameter dump records resolved plotting defaults and omits
-  `[chunks]` unless a chunk option differs from its default; `components.json`
-  and `components.png` have no chunk block, chunk id or plan notes; and the
+  `[chunks]` unless a chunk option differs from its default; `sections.json`
+  and `sections.png` have no chunk block, chunk id or plan notes; and the
   report has no *Split run* section, nav link or image-id shift (that section
-  appears only for a run with more than one piece or a piece with more than
+  appears only for a run with more than one section or a section with more than
   one chunk). A prior-estimated scale with standard deviation 0 now keeps
   `scale_std = "0.000000"` as in the monolith (it was replaced by the default
   25%, which changed the results of such prior runs). A failed NCV stage is an
   optional stage with the monolith's message and exit code 3. Per-iteration
   EM lines are at debug on the chunk line too. Every chunk-line run's
   `run_info.json` now carries the `chunks` block and `peak_rss_bytes` (a
-  one-chunk single piece included); see
+  one-chunk single section included); see
   [Output file formats](https://kharchenkolab.github.io/Baysor/latest/output_files/).
-- **Every multi-piece run goes through the chunk store and writes the merged
-  output files directly.** With two or more tissue pieces, a small piece is
-  one chunk and a large piece is cut into chunks; the run writes one molecule
+- **Every multi-section run goes through the chunk store and writes the merged
+  output files directly.** With two or more tissue sections, a small section is
+  one chunk and a large section is cut into chunks; the run writes one molecule
   table, cell statistics, count matrix, polygon files and report for the
-  whole run, piece after piece. The merged files have the same bytes (the
-  same `component` columns, union gene list and cell numbering). What changes
-  for a user of a multi-piece run:
-  - there are no `components/<id>/` directories, per-piece logs, parameter
-    dumps, reports, `component.json` markers or directory field in
+  whole run, section after section. The merged files have the same bytes (the
+  same `section` columns, union gene list and cell numbering). What changes
+  for a user of a multi-section run:
+  - there are no `sections/<id>/` directories, per-section logs, parameter
+    dumps, reports, `section.json` markers or directory field in
     `run_info.json` (a fresh run into a directory holding an older build's
-    numeric `components/<id>/` directories removes them);
+    numeric `sections/<id>/` directories removes them);
   - every such run uses scratch space of about the input size under
     `<output>/chunks` (or `--chunk-scratch`), removed at the end unless
     `--keep-scratch`; there is no resume point inside a chunk's segmentation
     loop (the resume unit is a chunk);
   - `--plot` writes one report for the run, sampled when the run exceeds the
-    report memory cap, instead of one report per piece;
-  - `--no-components` means no piece detection: the whole dataset is one
-    piece planned by `--memory-limit` like any other, with no
-    `components.png` / `components.json`; a large `--memory-limit` runs every
-    piece as one chunk;
+    report memory cap, instead of one report per section;
+  - `--no-independent-sections` means no section detection: the whole dataset is one
+    section planned by `--memory-limit` like any other, with no
+    `sections.png` / `sections.json`; a large `--memory-limit` runs every
+    section as one chunk;
   - `--resume` keeps completed chunk results, accepts another thread count and
     named result-affecting errors, and redoes output steps when output-only
     options change (a changed `--ncv-method` or neighbourhood size segments
     the chunks again with the new fits); a failed step keeps the scratch;
-  - a piece that fails a dataset-level check (prior coverage below 1 %, 0
+  - a section that fails a dataset-level check (prior coverage below 1 %, 0
     cells) is recorded as `failed: <message>`, left out of the written files,
-    the other pieces are written and the run exits with code 3, and `--resume`
+    the other sections are written and the run exits with code 3, and `--resume`
     keeps the finished work and retries it;
-  - with `louvain`/`leiden`, a cut piece runs as one chunk with a warning
+  - with `louvain`/`leiden`, a cut section runs as one chunk with a warning
     stating its estimated peak and stops only if that estimate exceeds
-    available memory, for a single piece and a multi-piece run alike.
-  `run_info.json` carries the per-piece record (molecules, genes, cells,
+    available memory, for a single section and a multi-section run alike.
+  `run_info.json` carries the per-section record (molecules, genes, cells,
   offsets, scale, iterations, time and status). See
   [Split runs](https://kharchenkolab.github.io/Baysor/latest/resources/#split-runs).
-- **A piece that fits one chunk no longer pays the chunk line's full
+- **A section that fits one chunk no longer pays the chunk line's full
   copy-and-read overhead.** Its fast NCV calibration stops at its target round
   as the monolith's does instead of running all 100 rounds, and its resident
   noise fit builds the graph and distances in memory instead of writing and
-  reading the `.nzg` cache. The data outputs stay byte-identical; a cut piece
+  reading the `.nzg` cache. The data outputs stay byte-identical; a cut section
   and the streamed files under a tight `--memory-limit` keep the existing
   cache-file path.
 - **Every `baysor run` goes through the chunk line; the second pipeline is
-  gone.** A single piece at or below the chunk cap is one chunk without halo
-  and writes the same data files, log lines and report as before; a piece
+  gone.** A single section at or below the chunk cap is one chunk without halo
+  and writes the same data files, log lines and report as before; a section
   above the cap is cut into chunks as before. What changes for every run:
   - every run uses a chunk scratch under `<output>/chunks` (or
     `--chunk-scratch`), removed at the end unless `--keep-scratch` is given,
     and resumes from that scratch with `--resume`; the resume unit is a chunk
-    and there is no resume point inside a piece's segmentation loop;
+    and there is no resume point inside a section's segmentation loop;
   - `run_info.json` always carries the `chunks` block and `peak_rss_bytes`;
-  - `--no-components` means no piece detection: the whole dataset is one piece
-    planned by `--memory-limit` like any other, with no `components.png` /
-    `components.json`; a large `--memory-limit` runs every piece as one chunk;
-  - a piece that would be cut with `louvain`/`leiden` runs whole as one chunk
-    with a warning stating its estimated peak, for a single piece and a
-    multi-piece run alike, and stops only if that estimate exceeds the host's
+  - `--no-independent-sections` means no section detection: the whole dataset is one section
+    planned by `--memory-limit` like any other, with no `sections.png` /
+    `sections.json`; a large `--memory-limit` runs every section as one chunk;
+  - a section that would be cut with `louvain`/`leiden` runs whole as one chunk
+    with a warning stating its estimated peak, for a single section and a
+    multi-section run alike, and stops only if that estimate exceeds the host's
     memory;
-  - a report of a run with one piece and one chunk is sampled only when the
+  - a report of a run with one section and one chunk is sampled only when the
     report model's memory budget requires it (the 6-million-molecule cap
-    applies to multi-piece and multi-chunk runs); `--dry-run` always prints the
+    applies to multi-section and multi-chunk runs); `--dry-run` always prints the
     chunk plan of the run that will execute, and the E-1 routing line is gone.
   See
-  [Chunks of a large tissue piece](https://kharchenkolab.github.io/Baysor/latest/resources/#chunks).
-- **Chunked runs accept every prior type and, on a one-chunk piece, every
+  [Chunks of a large tissue section](https://kharchenkolab.github.io/Baysor/latest/resources/#chunks).
+- **Chunked runs accept every prior type and, on a one-chunk section, every
   clustering method.** Image label masks and boundary tables are labelled in
-  the store pass and behave like a column prior for cut pieces too; a piece
+  the store pass and behave like a column prior for cut sections too; a section
   that fits one chunk runs `louvain` and `leiden` on the loaded chunk and
-  writes the same data outputs bit for bit. A piece that would be cut into
+  writes the same data outputs bit for bit. A section that would be cut into
   several chunks with `louvain`/`leiden` runs as one chunk with a warning
   stating its estimated peak and stops only if that estimate exceeds
-  available memory, for a single piece and a multi-piece run alike. A
-  one-chunk `louvain`/`leiden` run may peak like a full-piece run of that
-  piece. A single-piece run with an image or boundary prior above the chunk
+  available memory, for a single section and a multi-section run alike. A
+  one-chunk `louvain`/`leiden` run may peak like a full-section run of that
+  section. A single-section run with an image or boundary prior above the chunk
   cap is cut into chunks, so its results come from the chunk line; the label
   image window is held in memory during the tables and store passes (windows
   are batched within a quarter of `--memory-limit`, and a boundary table's
@@ -234,10 +234,10 @@ All notable changes to the C++ line of Baysor are documented here.
   earlier monolith memory, CPU and wall-time model was removed in wave E; the
   CPU/wall-time terms and the 36 B per molecule expected-count term are no
   longer predicted (peak memory only). The chunk model's per-chunk and
-  once-per-piece stages were refitted to `BAYSOR_CHUNK_MEM_TRACE` runs of the
+  once-per-section stages were refitted to `BAYSOR_CHUNK_MEM_TRACE` runs of the
   current code (2D and 3D, 130 k to 4.4 M molecules, chunked and one-chunk),
   including the dense gene-panel terms and the halo/prior rows of the
-  piece-wide fits. See
+  section-wide fits. See
   [Large datasets and resources](https://kharchenkolab.github.io/Baysor/latest/resources/).
 - **Results no longer depend on the thread count or hash-map history.** The
   E-step uses the same per-chunk random-number streams at 1 thread as at more
@@ -304,7 +304,7 @@ All notable changes to the C++ line of Baysor are documented here.
   RNG-dependent colours.
 - **One adjacency for the segmentation graph.** The graph stage uses the
   confidence stage's edges, so near-duplicate coordinates are jittered once
-  per run in both the monolith and chunked runs; a one-chunk piece writes the
+  per run in both the monolith and chunked runs; a one-chunk section writes the
   monolith's bytes on every input. Results change on data with near-duplicate
   points.
 - **Automatic NCV neighbourhoods are capped at 400** unless
@@ -328,8 +328,8 @@ All notable changes to the C++ line of Baysor are documented here.
 - **CSV/TSV tables, including `.gz` and `.zst`, are read in batches** with the
   filters and the crop applied during loading, so a crop of a whole slide no
   longer loads the full table into memory.
-- **A piece above the memory limit is chunked by default** (limit 6 GiB); a
-  smaller piece runs exactly as before and writes no scratch.
+- **A section above the memory limit is chunked by default** (limit 6 GiB); a
+  smaller section runs exactly as before and writes no scratch.
 - **Unknown config sections and keys are an error** with a spelling suggestion;
   `--strict-config` and its warning mode are gone.
 - **Interactive progress bars** replace per-iteration log lines
@@ -365,36 +365,36 @@ All notable changes to the C++ line of Baysor are documented here.
   `report.html` of a multi-chunk Legacy-style run changes in the last digits of
   those charts only.
 - **A split run's noise model, clustering convergence and gene manifold** are
-  the fits of the piece with the most molecules (they were the first piece's);
-  the *Split run* section names that piece.
+  the fits of the section with the most molecules (they were the first section's);
+  the *Split run* section names that section.
 
 - **The NCV distance floor comes from an even sample of all molecules**
-  (100,000 molecules, or the pooled shares of a chunked piece's chunks) instead
+  (100,000 molecules, or the pooled shares of a chunked section's chunks) instead
   of a full 2-neighbour pass over every molecule; the floor feeds the NCV
   colours, Louvain/Leiden and `segfree` alike.
 
 - **One NCV anchor rule for the monolith and the chunks:** the hash-keyed
   per-bin sample over the confidence ladder replaces the exact spatial-bin
-  selection (and its 16 M-candidate piece copy); it is order-free, streamed
+  selection (and its 16 M-candidate section copy); it is order-free, streamed
   and independent of the chunking, so anchors agree across chunkings and the
-  piece fit keeps no O(candidates) list.
+  section fit keeps no O(candidates) list.
 
-- **A chunked piece calibrates T on at most 8 chunks** spread evenly over the
+- **A chunked section calibrates T on at most 8 chunks** spread evenly over the
   chunk order (the 20,000 calibration molecules are distributed over their
   core rows) instead of running 100 rounds on every chunk; T can move by a
-  round or two on pieces with more than 8 chunks.
+  round or two on sections with more than 8 chunks.
 
 - **The monolith's fast NCV Lab map is fitted on the same even sample as a
-  chunked piece** (at most 2,000,000 molecules, from `even_sample_ids` over
-  the piece's core rows) instead of every molecule.
+  chunked section** (at most 2,000,000 molecules, from `even_sample_ids` over
+  the section's core rows) instead of every molecule.
 
 - **The fast NCV Lab map's covariance and principal coordinates run on the
   thread pool** in fixed chunks (independent of the thread count); the
   covariance summation order changes in the last bits.
 
 - **The start colour of genes without a fast NCV coordinate is computed once
-  per piece** in `fast_ncv_gene_coordinates` from the gene molecule counts and
-  stored in the NCV model (chunked pieces share it instead of recomputing it
+  per section** in `fast_ncv_gene_coordinates` from the gene molecule counts and
+  stored in the NCV model (chunked sections share it instead of recomputing it
   per chunk); the NCV model format is version 2 and a file of another version
   is refused with a clear message.
 
@@ -408,10 +408,10 @@ All notable changes to the C++ line of Baysor are documented here.
   streamed in blocks of about 32 MiB with the same sums, so the colours are
   unchanged. The 3D chunk model's phase-1 row is refitted (111 MiB + 188 B per
   row, no cell term; it over-predicted a 3D chunk of 850 k rows by 1.7x), so a
-  3D piece is cut into fewer, larger chunks, and the monolith estimate of 3D
+  3D section is cut into fewer, larger chunks, and the monolith estimate of 3D
   data is refitted (+13 MiB and -61 B per molecule instead of +120 B; it
   over-predicted 820 k to 4.4 M molecules by 1.4-1.7x).
-- A report without the run's stability statistics (a chunked piece) shows no
+- A report without the run's stability statistics (a chunked section) shows no
   cell-count drift and no drift warning instead of the report's own estimate.
 - Report quantiles use the shared linear-interpolation helper; a report number
   or colour limit can differ in the last digit.
@@ -585,7 +585,7 @@ All notable changes to the C++ line of Baysor are documented here.
 ### Fixed
 
 - Reduced clustering memory by removing the per-thread dense gene-by-gene correlation matrix.
-- Reduced segmentation memory by switching persistent component gene counts away from dense `double` storage.
+- Reduced segmentation memory by switching persistent section gene counts away from dense `double` storage.
 - Reduced NCV memory by removing global all-molecule neighborhood materialization and the full all-molecule high-dimensional NCV matrix from the `run` and `preview` paths.
 - Reduced Loom write time and memory by avoiding an extra sparse-matrix conversion during output.
 - Fixed NCV color / report embedding consistency when `cluster_method=louvain` or `leiden`, so report UMAP geometry no longer depends on an unintended clustering-only NCV neighborhood.

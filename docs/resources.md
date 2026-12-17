@@ -19,7 +19,7 @@ baysor run -m 50 -s 4.3 --dry-run molecules.parquet :prior
 ```
 
 The output starts with the post-filter counts and options and the memory the
-machine has available, then the tissue pieces, the chunk plan and the predicted
+machine has available, then the tissue sections, the chunk plan and the predicted
 peak RSS from the one memory model:
 
 ```
@@ -35,22 +35,22 @@ Dry run: estimating resources, no segmentation is performed.
 
 Memory available     46.8 GiB   (MemAvailable 46.8 GiB)
 
-Tissue pieces: one component (129,786 molecules; gap threshold 150, bins of 16).
+Tissue sections: one section (129,786 molecules; gap threshold 150, bins of 16).
 Tissue mask: 3x3 local count >= 6 (0.167 molecules/um^2, equivalent distance 6.56 um, signal mean 1.64 um, f = 4), 0.1% of the molecules dropped from the tissue map.
 
-Chunk plan (dry run, written nowhere): 1 chunk for 129,786 molecules in 1 tissue piece (core 129,786-129,786 molecules, halo 0%, largest chunk 129,786 molecules)
-Prior cells: 579; geometric seams cross 0; snapped whole 579; left with the geometric rule: 0 too large (0 box, 0 molecules), 0 crossing pieces, 0 no stored molecules, 0 no chunk; 61,181 unassigned molecules keep the geometric rule.
-chunk  component  core molecules  halo molecules  initial cells  predicted peak  binding stage
+Chunk plan (dry run, written nowhere): 1 chunk for 129,786 molecules in 1 tissue section (core 129,786-129,786 molecules, halo 0%, largest chunk 129,786 molecules)
+Prior cells: 579; geometric seams cross 0; snapped whole 579; left with the geometric rule: 0 too large (0 box, 0 molecules), 0 crossing sections, 0 no stored molecules, 0 no chunk; 61,181 unassigned molecules keep the geometric rule.
+chunk  section  core molecules  halo molecules  initial cells  predicted peak  binding stage
  1  1  129,786  0  3,748  131 MiB  seg write
-Piece-wide stages (chunk peak aside): store 101 MiB; stitch 98.7 MiB; cell stats 123 MiB; count matrices 125 MiB; molecule table 106 MiB; polygons 123 MiB; quantiles 140 MiB; noise fit 111 MiB; confidence 95.5 MiB; MRF fit 118 MiB; NCV fit 200 MiB; NCV calibration 111 MiB; NCV colours 124 MiB (binding: NCV fit).
+Section-wide stages (chunk peak aside): store 101 MiB; stitch 98.7 MiB; cell stats 123 MiB; count matrices 125 MiB; molecule table 106 MiB; polygons 123 MiB; quantiles 140 MiB; noise fit 111 MiB; confidence 95.5 MiB; MRF fit 118 MiB; NCV fit 200 MiB; NCV calibration 111 MiB; NCV colours 124 MiB (binding: NCV fit).
 Chunk scratch: about 36.3 MiB for 1 chunk file(s): ...
 Predicted peak RSS   200 MiB   (binding stage: NCV fit)
 Chunk verdict        fits: the run is predicted to peak at 200 MiB, within the available memory (46.8 GiB).
 ```
 
-(Elided: the EM-residency lines between the chunk table and the piece-wide
+(Elided: the EM-residency lines between the chunk table and the section-wide
 stages, and the fixed text after the scratch estimate; the `--dry-run` output
-also lists the planned chunks of multi-chunk pieces.)
+also lists the planned chunks of multi-chunk sections.)
 
 The counts are the post-filter values the run will load: `-m` is not needed,
 but `--min-qv`, the coordinate bounds, `--min-molecules-per-gene` and
@@ -69,7 +69,7 @@ The prediction is **peak memory only**. It covers the chunk store, the shared
 fits (noise, MRF clustering and NCV colours), the per-chunk segmentation and
 the outputs and reports; `--ncv-method no` removes the colour stages,
 `--ncv-method full` swaps the fast colour calibration for the full projection,
-`-p`/`--plot` adds the report stage, `louvain`/`leiden` adds the whole-piece
+`-p`/`--plot` adds the report stage, `louvain`/`leiden` adds the whole-section
 graph clustering stage and a prior adds its resident tables. The older
 CPU-time and wall-time estimates were removed with the monolith model; use the
 [profiling numbers](performance/profiling.md) for sizing CPU time.
@@ -83,32 +83,32 @@ none is below 0.90.
 ## The model
 
 One memory model predicts every peak: the chunk plan's chunk peaks, the
-piece-wide stages, `--dry-run` and its chunk verdict, the early warnings, the
-A9 whole-piece graph-clustering warning, and the `predicted_peak_bytes` fields
-of `components.json` and `run_info.json`. The stage rows are in
+section-wide stages, `--dry-run` and its chunk verdict, the early warnings, the
+A9 whole-section graph-clustering warning, and the `predicted_peak_bytes` fields
+of `sections.json` and `run_info.json`. The stage rows are in
 `include/baysor/chunked/chunks.h` and were refitted (wave E, E3) to
 `BAYSOR_CHUNK_MEM_TRACE` runs of the current code: the 2D ladder (130 k, 150 k,
 550 k and 2 M crops, 262-17,533 genes, priors including a 5 k-gene panel, NCV
 `fast`/`full`/`no`, `--plot`, `-m 2000`, Louvain), the 3D ladder (130 k to
-4.4 M molecules, `-m 2000` included) and cut pieces of both (5-25 chunks).
+4.4 M molecules, `-m 2000` included) and cut sections of both (5-25 chunks).
 
 A stage's predicted peak is
 
 ```
 floor + gene[linear] + gene_squared(g) + prior + base + raster
-      + bytes per piece row        x piece rows
+      + bytes per section row        x section rows
       + bytes per largest-chunk row x the largest chunk's (core + halo) rows
-      + bytes per halo row          x the piece's halo rows
+      + bytes per halo row          x the section's halo rows
       + bytes per cell               x initial cells
 ```
 
 with non-negative terms per stage. There is one model, not a one-chunk branch:
-for a one-chunk piece the piece's rows and the largest chunk's rows are the
-same; for a cut piece the stages that stream one chunk at a time are charged on
-the largest chunk's rows, the stages that hold the piece's colour basis or
-output state on the piece's rows, and the cell term on the piece's predicted
+for a one-chunk section the section's rows and the largest chunk's rows are the
+same; for a cut section the stages that stream one chunk at a time are charged on
+the largest chunk's rows, the stages that hold the section's colour basis or
+output state on the section's rows, and the cell term on the section's predicted
 initial cells. The per-chunk stages are evaluated for each chunk separately
-and the run/plan peak is the largest of every chunk and every piece-wide stage
+and the run/plan peak is the largest of every chunk and every section-wide stage
 that the options enable.
 
 **Per-chunk stages** (`rows` = the chunk's core + halo rows, `cells` = its
@@ -124,10 +124,10 @@ predicted initial cells):
 | `.seg` write | 113.6 MiB | 139 B | 66 B | always |
 | finalisation (cell stats, counts, polygons of one chunk) | 100.7 MiB | 170 B | 139 B | always |
 
-**Once-per-piece stages** (evaluated once per piece; the largest chunk's rows
-and the piece's halo rows are used where the stage streams the chunks):
+**Once-per-section stages** (evaluated once per section; the largest chunk's rows
+and the section's halo rows are used where the stage streams the chunks):
 
-| stage | floor | piece row | largest-chunk row | halo row | cell | gene panel | gate |
+| stage | floor | section row | largest-chunk row | halo row | cell | gene panel | gate |
 |---|---:|---:|---:|---:|---:|---|---|
 | store | 99.4 MiB | 2.4 B | – | – | 2.24 kB per prior label | – | always |
 | report | 153.3 MiB | 238 B per sample row | – | – | 101 B | – | `--plot` |
@@ -135,7 +135,7 @@ and the piece's halo rows are used where the stage streams the chunks):
 | cell stats / polygons | 119.8 MiB | 17 B | – | – | 422 B | – | always |
 | count matrices | 120.6 MiB | 13 B | – | – | 724 B | – | always |
 | molecule table | 100.0 MiB | 24 B | – | – | – | – | always (+3.4 MiB per chunk stream) |
-| merge: pieces | 120.0 MiB | – | – | – | 390 B | – | multi-piece |
+| merge: sections | 120.0 MiB | – | – | – | 390 B | – | multi-section |
 | far distances | 97.6 MiB | – | 73 B | – | – | – | >1 chunk |
 | quantiles | 130.0 MiB | – | 81 B | – | – | – | always |
 | noise fit | 96.3 MiB | – | 95 B | – | 855 B | – | always |
@@ -152,23 +152,23 @@ with the plan's prior-label count. The large gene-panel terms apply only on
 the dense path (`genes <= 3000` for the MRF fit and graph clustering, and capped
 at 2,500 genes for the NCV fit), so a 17,533-gene panel does not grow
 quadratically; `-m 2000` is handled by the cell term and the same model. The
-graph-clustering stage is fitted to the two measured whole-piece Louvain runs
+graph-clustering stage is fitted to the two measured whole-section Louvain runs
 (130 k and 150 k molecules); it is the least constrained extrapolation above
-that size, and `louvain`/`leiden` on a very large one-chunk piece should be
+that size, and `louvain`/`leiden` on a very large one-chunk section should be
 measured before relying on the number.
 
 The row cap for `--memory-limit` uses the per-chunk stage rows:
 the row-cap helper in `include/baysor/chunked/chunks.h` finds the largest
 number of core + halo rows every enabled per-chunk stage holds within the
 limit. The **minimum workable limit** is the larger of that per-chunk
-minimum (a one-row chunk) and the piece-wide stages' peaks of the piece — a
-whole-piece one-chunk plan, the same numbers the chunk-plan prediction gives:
+minimum (a one-row chunk) and the section-wide stages' peaks of the section — a
+whole-section one-chunk plan, the same numbers the chunk-plan prediction gives:
 the stage floors, cell, prior and largest-chunk-row terms are paid before any
-chunking can help, so a limit below them cannot run the piece at any chunk
+chunking can help, so a limit below them cannot run the section at any chunk
 size. A limit below it stops the run (and a dry run says so) with the
 smallest workable limit and the stage that sets it. With the default fast
 colours on the 130 k Xenium crop the smallest workable limit is about
-**200 MiB** (the piece-wide NCV fit stage: 209,255,341 B in the example above,
+**200 MiB** (the section-wide NCV fit stage: 209,255,341 B in the example above,
 209,929,627 B with the identity prior command; the one-row `.seg` write floor
 alone is 113.6 MiB). The old monolith/row-only floor was about 241 MiB.
 
@@ -218,11 +218,11 @@ Remedies, in the order that usually helps most:
 - use [`--crop auto`](#choosing-a-crop-automatically-crop-auto) to tune parameters on a
   representative window, then run the full dataset with the chosen parameters
   and without `--crop`; cropping is not a substitute for checking every region;
-- lower `--memory-limit` to cut a piece into smaller chunks (more seams) or
+- lower `--memory-limit` to cut a section into smaller chunks (more seams) or
   raise it to fit fewer, larger chunks; `[chunks] molecules` (config only) sets the core cap;
 - `--ncv-method no` skips NCV colours; it saves memory on small crops and on
-  large pieces (the NCV fit is a piece-wide stage);
-- drop `-p` / `--plot` for very large runs (the report stage is piece-wide);
+  large sections (the NCV fit is a section-wide stage);
+- drop `-p` / `--plot` for very large runs (the report stage is section-wide);
 - fewer threads do not lower peak memory (measured within ±5 % from 1 to 24
   threads); more threads shorten the wall time.
 
@@ -368,42 +368,42 @@ only.
   as the interrupted run (the search is deterministic), so the scratch still
   matches. Resuming without the crop option does not restore those bounds.
 
-## Disconnected tissue pieces {#tissue-pieces}
+## Disconnected tissue sections {#tissue-sections}
 
 Slides often carry several separate sections, and a tissue microarray carries
 dozens of cores. Before it loads the molecules, `baysor run` finds these
-disconnected tissue pieces (*components*) with one streaming pass over the
-input. When there are two or more, every piece goes through the chunk store:
-a small piece is one chunk, a large piece is cut into chunks, and the pieces
+disconnected tissue sections (*sections*) with one streaming pass over the
+input. When there are two or more, every section goes through the chunk store:
+a small section is one chunk, a large section is cut into chunks, and the sections
 are fitted and segmented one at a time (see [Split runs](#split-runs) below).
-A dataset with one piece goes through the same chunk line (one chunk below
+A dataset with one section goes through the same chunk line (one chunk below
 the chunk cap, cut into chunks above it).
 
-When the data is one piece, the log has one line:
+When the data is one section, the log has one line:
 
 ```
-[info] Tissue pieces: one component (10,605,483 molecules; gap threshold 150, bins of 16).
+[info] Tissue sections: one section (10,605,483 molecules; gap threshold 150, bins of 16).
 ```
 
-Otherwise it has a table: the molecules of each component, its share of the
+Otherwise it has a table: the molecules of each section, its share of the
 dataset, the bounding box of its tissue, the tissue area (mm² when the
-coordinates are in µm), the nearest other component and the distance to it, and
-the peak memory the [resource estimate](#the-model) predicts if this component
+coordinates are in µm), the nearest other section and the distance to it, and
+the peak memory the [resource estimate](#the-model) predicts if this section
 ran alone, next to the prediction for the whole dataset:
 
 ```
-[info] Tissue pieces: 2 components (gap threshold 150, bins of 16; coordinates and distances in input units, area in mm² for µm):
+[info] Tissue sections: 2 sections (gap threshold 150, bins of 16; coordinates and distances in input units, area in mm² for µm):
 [info]     id  molecules      %  x range    y range  area  nearest    peak alone
 [info]      1    638,600   54.1  0..352     0..352   0.12  #2 at 496     563 MiB
 [info]      2    541,204   45.9  832..1552  0..912   0.56  #1 at 496     507 MiB
 [info]    all  1,179,804  100.0                                          877 MiB
-[info] Tissue pieces: attached to the nearest component: 1 small piece of debris (1,955 molecules, 0.17%) and 3,897 molecules in bins below the tissue density (0.33%: glass and sparse tissue).
+[info] Tissue sections: attached to the nearest section: 1 small section of debris (1,955 molecules, 0.17%) and 3,897 molecules in bins below the tissue density (0.33%: glass and sparse tissue).
 ```
 
-A component's prediction uses the gene count of the whole dataset, an upper
-bound (the genes of one piece are not known before loading).
+A section's prediction uses the gene count of the whole dataset, an upper
+bound (the genes of one section are not known before loading).
 
-How the pieces are found:
+How the sections are found:
 
 - the kept molecules (after `--min-qv`, the coordinate bounds,
   `--exclude-genes` and `--min-molecules-per-gene`) are counted in square bins
@@ -413,41 +413,41 @@ How the pieces are found:
 - a bin is *tissue* when it holds at least 2.5 % of the reference density
   (the bin count of the median molecule) and at least 4 molecules, and so
   does the mean of its 3 × 3 neighbourhood. Sparse molecules on the glass
-  between the pieces stay below it, and so does a glass bin that reaches it by
+  between the sections stay below it, and so does a glass bin that reaches it by
   chance. The threshold is deliberately low: tissue is split only where the
-  pieces are separate over a range of thresholds, because a split through
+  sections are separate over a range of thresholds, because a split through
   tissue would change the segmentation of the cells there, while a missed
-  split only costs memory. A component that falls apart into several pieces
+  split only costs memory. A section that falls apart into several sections
   at four times the threshold (10 %), i.e. dense tissue joined only by sparse
   tissue, is kept together and reported in the log;
 - tissue bins whose centres are at most the gap threshold apart
-  (`[components] gap`, default 150; config key only) belong to one component. Holes and tears
-  narrower than the gap do not split a piece. The threshold is applied at the
-  resolution of the bins: with 16 µm bins, pieces closer than 127 µm are
-  always joined and pieces farther than 173 µm always separated. The default exceeds the reach of every
+  (`[sections] gap`, default 150; config key only) belong to one section. Holes and tears
+  narrower than the gap do not split a section. The threshold is applied at the
+  resolution of the bins: with 16 µm bins, sections closer than 127 µm are
+  always joined and sections farther than 173 µm always separated. The default exceeds the reach of every
   neighbourhood Baysor uses (the widest, the NCV neighbourhood of up to 400
   molecules, reaches at most 79 µm on the benchmark data), so molecules of two
-  components never share a neighbourhood;
-- a tissue piece is a component of its own only when it holds at least 1 %
+  sections never share a neighbourhood;
+- a tissue section is a section of its own only when it holds at least 1 %
   of the molecules or 50,000 molecules, whichever is smaller, and covers at
   least 0.2 mm² (2 × 10⁵ square coordinate units), or 10 % of the largest
-  piece's area when that is smaller; the piece with the most molecules always
-  is one. Smaller pieces are debris: specks of ambient RNA, dust and slivers
+  section's area when that is smaller; the section with the most molecules always
+  is one. Smaller sections are debris: specks of ambient RNA, dust and slivers
   (on the local slides up to 79,000 molecules and 0.13 mm²), while the
   smallest cores of a tissue microarray slide hold 97,000 molecules or
   cover 0.44 mm². Debris and the
-  molecules outside tissue are never dropped: a debris piece goes whole to one
-  component, the one holding the significant tissue bin closest to a bin of the
-  debris piece (ties: raster order), so a piece across the border between two
-  components is not cut through; molecules outside tissue belong to the
-  component of their nearest significant tissue bin, and the map shows them in
-  that component's colour;
-- components are numbered 1, 2, ... by decreasing number of molecules; ties go
-  to the component whose tissue starts first in row-major order (smaller y,
+  molecules outside tissue are never dropped: a debris section goes whole to one
+  section, the one holding the significant tissue bin closest to a bin of the
+  debris section (ties: raster order), so a section across the border between two
+  sections is not cut through; molecules outside tissue belong to the
+  section of their nearest significant tissue bin, and the map shows them in
+  that section's colour;
+- sections are numbered 1, 2, ... by decreasing number of molecules; ties go
+  to the section whose tissue starts first in row-major order (smaller y,
   then smaller x).
 
-**The ambient-RNA mask** (always on) removes sparse molecules from the tissue map before the pieces are
-linked, so that a cloud of ambient RNA on the glass does not join pieces that are
+**The ambient-RNA mask** (always on) removes sparse molecules from the tissue map before the sections are
+linked, so that a cloud of ambient RNA on the glass does not join sections that are
 otherwise apart. It is fitted on a 2-unit count grid that the same streaming pass
 fills, and it uses nothing else:
 
@@ -462,45 +462,45 @@ fills, and it uses nothing else:
   tissue density;
 - the tissue map is the sum of the kept cells, so the reference density, the
   tissue threshold, the linking and the dense check all run on it. The size rule
-  still counts *all* molecules of a piece's tissue bins: no molecule is removed
+  still counts *all* molecules of a section's tissue bins: no molecule is removed
   from the data, only from the map;
-- a piece must also hold at least the size rule's area of tissue at the
+- a section must also hold at least the size rule's area of tissue at the
   dense-check threshold (10 % of the reference); a clump of ambient RNA that
-  passes the size rule is debris and joins the component of its bin closest
+  passes the size rule is debris and joins the section of its bin closest
   to a significant tissue bin;
 - if the fit gives a single component (a slide with one density mode), the mask
   is not applied and the partition is the unmasked one; the log says so.
 
-On the benchmark slides the mask leaves one piece on the Xenium Prime ovarian,
+On the benchmark slides the mask leaves one section on the Xenium Prime ovarian,
 breast and lung sections and on all four whole Atera slides (only the sparse
 fringe is trimmed), keeps the two cores that a strand of tissue joins as one
-piece, and separates the five cores that an ambient cloud joins on the
+section, and separates the five cores that an ambient cloud joins on the
 glioblastoma tissue microarray. Its cost is the 4-byte-per-cell fine grid
 (121 MB on the largest Atera slide, 170 MB on the tissue microarray) and two
 passes over it after the input pass; the input pass itself is unchanged.
 
-The component of a molecule is a function of its x and y only: it does not
+The section of a molecule is a function of its x and y only: it does not
 depend on the row order of the input or on the number of threads.
 
-Warnings name two components closer than twice the gap threshold (borderline:
-check the map, and join or separate them with the `[components] gap` key), the debris
+Warnings name two sections closer than twice the gap threshold (borderline:
+check the map, and join or separate them with the `[sections] gap` key), the debris
 and background molecules that were attached (a warning when they are at least
-1 % of the molecules), and a largest component whose predicted peak exceeds the
-available memory (then processing the pieces one at a time would not be enough
-either). A component that holds several pieces of denser tissue is reported on
+1 % of the molecules), and a largest section whose predicted peak exceeds the
+available memory (then processing the sections one at a time would not be enough
+either). A section that holds several sections of denser tissue is reported on
 an info line.
 
 Two files go into the output directory:
 
-- `components.png`: the molecule density in the colour of each component,
-  molecules below the tissue density in grey, the id of each component and a
+- `sections.png`: the molecule density in the colour of each section,
+  molecules below the tissue density in grey, the id of each section and a
   scale bar (y grows downwards, as in the [HTML reports](reports.md));
-- `components.json`: the table, the parameters and the partition itself (the
-  bin grid and the component of every bin, run-length encoded), from which the
-  component of any coordinate can be looked up; see
-  [Output file formats](output_files.md#componentsjson). The `peak alone` column
-  and the per-component and whole `predicted_peak_bytes` fields come from the
-  chunk plan's one model for each piece (after the plan is made).
+- `sections.json`: the table, the parameters and the partition itself (the
+  bin grid and the section of every bin, run-length encoded), from which the
+  section of any coordinate can be looked up; see
+  [Output file formats](output_files.md#sectionsjson). The `peak alone` column
+  and the per-section and whole `predicted_peak_bytes` fields come from the
+  chunk plan's one model for each section (after the plan is made).
 
 `--dry-run` prints the same table (and the same mask line) after the chunk plan; it computes the density map and the mask's fine grid in the pass that
 counts the molecules, so the dry run costs what the run's detection costs, and
@@ -514,30 +514,30 @@ to 268 MB at its 67 M-cell cap: 170 MB on the tissue microarray, 121 MB on the
 largest Atera slide); the reader's decoded batches come on top, as in
 `--dry-run`.
 
-`--no-components` (or `[components] detect = false` in the config) turns the
-detection off: the whole dataset is one tissue piece, planned by
+`--no-independent-sections` (or `[sections] independent = false` in the config) turns the
+detection off: the whole dataset is one tissue section, planned by
 `--memory-limit` like any other (one chunk below the cap, cut into chunks
-above it), and no `components.png` / `components.json` are written;
-`run_info.json` is the one-piece record.
+above it), and no `sections.png` / `sections.json` are written;
+`run_info.json` is the one-section record.
 
-### Chunks of a large tissue piece {#chunks}
+### Chunks of a large tissue section {#chunks}
 
 **Every run goes through the chunk line**: store, fits, chunks, stitch and
-finalisation. A tissue piece that holds at most the chunk cap is one chunk
-without halo, so a single small piece produces the same data outputs as before
-with its parameters, log lines and report; a piece above the cap is cut into
+finalisation. A tissue section that holds at most the chunk cap is one chunk
+without halo, so a single small section produces the same data outputs as before
+with its parameters, log lines and report; a section above the cap is cut into
 chunks, so that the later steps segment it in bounded memory. Every run writes
 a chunk scratch under `<output>/chunks` (or `--chunk-scratch`) and removes it
-at the end unless `--keep-scratch` is given. Separate pieces stay independent,
-and the plan is a pure function of the piece's 16-unit grids and the options:
+at the end unless `--keep-scratch` is given. Separate sections stay independent,
+and the plan is a pure function of the section's 16-unit grids and the options:
 the input row order, the thread count and the machine do not change it.
-A `--memory-limit` above a piece's peak (or `[chunks] molecules` above its molecule count) makes the piece one chunk. `--no-components`
-turns the piece detection off: the whole dataset is one piece, planned by
-`--memory-limit` like any other. With `louvain`/`leiden` clustering a piece
-that would be cut runs whole as one chunk (the whole piece in memory) with a
+A `--memory-limit` above a section's peak (or `[chunks] molecules` above its molecule count) makes the section one chunk. `--no-independent-sections`
+turns the section detection off: the whole dataset is one section, planned by
+`--memory-limit` like any other. With `louvain`/`leiden` clustering a section
+that would be cut runs whole as one chunk (the whole section in memory) with a
 warning that states its estimated peak; it stops only when that estimate is
-above the active memory the machine has. This applies to a single piece and to
-a piece of a multi-piece run alike.
+above the active memory the machine has. This applies to a single section and to
+a section of a multi-section run alike.
 
 **`--memory-limit` (default 6 GiB) is the primary control, not a molecule
 count.** Every per-chunk stage is predicted to run within the limit by its own
@@ -555,19 +555,19 @@ The default limit is a fixed number so that two machines produce the same plan,
 and it leaves a 16 GB laptop about 9 GiB for the rest of the system; the run
 warns when the machine has less memory available than the limit.
 
-The per-chunk rows, the piece-wide stages and their gene, cell, halo, chunk
+The per-chunk rows, the section-wide stages and their gene, cell, halo, chunk
 stream and prior terms are the one model described above ([The model](#the-model)); the
 constants are in `include/baysor/chunked/chunks.h` and were refitted in wave E
 (E3) to the traced ladder of the current code. The per-chunk stages set the
 row cap; the smallest workable limit is the larger of the per-chunk minimum
-and the piece-wide stages' peaks of the piece (the piece-wide NCV fit is the
+and the section-wide stages' peaks of the section (the section-wide NCV fit is the
 binding stage on the 130 k crop, about 200 MiB with the default fast colours;
-the one-row `.seg` write floor is 113.6 MiB). The once-per-piece stages are
-evaluated at the piece's rows (or its largest chunk's rows and halo rows where
+the one-row `.seg` write floor is 113.6 MiB). The once-per-section stages are
+evaluated at the section's rows (or its largest chunk's rows and halo rows where
 they stream chunks); the molecule table opens every chunk's row, `.seg` and
 `.fin` readers at once and is charged 3.4 MiB per chunk stream (the 116M
 58-chunk trace peaks at 301.5 MiB in that stage; the corrected row predicts
-300 MiB, ratio 1.00). The once-per-piece stages do not change the chunk plan.
+300 MiB, ratio 1.00). The once-per-section stages do not change the chunk plan.
 
 The store's tables are per prior label: 99.4 MiB + 2.42 B per core row +
 2.24 kB per prior label (the dry run charges it with the plan's prior-label
@@ -579,31 +579,31 @@ prints their predicted peak next to the chunk's and the run's single predicted
 peak with its binding stage.
 
 **What a chunked run does.** One pass over the input writes the store: per
-chunk its core rows and the halo, and per piece its gene and prior tables built
+chunk its core rows and the halo, and per section its gene and prior tables built
 exactly as the monolith loader builds them. Column, image-mask and
 boundary-table prior labels are all assigned once in the tables/store passes,
-so they travel through the chunk line alike. The piece's shared parameters are
+so they travel through the chunk line alike. The section's shared parameters are
 then fitted from all chunks with the monolith's rules and exact values: the
 k-th neighbour distances and the graph thresholds, one noise model, one set of
 MRF cluster profiles and labels (with MRF clustering) and one NCV colour model.
-On a piece that fits one chunk, Leiden or Louvain clustering runs the
+On a section that fits one chunk, Leiden or Louvain clustering runs the
 monolith's graph clustering on the loaded chunk and shares its NCV basis with
 the colours.
-Each chunk is segmented in memory with those parameters and with the piece's
+Each chunk is segmented in memory with those parameters and with the section's
 initial cells — the monolith's selection, merged from the chunks' candidates —
 and its local cells, confidences, clusters, cell statistics and expected counts are
 written to the chunk scratch. The cells of neighbouring chunks are then
-stitched across the seams, and the piece's outputs are assembled from the
+stitched across the seams, and the section's outputs are assembled from the
 chunks.
 
-- **Geometry.** The piece is recursively cut across its longer side into
-  `round(sqrt(K · aspect))` strips (`K` is the number of chunks the piece still
+- **Geometry.** The section is recursively cut across its longer side into
+  `round(sqrt(K · aspect))` strips (`K` is the number of chunks the section still
   needs and `aspect` its occupied bounding box's); each strip gets its share of
   the chunks, and the cuts are at cumulative-mass quantiles, at least 4 halo
-  widths from either end of the piece. Each strip is cut the same way, so a 3:1
-  piece becomes roughly square chunks.
+  widths from either end of the section. Each strip is cut the same way, so a 3:1
+  section becomes roughly square chunks.
 - **Seams.** A cut is the cheapest monotone staircase through the ambient-RNA
-  mask of the piece (the edge cost is the lower of the two bins' 3×3-smoothed
+  mask of the section (the edge cost is the lower of the two bins' 3×3-smoothed
   masked counts, so a diagonal pays for every bin edge it crosses), searched in
   a band of ±10 % of the strip's side with steps of up to 3 bins per row and
   balanced by a Lagrangian per-row penalty. A seam is only admissible when it
@@ -622,24 +622,24 @@ chunks.
   halo rebuilt; with a column prior the run re-plans once with the measured
   halo share, so that a chunk just over the cap does not become two half-full
   chunks with two extra seams. All are reported in the plan's notes and in
-  `components.json`.
-- **Ownership and halo.** Every 16-unit bin of a chunked piece has one chunk
-  label (`chunk_of(x, y)`, like `component_of`); empty bins inside a piece join
-  the nearest occupied bin of the same piece, so every molecule belongs to
-  exactly one chunk core. The halo of a chunk is every molecule of the piece
+  `sections.json`.
+- **Ownership and halo.** Every 16-unit bin of a chunked section has one chunk
+  label (`chunk_of(x, y)`, like `section_of`); empty bins inside a section join
+  the nearest occupied bin of the same section, so every molecule belongs to
+  exactly one chunk core. The halo of a chunk is every molecule of the section
   within the Euclidean distance `h = 6 × scale` of the chunk's core sources
   (its territory bins and, with a prior, the bounding box of every prior
   cell snapped into it): a molecule within `h` of a core molecule is never
   missed, whole bins beyond `h` are not copied, and a chunk's halo stays inside
-  its own tissue piece. `[chunks] halo` (config only) sets `h` explicitly.
+  its own tissue section. `[chunks] halo` (config only) sets `h` explicitly.
 - **Prior cells.** With a column, image or boundary prior, an eligible prior cell is never cut by
   a chunk seam: all its molecules are the core of one chunk and of no other.
   The cell goes to the chunk of its centroid's bin (or, when that bin has none,
   the chunk holding most of the cell's molecules). A cell is eligible when its
   bounding-box diagonal is at most `h`, it holds at most 5 % of the chunk cap,
-  and its label appears in one tissue piece; larger labels, labels that cross
-  pieces and labels with no stored molecules keep the geometric rule. The log,
-  `--dry-run` and `components.json` report the prior cells, how many the seams
+  and its label appears in one tissue section; larger labels, labels that cross
+  sections and labels with no stored molecules keep the geometric rule. The log,
+  `--dry-run` and `sections.json` report the prior cells, how many the seams
   cross, how many are snapped whole and how many keep the geometric rule and
   why. The snapping is always on.
 - **Scale.** `h` needs the scale before the molecules are loaded. An explicit
@@ -647,17 +647,17 @@ chunks.
   the monolith's rule: a column prior or a boundary table from the median half
   distance to the nearest segment centroid, an image mask from the
   `sqrt(area/pi)` radii of its cell areas. An image mask is read in its
-  molecule window (not the whole slide), and a piece's labels keep the mask's
+  molecule window (not the whole slide), and a section's labels keep the mask's
   own label ids. The label image window is held in memory during the tables and
-  store passes: the windows of pieces are batched greedily in piece order up to
+  store passes: the windows of sections are batched greedily in section order up to
   a quarter of `--memory-limit` (5 B per pixel; 512 MiB without a limit, and a
   single larger window is loaded alone), so the input is read once per batch
   and stays bounded. A boundary table loads its polygons once for the union of
-  the pieces' bounds and labels all pieces in one tables pass and one store
+  the sections' bounds and labels all sections in one tables pass and one store
   pass.
 - **Approximation at the seams.** A molecule near a seam sees its chunk's
-  halo, not the whole piece, so its NCV neighbourhood is truncated at `h`; the
-  measured colour profile across a chunk border shows no step, and a piece of
+  halo, not the whole section, so its NCV neighbourhood is truncated at `h`; the
+  measured colour profile across a chunk border shows no step, and a section of
   one chunk reproduces the monolith's colours, labels, cell statistics,
   polygons and expected counts bit for bit, including inputs with
   near-duplicate coordinates. A cell cut by a seam is joined back: two
@@ -678,19 +678,19 @@ chunks.
   finalised again; the store is kept when the input file, the options and the
   plan are the same (otherwise it is written again), and the fits are
   recomputed (they are deterministic and identical).
-- **Restrictions.** A one-chunk piece accepts every clustering method (`mrf`,
+- **Restrictions.** A one-chunk section accepts every clustering method (`mrf`,
   `none`, `louvain`, `leiden`) and every prior type (none, column, image mask,
-  boundary table). A single-piece run with an image or boundary prior above the
+  boundary table). A single-section run with an image or boundary prior above the
   chunk cap is cut into chunks, so its results come from the chunk line. A
-  piece cut into
+  section cut into
   several chunks accepts every prior type and `mrf`/`none` clustering;
   `louvain` and `leiden` need the shared clusters across chunks, so a cut
-  piece runs as one chunk with a warning that states its estimated peak and
+  section runs as one chunk with a warning that states its estimated peak and
   stops only when that estimate is above the available memory, whether the
-  run has one piece or several. An `mrf`/`none` one-chunk piece keeps the
-  chunk line's bounded stages; a one-chunk piece with `louvain`/`leiden` holds
-  the piece's graph clustering and NCV basis and may peak like a full-piece
-  run of that piece.
+  run has one section or several. An `mrf`/`none` one-chunk section keeps the
+  chunk line's bounded stages; a one-chunk section with `louvain`/`leiden` holds
+  the section's graph clustering and NCV basis and may peak like a full-section
+  run of that section.
 - **Measuring.** `BAYSOR_CHUNK_MEM_TRACE=1` makes a chunked run log the peak
   RSS of every stage (`Memory stage '<stage>' ...`) and its own true run peak
   in `run_info.json`; each stage resets the process's high-water mark, so
@@ -700,75 +700,75 @@ chunks.
 predicted initial cells, the predicted peak and the stage that binds it, the
 EM residency (what the noise and MRF fits are expected to keep in memory under
 the limit; a real run logs instead the residency the fits choose), the
-piece-wide stages' peaks and the estimated scratch space:
+section-wide stages' peaks and the estimated scratch space:
 
 ```
-chunk  component  core molecules  halo molecules  initial cells  predicted peak  binding stage
+chunk  section  core molecules  halo molecules  initial cells  predicted peak  binding stage
  1  1  222,628  62,800  8,764  ...
  ...
-Piece-wide stages (chunk peak aside): store 126 MiB; report 1.10 GiB; stitch
+Section-wide stages (chunk peak aside): store 126 MiB; report 1.10 GiB; stitch
   221 MiB; cell stats 321 MiB; ... (binding: report or NCV fit).
 ```
 
 (with `--memory-limit 2G` and `[chunks] molecules = 300000` in the config on the 2 M-molecule Xenium breast
 crop; the predicted run peak is the largest of the chunk table and the
-piece-wide stages, and the run measured 294.5 MiB).
+section-wide stages, and the run measured 294.5 MiB).
 
 ### Split runs {#split-runs}
 
-With two or more tissue pieces, `baysor run` sends every piece through the
+With two or more tissue sections, `baysor run` sends every section through the
 chunk store and writes the run's output files once:
 
-- each piece is fitted and segmented on its own rows, with its own gene list
+- each section is fitted and segmented on its own rows, with its own gene list
   and `--min-molecules-per-gene` filter, scale (from the prior unless
   `--scale` is given), initial cell count, noise model, graph, clustering and
-  NCV colours; no parameter is shared between pieces;
-- a piece below the chunk thresholds is one chunk; a piece above them is cut
+  NCV colours; no parameter is shared between sections;
+- a section below the chunk thresholds is one chunk; a section above them is cut
   into chunks and stitched as [described above](#chunks);
 - the run writes the molecule table, cell statistics, polygons (2D and 3D),
   count matrices (with the expected counts) and, with `-p`, one HTML report
-  directly from the chunks' fragments, piece after piece.
+  directly from the chunks' fragments, section after section.
 
 **What the outputs contain.** Every molecule and every cell has the id of its
-piece in a column `component` (in the molecule table right before `is_noise`,
+section in a column `section` (in the molecule table right before `is_noise`,
 which stays last; the last column of the cell statistics), and the Loom count
-matrix in the column attribute `component`. Molecules are grouped by piece
-(piece 1 first), in input order within each. Cells are numbered after those
-of the previous pieces (`cell_<n>` of a piece is `cell_<n + cell_offset>`;
+matrix in the column attribute `section`. Molecules are grouped by section
+(section 1 first), in input order within each. Cells are numbered after those
+of the previous sections (`cell_<n>` of a section is `cell_<n + cell_offset>`;
 the offsets are in `run_info.json`), so they are unique over the dataset and
 stay integers (`GeometryCollectionLegacy` too). The count matrices have the
-union of the pieces' genes, sorted, with 0 counts for a gene a piece does not
-have. `run_info.json` lists each piece with its molecules, genes, cells, cell
+union of the sections' genes, sorted, with 0 counts for a gene a section does not
+have. `run_info.json` lists each section with its molecules, genes, cells, cell
 offset, scale, iterations, time and status (`complete`, `completed with
 errors`, or `failed: <message>`). The parameters are the run's; there are no
-per-piece dumps. Molecule clusters (`cluster`) and NCV colours (`ncv_color`)
-are computed per piece and cannot be compared across pieces.
+per-section dumps. Molecule clusters (`cluster`) and NCV colours (`ncv_color`)
+are computed per section and cannot be compared across sections.
 
-**What changes for a user of a multi-piece run.**
+**What changes for a user of a multi-section run.**
 
-- **No per-piece output directories or logs.** There is no `components/<id>/`
-  directory, per-piece `component.json` or `report.html`, or per-piece
+- **No per-section output directories or logs.** There is no `sections/<id>/`
+  directory, per-section `section.json` or `report.html`, or per-section
   `run_info.json`; the top-level files are the only outputs. A fresh run into
-  a directory that still holds an older build's numeric `components/<id>/`
+  a directory that still holds an older build's numeric `sections/<id>/`
   directories removes them (other files there are left alone).
 - **One report, from a sample.** With `-p`, `report.html` covers the whole run:
-  its *Split run* section shows the pieces, chunks and shared parameters. A
-  multi-piece run can sample the report molecules (one in K when the run
-  exceeds the report memory cap) instead of writing one report per piece.
-- **Scratch space of about the input size.** Every multi-piece run writes the
+  its *Split run* section shows the sections, chunks and shared parameters. A
+  multi-section run can sample the report molecules (one in K when the run
+  exceeds the report memory cap) instead of writing one report per section.
+- **Scratch space of about the input size.** Every multi-section run writes the
   chunk store plus the fits, stitch and finalisation scratch under
   `<output>/chunks` (or `--chunk-scratch`), about as large as the input rows,
   and removes it at the end unless `--keep-scratch` is given. There is no
   resume point inside a chunk's segmentation loop: the resume unit is a chunk
   (see [Resume and scratch](resume.md)).
 - **One input pass.** The detection, tables and store passes read the input a
-  fixed number of times whatever the number of pieces, instead of once more
-  per piece.
-- **Failed piece.** A piece that fails a dataset-level check (for example a
+  fixed number of times whatever the number of sections, instead of once more
+  per section.
+- **Failed section.** A section that fails a dataset-level check (for example a
   prior that covers less than 1 % of its molecules, or a segmentation with 0
   cells) is recorded as `failed: <message>`, left out of the written files,
-  and the other pieces are written; the run exits with code 3. `--resume`
-  keeps the finished chunks of the other pieces and retries the failed one.
+  and the other sections are written; the run exits with code 3. `--resume`
+  keeps the finished chunks of the other sections and retries the failed one.
 - **Resume.** `--resume` keeps completed chunk results (`.seg`, stitch and
   finalisation fragments) whose fingerprints match and writes the shared
   files again from them. Another thread count is accepted; other
@@ -780,23 +780,23 @@ are computed per piece and cannot be compared across pieces.
   `--resume` needs an interrupted run or `--keep-scratch`; a run with a
   failed step keeps its scratch.
 - **Errors and exit codes.** With `-p` a failed report, a failed optional
-  polygon stage or a failed piece ends with exit code 3 and keeps the scratch
-  so `--resume` can redo the failed step. With `louvain`/`leiden`, a cut piece
+  polygon stage or a failed section ends with exit code 3 and keeps the scratch
+  so `--resume` can redo the failed step. With `louvain`/`leiden`, a cut section
   runs as one chunk with a warning stating its estimated peak and stops only
-  if that estimate exceeds available memory, for a single piece and a
-  multi-piece run alike.
-- **`--dry-run`** of a multi-piece dataset prints the chunk plan of the run
-  that will execute (one chunk per small piece, cuts of large pieces, predicted
+  if that estimate exceeds available memory, for a single section and a
+  multi-section run alike.
+- **`--dry-run`** of a multi-section dataset prints the chunk plan of the run
+  that will execute (one chunk per small section, cuts of large sections, predicted
   peaks and scratch estimate), not a separate split plan.
 
-**Memory and time.** The chunk plan bounds every chunk, and the pieces are
+**Memory and time.** The chunk plan bounds every chunk, and the sections are
 fitted and segmented one at a time; `--dry-run` prints the plan and its
 predicted chunk peaks. The store and tables passes scan the input once, and
-each output file is written once without per-piece copies.
+each output file is written once without per-section copies.
 
-The multi-piece path works with every input (CSV, Parquet, Atera, the platform
+The multi-section path works with every input (CSV, Parquet, Atera, the platform
 flags), 2D and 3D data, priors from a column, an image mask or boundaries, a
-given or estimated `--scale`, `--crop` (the pieces are found inside the crop),
+given or estimated `--scale`, `--crop` (the sections are found inside the crop),
 both output styles, every polygon and count-matrix format and resume.
 
 ## Sizing a cluster job

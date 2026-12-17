@@ -20,7 +20,7 @@ Reference for the files written by `baysor run`. For choosing a bundle, see
 One row per retained molecule (`N` rows). Column order:
 
 ```text
-[transcript_id,] cell, gene, x, y [,z] [,confidence] [,cluster] [,ncv_color] [,assignment_confidence] [,prior_segmentation] [,component], is_noise
+[transcript_id,] cell, gene, x, y [,z] [,confidence] [,cluster] [,ncv_color] [,assignment_confidence] [,prior_segmentation] [,section], is_noise
 ```
 
 | Column | Meaning |
@@ -34,7 +34,7 @@ One row per retained molecule (`N` rows). Column order:
 | `ncv_color` | NCV color as hex RGB, e.g. `#4F9BD5`, from [`--ncv-method`](reports.md#ncv-colours) `fast` (default) or `full`; absent with `--ncv-method no`. |
 | `assignment_confidence` | Assignment stability estimated from recent iteration history. |
 | `prior_segmentation` | Integer prior label the molecule was loaded with, as used by the segmentation; `0` means no prior label. Present whenever the run had a prior (`:column`, image or mask, or a platform preset's vendor cells). The value is the label from the input, not the BMM state. |
-| `component` | Only in a run with several tissue pieces (a [multi-piece run](#split-runs)): the id of the molecule's tissue piece. |
+| `section` | Only in a run with several tissue sections (a [multi-section run](#split-runs)): the id of the molecule's tissue section. |
 | `is_noise` | Always last; `true` / `false`. |
 
 ### `segmentation_cell_stats.csv`
@@ -226,7 +226,7 @@ into surrounding noise, and noise molecules inside that envelope do not dent
 them. Their outlines resemble the earlier hulls, without overlaps.
 `polygon_style = "strict"` keeps every molecule on its own cell's
 side of each boundary (outside its polygon only when its cell is split into
-pieces), with more wiggly boundaries. The `legacy` default draws Baysor 0.9
+sections), with more wiggly boundaries. The `legacy` default draws Baysor 0.9
 per-cell hulls, which can overlap; the partition styles are opt-in.
 
 `--polygon-format` controls the GeoJSON schema:
@@ -304,7 +304,7 @@ keeps it) and named the same in both output styles:
 `prior` is present only for image and boundary priors. Every run also records
 `"peak_rss_bytes"` (the true process peak, report and merges included) and a
 `chunks` block (the chunk plan and the store's measured rows; see
-[`chunks`](#run-info-chunks), a one-chunk single piece included). This is the
+[`chunks`](#run-info-chunks), a one-chunk single section included). This is the
 file to quote when reporting a problem; it records which Baysor produced the
 run.
 
@@ -317,84 +317,84 @@ lines, so the log stays short. Set `BAYSOR_LOG_LEVEL=debug` to also write one
 `Iter k/N: …` line per iteration (to the console and the log); set
 `BAYSOR_NO_PROGRESS=1` to disable the bar.
 
-### `components.json`
+### `sections.json`
 
-The [disconnected tissue pieces](resources.md#tissue-pieces) found before
-loading; written by every run unless `--no-components` is given, in both output
+The [disconnected tissue sections](resources.md#tissue-sections) found before
+loading; written by every run unless `--no-independent-sections` is given, in both output
 styles:
 
 ```json
 {
- "format": "baysor-components",
+ "format": "baysor-sections",
  "version": 1,
  "units": "input coordinate units after coordinate_scale (micrometres on every documented platform)",
  "n_molecules": 1179804,
- "n_components": 2,
+ "n_sections": 2,
  "parameters": {"gap": 150.0, "base_bin": 16.0, "max_bins": 4194304, "tissue_fraction": 0.025,
-                "tissue_min_count": 4, "dense_factor": 4.0, "min_component_molecule_fraction": 0.01,
-                "min_component_molecules": 50000, "min_component_area": 200000.0, "min_component_area_fraction": 0.1},
+                "tissue_min_count": 4, "dense_factor": 4.0, "min_section_molecule_fraction": 0.01,
+                "min_section_molecules": 50000, "min_section_area": 200000.0, "min_section_area_fraction": 0.1},
  "reference_count": 902.0,
  "tissue_threshold": 22.55,
  "dense_threshold": 90.2,
- "debris_pieces": 1,
+ "debris_sections": 1,
  "debris_molecules": 1955,
  "background_molecules": 3897,
  "predicted_peak_bytes_whole": 919965364.0,
- "components": [
+ "sections": [
   {"id": 1, "molecules": 638600, "fraction": 0.541, "tissue_molecules": 637266,
    "tissue_area": 118784.0, "tissue_bbox": [0.0, 0.0, 352.0, 352.0],
-   "molecule_bbox": [0.0, 0.0, 592.0, 912.0], "dense_pieces": 1, "label_position": [184.0, 168.0], "nearest": 2,
+   "molecule_bbox": [0.0, 0.0, 592.0, 912.0], "dense_sections": 1, "label_position": [184.0, 168.0], "nearest": 2,
    "nearest_distance": 496.0, "predicted_peak_bytes": 590778031.0},
   {"id": 2, "...": "..."}
  ],
  "mask": {"applied": true, "local_count_cut": 13, "rho_cut": 0.361, "signal_mean_um": 4.20,
           "factor": 4.0, "bin": 2.0, "window": 3, "dropped_fraction": 0.018,
-          "demoted_pieces": 0, "demoted_molecules": 0},
+          "demoted_sections": 0, "demoted_molecules": 0},
  "close_pairs": [],
- "map": {"base_bin":16.0,"level":0,"bin":16.0,"origin":[0,0],"shape":[112,57],"n_components":2,"labels_rle":[1,37,2,75,1,37,"..."]}
+ "map": {"base_bin":16.0,"level":0,"bin":16.0,"origin":[0,0],"shape":[112,57],"n_sections":2,"labels_rle":[1,37,2,75,1,37,"..."]}
 }
 ```
 
-Components are numbered 1, 2, ... by decreasing number of molecules (ties:
-the component whose tissue starts first in row-major order). Coordinates,
+Sections are numbered 1, 2, ... by decreasing number of molecules (ties:
+the section whose tissue starts first in row-major order). Coordinates,
 distances and areas are in the input's coordinate units (after
 `[molecules] coordinate_scale`). Bounding boxes are `[x_min, y_min, x_max, y_max]` at
-bin resolution; `tissue_bbox` covers the component's tissue bins,
-`molecule_bbox` every bin with molecules assigned to it. `dense_pieces` counts
-the pieces the component falls apart into at `dense_threshold` (more than one:
+bin resolution; `tissue_bbox` covers the section's tissue bins,
+`molecule_bbox` every bin with molecules assigned to it. `dense_sections` counts
+the sections the section falls apart into at `dense_threshold` (more than one:
 dense tissue joined only by sparse tissue, kept together). `close_pairs` lists
-the components closer than twice the gap threshold. `reference_count` is the
+the sections closer than twice the gap threshold. `reference_count` is the
 bin count of the median molecule; bins with at least `tissue_threshold`
 molecules (alone and on average over their 3 × 3 neighbourhood) are tissue.
 
-`mask` is the [ambient-RNA mask](resources.md#tissue-pieces); it is always
+`mask` is the [ambient-RNA mask](resources.md#tissue-sections); it is always
 fitted by a run. `local_count_cut` keeps the 2 µm cells
 whose local count (over `window` × `window` cells of `bin` units) reaches it,
 `rho_cut` is that count as molecules per square unit, `signal_mean_um` the mean
 equivalent neighbour distance of the fitted signal component (the cut is at
 `factor` times it), `dropped_fraction` the share of molecules it removes from
-the tissue map, and `demoted_pieces` / `demoted_molecules` the pieces that
-passed the size rule but held no dense tissue and joined the component of their closest bin to significant tissue.
+the tissue map, and `demoted_sections` / `demoted_molecules` the sections that
+passed the size rule but held no dense tissue and joined the section of their closest bin to significant tissue.
 `applied` is false when the fit found a single density mode; the partition is
 then the unmasked one.
 
 `map` is the partition: a grid of `shape[0] × shape[1]` bins of size
 `bin = base_bin × 2^level`, stored row by row (x fastest) as pairs
-`[component, run length]`. The component of a molecule at `(x, y)` is the value
+`[section, run length]`. The section of a molecule at `(x, y)` is the value
 of bin `i = (floor(x / base_bin) >> level) - origin[0]`,
 `j = (floor(y / base_bin) >> level) - origin[1]`, both clamped to the grid.
 
 `predicted_peak_bytes_whole` is the chunk plan's predicted peak of the whole run
-(the largest enabled chunk stage and once-per-piece stage at the run's rows and
-cells), and each component's `predicted_peak_bytes` is the same one model's
-prediction for that piece alone (the plan's per-piece peak); both replace the
+(the largest enabled chunk stage and once-per-section stage at the run's rows and
+cells), and each section's `predicted_peak_bytes` is the same one model's
+prediction for that section alone (the plan's per-section peak); both replace the
 old monolith estimate. With a prior, the whole-run peak includes the prior's
 resident cost.
 
-When a piece is cut into more than one [chunk](resources.md#chunks), the run's
-output files are written once for all pieces (see
-[multi-piece runs](resources.md#split-runs)) and `components.json` gets a
-top-level `chunks` block before `map`. A single one-chunk piece (every piece
+When a section is cut into more than one [chunk](resources.md#chunks), the run's
+output files are written once for all sections (see
+[multi-section runs](resources.md#split-runs)) and `sections.json` gets a
+top-level `chunks` block before `map`. A single one-chunk section (every section
 holds one chunk) has no `chunks` block and no plan notes.
 
 ```json
@@ -405,7 +405,7 @@ holds one chunk) has no `chunks` block and no plan notes.
   "largest_chunk_molecules":15200000,
   "map":{"base_bin":16.0,"bin":16.0,"origin":[416,2],"shape":[442,754],
          "n_chunks":78,"labels_rle":[1,123,"..."]},
-  "components":[{"id":1,"chunks":[{"id":1,"local_id":1,"core_molecules":13900000,
+  "sections":[{"id":1,"chunks":[{"id":1,"local_id":1,"core_molecules":13900000,
     "core_bins":380,"halo_molecules":900000,"halo_bins":60,
     "predicted_peak_bytes":5883000000,"box":[6664.0,32.0,6784.0,392.0]}]}],
   "notes":[]}
@@ -418,7 +418,7 @@ is an upper bound), `box` is
 `[x_min, y_min, x_max, y_max]` of the territory and `predicted_peak_bytes` the
 per-chunk stage model's peak of that chunk alone (floor + gene/prior blocks +
 bytes per core + halo row x rows + bytes per initial cell x predicted initial
-cells; the piece-wide stages are not included here, they are in the piece's
+cells; the section-wide stages are not included here, they are in the section's
 `predicted_peak_bytes` and the run's `predicted_peak_bytes_whole`).
 `molecule_budget` is the hard core cap, `target_molecules` the soft
 target the plan aimed at, `row_budget` the
@@ -426,7 +426,7 @@ memory limit's cap on core + halo (0 when the check is off), and
 `split_chunks` / `split_rounds` count the chunks that were split again after
 the exact halo because the first plan exceeded the row cap. `notes` lists
 run-time check failures (for example a chunk above the budget). The `map` block
-has the same run-length encoding as the component map. With a column prior,
+has the same run-length encoding as the section map. With a column prior,
 `core_molecules` and `box` cover the snapped cells' rows (the prior-cell
 snapping of [chunks](resources.md#chunks)), and a `prior_cells` block reports
 the prior cells, the cells the geometric seams cross, the cells snapped whole
@@ -442,34 +442,34 @@ format: their layouts are documented next to the code that reads them, and
 another build refuses them (run without `--resume`). The run estimates their
 peak size before the first byte is written and stops, with the estimate and the
 free space, instead of filling the disk; a successful run removes the scratch
-unless `--keep-scratch` is given. A chunked or multi-piece run writes the
+unless `--keep-scratch` is given. A chunked or multi-section run writes the
 usual output files (see [Split runs](#split-runs) for a run of several
-pieces), and its `run_info.json` gets the block below.
+sections), and its `run_info.json` gets the block below.
 
 ### `run_info.json` chunks block {#run-info-chunks}
 
 Every run records a `chunks` block in `run_info.json` (a one-chunk single
-piece included): the budget, the halo and, per piece, its chunks with the
+section included): the budget, the halo and, per section, its chunks with the
 measured core and halo rows and the same per-chunk `predicted_peak_bytes` as
-`components.json` (the per-chunk stage model at the chunk's rows and predicted
-initial cells; the piece-wide stages and the run peak are predicted by the same
+`sections.json` (the per-chunk stage model at the chunk's rows and predicted
+initial cells; the section-wide stages and the run peak are predicted by the same
 model and printed by `--dry-run` and stored as `predicted_peak_bytes_whole` in
-`components.json`):
+`sections.json`):
 
 ```json
 "chunks": {"enabled":true, "molecule_budget":16000000, "bin_um":16.0,
-  "halo_um":20.3, "components":[{"id":1,"chunks":[{"id":1,"local_id":1,
+  "halo_um":20.3, "sections":[{"id":1,"chunks":[{"id":1,"local_id":1,
   "core_molecules":15989566,"halo_molecules":3301164,...}]}], "notes":[]}
 ```
 
-### `components.png`
+### `sections.png`
 
-Map of the tissue pieces: the molecule density of each 16-unit bin in the
-colour of its component (debris in the colour of the component it joined);
-when a piece is cut into more than one [chunk](resources.md#chunks) the chunk
+Map of the tissue sections: the molecule density of each 16-unit bin in the
+colour of its section (debris in the colour of the section it joined);
+when a section is cut into more than one [chunk](resources.md#chunks) the chunk
 borders are drawn dark and every chunk id is printed at the chunk's centre
-(a one-chunk piece has no border or chunk id),
-molecules below the tissue density in grey, the component ids at their
+(a one-chunk section has no border or chunk id),
+molecules below the tissue density in grey, the section ids at their
 `label_position` and a scale bar.
 
 ### `report.html`
@@ -481,34 +481,34 @@ open by default. Dataset Overview keeps its stain/outline Insets.
 
 ## Split runs
 
-A dataset with two or more [tissue pieces](resources.md#split-runs) goes
+A dataset with two or more [tissue sections](resources.md#split-runs) goes
 through the chunk store and the run writes one set of top-level files directly
-from the chunks' fragments. There are no `components/<id>/` directories,
-per-piece logs, parameter dumps, reports, `run_info.json` or `component.json`
-markers, and no per-piece effective parameter dumps (the top-level dump has
+from the chunks' fragments. There are no `sections/<id>/` directories,
+per-section logs, parameter dumps, reports, `run_info.json` or `section.json`
+markers, and no per-section effective parameter dumps (the top-level dump has
 the parameters as given). A fresh run into a directory holding an older run's
-numeric `components/<id>/` directories removes them.
+numeric `sections/<id>/` directories removes them.
 
 | File | Difference |
 | --- | --- |
-| molecule table (`segmentation.csv`, `molecules.parquet`) | A column `component` (int) right before `is_noise`, which stays the last column. Rows are grouped by component (1 first), in input order within each. |
-| cell statistics (`segmentation_cell_stats.csv`, `cells.parquet`) | A last column `component` (after `qc_flags`). |
-| polygon tables (`cell_boundaries.parquet`, `cell_boundaries_3d.parquet`) | A last column `component` (int), after `geometry`: `cell, n_vertices, geometry, component` (and `cell, layer, n_vertices, geometry, component` for the 3D file). |
-| all files with cells | Cells of component *c* are numbered after those of components 1 to *c* - 1: `cell_<n>` of a piece is `cell_<n + cell_offset>` (`cell_offset` in `run_info.json`); `0` stays noise. `GeometryCollectionLegacy` ids are shifted the same way. |
-| `segmentation_counts.loom` | `/row_attrs/Name` is the sorted union of the components' genes, with 0 counts for a gene a component does not have; `/col_attrs/component` (float64) is added; `CellID` is `1` … `C` over the merged cells; `/layers/expected` when every component has it. |
+| molecule table (`segmentation.csv`, `molecules.parquet`) | A column `section` (int) right before `is_noise`, which stays the last column. Rows are grouped by section (1 first), in input order within each. |
+| cell statistics (`segmentation_cell_stats.csv`, `cells.parquet`) | A last column `section` (after `qc_flags`). |
+| polygon tables (`cell_boundaries.parquet`, `cell_boundaries_3d.parquet`) | A last column `section` (int), after `geometry`: `cell, n_vertices, geometry, section` (and `cell, layer, n_vertices, geometry, section` for the 3D file). |
+| all files with cells | Cells of section *c* are numbered after those of sections 1 to *c* - 1: `cell_<n>` of a section is `cell_<n + cell_offset>` (`cell_offset` in `run_info.json`); `0` stays noise. `GeometryCollectionLegacy` ids are shifted the same way. |
+| `segmentation_counts.loom` | `/row_attrs/Name` is the sorted union of the sections' genes, with 0 counts for a gene a section does not have; `/col_attrs/section` (float64) is added; `CellID` is `1` … `C` over the merged cells; `/layers/expected` when every section has it. |
 | `feature_matrix*.h5`, `segmentation_counts*.tsv` | The union of the genes, as for Loom. |
-| `segmentation_polygons_3d.json` | The union of the components' layers; a layer holds the polygons of the components that have it (the z-bins of each component come from its own z range). |
-| `run_info.json` | A `components` block (below). |
+| `segmentation_polygons_3d.json` | The union of the sections' layers; a layer holds the polygons of the sections that have it (the z-bins of each section come from its own z range). |
+| `run_info.json` | A `sections` block (below). |
 | `segmentation_params.dump.toml` / `run_params.toml` | The run's parameters as given (one top-level dump). |
-| `report.html` (`--plot`) | One report for the whole run; a *Split run* section showing the pieces and chunks is present only when the run has more than one piece or a piece has more than one chunk (see [Split runs](reports.md#chunked-runs)). |
+| `report.html` (`--plot`) | One report for the whole run; a *Split run* section showing the sections and chunks is present only when the run has more than one section or a section has more than one chunk (see [Split runs](reports.md#chunked-runs)). |
 
-`cluster`, `max_cluster_frac` and `ncv_color` are computed per component:
-their values cannot be compared across components.
+`cluster`, `max_cluster_frac` and `ncv_color` are computed per section:
+their values cannot be compared across sections.
 
 ```json
-"components": {
+"sections": {
   "count": 2,
-  "molecule_order": "grouped by component, input order within each",
+  "molecule_order": "grouped by section, input order within each",
   "list": [
     {"id": 1, "status": "complete", "molecules": 11384343,
      "genes": 17776, "dims": 3, "cells": 43334, "max_cell_label": 43334, "cell_offset": 0,
@@ -518,14 +518,14 @@ their values cannot be compared across components.
 }
 ```
 
-`max_cell_label` is the largest cell number of the component (the next
-component's cells start after it); `status` is `complete`, `completed with
+`max_cell_label` is the largest cell number of the section (the next
+section's cells start after it); `status` is `complete`, `completed with
 errors` (an optional step failed, as for exit code 3) or `failed: <message>`
-(a check of the piece's input failed, for example the prior covers less than
-1 % of its molecules or its segmentation finished with 0 cells; the piece is
-absent from the written files, the other pieces are written and the run exits
-with code 3; `--resume` tries this piece again). There is no `directory`
-field; the pieces share the run's top-level files.
+(a check of the section's input failed, for example the prior covers less than
+1 % of its molecules or its segmentation finished with 0 cells; the section is
+absent from the written files, the other sections are written and the run exits
+with code 3; `--resume` tries this section again). There is no `directory`
+field; the sections share the run's top-level files.
 
 ## Parquet bundle
 
@@ -540,7 +540,7 @@ The molecule and cell tables are written in row groups of 1,048,576 rows.
 | `transcript_id` | uint64 |
 | `cell`, `gene`, `ncv_color` | UTF-8 string |
 | `x`, `y`, `z`, `confidence`, `assignment_confidence` | float64 |
-| `cluster`, `prior_segmentation`, `component` (runs with several tissue pieces, before `is_noise`) | int32 |
+| `cluster`, `prior_segmentation`, `section` (runs with several tissue sections, before `is_noise`) | int32 |
 | `is_noise` | boolean |
 
 The same conditional-column rules apply. Use legacy output for Xenium
@@ -605,9 +605,9 @@ Same provenance record as in legacy output (see
 
 Text log for Parquet output.
 
-### `components.json` / `components.png`
+### `sections.json` / `sections.png`
 
-Same files as in legacy output (see [`components.json`](#componentsjson)).
+Same files as in legacy output (see [`sections.json`](#sectionsjson)).
 
 ### `report.html`
 

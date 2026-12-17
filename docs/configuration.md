@@ -45,19 +45,19 @@ the tables below are not repeated there).
 
 ## Config key reference
 
-Missing keys keep their defaults. Use `key = value` lines in the sections
+Missing keys keep their defaults. Use `key = value` lines in the tables
 below; quote strings and use `true` / `false` for booleans. `#` starts a
-comment. Invalid numeric or boolean values cause an error. Unknown sections
+comment. Invalid numeric or boolean values cause an error. Unknown tables
 and keys are an error with a did-you-mean suggestion (dashed Julia-era keys
 such as `min-molecules-per-cell` are matched against
 `min_molecules_per_cell`). See
-[Unknown sections and keys](#unknown-sections-and-keys).
+[Unknown tables and keys](#unknown-tables-and-keys).
 
 Derived defaults use integer division and `m = max(min_molecules_per_cell, 3)`.
 
 ### Top-level keys
 
-Place these before any `[section]`.
+Place these before any `[table]`.
 
 | Key | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -109,7 +109,7 @@ Use `[molecules]` in new configs. `[data]` is an alias; if both are present,
 ## `[prior]`
 
 These keys describe the [prior input](priors.md). The second CLI positional
-argument overrides its type and source. Without a `type` key the section
+argument overrides its type and source. Without a `type` key the table
 keeps the prior of a [platform flag](platforms.md) (no prior otherwise). `[prior]` keys take precedence over
 the compatibility forms above; explicit CLI flags override both.
 
@@ -131,42 +131,42 @@ the compatibility forms above; explicit CLI flags override both.
 | `gene_composition_neigborhood` | int | — | Julia-era misspelling, still accepted; the correctly spelled key takes precedence. |
 | `max_z_slices` | int | `10` | Maximum z-layers for 3D polygons; larger stacks are binned. Must be ≥ 1. |
 | `polygon_style` | string | `legacy` | How [cell polygons](output_files.md#how-the-polygons-are-drawn) are drawn: `smooth` (non-overlapping, smoothed), `compact` (as `smooth`, but each cell stays close to its molecules), `strict` (non-overlapping, every molecule on its own cell's side of the boundaries) or `legacy` (Baysor 0.9 per-cell hulls, can overlap). Also used for the outlines in the HTML reports. |
-| `ncv_method` | string | `fast` | [NCV colours](reports.md#ncv-colours): `fast`, `full` or `no`, as `--ncv-method` (the CLI option wins); a chunked piece uses the same method, applied chunk by chunk. The Julia values `ri`, `dense` and `sparse` are an error. |
+| `ncv_method` | string | `fast` | [NCV colours](reports.md#ncv-colours): `fast`, `full` or `no`, as `--ncv-method` (the CLI option wins); a chunked section uses the same method, applied chunk by chunk. The Julia values `ri`, `dense` and `sparse` are an error. |
 | `image_pixel_size` | float | `0` | Pixel size of the [stain images](reports.md#stain-images), µm; required with images. |
 | `image_origin_x`, `image_origin_y` | float | `0` | Molecule coordinates of the stain-image corner (pixel 0,0). |
 
 ## QC flags
 
-There is no `[qc]` config section. The per-cell `qc_flags` thresholds are fixed
+There is no `[qc]` config table. The per-cell `qc_flags` thresholds are fixed
 (see [QC flags](output_files.md#qc-flags) for the rules and a pandas recipe that
 recomputes all four flags from the outputs at other thresholds). A config that
-still has a `[qc]` section is rejected as an unknown section.
+still has a `[qc]` table is rejected as an unknown table.
 
 A run records config values and its invocation in
 [`segmentation_params.dump.toml`](output_files.md#segmentation_paramsdumptoml)
 (or `run_params.toml` for Parquet output). Keep your original config as well:
 the dump does not serialize every setting.
 
-## `[components]`
+## `[sections]`
 
-[Detection of disconnected tissue pieces](resources.md#tissue-pieces) before
+[Detection of disconnected tissue sections](resources.md#tissue-sections) before
 loading. It never changes the segmentation.
 
 | Key | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `detect` | bool | `true` | Find the pieces, log the table and write `components.png` and `components.json`; `--no-components` sets `false`: the whole dataset is one piece planned by `--memory-limit` like any other, with no component files. |
-| `gap` | float | `150` | Pieces whose tissue comes closer than this (coordinate units) are one component. Config key only: there is no CLI flag. |
+| `independent` | bool | `true` | Find the sections, log the table and write `sections.png` and `sections.json`; `--no-independent-sections` sets `false`: the whole dataset is one section planned by `--memory-limit` like any other, with no section files. |
+| `gap` | float | `150` | Sections whose tissue comes closer than this (coordinate units) are one section. Config key only: there is no CLI flag. |
 
-The section is written to the params dump only when a key differs from its
+The table is written to the params dump only when a key differs from its
 default. The ambient-RNA mask and the dense-tissue check are always on; use
-`--no-components` when piece detection misjudges a dataset.
+`--no-independent-sections` when section detection misjudges a dataset.
 
 ## `[chunks]`
 
-[Chunks of a tissue piece](resources.md#chunks) that is larger than the chunk
+[Chunks of a tissue section](resources.md#chunks) that is larger than the chunk
 cap. A run above the cap plans the chunks, writes the store, fits the
 parameters the chunks share, segments every chunk, stitches the cells that
-cross a seam and writes the piece's merged outputs.
+cross a seam and writes the section's merged outputs.
 
 | Key | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -175,19 +175,19 @@ cross a seam and writes the piece's merged outputs.
 | `keep_scratch` | bool | `false` | Keep the store when it is no longer needed; `--keep-scratch`. |
 | `halo` | float | `-1` | Halo size in coordinate units; negative means `6 x scale`. Config key only: there is no CLI flag. |
 
-Like `[components]`, the section is written to the params dump only when a key
+Like `[sections]`, the table is written to the params dump only when a key
 differs from its default. The scratch directory is the `--chunk-scratch` CLI
 flag only: it belongs to the machine and the run, not to the analysis settings,
-and `[chunks] scratch` is rejected as an unknown key. To run a piece without
+and `[chunks] scratch` is rejected as an unknown key. To run a section without
 cutting it, use a `--memory-limit` above its peak (or `[chunks] molecules`
 above its molecule count). With a column, image or boundary prior, every
 eligible prior cell is snapped whole into one chunk; a cell too large, with too
-many molecules or crossing tissue pieces keeps the geometric seams.
+many molecules or crossing tissue sections keeps the geometric seams.
 
-## Unknown sections and keys
+## Unknown tables and keys
 
-A config that names a section or key Baysor does not know stops the run with
-an error that names the section or key and suggests the closest known name, so
+A config that names a table or key Baysor does not know stops the run with
+an error that names the table or key and suggests the closest known name, so
 a migrated or misspelled key cannot be dropped silently:
 
 ```text
@@ -195,9 +195,9 @@ Unknown config key 'min-molecules-per-cell' in [data]; did you mean 'min_molecul
 ```
 
 Dashed Julia-era keys are matched after replacing `-` with `_`, and an unknown
-section is matched against the known sections (`[data]`, `[molecules]`,
-`[segmentation]`, `[prior]`, `[plotting]`, `[components]`, `[chunks]`).
-Removed sections are not accepted: a `[qc]` section (QC thresholds are
-fixed, see above) and a `[plotting.images]` section (stain images are
+table is matched against the known tables (`[data]`, `[molecules]`,
+`[segmentation]`, `[prior]`, `[plotting]`, `[sections]`, `[chunks]`).
+Removed tables are not accepted: a `[qc]` table (QC thresholds are
+fixed, see above) and a `[plotting.images]` table (stain images are
 passed with `--image`, see [Stain images](reports.md#stain-images)) both
-stop the run as unknown sections.
+stop the run as unknown tables.

@@ -79,7 +79,7 @@ Most existing configs can be reused, but check the
 - `[data]` is an alias for `[molecules]`.
 - Unknown sections and keys are an error with a did-you-mean suggestion
   (dashed keys are matched after replacing `-` with `_`). See
-  [Unknown sections and keys](configuration.md#unknown-sections-and-keys).
+  [Unknown tables and keys](configuration.md#unknown-tables-and-keys).
 - Prefer `[prior]` for prior settings. The old
   `[segmentation].unassigned_prior_label` and
   `[segmentation].estimate_scale_from_centers` remain accepted.
