@@ -78,7 +78,7 @@ molecule bounding box (next to the mask size for image priors), on the chunk
 line as in the monolith, together with the loader's `Parsed`, `Estimated scale
 from prior segmentation` and `Using prior-aware n_cells_init` lines. A prior
 that covers less than 1 % of the molecules stops the run with a unit/origin
-hint instead of being ignored silently. A single one-chunk piece logs the
+hint instead of being ignored silently. A single one-chunk section logs the
 monolith's user-facing lines (loaded transcripts, scale and `scale_std`, Morton
 order, convergence/stop/stability/expected counts, NCV calibration and
 averaging variance, per-flag QC lines and one `Saving …` line per output); the
@@ -123,10 +123,10 @@ cell segmentation. The default is `mrf` with `4` clusters. Alternatives are
 For very large, high-gene-panel runs, try `--cluster-method louvain
 --n-clusters 10`. For graph methods, the cluster count is a target after
 merging communities; for `mrf` it is the fitted count. A chunked run accepts
-all four methods for a piece that fits one chunk. A piece that would be cut
+all four methods for a section that fits one chunk. A section that would be cut
 into several chunks with `louvain`/`leiden` runs whole as one chunk with a
 warning stating its estimated peak and stops only if that estimate exceeds
-available memory, whether the run has one piece or several. See the
+available memory, whether the run has one section or several. See the
 [CLI reference](cli.md#clustering) for advanced controls.
 
 The MRF EM stops after 21 consecutive iterations in which at most 0.1 % of the
@@ -147,9 +147,9 @@ prints the scratch directory and this command. The resumed run keeps finished
 chunks, the stitch and the finalisation fragments and gives the same results
 as an uninterrupted one. Ctrl-C or SIGTERM during a chunk stops the run at the
 next safe point. **There is no resume point inside a chunk's segmentation
-loop**: with the default 6 GiB limit a piece of up to about 16 million
+loop**: with the default 6 GiB limit a section of up to about 16 million
 molecules is one chunk, whose loop can run for hours. For closer resume
-points, lower `--memory-limit` or set a smaller `[chunks] molecules` in the config; the piece is
+points, lower `--memory-limit` or set a smaller `[chunks] molecules` in the config; the section is
 then cut into more chunks, at the cost of seams. A successful run removes the
 whole chunk scratch unless `--keep-scratch` is given. See [Resume and
 scratch](resume.md) for the resume points, the scratch size and free-space
@@ -347,10 +347,10 @@ baysor run -m 50 -s 4.3 --dry-run molecules.parquet :prior
 
 This prints the predicted peak memory and the [chunk plan](resources.md#chunks)
 of the run that will execute (the chunks, their predicted peaks, the
-once-per-piece stages and the scratch estimate), without segmenting anything.
+once-per-section stages and the scratch estimate), without segmenting anything.
 Every run logs its chunk plan and warns when the run's predicted peak is above
 the available memory or the memory limit; the detection pass logs the tissue
-pieces and their predicted peaks (see [chunks](resources.md#chunks) and
+sections and their predicted peaks (see [chunks](resources.md#chunks) and
 [split runs](resources.md#split-runs)).
 
 To compare scale, minimum-molecule, prior-confidence or clustering settings

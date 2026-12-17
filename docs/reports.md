@@ -12,10 +12,10 @@ by gene and cluster maps or molecule-support images shared by viewers, are
 embedded once. Thumbnails and different-resolution views are distinct images.
 
 Every run writes one `report.html` for the whole run. It has the three tabs
-and sections below, plus a *Split run* section (pieces, chunks and shared
-parameters) when the run has more than one piece or a piece has more than one
-chunk; a single one-chunk piece has no *Split run* section or nav link. There
-are no per-piece reports or `components/<id>/` directories. A multi-piece or
+and sections below, plus a *Split run* section (sections, chunks and shared
+parameters) when the run has more than one section or a section has more than one
+chunk; a single one-chunk section has no *Split run* section or nav link. There
+are no per-section reports or `sections/<id>/` directories. A multi-section or
 multi-chunk run may keep a sample of the molecules in the report when the run
 exceeds the report memory cap; the dataset insets then read the run's one
 merged molecule table to draw every molecule in their windows.
@@ -56,22 +56,22 @@ least 40 px. The page has no horizontal scrolling.
 
 A chunked run writes one report summary per chunk next to its scratch
 results: a deterministic sample of its core molecules, its exact counters, its
-convergence trace, its per-gene NCV sums (added up for the whole-piece
+convergence trace, its per-gene NCV sums (added up for the whole-section
 manifold) and the outlines of the cells it keeps (as a compact sidecar, not
 GeoJSON). The report stage merges the summaries and reads the cells of every
-piece from the finalisation's `.cells` fragments — the exact doubles, never the
+section from the finalisation's `.cells` fragments — the exact doubles, never the
 6-significant-digit CSV (so a multi-chunk report's cell-level charts may differ
-from an older Baysor's in the last digits only). A multi-piece or
+from an older Baysor's in the last digits only). A multi-section or
 multi-chunk run keeps at most about 6 million molecules in the report sample
 (one in `ceil(molecules / cap)`, where `cap` is 6 M or the smaller value
 derived from `--memory-limit`, never below 500,000), and the maps and
-displayed molecule counts are weighted to the full run. A run with one piece
+displayed molecule counts are weighted to the full run. A run with one section
 and one chunk is not capped at 6 million: its report is sampled only when the
 report model's memory budget (its fixed block, per-cell cost and per-sample-row
 cost against `--memory-limit`) requires it, with the same 500,000 floor;
 on a default 6 GiB limit a one-chunk 2D report is therefore written in full
 up to the model's allowance. When the whole run fits the cap every molecule is
-kept, and a single one-chunk piece's report equals the full one apart from the
+kept, and a single one-chunk section's report equals the full one apart from the
 recorded command line. The dataset
 insets are the exception: once the windows are
 chosen from the sample, the report streams the chunks that meet them again and
@@ -81,10 +81,10 @@ stand-in for a dense window. The extra rows are bounded per window and do not
 grow with the run. The sample is a reporting device only: the outputs, the
 cell statistics, the QC maps over cells and every count are exact.
 
-The *Split run* section (present for a run with more than one piece or more
+The *Split run* section (present for a run with more than one section or more
 than one chunk) at the end of the Dataset Report tab shows the schematic of
-the tissue pieces and chunks (also `components.png`, with the piece and chunk
-ids when a piece has more than one chunk), a table of the pieces and chunks,
+the tissue sections and chunks (also `sections.png`, with the section and chunk
+ids when a section has more than one chunk), a table of the sections and chunks,
 the shared parameters, the memory limit and the report sample, and the chunk
 planner's notes.
 
@@ -97,13 +97,13 @@ fit's own per-iteration share of molecules above the stop tolerance: the same
 0.1 % / 21-iteration rule and caption as a monolith run, not a per-chunk
 summary.
 
-The **NCV manifold** covers the whole piece: each chunk adds its core
+The **NCV manifold** covers the whole section: each chunk adds its core
 molecules' projected NCV vectors to a per-gene sum during the colour pass, and
 the report averages them per gene. A chunk boundary therefore cannot drop a
-gene; the caption counts the genes without molecules. A multi-piece run has one
-manifold, and it is the one of the piece with the most molecules — as are the
-noise model and the convergence chart, which are piece-wide fits. The *Split
-run* section names that piece ("Charts from").
+gene; the caption counts the genes without molecules. A multi-section run has one
+manifold, and it is the one of the section with the most molecules — as are the
+noise model and the convergence chart, which are section-wide fits. The *Split
+run* section names that section ("Charts from").
 
 The stage's peak RSS is logged separately (`Report stage peak RSS`): the
 kernel's high-water mark is reset after the finalisation, so the line measures
@@ -230,7 +230,7 @@ Overlapping candidate tissue windows are grouped by k-means on composition
 of each group is shown, largest groups first. Edge windows shift inward to stay
 inside the data. Captions give the group's share of tissue windows, molecule
 count, unassigned fraction, enriched genes and main clusters. The molecule
-count is what the inset draws: a monolith and a one-chunk piece draw every
+count is what the inset draws: a monolith and a one-chunk section draw every
 molecule of the window, and a sampled chunked report streams the window's
 molecules again (at most 400 000 per window; the caption then says "N of M
 molecules drawn").
@@ -273,8 +273,8 @@ dots, an 18 k panel stays compact at the full view, and dots grow when zooming
 in without merging neighbouring genes. This figure lives here, not in QC maps.
 It needs the UMAP of the `full` [NCV colours](#ncv-colours): with the default
 `--ncv-method fast` the section only says that the manifold is available with
-`--ncv-method full`. A chunked piece has it with `--ncv-method full` only (the
-chunked pieces use the selected `--ncv-method`, `fast` by default).
+`--ncv-method full`. A chunked section has it with `--ncv-method full` only (the
+chunked sections use the selected `--ncv-method`, `fast` by default).
 
 ## QC maps
 
@@ -327,7 +327,7 @@ the colours are computed; the segmentation does not depend on it.
   the L sign, the scale and the out-of-gamut share. No per-molecule neighbour
   search and no molecule UMAP are needed. The distance floor of the NCV
   weights is the median closest non-zero distance of an even sample of 100,000
-  molecules; a chunked piece takes each chunk's evenly spaced share of that
+  molecules; a chunked section takes each chunk's evenly spaced share of that
   sample and the median of the pooled distances.
 - `full`: the neighbourhood composition vector (NCV) of every molecule (its k
   nearest neighbours, weighted by inverse distance, log-transformed and
@@ -337,29 +337,29 @@ the colours are computed; the segmentation does not depend on it.
   [NCV manifold](#ncv-manifold) in the report.
 - `no`: no colours and no `ncv_color` column (`--skip-ncv-color` is the same).
 
-A [chunked piece](#chunked-runs) gets the colours of `--ncv-method`, the same
-method a monolith run uses. One colour model is fitted per piece and every
+A [chunked section](#chunked-runs) gets the colours of `--ncv-method`, the same
+method a monolith run uses. One colour model is fitted per section and every
 chunk applies it:
 
 - `fast` (the default): the gene vectors and the 3-D gene coordinates are
-  fitted once per piece from the shared NCV basis; T is calibrated once per
-  piece over at most 8 chunks spread evenly over the chunk order, with the
+  fitted once per section from the shared NCV basis; T is calibrated once per
+  section over at most 8 chunks spread evenly over the chunk order, with the
   calibration molecules spread evenly over those chunks' core rows; every
   chunk averages its gene coordinates over
   its own core + halo graph for those T rounds (a halo row may start from the
   core of another chunk, so a seam does not truncate the averaging); and one
-  piece-wide Lab map is fitted over the averaged coordinates of all core rows
+  section-wide Lab map is fitted over the averaged coordinates of all core rows
   (on an even sample of up to 2 million of them) and written into the chunks'
-  `.seg` colours. The colours therefore share one scale across the piece. The
+  `.seg` colours. The colours therefore share one scale across the section. The
   log reports k_g, T, the calibration spread and the Lab map
-  (`Chunk NCV: piece P: fast gene coordinates ...`, `T=… averaging rounds`,
-  `Piece P: fast NCV Lab map from … core molecules`).
-- `full`: one NCV model per piece, fitted on anchors over all its chunks, and
+  (`Chunk NCV: section P: fast gene coordinates ...`, `T=… averaging rounds`,
+  `Section P: fast NCV Lab map from … core molecules`).
+- `full`: one NCV model per section, fitted on anchors over all its chunks, and
   every chunk projects its own molecules with it.
-- `no`: no colours and no `ncv_color` column, for chunked pieces too.
+- `no`: no colours and no `ncv_color` column, for chunked sections too.
 
 The averaging's reach grows with T, so a molecule near a seam sees its chunk's
-halo instead of the whole piece; the halo is `6 x scale`, wide enough that the
+halo instead of the whole section; the halo is `6 x scale`, wide enough that the
 measured colour profile across a chunk border shows no step. The report's
 [NCV manifold](#ncv-manifold) needs the
 anchor UMAP of `full` and is not drawn for `fast`, as in a monolith run; the

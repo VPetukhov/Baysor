@@ -57,7 +57,7 @@ struct ChunkFinalizeOptions {
     /// The run has several tissue pieces even if only one of them is written
     /// (the others failed a dataset-level check): write the `component` column
     /// and the union gene list of a multi-piece run.
-    bool multi_piece = false;
+    bool multi_section = false;
     bool log = true;
     /// Where the run's output files go (the top-level files; the same paths
     /// are fed with every piece of a multi-piece run).
@@ -80,7 +80,7 @@ struct ChunkFinalizeChunk {
 };
 
 struct ChunkFinalizeResult {
-    int component = 0;
+    int section = 0;
     int n_cells = 0;
     std::int64_t molecules = 0;        ///< core molecules of the piece
     std::int64_t noise_molecules = 0;
@@ -93,7 +93,7 @@ struct ChunkFinalizeResult {
 /// The finalisation of every piece of a run: the pieces' results and the
 /// run's optional-stage failures (a chunk's polygons, the polygon merge).
 struct ChunkFinalizeRunResult {
-    std::vector<ChunkFinalizeResult> pieces;
+    std::vector<ChunkFinalizeResult> sections;
     int n_optional_failures = 0;
 };
 
@@ -105,12 +105,12 @@ struct ChunkFinalizeRunResult {
 /// std::runtime_error on a missing stitch, a missing `.seg` or an inconsistent
 /// fragment.
 ChunkFinalizeRunResult finalize_chunk_run(const std::string& dir,
-                                          const std::vector<int>& components,
+                                          const std::vector<int>& sections,
                                           const ChunkFinalizeOptions& options);
 
 /// Finalise one stitched piece `component`: a single-piece run (the same
 /// writer as `finalize_chunk_run` with one piece).
-ChunkFinalizeResult finalize_chunks(const std::string& dir, int component,
+ChunkFinalizeResult finalize_chunks(const std::string& dir, int section,
                                     const ChunkFinalizeOptions& options);
 
 /// One kept cell of a piece, as the finalisation wrote it (`final-<id>.cells`):
@@ -122,11 +122,11 @@ struct ChunkFinalCell {
 
 /// The cell-stats columns of a piece (the run's column rules, from the piece's
 /// flags): the report writes the cells' values in this order.
-CellStatsColumns chunk_cell_stats_columns(const std::string& dir, int component);
+CellStatsColumns chunk_cell_stats_columns(const std::string& dir, int section);
 
 /// Stream the kept cells of a piece in cell order from its `.cells` fragments.
 /// The exact doubles, as the finalisation computed them.
-void for_each_final_cell(const std::string& dir, int component,
+void for_each_final_cell(const std::string& dir, int section,
                          const std::function<void(const ChunkFinalCell&)>& fn);
 
 /// Where the fragments of a chunk live.

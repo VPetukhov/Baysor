@@ -45,7 +45,7 @@ namespace baysor {
 /// What phase 1 measured for one chunk.
 struct ChunkPhase1Info {
     int chunk_id = 0;
-    int component = 0;
+    int section = 0;
     int local_id = 0;
     std::int64_t rows = 0;        ///< core + halo molecules in the file
     std::int64_t core_rows = 0;
@@ -85,9 +85,9 @@ std::string chunk_labels_path(const std::string& dir, int chunk_id);
 /// initial cell centres a monolith run of the piece places (see
 /// `PieceCentre`). A piece of one chunk has none (it selects them itself, as
 /// the monolith does).
-std::string chunk_component_centres_path(const std::string& dir, int component);
+std::string chunk_section_centres_path(const std::string& dir, int section);
 /// `<store>/global-params-<component>.json` (the piece's parameters).
-std::string chunk_component_params_path(const std::string& dir, int component);
+std::string chunk_section_params_path(const std::string& dir, int section);
 
 /// The chunk's unfiltered graph as phase 1 wrote it, in the chunk's processing
 /// order: the confidence adjacency (the one graph stage the run builds). The
@@ -138,7 +138,7 @@ std::vector<ChunkPhase1Info> write_chunk_phase1(const std::string& dir,
 /// The piece's normalisation factor from the chunks' bounding boxes: the
 /// divisor the monolith's `normalize_points_inplace` would apply to the whole
 /// piece (`1.1 x` the largest side of its bounding box, 1.0 for a point).
-double piece_normalization_factor(const std::vector<ChunkPhase1Info>& chunks);
+double section_normalization_factor(const std::vector<ChunkPhase1Info>& chunks);
 
 /// The exact global quantiles the fits need.
 struct ChunkQuantiles {
@@ -168,7 +168,7 @@ struct ChunkQuantiles {
 /// chunk.
 ChunkQuantiles compute_chunk_quantiles(const std::string& dir,
                                        const std::vector<ChunkPhase1Info>& chunks,
-                                       double piece_factor);
+                                       double section_factor);
 
 /// Test-only: write one chunk's compact image (built from a sorted edge list
 /// with `src < dst`) as the cache stores it and read it back, comparing the
@@ -198,7 +198,7 @@ ChunkEmDataBytes noise_fit_data_bytes(const std::string& dir, int chunk_id);
 /// The fitted parameters of one chunk.
 struct ChunkFitChunk {
     int chunk_id = 0;
-    int component = 0;
+    int section = 0;
     int local_id = 0;
     std::int64_t rows = 0;
     std::int64_t core_rows = 0;
@@ -278,16 +278,16 @@ struct ChunkFitOptions {
 
 /// One initial cell centre of a piece: the molecule's input row and its
 /// rank in the monolith's selection (the order of the initial cells).
-struct PieceCentre {
+struct SectionCentre {
     std::int64_t input_row = 0;
     std::int64_t rank = 0;
 };
 
 /// The centres of `centres-<component>.bin`, sorted by input row.
-std::vector<PieceCentre> read_piece_centres(const std::string& path);
+std::vector<SectionCentre> read_section_centres(const std::string& path);
 
-struct ChunkComponentFit {
-    int component = 0;
+struct ChunkSectionFit {
+    int section = 0;
     bool probabilities_in_memory = true;
     /// The noise fit's graph and distances stayed resident across its
     /// iterations (otherwise one `.nzg` read per chunk per iteration).
@@ -390,20 +390,20 @@ Eigen::SparseMatrix<double> chunk_gene_pair_matrix_sparse(
 /// fit and the parameters of one chunked component. Writes the piece's
 /// `global-params-<component>.json` into `dir` and the final confidence of every
 /// row to `chunk-<id>.conf`.
-ChunkComponentFit fit_chunk_component(const std::string& dir, int component,
+ChunkSectionFit fit_chunk_section(const std::string& dir, int section,
                                       const ChunkFitOptions& options);
 
 /// `<store>/fits.json`: every piece and chunk the fits measured (the fitted
 /// model, the quantiles, n_cells_init, the per-chunk core/halo counts and the
 /// phase timings).
-void write_chunk_fits_json(const std::string& dir, const std::vector<ChunkComponentFit>& fits);
+void write_chunk_fits_json(const std::string& dir, const std::vector<ChunkSectionFit>& fits);
 
 
 /// The n_cells_init a run computes for a piece: the default from the molecule
 /// count, then the prior-aware cap of the monolith (2.25 x active prior
 /// segments + 2 x unassigned / -m, never below the active segments). Exposed
 /// so that a single-chunk control can be compared with the monolith exactly.
-int piece_n_cells_init(std::int64_t n_molecules,
+int section_n_cells_init(std::int64_t n_molecules,
                        const std::vector<std::int64_t>& prior_counts,
                        int min_molecules_per_cell);
 

@@ -22,9 +22,9 @@ the scratch before the next one starts:
 | Step | What is kept | On `--resume` |
 | --- | --- | --- |
 | Store | the core and halo rows of every chunk (`chunks.json`, `chunk-<id>.mol`, `chunks.fingerprint`) | kept when the input file, the options and the chunk plan are the same and every chunk file is complete; otherwise written again |
-| Fits | `fits.json`, each piece's parameters, centres and NCV model | recomputed (deterministic and identical) |
+| Fits | `fits.json`, each section's parameters, centres and NCV model | recomputed (deterministic and identical) |
 | Chunks | each finished chunk's `chunk-<id>.seg` | kept when it belongs to this store and was written with the same parameters and options; the remaining chunks are segmented |
-| Stitch | each piece's `stitch.json` and label files | kept when its fingerprint and files match the chunk results; otherwise stitched again |
+| Stitch | each section's `stitch.json` and label files | kept when its fingerprint and files match the chunk results; otherwise stitched again |
 | Finalisation | each chunk's `final/final-<id>.*` fragments and marker | kept when its fingerprint and marker match; the remaining chunks are finalised |
 | Outputs and report | the output files are written directly from the kept fragments | written again from the kept chunk fragments |
 
@@ -38,7 +38,7 @@ deterministic and the kept chunk results were made with the same inputs.
 
 **There is no resume point inside a chunk's segmentation loop.** The unit
 that is saved is the finished chunk, not an iteration of its loop. With the
-default `--memory-limit 6G`, a tissue piece of up to about 16 million
+default `--memory-limit 6G`, a tissue section of up to about 16 million
 molecules is **one chunk**; its segmentation loop can run for hours, and if
 the run stops during that loop, `--resume` starts that chunk from the
 beginning.
@@ -49,14 +49,14 @@ To get closer resume points, make the chunks smaller:
 - set a smaller chunk size with `[chunks] molecules = N` in the config (a
   config key only; there is no CLI flag).
 
-The piece is then cut into more chunks, and every finished chunk is kept, so a
+The section is then cut into more chunks, and every finished chunk is kept, so a
 stopped run loses at most the chunk it was segmenting. The cost is more seams:
 each chunk segments its core plus a halo, cells across a seam are stitched
 from neighbouring chunks, and the cells along the seams are the remaining
 difference from a one-chunk run (see [Approximation at the
-seams](resources.md#chunks)). A `--memory-limit` above the piece's peak (or
-`[chunks] molecules` above its molecule count) makes every piece one chunk, so
-a piece then has no resume point inside its segmentation at all.
+seams](resources.md#chunks)). A `--memory-limit` above the section's peak (or
+`[chunks] molecules` above its molecule count) makes every section one chunk, so
+a section then has no resume point inside its segmentation at all.
 
 ## Where the scratch lives and how large it is
 
@@ -64,20 +64,20 @@ The scratch directory is `--chunk-scratch DIR`, or `<output>/chunks` by
 default; every run uses it, also a one-chunk run. Its files are the store
 (`chunks.json`, `chunks.fingerprint`, `chunk-<id>.mol`), the fits
 (`fits.json`, `chunk-<id>.nbr`, `.nzg`, `.mrf`, `.mrfg`, `.conf`, `.labels`,
-`centres-<piece>.bin`, `global-params-<piece>.*`), the chunk results
+`centres-<section>.bin`, `global-params-<section>.*`), the chunk results
 (`chunk-<id>.seg`, `.ncvavg`, `.conv`, `.report`, `.ncs`), the stitch
 (`stitch.json`, `chunk-<id>.fin`, `.map`) and the finalisation fragments
 (`final/final-<id>.*`), plus `run_params.toml` and `run_input.fingerprint`.
 
 - **Removed at the end of a successful run** unless `--keep-scratch` is
-  given. A run with a failed optional stage (exit code 3), a failed piece, an
+  given. A run with a failed optional stage (exit code 3), a failed section, an
   interruption or an error keeps its scratch.
 - **Size.** Measured scratch at its largest: **38.2 MB** for a 129,786-molecule
   run with `--plot` (about 295 B per molecule), **41.5 MB** for a
   129,779-molecule 3D run with `--plot`, **589 MB** for the 1,990,535-molecule
   run with `--plot` (296 B per molecule) and **443 MB** without `--plot`
   (222 B per molecule). That is roughly 220-300 B per molecule (a little more
-  in 3D), or about 0.3-0.4 kB per stored row when a cut piece has halos.
+  in 3D), or about 0.3-0.4 kB per stored row when a cut section has halos.
 - **Free space.** Before writing the store, the run estimates the whole
   run's scratch (the store, fits, `.seg` files and finalisation fragments) and
   checks the free space on the scratch directory's filesystem, subtracting
@@ -96,7 +96,7 @@ to this run:
   the store;
 - the same parameters that affect the results: the CLI options and config
   values of `run_params.toml`, except `threads`, the path of the prior, the
-  `[chunks]` and `[components]` keys and the output-only keys listed below
+  `[chunks]` and `[sections]` keys and the output-only keys listed below
   (all `[plotting]` keys, including the stain image options and the
   [NCV colour method](reports.md#ncv-colours) `ncv_method` / `--ncv-method`);
   `--no-expected-counts` / `expected_counts` is part of the check because the

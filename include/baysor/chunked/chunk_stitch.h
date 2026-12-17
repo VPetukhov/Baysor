@@ -169,7 +169,7 @@ struct ChunkStitchChunk {
 };
 
 struct ChunkStitchResult {
-    int component = 0;
+    int section = 0;
     int n_chunks = 0;
     std::int64_t molecules = 0;
     int n_cells = 0;
@@ -231,12 +231,12 @@ std::vector<std::int32_t> read_chunk_map(const std::string& dir, int chunk_id, i
 /// record the result in `stitch.json`. Throws std::runtime_error on a missing
 /// or inconsistent `.seg`, and on a `.fin`/`.map` of another run when
 /// `resume` is set.
-ChunkStitchResult stitch_chunks(const std::string& dir, int component,
+ChunkStitchResult stitch_chunks(const std::string& dir, int section,
                                 const ChunkStitchOptions& options = {});
 
 /// The stitch record of a piece from `stitch.json` (nullopt when the piece has
 /// not been stitched).
-std::optional<ChunkStitchResult> read_stitch_record(const std::string& dir, int component);
+std::optional<ChunkStitchResult> read_stitch_record(const std::string& dir, int section);
 
 
 }  // namespace baysor

@@ -38,7 +38,7 @@ struct ChunkPreparation {
 /// when the scale cannot be resolved from the options. Throws when the halo
 /// cannot be built (no scale, unsupported prior) or a pass fails.
 ChunkPreparation prepare_chunks(
-    const TissueComponents& tissue,
+    const TissueSections& tissue,
     const std::string& coordinates,
     const RunOptions& opts,
     bool need_tables,
@@ -49,7 +49,7 @@ ChunkPreparation prepare_chunks(
 /// and plan) and refresh components.json / .png with the chunk layout. Returns
 /// the store metadata.
 ChunkStoreMeta store_chunks(
-    const TissueComponents& tissue,
+    const TissueSections& tissue,
     const ChunkPreparation& chunks,
     const std::string& coordinates,
     const RunOptions& opts,
@@ -72,13 +72,13 @@ int run_chunked_run(
     const std::string& resume_command,
     int n_threads,
     const std::vector<StainImageSpec>& stain_specs,
-    const TissueComponents& tissue,
+    const TissueSections& tissue,
     ChunkPreparation& chunk_work);
 
 /// Removes <output>/components/<id> for every id above `n_pieces` (all of them
 /// for `n_pieces == 0`): what an earlier build's multi-piece run left in the
 /// output directory. Only directories named by a number.
-void remove_stale_component_dirs(const std::string& output, std::size_t n_pieces);
+void remove_stale_section_dirs(const std::string& output, std::size_t n_sections);
 
 /// Bytes per stored molecule the chunk store would write: the flags of its
 /// record layout. The optional columns follow the loader's rule (the #189 rule,
@@ -113,6 +113,6 @@ std::vector<ChunkPlanWarning> chunk_plan_warnings(
 /// apply and only the report model's budget decides.
 std::int64_t report_sample_stride_for(double memory_limit, std::int64_t core_molecules,
                                       std::int64_t cells, std::int64_t n_genes = 0,
-                                      bool one_piece_one_chunk = false);
+                                      bool one_section_one_chunk = false);
 
 } // namespace baysor

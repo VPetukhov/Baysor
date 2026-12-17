@@ -29,9 +29,9 @@ const ScratchKindInfo kKinds[] = {
     {".centre-keys", "chunk-", "BAYSORCTKY", kScratchFits, true, false, "centre-key file"},
     {".seg", "chunk-", "BAYSORSEG", kScratchSeg, true, false, "chunk segmentation result"},
     {".ncvavg", "chunk-", "BAYSORAVG", kScratchSeg, true, false, "chunk NCV average file"},
-    {".bin", "centres-", "BYCENTR1", kScratchFits, true, false, "piece centres file"},
-    {".json", "global-params-", nullptr, kScratchFits, true, false, "piece parameters file"},
-    {".ncv.bin", "global-params-", "BNCVMOD\0", kScratchFits, true, false, "piece NCV model"},
+    {".bin", "centres-", "BYCENTR1", kScratchFits, true, false, "section centres file"},
+    {".json", "global-params-", nullptr, kScratchFits, true, false, "section parameters file"},
+    {".ncv.bin", "global-params-", "BNCVMOD\0", kScratchFits, true, false, "section NCV model"},
     {".profiles.bin", "global-params-", "BGPTRAJ\0", kScratchFits, true, false, "profile trajectory"},
     {"", "fits.json", nullptr, kScratchFits, false, false, "chunk fits summary"},
     {".fin", "chunk-", "BAYSORLABEL", kScratchStitch, true, false, "stitch label file"},
@@ -61,7 +61,7 @@ std::string strip_tmp(const std::string& name) {
         ? name.substr(0, name.size() - 4) : name;
 }
 
-bool matches_kind(const ScratchKindInfo& info, const std::string& name, int piece) {
+bool matches_kind(const ScratchKindInfo& info, const std::string& name, int section) {
     const std::string base = strip_tmp(name);
     if (!info.numbered) return base == info.prefix;
     const std::string prefix = info.prefix;
@@ -72,13 +72,13 @@ bool matches_kind(const ScratchKindInfo& info, const std::string& name, int piec
     const std::string digits =
         base.substr(prefix.size(), base.size() - prefix.size() - suffix.size());
     if (!is_digits(digits)) return false;
-    if (piece > 0 && (prefix == "centres-" || prefix == "global-params-")) {
-        return std::stoi(digits) == piece;
+    if (section > 0 && (prefix == "centres-" || prefix == "global-params-")) {
+        return std::stoi(digits) == section;
     }
     return true;
 }
 
-void remove_matching(const std::string& dir, const std::vector<ScratchKind>& kinds, int piece) {
+void remove_matching(const std::string& dir, const std::vector<ScratchKind>& kinds, int section) {
     std::error_code ec;
     if (!fs::is_directory(dir, ec)) return;
     for (const auto& entry : fs::directory_iterator(dir, ec)) {
@@ -87,7 +87,7 @@ void remove_matching(const std::string& dir, const std::vector<ScratchKind>& kin
         for (ScratchKind kind : kinds) {
             const ScratchKindInfo& info = scratch_kind_info(kind);
             if (info.in_final_dir) continue;
-            if (matches_kind(info, name, piece)) {
+            if (matches_kind(info, name, section)) {
                 fs::remove(entry.path(), ec);
                 break;
             }
@@ -118,13 +118,13 @@ std::string scratch_path(const std::string& dir, ScratchKind kind, int id) {
     return (base / scratch_file_name(kind, id)).string();
 }
 
-void remove_scratch_files(const std::string& dir, unsigned stage_mask, int piece) {
+void remove_scratch_files(const std::string& dir, unsigned stage_mask, int section) {
     std::vector<ScratchKind> kinds;
     for (std::size_t i = 0; i < static_cast<std::size_t>(ScratchKind::Count); ++i) {
         const ScratchKind kind = static_cast<ScratchKind>(i);
         if (stage_mask & scratch_kind_info(kind).stage) kinds.push_back(kind);
     }
-    remove_matching(dir, kinds, piece);
+    remove_matching(dir, kinds, section);
 
     const fs::path final_dir = fs::path(dir) / "final";
     std::error_code ec;
@@ -139,7 +139,7 @@ void remove_scratch_files(const std::string& dir, unsigned stage_mask, int piece
                 // outline sidecars; a report-only clean keeps the outline.
                 if (stage_mask & kScratchFinal) fs::remove_all(final_dir, ec);
             }
-            if (fs::is_directory(final_dir, ec)) remove_matching(final_dir.string(), kinds, piece);
+            if (fs::is_directory(final_dir, ec)) remove_matching(final_dir.string(), kinds, section);
             if (fs::is_directory(final_dir, ec) && fs::is_empty(final_dir, ec)) {
                 fs::remove(final_dir, ec);
             }

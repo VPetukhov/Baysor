@@ -63,7 +63,7 @@ bool reset_process_high_water_rss();
 /// since the last stage started.
 class MemoryStage {
 public:
-    MemoryStage(std::string name, int piece, int chunk, std::int64_t rows);
+    MemoryStage(std::string name, int section, int chunk, std::int64_t rows);
     ~MemoryStage();
     MemoryStage(const MemoryStage&) = delete;
     MemoryStage& operator=(const MemoryStage&) = delete;
@@ -73,7 +73,7 @@ public:
 
 private:
     std::string name_;
-    int piece_ = 0;
+    int section_ = 0;
     int chunk_ = 0;
     std::int64_t rows_ = 0;
     std::int64_t start_rss_ = 0;

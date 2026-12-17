@@ -124,14 +124,14 @@ struct PlottingOptions {
 
 /// Detection of disconnected tissue pieces before loading (`[components]` in
 /// the config; see data_loading/components.h).
-struct ComponentOptions {
-    bool detect = true;    ///< `--no-components` / `detect = false` turns it off
+struct SectionOptions {
+    bool independent = true;    ///< `--no-components` / `detect = false` turns it off
     double gap = 150.0;    ///< `[components] gap` (config only): pieces closer than this are one component
 };
 
 /// True when every `[components]` option is still at its default value (the
 /// params dump writes the section only otherwise).
-bool component_options_are_default(const ComponentOptions& opts);
+bool section_options_are_default(const SectionOptions& opts);
 
 /// Chunks of a tissue piece that is larger than the molecule budget
 /// (`[chunks]` in the config; see data_loading/chunks.h).
@@ -159,7 +159,7 @@ struct RunOptions {
     PriorInputOptions prior;
     SegmentationOptions segmentation;
     PlottingOptions plotting;
-    ComponentOptions components;
+    SectionOptions sections;
     ChunkOptions chunks;
     int threads = 0;  ///< thread-pool size; 0 = OMP_NUM_THREADS or physical cores
 };

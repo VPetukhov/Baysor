@@ -35,7 +35,7 @@
 #include "baysor/chunked/chunk_fits.h"
 #include "baysor/utils/page_cache.h"
 #include "baysor/chunked/chunks.h"
-#include "baysor/data_loading/components.h"
+#include "baysor/data_loading/sections.h"
 #include "baysor/data_loading/data.h"
 #include "baysor/processing/data_processing/initialization.h"
 #include "baysor/processing/data_processing/molecule_order.h"
@@ -270,7 +270,7 @@ FitOutputs collect_outputs(const std::string& dir, const ChunkStore& store,
                            std::vector<Eigen::MatrixXd> trajectory) {
     FitOutputs out;
     out.trajectory = std::move(trajectory);
-    out.profiles = baysor_test::read_text_file(chunk_component_params_path(dir, 1));
+    out.profiles = baysor_test::read_text_file(chunk_section_params_path(dir, 1));
     for (int id : ids) {
         const MoleculeData data = store.load_chunk(id);
         const std::vector<std::int32_t> part = read_labels(
@@ -367,7 +367,7 @@ TEST(ChunkFits, PriorAwareCellCountAbove2To31UnassignedMolecules) {
     const std::vector<std::int64_t> counts = {unassigned, 1000, 1000, 1000, 1000, 1000};
     const std::int64_t n = unassigned + 5000;
     // default 2 x n / 10 = 600,001,000; prior-aware ceil(2.25 x 5 + 2 x 3e9 / 10) = 600,000,012
-    EXPECT_EQ(piece_n_cells_init(n, counts, 10), 600'000'012);
+    EXPECT_EQ(section_n_cells_init(n, counts, 10), 600'000'012);
 }
 
 TEST(ChunkFits, ExactQuantilesMatchTheMonolith) {
@@ -386,9 +386,9 @@ TEST(ChunkFits, ExactQuantilesMatchTheMonolith) {
     const std::vector<int> ids = chunk_ids(store);
     ASSERT_GE(ids.size(), 2u);
     const std::vector<ChunkPhase1Info> phase1 = write_chunk_phase1(fixture.store, ids, 10);
-    const double piece_factor = piece_normalization_factor(phase1);
-    EXPECT_EQ(std::memcmp(&piece_factor, &mono.graph.normalization_factor, sizeof(double)), 0);
-    const ChunkQuantiles q = compute_chunk_quantiles(fixture.store, phase1, piece_factor);
+    const double section_factor = section_normalization_factor(phase1);
+    EXPECT_EQ(std::memcmp(&section_factor, &mono.graph.normalization_factor, sizeof(double)), 0);
+    const ChunkQuantiles q = compute_chunk_quantiles(fixture.store, phase1, section_factor);
     EXPECT_EQ(std::memcmp(&q.q10, &mono.fit.params.q10, sizeof(double)), 0);
     EXPECT_EQ(std::memcmp(&q.q90, &mono.fit.params.q90, sizeof(double)), 0);
     EXPECT_EQ(std::memcmp(&q.long_edge_threshold_log, &mono.graph.long_edge_threshold_log,
@@ -417,13 +417,13 @@ TEST(ChunkFits, SingleChunkReproducesTheMonolithParamsAndConfidences) {
     const MonolithRun mono = run_monolith(std::move(all), /*nn_id=*/10, 0.2);
 
     const ChunkFitOptions opts = fit_options(10);
-    const ChunkComponentFit fit = fit_chunk_component(fixture.store, 1, opts);
+    const ChunkSectionFit fit = fit_chunk_section(fixture.store, 1, opts);
     ASSERT_EQ(fit.chunks.size(), 1u);
 
-    const GlobalParams params = read_global_params(chunk_component_params_path(fixture.store, 1));
+    const GlobalParams params = read_global_params(chunk_section_params_path(fixture.store, 1));
     ASSERT_TRUE(params.noise.has_value());
     ASSERT_TRUE(params.graph.has_value());
-    expect_noise_bitwise(*params.noise, mono.fit.params, "piece noise");
+    expect_noise_bitwise(*params.noise, mono.fit.params, "section noise");
     EXPECT_EQ(std::memcmp(&params.graph->long_edge_threshold_log,
                           &mono.graph.long_edge_threshold_log, sizeof(double)), 0);
     EXPECT_EQ(std::memcmp(&params.graph->min_edge_length, &mono.graph.min_edge_length,
@@ -441,7 +441,7 @@ TEST(ChunkFits, SingleChunkReproducesTheMonolithParamsAndConfidences) {
     }
     std::vector<std::int64_t> prior_counts(static_cast<std::size_t>(max_label) + 1, 0);
     for (int label : mono.data.prior_segmentation) ++prior_counts[static_cast<std::size_t>(label)];
-    EXPECT_EQ(params.n_cells_init, piece_n_cells_init(n, prior_counts, 20));
+    EXPECT_EQ(params.n_cells_init, section_n_cells_init(n, prior_counts, 20));
 
     // The confidences: the monolith's posterior in input order equals the
     // chunk's stored confidence.
@@ -475,11 +475,11 @@ TEST(ChunkFits, SingleChunkWithDuplicatePointsUsesTheConfidenceAdjacencyThreshol
     const MonolithRun mono = run_monolith(std::move(all), /*nn_id=*/10, 0.2);
 
     const ChunkFitOptions opts = fit_options(10);
-    const ChunkComponentFit fit = fit_chunk_component(fixture.store, 1, opts);
+    const ChunkSectionFit fit = fit_chunk_section(fixture.store, 1, opts);
     ASSERT_EQ(fit.chunks.size(), 1u);
     EXPECT_GT(fit.chunks.front().jittered_points, 0) << "the fixture has no duplicate point";
     EXPECT_FALSE(std::filesystem::exists(std::filesystem::path(fixture.store) / "chunk-1.mgraph"));
-    const GlobalParams params = read_global_params(chunk_component_params_path(fixture.store, 1));
+    const GlobalParams params = read_global_params(chunk_section_params_path(fixture.store, 1));
     ASSERT_TRUE(params.graph.has_value());
     EXPECT_EQ(std::memcmp(&params.graph->long_edge_threshold_log,
                           &mono.graph.long_edge_threshold_log, sizeof(double)), 0);
@@ -503,9 +503,9 @@ TEST(ChunkFits, NoiseCacheStorageModesAgreeAndReportTheirIo) {
     auto run = [&](int graphs_in_memory) {
         ChunkFitOptions opts = fit_options(10);
         opts.noise_graphs_in_memory = graphs_in_memory;
-        const ChunkComponentFit fit = fit_chunk_component(fixture.store, 1, opts);
+        const ChunkSectionFit fit = fit_chunk_section(fixture.store, 1, opts);
         const GlobalParams params =
-            read_global_params(chunk_component_params_path(fixture.store, 1));
+            read_global_params(chunk_section_params_path(fixture.store, 1));
         return std::make_pair(fit, params.noise);
     };
 
@@ -558,12 +558,12 @@ TEST(ChunkFits, NoiseCacheStorageModesAgreeAndReportTheirIo) {
     EXPECT_LT(cache_bytes, nbr_bytes) << "cache " << cache_bytes << " vs nbr " << nbr_bytes;
 }
 
-TEST(ChunkFits, SharedPieceCellsAreSplitOverTheChunks) {
+TEST(ChunkFits, SharedSectionCellsAreSplitOverTheChunks) {
     TempDir dir("chunk_cells");
     const StoreFixture fixture = build_store(dir, 3, 60.0, /*single_chunk=*/false,
                                              /*halo_um=*/40.0, /*budget=*/300);
     const ChunkFitOptions opts = fit_options(10);
-    const ChunkComponentFit fit = fit_chunk_component(fixture.store, 1, opts);
+    const ChunkSectionFit fit = fit_chunk_section(fixture.store, 1, opts);
     ASSERT_GE(fit.chunks.size(), 2u);
     std::int64_t core_sum = 0;
     int cells_sum = 0;
@@ -581,7 +581,7 @@ TEST(ChunkFits, SharedPieceCellsAreSplitOverTheChunks) {
     EXPECT_EQ(fit.centres, std::min<std::int64_t>(fit.n_cells_init, fit.centre_candidates));
     EXPECT_GE(cells_sum, fit.centres);
     EXPECT_EQ(static_cast<std::int64_t>(
-                  read_piece_centres(chunk_component_centres_path(fixture.store, 1)).size()),
+                  read_section_centres(chunk_section_centres_path(fixture.store, 1)).size()),
               fit.centres);
 }
 
@@ -594,18 +594,18 @@ void expect_monolith_initial_cells(double quantum) {
                                              /*min_molecules_per_gene=*/1, /*n_gene_names=*/7,
                                              quantum);
     const ChunkFitOptions opts = fit_options(10);
-    const ChunkComponentFit fit = fit_chunk_component(fixture.store, 1, opts);
+    const ChunkSectionFit fit = fit_chunk_section(fixture.store, 1, opts);
     ASSERT_GE(fit.chunks.size(), 2u);
-    const std::vector<PieceCentre> centres =
-        read_piece_centres(chunk_component_centres_path(fixture.store, 1));
+    const std::vector<SectionCentre> centres =
+        read_section_centres(chunk_section_centres_path(fixture.store, 1));
     ASSERT_EQ(static_cast<std::int64_t>(centres.size()), fit.centres);
     ASSERT_GT(fit.centres, 1);
 
     // The monolith's selection on the piece: its processing order, the stored
     // (piece) confidence of every molecule, cell_centers_uniformly().
     ChunkStore store(fixture.store);
-    MoleculeData piece;
-    std::vector<double> piece_conf;
+    MoleculeData section;
+    std::vector<double> section_conf;
     std::vector<std::uint8_t> core;
     for (const auto& chunk : store.meta().chunks) {
         MoleculeData data = store.load_chunk(chunk.id, &core);
@@ -614,26 +614,26 @@ void expect_monolith_initial_cells(double quantum) {
         for (std::int64_t i = 0; i < data.n_molecules(); ++i) {
             const auto k = static_cast<std::size_t>(i);
             if (!core[k]) continue;
-            piece.x.push_back(data.x[k]);
-            piece.y.push_back(data.y[k]);
-            piece.gene.push_back(data.gene[k]);
-            piece.input_row.push_back(data.input_row[k]);
-            piece_conf.push_back(conf[k]);
+            section.x.push_back(data.x[k]);
+            section.y.push_back(data.y[k]);
+            section.gene.push_back(data.gene[k]);
+            section.input_row.push_back(data.input_row[k]);
+            section_conf.push_back(conf[k]);
         }
     }
     // The monolith's rows are in input order.
-    std::vector<std::size_t> by_row(piece.x.size());
+    std::vector<std::size_t> by_row(section.x.size());
     std::iota(by_row.begin(), by_row.end(), std::size_t{0});
     std::sort(by_row.begin(), by_row.end(), [&](std::size_t a, std::size_t b) {
-        return piece.input_row[a] < piece.input_row[b];
+        return section.input_row[a] < section.input_row[b];
     });
     MoleculeData mono;
     for (std::size_t k : by_row) {
-        mono.x.push_back(piece.x[k]);
-        mono.y.push_back(piece.y[k]);
-        mono.gene.push_back(piece.gene[k]);
-        mono.input_row.push_back(piece.input_row[k]);
-        mono.confidence.push_back(piece_conf[k]);
+        mono.x.push_back(section.x[k]);
+        mono.y.push_back(section.y[k]);
+        mono.gene.push_back(section.gene[k]);
+        mono.input_row.push_back(section.input_row[k]);
+        mono.confidence.push_back(section_conf[k]);
     }
     ASSERT_EQ(mono.n_molecules(), fit.n_molecules);
     const std::vector<NarrowMoleculeIndex> order = spatial_molecule_order<NarrowMoleculeIndex>(mono);
@@ -643,9 +643,9 @@ void expect_monolith_initial_cells(double quantum) {
     ASSERT_EQ(static_cast<std::int64_t>(init.centers.rows()), fit.centres);
 
     // The same molecules in the same order (rank = the monolith's cell order).
-    std::vector<PieceCentre> by_rank = centres;
+    std::vector<SectionCentre> by_rank = centres;
     std::sort(by_rank.begin(), by_rank.end(),
-              [](const PieceCentre& a, const PieceCentre& b) { return a.rank < b.rank; });
+              [](const SectionCentre& a, const SectionCentre& b) { return a.rank < b.rank; });
     std::map<std::int64_t, std::size_t> row_index;
     for (std::int64_t i = 0; i < mono.n_molecules(); ++i)
         row_index[mono.input_row[static_cast<std::size_t>(i)]] = static_cast<std::size_t>(i);
@@ -663,7 +663,7 @@ void expect_monolith_initial_cells(double quantum) {
         for (std::int64_t row : data.input_row) {
             const auto it = std::lower_bound(
                 centres.begin(), centres.end(), row,
-                [](const PieceCentre& c, std::int64_t v) { return c.input_row < v; });
+                [](const SectionCentre& c, std::int64_t v) { return c.input_row < v; });
             if (it != centres.end() && it->input_row == row) ++count;
         }
         EXPECT_EQ(chunk.n_cells_init, std::max(count, 1)) << "chunk " << chunk.chunk_id;
@@ -687,12 +687,12 @@ TEST(ChunkFits, ASingleChunkSelectsItsOwnInitialCells) {
     TempDir dir("chunk_centres_single");
     const StoreFixture fixture = build_store(dir, 3, 60.0, /*single_chunk=*/true,
                                              /*halo_um=*/100.0, /*budget=*/1);
-    const ChunkComponentFit fit = fit_chunk_component(fixture.store, 1, fit_options(10));
+    const ChunkSectionFit fit = fit_chunk_section(fixture.store, 1, fit_options(10));
     ASSERT_EQ(fit.chunks.size(), 1u);
     // The monolith's own selection runs in the chunk: no centres file, the
     // piece's count.
     EXPECT_EQ(fit.centres, 0);
-    EXPECT_FALSE(std::filesystem::exists(chunk_component_centres_path(fixture.store, 1)));
+    EXPECT_FALSE(std::filesystem::exists(chunk_section_centres_path(fixture.store, 1)));
     EXPECT_EQ(fit.chunks[0].n_cells_init, fit.n_cells_init);
 }
 
@@ -713,7 +713,7 @@ TEST(ChunkFits, IsolatedMoleculesGetTheMonolithsDistance) {
     for (std::int64_t i = 0; i < all.n_molecules(); ++i)
         mono_by_row[all.input_row[static_cast<std::size_t>(i)]] = mono[static_cast<std::size_t>(i)];
 
-    const ChunkComponentFit fit = fit_chunk_component(fixture.store, 1, fit_options(nn_id));
+    const ChunkSectionFit fit = fit_chunk_section(fixture.store, 1, fit_options(nn_id));
     ASSERT_GE(fit.chunks.size(), 2u);
     EXPECT_GT(fit.far_distances, 0);
     // Every core distance of every chunk is the monolith's, bit for bit.
@@ -767,12 +767,12 @@ TEST(MrfChunks, SingleChunkMatchesMonolithTrajectoryLabelsAndMatrix) {
     ChunkFitOptions opts = mrf_fit_options();
     std::vector<Eigen::MatrixXd> chunk_trajectory;
     opts.recorded_trajectory = &chunk_trajectory;
-    const ChunkComponentFit fit = fit_chunk_component(fixture.store, 1, opts);
+    const ChunkSectionFit fit = fit_chunk_section(fixture.store, 1, opts);
     ASSERT_EQ(fit.chunks.size(), 1u);
 
     expect_trajectory_bitwise(chunk_trajectory, monolith_trajectory, "single chunk trajectory");
     // E-13: the fit records no trajectory in the piece's parameters.
-    const std::string params_path = chunk_component_params_path(fixture.store, 1);
+    const std::string params_path = chunk_section_params_path(fixture.store, 1);
     EXPECT_FALSE(read_global_params(params_path).cluster_profiles.has_value());
     EXPECT_FALSE(std::filesystem::exists(global_params_trajectory_path(params_path)));
     EXPECT_EQ(fit.profile_iterations, static_cast<int>(monolith_trajectory.size()));
@@ -783,9 +783,9 @@ TEST(MrfChunks, SingleChunkMatchesMonolithTrajectoryLabelsAndMatrix) {
     ChunkStore store(fixture.store);
     const std::vector<int> ids = chunk_ids(store);
     const std::vector<ChunkPhase1Info> phase1 = write_chunk_phase1(fixture.store, ids, 10);
-    const double piece_factor = piece_normalization_factor(phase1);
+    const double section_factor = section_normalization_factor(phase1);
     const ChunkQuantiles quantiles = compute_chunk_quantiles(
-        fixture.store, phase1, piece_factor);
+        fixture.store, phase1, section_factor);
     const Eigen::MatrixXd chunk_matrix = chunk_gene_pair_matrix_dense(
         fixture.store, phase1, quantiles);
     const Eigen::MatrixXd monolith_matrix = pairwise_gene_spatial_cor(
@@ -799,13 +799,13 @@ TEST(MrfChunks, SingleChunkMatchesMonolithTrajectoryLabelsAndMatrix) {
 // FITSB-OD-1: the stop rule of a cut piece counts core rows only, the same
 // count the report plots; a chunk with a whole-piece halo repeats many rows
 // that must not delay the stop.
-TEST(MrfChunks, CutPieceStopRuleCountsCoreRowsOnly) {
+TEST(MrfChunks, CutSectionStopRuleCountsCoreRowsOnly) {
     TempDir dir("mrf_stop_core");
     const StoreFixture fixture = build_store(dir, 3, 60.0, /*single_chunk=*/false,
                                              /*halo_um=*/1000.0, /*budget=*/300);
     ChunkFitOptions opts = mrf_fit_options();
     opts.cluster_max_iters = 300;
-    const ChunkComponentFit fit = fit_chunk_component(fixture.store, 1, opts);
+    const ChunkSectionFit fit = fit_chunk_section(fixture.store, 1, opts);
     ASSERT_GE(fit.chunks.size(), 2u);
     ASSERT_FALSE(fit.profile_above_tol_fracs.empty());
     const std::int64_t n_core = fit.n_molecules;
@@ -845,7 +845,7 @@ TEST(MrfChunks, SeveralChunksDoNotDependOnThreadsOrProbabilityStorage) {
         opts.profile_probabilities_in_memory = in_memory;
         std::vector<Eigen::MatrixXd> trajectory;
         opts.recorded_trajectory = &trajectory;
-        const ChunkComponentFit fit = fit_chunk_component(fixture.store, 1, opts);
+        const ChunkSectionFit fit = fit_chunk_section(fixture.store, 1, opts);
         std::vector<std::int32_t> labels;
         for (int id : ids) {
             const MoleculeData data = store.load_chunk(id);
@@ -882,7 +882,7 @@ TEST(MrfChunks, GraphStorageModesMatchAndReportTheirIo) {
         opts.profile_probabilities_in_memory = probs_in_memory;
         std::vector<Eigen::MatrixXd> trajectory;
         opts.recorded_trajectory = &trajectory;
-        const ChunkComponentFit fit = fit_chunk_component(fixture.store, 1, opts);
+        const ChunkSectionFit fit = fit_chunk_section(fixture.store, 1, opts);
         std::vector<std::int32_t> labels;
         for (int id : ids) {
             const MoleculeData data = store.load_chunk(id);
@@ -932,7 +932,7 @@ TEST(MrfChunks, MrfInputStoresTheExactGenesAndConfidences) {
     const std::vector<ChunkPhase1Info> phase1 = write_chunk_phase1(fixture.store, ids, 10);
     ChunkFitOptions opts = mrf_fit_options();
     opts.cluster_max_iters = 1;
-    fit_chunk_component(fixture.store, 1, opts);
+    fit_chunk_section(fixture.store, 1, opts);
 
     // The input file: uint16 genes (this panel numbers fewer than 65536 of
     // them) and a 2-byte confidence index per row, so the file is far below
@@ -1035,7 +1035,7 @@ TEST(MrfChunks, TheImageCacheIsSmallerThanThePlainGraph) {
     opts.profile_graphs_in_memory = 0;
     opts.profile_probabilities_in_memory = 1;
     opts.cluster_max_iters = 1;
-    fit_chunk_component(fixture.store, 1, opts);
+    fit_chunk_section(fixture.store, 1, opts);
     std::int64_t cache_bytes = 0;
     std::int64_t rows = 0;
     std::int64_t edges = 0;
@@ -1076,7 +1076,7 @@ TEST(MrfChunks, TheCacheStoresTheImageAndItsCounts) {
     const std::vector<ChunkPhase1Info> phase1 = write_chunk_phase1(fixture.store, ids, 10);
     ChunkFitOptions opts = mrf_fit_options();
     opts.cluster_max_iters = 1;
-    fit_chunk_component(fixture.store, 1, opts);
+    fit_chunk_section(fixture.store, 1, opts);
 
     // The `.mrfg` v5 sections: the core bitmap, the record blocks, the image's
     // words, one weight index per slot and the table. The record blocks are
@@ -1213,10 +1213,10 @@ TEST(MrfChunks, ProfileAndNoiseLogEveryIterationWithoutVerbose) {
     opts.profile_probabilities_in_memory = 0;
 
     auto sink = std::make_shared<baysor_test::CapturingSink>();
-    ChunkComponentFit fit;
+    ChunkSectionFit fit;
     {
         baysor_test::LoggerGuard guard(sink);
-        fit = fit_chunk_component(fixture.store, 1, opts);
+        fit = fit_chunk_section(fixture.store, 1, opts);
     }
     const std::string logs = sink->data();
     auto count = [&](const std::string& needle) {
@@ -1325,15 +1325,15 @@ TEST(MrfChunks, SingleChunkSparseMatrixMatchesMonolith) {
     MoleculeData all = load_molecules(fixture.csv, mol, prior);
     const MonolithRun mono = run_monolith(std::move(all), /*nn_id=*/10, 0.2);
     const ChunkFitOptions opts = mrf_fit_options();
-    const ChunkComponentFit fit = fit_chunk_component(fixture.store, 1, opts);
+    const ChunkSectionFit fit = fit_chunk_section(fixture.store, 1, opts);
     ASSERT_EQ(fit.chunks.size(), 1u);
 
     ChunkStore store(fixture.store);
     const std::vector<int> ids = chunk_ids(store);
     const std::vector<ChunkPhase1Info> phase1 = write_chunk_phase1(fixture.store, ids, 10);
-    const double piece_factor = piece_normalization_factor(phase1);
+    const double section_factor = section_normalization_factor(phase1);
     const ChunkQuantiles quantiles = compute_chunk_quantiles(
-        fixture.store, phase1, piece_factor);
+        fixture.store, phase1, section_factor);
     const Eigen::SparseMatrix<double> chunk_matrix =
         chunk_gene_pair_matrix_sparse(fixture.store, phase1, quantiles);
     const Eigen::SparseMatrix<double> monolith_matrix = detail::sparse_gene_spatial_cor(
@@ -1837,12 +1837,12 @@ TEST(MrfChunks, TheFillRuleFillsTheBudgetAndKeepsTheResults) {
 
     // One short fit writes the caches; the fill rule's per-chunk bytes are the
     // files that fit reads.
-    ChunkComponentFit first;
+    ChunkSectionFit first;
     {
         ChunkFitOptions opts = mrf_fit_options();
         opts.profile_probabilities_in_memory = 1;
         opts.cluster_max_iters = 1;
-        first = fit_chunk_component(fixture.store, 1, opts);
+        first = fit_chunk_section(fixture.store, 1, opts);
     }
     ASSERT_EQ(first.chunks.size(), ids.size());
     const int n_clusters = 4;  // mrf_fit_options
@@ -1877,7 +1877,7 @@ TEST(MrfChunks, TheFillRuleFillsTheBudgetAndKeepsTheResults) {
         opts.memory_limit_bytes = memory_limit;
         std::vector<Eigen::MatrixXd> trajectory;
         opts.recorded_trajectory = &trajectory;
-        const ChunkComponentFit fit = fit_chunk_component(fixture.store, 1, opts);
+        const ChunkSectionFit fit = fit_chunk_section(fixture.store, 1, opts);
         return std::make_pair(fit,
                               collect_outputs(fixture.store, store, ids, std::move(trajectory)));
     };
@@ -1956,7 +1956,7 @@ TEST(ChunkFits, TheNoiseFillRuleFillsTheBudgetAndKeepsTheResults) {
     const std::vector<int> ids = chunk_ids(store);
     ASSERT_GE(ids.size(), 2u);
 
-    const ChunkComponentFit first = fit_chunk_component(fixture.store, 1, fit_options(10));
+    const ChunkSectionFit first = fit_chunk_section(fixture.store, 1, fit_options(10));
     ASSERT_EQ(first.chunks.size(), ids.size());
     std::int64_t rows = 0;
     std::int64_t largest_rows = 0;
@@ -1986,7 +1986,7 @@ TEST(ChunkFits, TheNoiseFillRuleFillsTheBudgetAndKeepsTheResults) {
     auto run = [&](std::int64_t memory_limit) {
         ChunkFitOptions opts = fit_options(10);
         opts.memory_limit_bytes = memory_limit;
-        const ChunkComponentFit fit = fit_chunk_component(fixture.store, 1, opts);
+        const ChunkSectionFit fit = fit_chunk_section(fixture.store, 1, opts);
         std::string confidences;
         for (int id : ids)
             confidences += baysor_test::read_text_file(chunk_confidence_path(fixture.store, id));
@@ -2033,7 +2033,7 @@ TEST(ChunkFits, TheNoiseFillRuleFillsTheBudgetAndKeepsTheResults) {
               stream_total - noise_fit_data_bytes(fixture.store, ids.front()).stream_bytes);
     // A budget below the posteriors keeps them in memory anyway and streams
     // every cache.
-    for (const ChunkComponentFit* fit : {&partial_probs, &files}) {
+    for (const ChunkSectionFit* fit : {&partial_probs, &files}) {
         EXPECT_TRUE(fit->probabilities_in_memory);
         EXPECT_FALSE(fit->noise_graphs_in_memory);
         EXPECT_EQ(fit->noise_resident_probability_chunks, static_cast<int>(ids.size()));
@@ -2064,8 +2064,8 @@ TEST(ChunkFits, TheResidentNoiseCacheCountsThePriorFloorButNotAMask) {
     ASSERT_GT(plain_store.meta().chunks.size(), 1u);
     ASSERT_EQ(plain_store.meta().chunks.size(), prior_store.meta().chunks.size());
     const ChunkFitOptions opts = fit_options(10);
-    const ChunkComponentFit plain_fit = fit_chunk_component(plain.store, 1, opts);
-    const ChunkComponentFit prior_fit = fit_chunk_component(prior.store, 1, opts);
+    const ChunkSectionFit plain_fit = fit_chunk_section(plain.store, 1, opts);
+    const ChunkSectionFit prior_fit = fit_chunk_section(prior.store, 1, opts);
     ASSERT_EQ(plain_fit.chunks.size(), prior_fit.chunks.size());
     for (const auto& chunk : plain_fit.chunks) {
         const std::int64_t rows = chunk.rows;

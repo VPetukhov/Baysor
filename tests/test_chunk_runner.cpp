@@ -22,7 +22,7 @@
 #include "baysor/chunked/chunk_stitch.h"
 #include "baysor/chunked/chunk_runner.h"
 #include "baysor/chunked/chunks.h"
-#include "baysor/data_loading/components.h"
+#include "baysor/data_loading/sections.h"
 #include "baysor/data_loading/data.h"
 #include "baysor/processing/bmm_algorithm/bmm_algorithm.h"
 #include "baysor/processing/bmm_algorithm/segmentation_stage.h"
@@ -179,7 +179,7 @@ TEST(ChunkRunner, SingleChunkSegmentationMatchesTheMonolith) {
     const StoreFixture fixture = build_store(dir, 3, 60.0, /*single_chunk=*/true,
                                              /*halo_um=*/100.0, /*budget=*/1);
     const ChunkFitOptions fit_opts = mrf_fit_options();
-    const ChunkComponentFit fit = fit_chunk_component(fixture.store, 1, fit_opts);
+    const ChunkSectionFit fit = fit_chunk_section(fixture.store, 1, fit_opts);
     write_chunk_fits_json(fixture.store, {fit});
     const ChunkSegOptions opts = seg_options();
     const std::vector<ChunkSegResult> results = segment_chunks(fixture.store, opts);
@@ -293,7 +293,7 @@ TEST(ChunkRunner, SingleChunkNcvColorsMatchTheMonolith) {
     ChunkFitOptions fit_opts = mrf_fit_options();
     fit_opts.ncv = true;
     fit_opts.ncv_sample_size = 64;
-    const ChunkComponentFit fit = fit_chunk_component(fixture.store, 1, fit_opts);
+    const ChunkSectionFit fit = fit_chunk_section(fixture.store, 1, fit_opts);
     ASSERT_TRUE(fit.params.ncv.has_value());
     ASSERT_TRUE(fit.params.ncv->usable());
     write_chunk_fits_json(fixture.store, {fit});
@@ -352,8 +352,8 @@ TEST(ChunkRunner, NcvAnchorsDoNotDependOnTheChunking) {
     fit_opts.ncv_basis_sample_size = 200;
     fit_opts.ncv_sample_size = 64;
     fit_opts.ncv_n_components = 6;
-    const ChunkComponentFit a = fit_chunk_component(first.store, 1, fit_opts);
-    const ChunkComponentFit b = fit_chunk_component(second.store, 1, fit_opts);
+    const ChunkSectionFit a = fit_chunk_section(first.store, 1, fit_opts);
+    const ChunkSectionFit b = fit_chunk_section(second.store, 1, fit_opts);
     ASSERT_TRUE(a.params.ncv.has_value());
     ASSERT_TRUE(b.params.ncv.has_value());
     std::vector<std::int64_t> anchors_a = a.params.ncv->anchor_ids;
@@ -376,7 +376,7 @@ TEST(ChunkRunner, ResumeKeepsFinishedChunksAndRecomputesIdentically) {
     ChunkStore store(fixture.store);
     ASSERT_GE(store.meta().chunks.size(), 2u);
     const ChunkFitOptions fit_opts = mrf_fit_options();
-    const ChunkComponentFit fit = fit_chunk_component(fixture.store, 1, fit_opts);
+    const ChunkSectionFit fit = fit_chunk_section(fixture.store, 1, fit_opts);
     write_chunk_fits_json(fixture.store, {fit});
 
     const ChunkSegOptions fresh = seg_options();
@@ -439,7 +439,7 @@ TEST(ChunkRunner, ResumeRejectsResultsOfAnotherRun) {
     const StoreFixture fixture = build_store(dir, 3, 60.0, /*single_chunk=*/true,
                                              /*halo_um=*/100.0, /*budget=*/1);
     const ChunkFitOptions fit_opts = mrf_fit_options();
-    const ChunkComponentFit fit = fit_chunk_component(fixture.store, 1, fit_opts);
+    const ChunkSectionFit fit = fit_chunk_section(fixture.store, 1, fit_opts);
     write_chunk_fits_json(fixture.store, {fit});
 
     const ChunkSegOptions fresh = seg_options();
@@ -460,12 +460,12 @@ TEST(ChunkRunner, ResumeRejectsResultsOfAnotherRun) {
 // CHUNKOUT-4: the summary of a one-chunk piece in a chunked run is sampled with the run's
 // stride like the cut pieces' (it held every molecule, and the report weighted them as if it
 // were sampled).
-TEST(ChunkRunner, OneChunkPieceReportSummaryIsSampledWithTheRunsStride) {
+TEST(ChunkRunner, OneChunkSectionReportSummaryIsSampledWithTheRunsStride) {
     PoolSizeGuard guard(1);
     TempDir dir("chunk_runner_sample");
     const StoreFixture fixture = build_store(dir, 3, 60.0, /*single_chunk=*/true,
                                              /*halo_um=*/100.0, /*budget=*/1);
-    const ChunkComponentFit fit = fit_chunk_component(fixture.store, 1, mrf_fit_options());
+    const ChunkSectionFit fit = fit_chunk_section(fixture.store, 1, mrf_fit_options());
     write_chunk_fits_json(fixture.store, {fit});
     segment_chunks(fixture.store, seg_options());
     ChunkStitchOptions stitch;
@@ -501,7 +501,7 @@ TEST(ChunkRunner, TheSegFormatVersionIsChecked) {
     const StoreFixture fixture = build_store(dir, 3, 60.0, /*single_chunk=*/true,
                                              /*halo_um=*/100.0, /*budget=*/1);
     const ChunkFitOptions fit_opts = mrf_fit_options();
-    write_chunk_fits_json(fixture.store, {fit_chunk_component(fixture.store, 1, fit_opts)});
+    write_chunk_fits_json(fixture.store, {fit_chunk_section(fixture.store, 1, fit_opts)});
     segment_chunks(fixture.store, seg_options());
     const std::string path = chunk_seg_path(fixture.store, 1);
     const std::string bytes = baysor_test::read_text_file(path);

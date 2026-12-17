@@ -16,9 +16,9 @@
 namespace baysor {
 
 /// One piece's polygon fragment of a given kind.
-struct ComponentFile {
+struct SectionFile {
     std::string path;
-    int component = 0;            ///< component id, written to the `component` column
+    int section = 0;            ///< component id, written to the `component` column
     std::int64_t cell_offset = 0; ///< added to the component's cell numbers
 };
 
@@ -33,7 +33,7 @@ std::vector<std::string> union_gene_names(const std::vector<std::vector<std::str
 /// parquet): one schema, the union of the columns (empty for a column an input
 /// does not have), the `component` column last, cells renamed by the offset.
 /// The schema metadata of the first input is kept (the GeoParquet `geo` key).
-std::int64_t merge_parquet_tables(const std::vector<ComponentFile>& inputs, const std::string& out_path);
+std::int64_t merge_parquet_tables(const std::vector<SectionFile>& inputs, const std::string& out_path);
 
 /// Parquet files of one schema written one after the other (the polygon
 /// fragments of the chunks of a single piece): no `component` column, no
@@ -45,7 +45,7 @@ std::int64_t concat_parquet_tables(const std::vector<std::string>& paths, const 
 /// GeometryCollection or GeometryCollectionLegacy) with renamed cells.
 /// `stack`: the 3D file, an object of layer name -> collection; a layer gets
 /// the polygons of every input that has it.
-void merge_geojson_polygons(const std::vector<ComponentFile>& inputs, const std::string& out_path,
+void merge_geojson_polygons(const std::vector<SectionFile>& inputs, const std::string& out_path,
                             PolygonFormat format, bool stack);
 
 } // namespace baysor

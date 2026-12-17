@@ -20,7 +20,7 @@ baysor run -m 30 -s 8 --output-style parquet -o out molecules.csv
 | Config values and invocation | `segmentation_params.dump.toml` | `run_params.toml` |
 | Provenance record | `run_info.json` | `run_info.json` |
 | Log | `segmentation_log.log` | `run.log` |
-| [Tissue pieces](resources.md#tissue-pieces): map and table | `components.png`, `components.json` | `components.png`, `components.json` |
+| [Tissue sections](resources.md#tissue-sections): map and table | `sections.png`, `sections.json` | `sections.png`, `sections.json` |
 
 While a run is in progress, the directory also holds the run's chunk scratch
 in `chunks/` (removed after a successful run unless `--keep-scratch`, see
@@ -28,12 +28,12 @@ in `chunks/` (removed after a successful run unless `--keep-scratch`, see
 `.tmp` suffix until they are complete. Of the molecule table, cell statistics
 and count matrix, the count matrix is written last.
 
-When the dataset has several disconnected tissue pieces, every piece goes
+When the dataset has several disconnected tissue sections, every section goes
 through the chunk store and the run writes one set of outputs directly: the
 molecule table, cell statistics, polygons, count matrices and report carry a
-`component` column or per-piece numbering, cells are renumbered to be unique
-over the dataset, and `cluster` / `ncv_color` are per component. There are no
-per-piece `components/<id>/` directories or logs; scratch space of about the
+`section` column or per-section numbering, cells are renumbered to be unique
+over the dataset, and `cluster` / `ncv_color` are per section. There are no
+per-section `sections/<id>/` directories or logs; scratch space of about the
 input size is used while the run is in progress (see
 [Split runs](resources.md#split-runs) and
 [the formats](output_files.md#split-runs)).

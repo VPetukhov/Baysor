@@ -120,7 +120,7 @@ static_assert(sizeof(ChunkSegExpected) == 12, "the .seg expected-count entry is 
 /// prefix.
 struct ChunkSegMeta {
     std::int64_t chunk_id = 0;
-    std::int64_t component = 0;
+    std::int64_t section = 0;
     std::int64_t local_id = 0;      ///< the chunk's id in its piece
     std::int64_t flags = 0;         ///< ChunkSegFlags
     std::uint64_t fingerprint = 0;  ///< of the inputs, see chunk_seg_fingerprint()
@@ -223,7 +223,7 @@ struct ChunkSegOptions {
     bool plot = false;
     /// Segment only the chunks of this tissue piece (0 = every chunk of the
     /// store). A run resumes piece by piece after its stitch and finalisation.
-    int component = 0;
+    int section = 0;
     bool verbose = true;
     bool log = true;
 };
@@ -231,7 +231,7 @@ struct ChunkSegOptions {
 /// What one chunk's segmentation measured.
 struct ChunkSegResult {
     int chunk_id = 0;
-    int component = 0;
+    int section = 0;
     int local_id = 0;
     std::int64_t rows = 0;
     std::int64_t core_rows = 0;

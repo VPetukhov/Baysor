@@ -727,7 +727,7 @@ struct MoleculeTableWriter::ParquetColumns {
     arrow::UInt64Builder transcript_id;
     arrow::StringBuilder cell, gene, ncv_color;
     arrow::DoubleBuilder x, y, z, confidence, assignment_confidence;
-    arrow::Int32Builder cluster, prior, component;
+    arrow::Int32Builder cluster, prior, section;
     arrow::BooleanBuilder is_noise;
     std::int64_t rows = 0;
 };
@@ -752,7 +752,7 @@ MoleculeTableWriter::MoleculeTableWriter(const std::string& path, OutputStyle st
         if (c.ncv_color) fields.push_back(arrow::field("ncv_color", arrow::utf8()));
         if (c.assignment_confidence) fields.push_back(arrow::field("assignment_confidence", arrow::float64()));
         if (c.prior) fields.push_back(arrow::field("prior_segmentation", arrow::int32()));
-        if (c.component) fields.push_back(arrow::field("component", arrow::int32()));
+        if (c.section) fields.push_back(arrow::field("section", arrow::int32()));
         fields.push_back(arrow::field("is_noise", arrow::boolean()));
         parquet_ = std::make_unique<ParquetColumns>();
         parquet_->schema = arrow::schema(fields);
@@ -770,7 +770,7 @@ MoleculeTableWriter::MoleculeTableWriter(const std::string& path, OutputStyle st
     if (c.ncv_color) text_ += ",ncv_color";
     if (c.assignment_confidence) text_ += ",assignment_confidence";
     if (c.prior) text_ += ",prior_segmentation";
-    if (c.component) text_ += ",component";
+    if (c.section) text_ += ",section";
     text_ += ",is_noise\n";
 }
 
@@ -809,7 +809,7 @@ void MoleculeTableWriter::add(const MoleculeTableRow& row) {
         if (c.ncv_color) { t += ','; t += hex_color(row.ncv_color); }
         if (c.assignment_confidence) { t += ','; append_number(t, row.assignment_confidence); }
         if (c.prior) { t += ','; append_integer(t, row.prior); }
-        if (c.component) { t += ','; append_integer(t, row.component); }
+        if (c.section) { t += ','; append_integer(t, row.section); }
         t += row.cell == 0 ? ",true\n" : ",false\n";
         if (t.size() >= kCsvBufferBytes) flush();
         return;
@@ -829,7 +829,7 @@ void MoleculeTableWriter::add(const MoleculeTableRow& row) {
                     "Append assignment_confidence");
     }
     if (c.prior) arrow_check(p.prior.Append(row.prior), "Append prior_segmentation");
-    if (c.component) arrow_check(p.component.Append(row.component), "Append component");
+    if (c.section) arrow_check(p.section.Append(row.section), "Append section");
     arrow_check(p.is_noise.Append(row.cell == 0), "Append is_noise");
     if (static_cast<std::size_t>(++p.rows) >= kMoleculeBatchRows) flush();
 }
@@ -859,7 +859,7 @@ void MoleculeTableWriter::flush() {
     if (c.ncv_color) add(p.ncv_color);
     if (c.assignment_confidence) add(p.assignment_confidence);
     if (c.prior) add(p.prior);
-    if (c.component) add(p.component);
+    if (c.section) add(p.section);
     add(p.is_noise);
     const auto batch = arrow::RecordBatch::Make(p.schema, p.rows, arrays);
     arrow_check(p.file->writer->WriteRecordBatch(*batch), "Write parquet table");
@@ -942,7 +942,7 @@ bool CellStatsMatrixRows::next(std::vector<CellStatsTableRow>* rows, std::size_t
 }
 
 void save_cell_stats_rows(CellStatsRowSource& rows, const std::vector<std::string>& col_names,
-                          OutputStyle style, const std::string& path, bool with_component) {
+                          OutputStyle style, const std::string& path, bool with_section) {
     constexpr std::size_t kBatchRows = 65536;
     write_file_atomically(path, [&](const std::string& tmp) {
         if (style != OutputStyle::Parquet) {
@@ -951,7 +951,7 @@ void save_cell_stats_rows(CellStatsRowSource& rows, const std::vector<std::strin
             f << "cell";
             for (const auto& c : col_names) f << ',' << c;
             f << ",qc_flags";
-            if (with_component) f << ",component";
+            if (with_section) f << ",section";
             f << '\n';
             std::vector<CellStatsTableRow> block;
             while (rows.next(&block, kBatchRows)) {
@@ -959,7 +959,7 @@ void save_cell_stats_rows(CellStatsRowSource& rows, const std::vector<std::strin
                     f << row.name;
                     for (double v : row.values) f << ',' << v;
                     f << ',' << row.qc_flags;
-                    if (with_component) f << ',' << row.component;
+                    if (with_section) f << ',' << row.section;
                     f << '\n';
                 }
             }
@@ -970,18 +970,18 @@ void save_cell_stats_rows(CellStatsRowSource& rows, const std::vector<std::strin
         fields.push_back(arrow::field("cell", arrow::utf8()));
         for (const auto& name : col_names) fields.push_back(arrow::field(name, arrow::float64()));
         fields.push_back(arrow::field("qc_flags", arrow::utf8()));
-        if (with_component) fields.push_back(arrow::field("component", arrow::int32()));
+        if (with_section) fields.push_back(arrow::field("section", arrow::int32()));
         const auto schema = std::make_shared<arrow::Schema>(fields);
         ParquetFile file(tmp, schema);
         std::vector<CellStatsTableRow> block;
         while (rows.next(&block, kBatchRows)) {
             std::vector<std::string> names;
             std::vector<std::string> flags;
-            std::vector<std::int32_t> components;
+            std::vector<std::int32_t> sections;
             std::vector<std::vector<double>> columns(col_names.size());
             names.reserve(block.size());
             flags.reserve(block.size());
-            if (with_component) components.reserve(block.size());
+            if (with_section) sections.reserve(block.size());
             for (std::size_t c = 0; c < col_names.size(); ++c) {
                 columns[c].reserve(block.size());
             }
@@ -993,7 +993,7 @@ void save_cell_stats_rows(CellStatsRowSource& rows, const std::vector<std::strin
                 }
                 names.push_back(row.name);
                 flags.push_back(row.qc_flags);
-                if (with_component) components.push_back(row.component);
+                if (with_section) sections.push_back(row.section);
                 for (std::size_t c = 0; c < col_names.size(); ++c) {
                     columns[c].push_back(row.values[c]);
                 }
@@ -1002,7 +1002,7 @@ void save_cell_stats_rows(CellStatsRowSource& rows, const std::vector<std::strin
             arrays.push_back(build_array<arrow::StringBuilder>(names));
             for (auto& column : columns) arrays.push_back(build_array<arrow::DoubleBuilder>(column));
             arrays.push_back(build_array<arrow::StringBuilder>(flags));
-            if (with_component) arrays.push_back(build_array<arrow::Int32Builder>(components));
+            if (with_section) arrays.push_back(build_array<arrow::Int32Builder>(sections));
             const auto batch = arrow::RecordBatch::Make(
                 schema, static_cast<std::int64_t>(block.size()), arrays);
             arrow_check(file.writer->WriteRecordBatch(*batch), "Write parquet table");

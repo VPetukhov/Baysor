@@ -20,7 +20,7 @@
 
 #include "baysor/chunked/chunks.h"
 
-#include "baysor/data_loading/components.h"
+#include "baysor/data_loading/sections.h"
 #include "baysor/data_loading/data.h"
 #include "baysor/data_loading/prior_segmentation.h"
 #include "baysor/utils/options.h"
@@ -55,7 +55,7 @@ TEST(ChunksPlanner, TargetAtTheCapKeepsEveryChunkWithinTheBudget) {
         g.ny = ny;
         g.mass.assign(static_cast<std::size_t>(nx * ny), 0);
         g.signal.assign(static_cast<std::size_t>(nx * ny), 0);
-        g.component.assign(static_cast<std::size_t>(nx * ny), 1);
+        g.section.assign(static_cast<std::size_t>(nx * ny), 1);
         std::int64_t mass = 0;
         for (std::size_t b = 0; b < g.mass.size(); ++b) {
             // Dense with a soft left-right gradient, so the quantiles fall
@@ -153,7 +153,7 @@ TEST(ChunksPlanner, ExactHaloCoversWithinHOnly) {
     g.ny = ny;
     g.mass.assign(static_cast<std::size_t>(nx * ny), 0);
     g.signal.assign(static_cast<std::size_t>(nx * ny), 1);
-    g.component.assign(static_cast<std::size_t>(nx * ny), 1);
+    g.section.assign(static_cast<std::size_t>(nx * ny), 1);
     std::mt19937 rng(23);
     for (std::size_t b = 0; b < g.mass.size(); ++b) {
         const std::int64_t i = static_cast<std::int64_t>(b) % nx;
@@ -257,7 +257,7 @@ TEST(ChunksPlanner, EmptyBinsCarryTheLabelOfTheirNearestOccupiedBin) {
     g.ny = ny;
     g.mass.assign(static_cast<std::size_t>(nx * ny), 0);
     g.signal.assign(static_cast<std::size_t>(nx * ny), 1);
-    g.component.assign(static_cast<std::size_t>(nx * ny), 1);
+    g.section.assign(static_cast<std::size_t>(nx * ny), 1);
     std::mt19937 rng(41);
     for (std::int64_t j = 0; j < ny; ++j) {
         for (std::int64_t i = 0; i < nx; ++i) {
@@ -394,7 +394,7 @@ TEST(ChunksPlanner, PlansOnTheStudySlides) {
 
 // A tiny uniform grid: the cores partition every occupied bin and the budget
 // is respected.
-TEST(ChunksPlanner, CoresPartitionTheComponent) {
+TEST(ChunksPlanner, CoresPartitionTheSection) {
     constexpr std::int64_t nx = 60, ny = 40;
     ChunkGrid g;
     g.bin_um = 16;
@@ -404,7 +404,7 @@ TEST(ChunksPlanner, CoresPartitionTheComponent) {
     g.ny = ny;
     g.mass.assign(static_cast<std::size_t>(nx * ny), 100);
     g.signal.assign(static_cast<std::size_t>(nx * ny), 50);
-    g.component.assign(static_cast<std::size_t>(nx * ny), 1);
+    g.section.assign(static_cast<std::size_t>(nx * ny), 1);
     ChunkParams params;
     params.molecule_budget = 5000;
     params.halo_um = 21;
@@ -435,7 +435,7 @@ TEST(ChunksPlanner, PlanIsDeterministicAndHaloFollowsTheRule) {
     g.ny = ny;
     g.mass.assign(static_cast<std::size_t>(nx * ny), 0);
     g.signal.assign(static_cast<std::size_t>(nx * ny), 1);
-    g.component.assign(static_cast<std::size_t>(nx * ny), 1);
+    g.section.assign(static_cast<std::size_t>(nx * ny), 1);
     std::mt19937 rng(7);
     for (auto& m : g.mass) m = 10 + static_cast<std::int64_t>(rng() % 40);
     ChunkParams params;
@@ -648,10 +648,10 @@ void store_case(const TempDir& dir, const Table& t, bool parquet,
     }
     DatasetSummary summary;
     FineGrid fine;
-    const ComponentParams cparams;
+    const SectionParams cparams;
     const DensityGrid density = scan_density_grid(path, mol, cparams, &summary, &fine);
-    const ComponentDetection det = detect_components(density, &fine, cparams);
-    ASSERT_EQ(det.map.n_components, 1);
+    const SectionDetection det = detect_sections(density, &fine, cparams);
+    ASSERT_EQ(det.map.n_sections, 1);
     ChunkGrid grid = chunk_grid_from_detection(density, det);
     ChunkParams params;
     params.molecule_budget = 3500;
@@ -660,7 +660,7 @@ void store_case(const TempDir& dir, const Table& t, bool parquet,
     spec.input = path;
     spec.molecules = mol;
     spec.prior = prior;
-    spec.components = det.map;
+    spec.sections = det.map;
     spec.min_molecules_per_segment = prior.min_molecules_per_segment;
     spec.min_molecules_per_cell = 20;
     spec.estimate_scale_from_prior = with_prior;
@@ -784,9 +784,9 @@ ChunkPlan plan_from_table(const TempDir& dir, const std::string& name, const Tab
     mol.force_2d = !t.with_z;
     DatasetSummary summary;
     FineGrid fine;
-    const ComponentParams cparams;
+    const SectionParams cparams;
     const DensityGrid density = scan_density_grid(path, mol, cparams, &summary, &fine);
-    const ComponentDetection det = detect_components(density, &fine, cparams);
+    const SectionDetection det = detect_sections(density, &fine, cparams);
     const ChunkGrid grid = chunk_grid_from_detection(density, det);
     ChunkParams params;
     params.molecule_budget = 3500;
@@ -897,9 +897,9 @@ TEST(ChunksStore, AteraRoundTripEqualsTheMonolithLoader) {
     prior.estimate_scale_from_prior = true;
     DatasetSummary summary;
     FineGrid fine;
-    const ComponentParams cparams;
+    const SectionParams cparams;
     const DensityGrid density = scan_density_grid(path, mol, cparams, &summary, &fine);
-    const ComponentDetection det = detect_components(density, &fine, cparams);
+    const SectionDetection det = detect_sections(density, &fine, cparams);
     const ChunkGrid grid = chunk_grid_from_detection(density, det);
     ChunkParams params;
     params.molecule_budget = 1;
@@ -908,7 +908,7 @@ TEST(ChunksStore, AteraRoundTripEqualsTheMonolithLoader) {
     spec.input = path;
     spec.molecules = mol;
     spec.prior = prior;
-    spec.components = det.map;
+    spec.sections = det.map;
     spec.min_molecules_per_segment = 0;
     spec.min_molecules_per_cell = 1;
     spec.estimate_scale_from_prior = true;
@@ -1029,26 +1029,26 @@ void expect_prior_scale_equals_the_monoliths(bool parquet, int min_molecules_per
     prior.estimate_scale_from_prior = true;
     DatasetSummary summary;
     FineGrid fine;
-    const ComponentParams cparams;
+    const SectionParams cparams;
     const DensityGrid density = scan_density_grid(path, mol, cparams, &summary, &fine);
-    const ComponentDetection det = detect_components(density, &fine, cparams);
-    ASSERT_EQ(det.map.n_components, 1);
+    const SectionDetection det = detect_sections(density, &fine, cparams);
+    ASSERT_EQ(det.map.n_sections, 1);
     ChunkScanSpec spec;
     spec.input = path;
     spec.molecules = mol;
     spec.prior = prior;
-    spec.components = det.map;
+    spec.sections = det.map;
     spec.min_molecules_per_segment = prior.min_molecules_per_segment;
     spec.min_molecules_per_cell = 20;
     spec.estimate_scale_from_prior = true;
     spec.need_prior_counts = true;
     const ChunkTableResult info = scan_chunk_tables(spec);
-    ASSERT_EQ(info.components.size(), 1u);
+    ASSERT_EQ(info.sections.size(), 1u);
     const MoleculeData all = load_molecules(path, mol, prior);
     const auto [scale, scale_std] = baysor_test::direct_scale_from_assignment(all, all.prior_segmentation, 20);
-    EXPECT_NEAR(info.components[0].scale, scale, 1e-9)
+    EXPECT_NEAR(info.sections[0].scale, scale, 1e-9)
         << (parquet ? "parquet" : "csv") << ", min_molecules_per_gene " << min_molecules_per_gene;
-    EXPECT_NEAR(info.components[0].scale_std, scale_std, 1e-9);
+    EXPECT_NEAR(info.sections[0].scale_std, scale_std, 1e-9);
     // The excluded genes (a third of the rows) are what moved the estimate.
     EXPECT_LT(all.n_molecules(), static_cast<std::int64_t>(t.x.size()) * 3 / 4);
 }
@@ -1089,7 +1089,7 @@ TEST(ChunksPlanner, AnUnsplittableChunkIsNotCountedAsSplit) {
     g.ny = 3;
     g.mass = {1000, 1000, 1000};
     g.signal = {1000, 1000, 1000};
-    g.component = {1, 1, 1};
+    g.section = {1, 1, 1};
     ChunkParams params;
     params.molecule_budget = 1000;
     params.row_budget = 2000;
@@ -1314,19 +1314,19 @@ TEST(ChunksEmResidency, TheDryRunPrintsThePlan) {
     EXPECT_TRUE(format_chunk_em_residency(plan, n_clusters, 0).empty());
     // A dataset of two pieces prints one plan per piece: the pieces are fitted
     // one at a time, each with its own budget.
-    ChunkPlan two_pieces = plan;
-    two_pieces.chunks.front().component = 2;
+    ChunkPlan two_sections = plan;
+    two_sections.chunks.front().section = 2;
     const std::vector<std::string> split =
-        format_chunk_em_residency(two_pieces, n_clusters, std::int64_t{64} << 30);
+        format_chunk_em_residency(two_sections, n_clusters, std::int64_t{64} << 30);
     ASSERT_EQ(split.size(), 5u);
-    EXPECT_NE(split[1].find("piece 1, MRF fit"), std::string::npos) << split[1];
-    EXPECT_NE(split[2].find("piece 1, noise fit"), std::string::npos) << split[2];
-    EXPECT_NE(split[3].find("piece 2, MRF fit"), std::string::npos) << split[3];
-    EXPECT_NE(split[4].find("piece 2, noise fit"), std::string::npos) << split[4];
+    EXPECT_NE(split[1].find("section 1, MRF fit"), std::string::npos) << split[1];
+    EXPECT_NE(split[2].find("section 1, noise fit"), std::string::npos) << split[2];
+    EXPECT_NE(split[3].find("section 2, MRF fit"), std::string::npos) << split[3];
+    EXPECT_NE(split[4].find("section 2, noise fit"), std::string::npos) << split[4];
     // The pieces' chunks are counted separately.
-    EXPECT_EQ(chunk_em_residency_plan(two_pieces, 2, n_clusters, std::int64_t{64} << 30)
+    EXPECT_EQ(chunk_em_residency_plan(two_sections, 2, n_clusters, std::int64_t{64} << 30)
                   .mrf.chunk_resident.size(), 1u);
-    EXPECT_EQ(chunk_em_residency_plan(two_pieces, 1, n_clusters, std::int64_t{64} << 30)
+    EXPECT_EQ(chunk_em_residency_plan(two_sections, 1, n_clusters, std::int64_t{64} << 30)
                   .mrf.chunk_resident.size(), plan.chunks.size() - 1);
 }
 

@@ -41,11 +41,11 @@ enum class ScratchKind : int {
     ChunkCentreKeys,
     ChunkSeg,
     ChunkNcvAverage,
-    PieceCentres,
-    PieceParams,
-    PieceNcvModel,
-    PieceTrajectory,
-    PieceFits,
+    SectionCentres,
+    SectionParams,
+    SectionNcvModel,
+    SectionTrajectory,
+    SectionFits,
     // stitch
     ChunkFin,
     ChunkMap,
@@ -102,7 +102,7 @@ std::string scratch_file_name(ScratchKind kind, int id = 0);
 /// the piece-level files (`global-params-<id>.json`, `centres-<id>.bin`) to
 /// that piece; per-chunk files are matched for every id.
 void remove_scratch_files(const std::string& dir, unsigned stage_mask = kScratchAll,
-                          int piece = 0);
+                          int section = 0);
 
 /// The 16-byte prefix of every binary scratch file.
 struct ScratchPrefix {

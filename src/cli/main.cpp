@@ -8,7 +8,7 @@
 
 #include "baysor/utils/options.h"
 #include "baysor/utils/resource_estimate.h"
-#include "baysor/data_loading/components.h"
+#include "baysor/data_loading/sections.h"
 #include "baysor/chunked/chunk_fits.h"
 #include "baysor/chunked/chunk_ncv.h"
 #include "baysor/chunked/chunk_outputs.h"
@@ -555,9 +555,9 @@ void register_subcommands(CLI::App& app, CliArgs& args, RunOptions& opts, bool h
         "Minimal number of molecules per gene (default: 1)");
     opts_run->add_option("--exclude-genes", opts.molecules.exclude_genes,
         "Comma-separated list of genes or patterns to exclude (e.g. 'Blank*,MALAT1')");
-    add_flag_off(opts_run, "--no-components", opts.components.detect,
-        "Do not look for disconnected tissue pieces: segment the whole dataset in one run "
-        "(no multi-piece run, no components.png / components.json)");
+    add_flag_off(opts_run, "--no-independent-sections", opts.sections.independent,
+        "Do not look for disconnected tissue sections: segment the whole dataset in one run "
+        "(no multi-section run, no sections.png / sections.json)");
     opts_run->add_option("--memory-limit", args.run_memory_limit,
         "Memory limit of one chunk (default 6G, a fixed plan for a 16 GB machine): a chunk's "
         "core + halo is predicted to run within it in every per-chunk stage, and the chunk "
@@ -781,7 +781,7 @@ int dispatch_run(CliArgs& args, RunOptions& opts, const PlatformPreset& preset, 
     if (!apply_image_cli(args, opts)) return 1;
     std::vector<std::string> platform_notes;
     if (has_platform) platform_notes = platform_notes_for(preset, opts, args.image_origin, true, args.run_plot);
-    fill_and_check_component_options(opts);
+    fill_and_check_section_options(opts);
     if (!args.run_memory_limit.empty()) {
         opts.chunks.memory_limit = parse_memory_size(args.run_memory_limit, "--memory-limit");
     }

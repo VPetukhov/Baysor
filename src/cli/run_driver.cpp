@@ -4,7 +4,7 @@
 #include "baysor/pipeline/chunk_run.h"
 #include "baysor/utils/progress.h"
 #include "baysor/utils/run_control.h"
-#include "baysor/data_loading/components.h"
+#include "baysor/data_loading/sections.h"
 #include "baysor/data_loading/crop.h"
 #include "baysor/data_loading/data.h"
 #include "baysor/reporting/reports.h"
@@ -177,74 +177,74 @@ void write_run_info(const std::string& path, const std::string& cli_cmd,
 
 TissueDetection detect_tissue(const std::string& coordinates, const RunOptions& opts) {
     TissueDetection out;
-    if (!opts.components.detect) {
-        // No piece detection: count the molecules on a density grid and build one
-        // piece over the whole dataset (no detection, no mask, no files).
-        const DensityGrid grid = scan_density_grid(coordinates, opts.molecules, ComponentParams{},
+    if (!opts.sections.independent) {
+        // No section detection: count the molecules on a density grid and build one
+        // section over the whole dataset (no detection, no mask, no files).
+        const DensityGrid grid = scan_density_grid(coordinates, opts.molecules, SectionParams{},
                                                    &out.summary, nullptr);
-        out.det = single_piece_detection(grid);
+        out.det = single_section_detection(grid);
         out.plan_grid = chunk_grid_from_detection(grid, *out.det);
         return out;
     }
-    const ComponentParams params = component_params(opts.components);
+    const SectionParams params = section_params(opts.sections);
     FineGrid fine;
     const DensityGrid grid = scan_density_grid(coordinates, opts.molecules, params, &out.summary,
                                               &fine);
-    const ComponentDetection det = detect_components(grid, &fine, params);
+    const SectionDetection det = detect_sections(grid, &fine, params);
     out.plan_grid = chunk_grid_from_detection(det.grid, det);
     out.det = std::move(det);
     return out;
 }
 
-/// `baysor run`: find the disconnected tissue pieces with one streaming pass
-/// over the input. The table, its messages and components.png/json are logged
+/// `baysor run`: find the disconnected tissue sections with one streaming pass
+/// over the input. The table, its messages and sections.png/json are logged
 /// and written after the chunk plan, when the plan's one model has their
 /// predicted peaks.
-TissueComponents report_tissue_components(
+TissueSections report_tissue_sections(
     const std::string& coordinates,
     const RunOptions& opts
 ) {
-    spdlog::info("Finding the tissue pieces (one pass over the input)...");
+    spdlog::info("Finding the tissue sections (one pass over the input)...");
     TissueDetection tissue = detect_tissue(coordinates, opts);
-    return TissueComponents{std::move(*tissue.det), ComponentPeaks{}, std::move(tissue.plan_grid),
+    return TissueSections{std::move(*tissue.det), SectionPeaks{}, std::move(tissue.plan_grid),
                             tissue.summary.has_z ? 3 : 2, tissue.summary.n_genes};
 }
 
-/// The component table's predicted peaks from the chunk plan's one model.
-ComponentPeaks peaks_from_prediction(const ComponentDetection& det,
+/// The section table's predicted peaks from the chunk plan's one model.
+SectionPeaks peaks_from_prediction(const SectionDetection& det,
                                      const ChunkPlanPrediction& prediction) {
-    ComponentPeaks peaks;
-    for (const auto& c : det.components) {
-        const ChunkPeakInfo* info = prediction.piece(c.id);
-        peaks.per_component.push_back(info != nullptr ? static_cast<double>(info->bytes) : 0.0);
+    SectionPeaks peaks;
+    for (const auto& c : det.sections) {
+        const ChunkPeakInfo* info = prediction.section(c.id);
+        peaks.per_section.push_back(info != nullptr ? static_cast<double>(info->bytes) : 0.0);
     }
     peaks.whole = static_cast<double>(prediction.whole.bytes);
     return peaks;
 }
 
-/// Log the piece table and messages and write components.json / components.png
+/// Log the section table and messages and write sections.json / sections.png
 /// with the chunk plan's predicted peaks.
-void write_planned_components(TissueComponents& components,
+void write_planned_sections(TissueSections& sections,
                               const ChunkPlanPrediction& prediction,
                               const std::string& output) {
-    if (!components.det.components.empty()) {
-        components.peaks = peaks_from_prediction(components.det, prediction);
+    if (!sections.det.sections.empty()) {
+        sections.peaks = peaks_from_prediction(sections.det, prediction);
     }
-    const ComponentDetection& det = components.det;
-    for (const auto& line : format_component_table(det, components.peaks))
+    const SectionDetection& det = sections.det;
+    for (const auto& line : format_section_table(det, sections.peaks))
         spdlog::info("{}", line);
     const MemoryBudget budget = query_memory_budget();
-    for (const auto& m : component_messages(det, components.peaks,
+    for (const auto& m : section_messages(det, sections.peaks,
                                             budget.known ? budget.available_bytes : -1.0)) {
         if (m.warning) spdlog::warn("{}", m.text); else spdlog::info("{}", m.text);
     }
     const std::filesystem::path dir(output);
-    write_text_file_atomically((dir / "components.json").string(),
-                               components_json(det, components.peaks));
-    const std::vector<std::uint8_t> png = components_png(det);
-    write_text_file_atomically((dir / "components.png").string(),
+    write_text_file_atomically((dir / "sections.json").string(),
+                               sections_json(det, sections.peaks));
+    const std::vector<std::uint8_t> png = sections_png(det);
+    write_text_file_atomically((dir / "sections.png").string(),
                                std::string(png.begin(), png.end()));
-    spdlog::info("Tissue pieces: components.png and components.json written.");
+    spdlog::info("Tissue sections: sections.png and sections.json written.");
 }
 
 /// Apply `--crop auto[:N]` to the molecule input options.
@@ -290,11 +290,11 @@ std::string shell_quote(const std::string& arg) {
     return out + "'";
 }
 
-void fill_and_check_component_options(const RunOptions& opts) {
-    if (opts.components.detect &&
-        (!std::isfinite(opts.components.gap) || opts.components.gap <= 0)) {
+void fill_and_check_section_options(const RunOptions& opts) {
+    if (opts.sections.independent &&
+        (!std::isfinite(opts.sections.gap) || opts.sections.gap <= 0)) {
         throw std::invalid_argument(
-            "[components] gap must be a positive number.");
+            "[sections] gap must be a positive number.");
     }
 }
 
@@ -357,10 +357,10 @@ int cmd_run(
         save_params_toml(opts, cli_cmd, out_paths.params_dump);
     }
 
-    TissueComponents components = [&]() {
-        if (opts.components.detect) {
-            set_stage("finding the tissue pieces");
-            return report_tissue_components(coordinates, opts);
+    TissueSections sections = [&]() {
+        if (opts.sections.independent) {
+            set_stage("finding the tissue sections");
+            return report_tissue_sections(coordinates, opts);
         }
         set_stage("loading data");
         return detect_tissue(coordinates, opts).tissue();
@@ -371,24 +371,24 @@ int cmd_run(
     // monolith's error wording for an invalid value.
     set_stage("loading data");
     fill_and_check_plotting_options(opts.plotting, opts.molecules.min_molecules_per_cell,
-                                    components.n_genes);
+                                    sections.n_genes);
     save_params_toml(opts, cli_cmd, out_paths.params_dump);
 
     set_stage("planning the chunks");
-    ChunkPreparation chunk_work = prepare_chunks(components, coordinates, opts,
+    ChunkPreparation chunk_work = prepare_chunks(sections, coordinates, opts,
                                                  /*need_tables=*/true, args.plot);
     chunk_work.auto_composition_neighborhood = composition_k_auto;
-    if (opts.components.detect) {
-        write_planned_components(components, chunk_work.prediction, args.output);
+    if (opts.sections.independent) {
+        write_planned_sections(sections, chunk_work.prediction, args.output);
     }
 
     if (!resume) {
-        // No run writes per-piece components/<id>/ directories any more; a
-        // directory holding an older multi-piece run's directories is cleaned.
-        remove_stale_component_dirs(args.output, 0);
+        // No run writes per-section sections/<id>/ directories any more; a
+        // directory holding an older multi-section run's directories is cleaned.
+        remove_stale_section_dirs(args.output, 0);
     }
     return run_chunked_run(coordinates, opts, args, out_paths, cli_cmd, resume, resume_cmd,
-                           n_threads, stain_specs, components, chunk_work);
+                           n_threads, stain_specs, sections, chunk_work);
 }
 
 // `baysor run --dry-run`: the same option checks and crop as a run, then the
@@ -408,7 +408,7 @@ int dry_run(
     if (!args.crop.empty()) {
         apply_auto_crop(coordinates, args.crop, opts);
     }
-    // The tissue pieces and the dataset summary, in one pass over the input.
+    // The tissue sections and the dataset summary, in one pass over the input.
     TissueDetection tissue = detect_tissue(coordinates, opts);
     const DatasetSummary& summary = tissue.summary;
     fill_and_check_plotting_options(opts.plotting, opts.molecules.min_molecules_per_cell,
@@ -444,16 +444,16 @@ int dry_run(
     } else {
         std::cout << "Memory available     unknown (no /proc/meminfo or cgroup limit).\n\n";
     }
-    const ComponentDetection& components = *tissue.det;
+    const SectionDetection& sections = *tissue.det;
     try {
         const ChunkPreparation chunks = prepare_chunks(
             tissue.tissue(), coordinates, opts, /*need_tables=*/false, args.plot);
         const std::vector<std::string> plan_lines = chunk_plan_lines(chunks.plan);
-        if (opts.components.detect) {
-            const ComponentPeaks peaks = peaks_from_prediction(components, chunks.prediction);
-            for (const auto& line : format_component_table(components, peaks))
+        if (opts.sections.independent) {
+            const SectionPeaks peaks = peaks_from_prediction(sections, chunks.prediction);
+            for (const auto& line : format_section_table(sections, peaks))
                 std::cout << line << "\n";
-            for (const auto& m : component_messages(components, peaks,
+            for (const auto& m : section_messages(sections, peaks,
                                                     budget.known ? budget.available_bytes : -1.0)) {
                 if (m.warning) spdlog::warn("{}", m.text); else std::cout << m.text << "\n";
             }
@@ -466,18 +466,18 @@ int dry_run(
                  chunks.plan, opts.segmentation.n_clusters, opts.chunks.memory_limit))
             std::cout << line << "\n";
         {
-            std::int64_t piece_cells = 0;
-            for (const auto& c : chunks.plan.chunks) piece_cells += c.predicted_cells_init;
+            std::int64_t section_cells = 0;
+            for (const auto& c : chunks.plan.chunks) section_cells += c.predicted_cells_init;
             const std::int64_t core = chunks.plan.chunked_molecules();
-            const bool one_piece_one_chunk =
-                chunks.plan.chunks.size() == 1 && components.components.size() == 1;
+            const bool one_section_one_chunk =
+                chunks.plan.chunks.size() == 1 && sections.sections.size() == 1;
             const std::int64_t stride = report_sample_stride_for(
-                static_cast<double>(opts.chunks.memory_limit), core, piece_cells,
-                summary.n_genes, one_piece_one_chunk);
+                static_cast<double>(opts.chunks.memory_limit), core, section_cells,
+                summary.n_genes, one_section_one_chunk);
             const std::int64_t sample = (core + stride - 1) / stride;
-            bool multi_chunk_piece = false;
-            for (const auto& c : components.components) {
-                if (chunks.plan.n_chunks_of_component(c.id) > 1) multi_chunk_piece = true;
+            bool multi_chunk_section = false;
+            for (const auto& c : sections.sections) {
+                if (chunks.plan.n_chunks_of_section(c.id) > 1) multi_chunk_section = true;
             }
             const ChunkModelInputs model_inputs =
                 chunk_model_inputs(opts, summary.n_genes, n_dims, args.plot);
@@ -487,10 +487,10 @@ int dry_run(
                                               c.core_molecules + c.halo_molecules);
                 halo_rows += c.halo_molecules;
             }
-            std::cout << chunk_piece_wide_summary(core, piece_cells, sample, model_inputs,
+            std::cout << chunk_section_wide_summary(core, section_cells, sample, model_inputs,
                                                   chunks.plan.prior_stats.cells,
-                                                  multi_chunk_piece,
-                                                  components.components.size() > 1,
+                                                  multi_chunk_section,
+                                                  sections.sections.size() > 1,
                                                   largest_chunk_rows, halo_rows,
                                                   static_cast<std::int64_t>(
                                                       chunks.plan.chunks.size()))
@@ -512,17 +512,17 @@ int dry_run(
                          chunks.prediction.largest_chunk.bytes)) << ".\n"
                   << "A run above the chunk cap writes the store under "
                      "--chunk-scratch, fits the shared parameters from all chunks, "
-                     "segments every chunk with them, stitches the pieces into the "
+                     "segments every chunk with them, stitches the sections into the "
                      "merged outputs and report, and removes the scratch unless "
                      "--keep-scratch.\n";
         if (opts.plotting.ncv_method == "fast") {
-            std::cout << "NCV colours of the chunked pieces: fast (one set of gene "
-                         "vectors and gene coordinates per piece, T calibrated over the "
+            std::cout << "NCV colours of the chunked sections: fast (one set of gene "
+                         "vectors and gene coordinates per section, T calibrated over the "
                          "chunks' graphs, the averaging per chunk and one Lab map for the "
-                         "whole piece).\n";
+                         "whole section).\n";
         } else if (opts.plotting.ncv_method == "full") {
-            std::cout << "NCV colours of the chunked pieces: full (one NCV model per "
-                         "piece, projected by every chunk).\n";
+            std::cout << "NCV colours of the chunked sections: full (one NCV model per "
+                         "section, projected by every chunk).\n";
         }
         std::cout << "Predicted peak RSS   " << format_bytes(plan_peak)
                   << "   (binding stage: "

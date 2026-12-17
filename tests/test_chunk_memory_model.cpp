@@ -74,7 +74,7 @@ TEST(ChunkMemoryModel, OneChunkPredictionAtTheLimitWarnsOnEachSide) {
     ChunkPlan plan;
     ChunkInfo chunk;
     chunk.id = 1;
-    chunk.component = 1;
+    chunk.section = 1;
     chunk.core_molecules = 100'000;
     chunk.halo_molecules = 0;
     plan.chunks.push_back(chunk);
@@ -85,8 +85,8 @@ TEST(ChunkMemoryModel, OneChunkPredictionAtTheLimitWarnsOnEachSide) {
     const ChunkPlanPrediction pred =
         predict_chunk_peaks(plan, inputs, 0.03, static_cast<std::int64_t>(6 * kGiB));
     ASSERT_GT(pred.whole.bytes, 0);
-    ASSERT_NE(pred.piece(1), nullptr);
-    EXPECT_EQ(pred.piece(1)->bytes, pred.whole.bytes);   // one piece, one chunk
+    ASSERT_NE(pred.section(1), nullptr);
+    EXPECT_EQ(pred.section(1)->bytes, pred.whole.bytes);   // one piece, one chunk
     EXPECT_GE(pred.whole.bytes, plan.chunks.front().predicted_peak_bytes);
     EXPECT_FALSE(pred.whole.stage.empty());
 
@@ -189,7 +189,7 @@ TEST(ChunkMemoryModel, MinimumMemoryLimitIsTheBindingStagesFixedPartPlusItsRows)
 // minimum and the piece-wide stages' peaks of a whole-piece one-chunk plan (the
 // same numbers predict_chunk_peaks gives). For the 130 k Xenium prior crop the
 // piece-wide NCV fit sets it, above the per-chunk phase-1/seg-write minimum.
-TEST(ChunkMemoryModel, PieceMinimumCoversThePieceWideStages) {
+TEST(ChunkMemoryModel, SectionMinimumCoversTheSectionWideStages) {
     constexpr double kGiB = 1024.0 * 1024.0 * 1024.0;
     constexpr double kMiB = 1024.0 * 1024.0;
     const double cpr = 3752.0 / 130055.0;
@@ -199,22 +199,22 @@ TEST(ChunkMemoryModel, PieceMinimumCoversThePieceWideStages) {
     inputs.prior = true;
     const ChunkMinMemoryLimit per_chunk =
         chunk_min_memory_limit(1, cpr, 2, 315, &inputs);
-    const ChunkMinMemoryLimit piece = chunk_min_memory_limit_for_piece(
+    const ChunkMinMemoryLimit section = chunk_min_memory_limit_for_section(
         130055, cpr, 2, 315, 578, inputs);
-    ASSERT_NE(piece.stage, nullptr);
-    EXPECT_GT(piece.bytes, per_chunk.bytes);
-    EXPECT_STREQ(piece.stage->stage, "NCV fit");
+    ASSERT_NE(section.stage, nullptr);
+    EXPECT_GT(section.bytes, per_chunk.bytes);
+    EXPECT_STREQ(section.stage->stage, "NCV fit");
     ChunkPlan plan;
     ChunkInfo chunk;
     chunk.id = 1;
-    chunk.component = 1;
+    chunk.section = 1;
     chunk.core_molecules = 130055;
     plan.chunks.push_back(chunk);
     plan.prior_stats.cells = 578;
     const ChunkPlanPrediction predicted = predict_chunk_peaks(
         plan, inputs, cpr, static_cast<std::int64_t>(6 * kGiB));
-    EXPECT_EQ(piece.bytes, predicted.whole.bytes);
-    EXPECT_STREQ(piece.stage->stage, predicted.whole.stage.c_str());
+    EXPECT_EQ(section.bytes, predicted.whole.bytes);
+    EXPECT_STREQ(section.stage->stage, predicted.whole.stage.c_str());
     // The molecule table charges one stream buffer per chunk: 58 chunks add
     // 57 x 3.4 MiB to the one-chunk peak (the 116M trace's binding stage).
     const ChunkStageModel& molecule = chunk_stage_model("molecule table");
@@ -529,7 +529,7 @@ TEST(ChunkMemoryModel, ReportSampleBudgetUsesTheCellTerm) {
 // R7: a run with one piece and one chunk is not capped at 6 million report
 // rows: only the report model's memory budget decides. Multi-chunk and
 // multi-piece runs keep the 6-million cap.
-TEST(ChunkMemoryModel, OnePieceOneChunkReportIsSampledOnlyByTheModelBudget) {
+TEST(ChunkMemoryModel, OneSectionOneChunkReportIsSampledOnlyByTheModelBudget) {
     constexpr double kGiB = 1024.0 * 1024.0 * 1024.0;
     const std::int64_t cells = 240'000;
     const std::int64_t genes = 300;

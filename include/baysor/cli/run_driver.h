@@ -6,7 +6,7 @@
 // the dry run and `preview` share, and the option checks of the CLI.
 
 #include "baysor/chunked/chunks.h"
-#include "baysor/data_loading/components.h"
+#include "baysor/data_loading/sections.h"
 #include "baysor/data_loading/crop.h"
 #include "baysor/reporting/output.h"
 #include "baysor/reporting/stain_image.h"
@@ -56,9 +56,9 @@ struct SegmentationSummary {
 };
 
 /// The tissue pieces of a run and the predicted peak memory of each.
-struct TissueComponents {
-    ComponentDetection det;
-    ComponentPeaks peaks;
+struct TissueSections {
+    SectionDetection det;
+    SectionPeaks peaks;
     /// The chunk plan's 16 µm mass/signal grid of the detection pass; empty
     /// when chunking is off.
     ChunkGrid plan_grid;
@@ -70,13 +70,13 @@ struct TissueComponents {
 /// pass: the numbers `--dry-run` prints and the run's own detection and pieces.
 struct TissueDetection {
     DatasetSummary summary;
-    std::optional<ComponentDetection> det;  ///< empty with --no-components
+    std::optional<SectionDetection> det;  ///< empty with --no-components
     ChunkGrid plan_grid;                    ///< empty when chunking is off
 
     /// The pieces as the chunk planner sees them (its peaks are filled from
     /// the chunk plan after planning).
-    TissueComponents tissue() const {
-        return {*det, ComponentPeaks{}, plan_grid, summary.has_z ? 3 : 2, summary.n_genes};
+    TissueSections tissue() const {
+        return {*det, SectionPeaks{}, plan_grid, summary.has_z ? 3 : 2, summary.n_genes};
     }
 };
 
@@ -119,7 +119,7 @@ spdlog::level::level_enum resolve_log_level();
 /// into the output directory. With two or more pieces the run goes through
 /// the chunk store. A failure stops the run (`--no-components` runs without
 /// the detection): going on as one run would ignore --memory-limit.
-TissueComponents report_tissue_components(
+TissueSections report_tissue_sections(
     const std::string& coordinates,
     const RunOptions& opts);
 
@@ -159,7 +159,7 @@ std::function<std::string(const std::string&)> checked_value(Parse parse) {
 void fill_and_check_chunk_options(const RunOptions& opts);
 
 /// The component options: `[components] gap` must be a positive number.
-void fill_and_check_component_options(const RunOptions& opts);
+void fill_and_check_section_options(const RunOptions& opts);
 
 /// `baysor run`: the automatic crop, the tissue-piece detection, the chunk plan
 /// and the chunked run.

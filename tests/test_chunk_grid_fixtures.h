@@ -70,7 +70,7 @@ inline ChunkGrid grid_of(const GridFixture& f) {
     g.ny = f.ny;
     g.mass.assign(f.mass.begin(), f.mass.end());
     g.signal.assign(f.signal.begin(), f.signal.end());
-    g.component.assign(static_cast<std::size_t>(g.n_bins()), 1);
+    g.section.assign(static_cast<std::size_t>(g.n_bins()), 1);
     return g;
 }
 
