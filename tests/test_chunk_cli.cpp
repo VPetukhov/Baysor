@@ -1113,9 +1113,8 @@ TEST(ChunkCli, OneChunkPieceWithImageOrBoundaryPriorWritesTheMonolithsOutputs) {
     }
 }
 
-// E-1: every run prints the chunk plan of the path that will run; the old
-// monolith-estimate routing line is gone for a single piece, whatever the
-// limit. The monolith estimate text stays until E3.
+// Every run prints the chunk plan of the one path; the old monolith-estimate
+// routing line and text are gone for a single piece, whatever the limit.
 TEST(ChunkCli, DryRunPrintsTheChunkPlanForEveryMemoryLimit) {
     TempDir tmp("chunk_limit_window");
     const std::string f = write_field(tmp, "field.csv", 20, 15, 17, 400);
@@ -1153,8 +1152,11 @@ TEST(ChunkCli, DryRunPrintsTheThreeDChunkPlanForEveryMemoryLimit) {
         std::smatch m;
         const std::string text = r.all();
         ASSERT_TRUE(std::regex_search(text, m, peak_re)) << text;
-        EXPECT_GE(std::stoi(m[1].str()),
-                  static_cast<int>(chunk_stage_model("NCV fit").floor_bytes / (1024.0 * 1024.0))) << text;
+        EXPECT_GT(std::stoi(m[1].str()), 0) << text;
+        // The run peak is the one model's maximum over the chunk and the
+        // piece-wide stages (here the graph-clustering stage).
+        EXPECT_NE(text.find("Predicted peak RSS"), std::string::npos) << text;
+        EXPECT_NE(text.find("(binding stage: graph clustering)"), std::string::npos) << text;
     }
 }
 
