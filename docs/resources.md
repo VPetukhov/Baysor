@@ -50,8 +50,7 @@ A dry run checks the options as a real run does (for example a positive `-m`,
 the prior options, the stain image paths and the `--crop` value) and exits with
 code 1 on an error, but it does not validate the input rows (null or `NaN`
 values are only detected when a run loads the data). It writes nothing: no
-output directory, log, parameter dump or checkpoint, also when `--resume` or
-`--checkpoint-dir` is given.
+output directory, log or parameter dump, also when `--resume` is given.
 
 What the estimate covers: loading, confidence estimation, molecule clustering,
 the segmentation iterations and the NCV colours (`--ncv-method no` removes
@@ -233,16 +232,14 @@ The molecule graph is stored with 64-bit offsets, so whole slides with more
 than 2^31 Delaunay edges (several billion directed edges) are supported.
 
 Molecule IDs above 2^31 affect two further structures, which are also sized by
-the data: the checkpoint format (its sizes were already 64-bit) and
+the data: the chunk store rows (their row numbers and offsets are 64-bit) and
 the count matrix index width. Hard cell x gene counts and the `expected` layer
 use 32-bit sparse indices while they have at most 2^31 - 1 non-zeros and
 64-bit indices above that (4 more bytes per non-zero), so a 3 x 10^9-molecule
-slide's count matrix is supported and a smaller run pays nothing. Checkpoints
-can store either width, subject to the compatibility checks in
-[Checkpoints and resume](checkpoints.md#resume). `baysor preview` and
-`baysor segfree` build a full neighbourhood-composition matrix per molecule and
-stop with a clear message above 2^31 non-zeros; use their default automatic
-crop.
+slide's count matrix is supported and a smaller run pays nothing. `baysor
+preview` and `baysor segfree` build a full neighbourhood-composition matrix per
+molecule and stop with a clear message above 2^31 non-zeros; use their default
+automatic crop.
 
 Wide mode can be forced on small data with the hidden environment variable
 `BAYSOR_FORCE_WIDE_INDICES=1` (tests and benchmarking; it does not change
@@ -351,11 +348,10 @@ only.
   molecule count reported by the crop search.
 - For `run`, the selected coordinate bounds are also applied to the prior; an
   image prior is sampled at the cropped molecule positions.
-- With [`--resume`](checkpoints.md#resume), include `--crop auto[:N]` again:
+- With [`--resume`](resume.md#resume), include `--crop auto[:N]` again:
   the window is chosen from the input as before, which gives the same bounds
-  as the interrupted run (the search is deterministic), so the checkpoint
-  still matches. Resuming without the crop option does not restore those
-  bounds.
+  as the interrupted run (the search is deterministic), so the scratch still
+  matches. Resuming without the crop option does not restore those bounds.
 
 ## Disconnected tissue pieces {#tissue-pieces}
 
@@ -779,7 +775,8 @@ are computed per piece and cannot be compared across pieces.
   chunk store plus the fits, stitch and finalisation scratch under
   `<output>/chunks` (or `--chunk-scratch`), about as large as the input rows,
   and removes it at the end unless `--keep-scratch` is given. There is no
-  checkpoint inside a piece's BMM iteration loop: the resume unit is a chunk.
+  resume point inside a chunk's segmentation loop: the resume unit is a chunk
+  (see [Resume and scratch](resume.md)).
   `--no-chunks` with several pieces still uses the store with one chunk per
   piece (nothing is cut), so its scratch cost stays.
 - **One input pass.** The detection, tables and store passes read the input a
@@ -818,7 +815,7 @@ each output file is written once without per-piece copies.
 The multi-piece path works with every input (CSV, Parquet, Atera, the platform
 flags), 2D and 3D data, priors from a column, an image mask or boundaries, a
 given or estimated `--scale`, `--crop` (the pieces are found inside the crop),
-both output styles, every polygon and count-matrix format and checkpoints.
+both output styles, every polygon and count-matrix format and resume.
 
 ## Sizing a cluster job
 

@@ -136,22 +136,20 @@ See [Large datasets and resources](resources.md), including [how automatic crop 
 | `--skip-ncv-color` | off | Same as `--ncv-method no`; an error together with `--ncv-method fast` or `full`. |
 | `--no-expected-counts` | off | Do not write the [expected-count matrix](outputs.md#expected-counts) (Loom layer `expected`, `feature_matrix_expected.h5` or `segmentation_counts_expected.tsv`). Same as `[segmentation] expected_counts = false`. Part of the `--resume` parameter check. |
 
-### Checkpoints
+### Resume and scratch
 
-See [Checkpoints and resume](checkpoints.md).
+See [Resume and scratch](resume.md).
 
 | Option | Default | Meaning |
 | --- | --- | --- |
-| `--resume` | off | Continue an interrupted run from its checkpoint; start from the beginning if there is none. |
-| `--checkpoint-interval` | `30m` | Accepted for now and has no effect on a run; its value is still validated. |
-| `--checkpoint-dir` | `<output>/checkpoint` | Accepted for now and has no effect on a run. |
-| `--keep-checkpoints` | off | Accepted for now and has no effect on a run (`--keep-scratch` keeps the chunk scratch). |
-| `--no-checkpoints` | off | Accepted for now and has no effect on a run; incompatible with `--resume`. |
+| `--resume` | off | Continue an interrupted run from its chunk scratch; start from the beginning if there is none (with a warning). |
+| `--chunk-scratch` | `<output>/chunks` | Scratch directory of the run. |
+| `--keep-scratch` | off | Keep the chunk scratch after a successful run. |
 
 `run` exits with `0` on success, `1` on errors (including invalid input and a
 segmentation with 0 cells), `3` when the core outputs are written but NCV
 colors, polygons or an HTML report failed, and `130` / `143` when interrupted
-by SIGINT / SIGTERM. See [exit codes](checkpoints.md#exit-codes-and-partial-results).
+by SIGINT / SIGTERM. See [exit codes](resume.md#exit-codes-and-partial-results).
 
 ## Dataset preview (`preview`)
 

@@ -6,13 +6,22 @@ All notable changes to the C++ line of Baysor are documented here.
 
 ### Added
 
-- **Checkpoints and `--resume`.** Every run keeps its resume state in the
-  chunk scratch, and `--resume` continues an interrupted or failed run from the
-  kept finished chunks, stitch and finalisation fragments. Ctrl-C or SIGTERM
-  during a chunk stops the run at the next safe point and exits with 130 or
-  143. The `--checkpoint-interval`, `--checkpoint-dir`, `--keep-checkpoints`
-  and `--no-checkpoints` options are currently accepted and have no effect on a
-  run. See [Checkpoints and resume](https://kharchenkolab.github.io/Baysor/latest/checkpoints/).
+- **Resume from the chunk scratch and `--resume`.** Every run keeps its
+  finished work in the chunk scratch (`--chunk-scratch`, default
+  `<output>/chunks`), and `--resume` continues an interrupted or failed run
+  from the kept store, finished chunks, stitch and finalisation fragments.
+  **The resume unit is a chunk: there is no resume point inside a chunk's
+  segmentation loop.** With the default 6 GiB limit a tissue piece of up to
+  about 16 million molecules is one chunk, whose loop can run for hours; to get
+  closer resume points, lower `--memory-limit` or use a smaller `--chunk-size`
+  (config `[chunks] molecules`), which cuts the piece into more chunks at the
+  cost of seams. A scratch with no earlier run gets a plain warning and the
+  run starts from the beginning. The scratch is about 220-300 B per molecule
+  (measured: 38 MB for 130 k molecules, 589 MB for 2 M with `--plot`), its free
+  space is checked before the store, and a successful run removes it unless
+  `--keep-scratch` is given. Ctrl-C or SIGTERM during a chunk stops the run at
+  the next safe point and exits with 130 or 143; the log gives the command to
+  resume. See [Resume and scratch](https://kharchenkolab.github.io/Baysor/latest/resume/).
 - **`run --dry-run`** predicts peak memory, CPU and wall time for the same
   arguments without segmenting and writes nothing. A run logs the estimate
   after loading (a chunked run logs its chunk plan) and warns when the
@@ -129,7 +138,7 @@ All notable changes to the C++ line of Baysor are documented here.
     numeric `components/<id>/` directories removes them);
   - every such run uses scratch space of about the input size under
     `<output>/chunks` (or `--chunk-scratch`), removed at the end unless
-    `--keep-scratch`; there is no checkpoint inside a piece's BMM iteration
+    `--keep-scratch`; there is no resume point inside a chunk's segmentation
     loop (the resume unit is a chunk);
   - `--plot` writes one report for the run, sampled when the run exceeds the
     report memory cap, instead of one report per piece;
@@ -164,9 +173,8 @@ All notable changes to the C++ line of Baysor are documented here.
   above the cap is cut into chunks as before. What changes for every run:
   - every run uses a chunk scratch under `<output>/chunks` (or
     `--chunk-scratch`), removed at the end unless `--keep-scratch` is given,
-    and resumes from that scratch with `--resume`; there is no checkpoint
-    inside a piece's segmentation loop, and the checkpoint options are
-    accepted for now and have no effect;
+    and resumes from that scratch with `--resume`; the resume unit is a chunk
+    and there is no resume point inside a piece's segmentation loop;
   - `run_info.json` always carries the `chunks` block and `peak_rss_bytes`;
   - `--no-components` means no piece detection: the whole dataset is one piece
     planned by `--memory-limit` like any other, with no `components.png` /
@@ -240,11 +248,10 @@ All notable changes to the C++ line of Baysor are documented here.
   resolution; finer windows and images without a pyramid read the full
   resolution as before. See
   [Stain images](https://kharchenkolab.github.io/Baysor/latest/reports/#stain-images).
-- **The checkpoint payload and the chunked run's summary files changed format**
-  while unreleased (checkpoint format 9, chunk summary format 3): a run resumes
-  only a checkpoint of the build that wrote it and a chunked run finalises only
-  its own scratch files; both are refused with a clear message. No released
-  version wrote either format.
+- **The chunked run's summary files changed format** while unreleased (chunk
+  summary format 3): a chunked run finalises only its own scratch files, and
+  files written by another build are refused with a clear message. No released
+  version wrote that format.
 - **Default iterations: `--iters auto`** replaces the fixed 500. It stops after
   a plateau and a final 50-iteration vote, capped at 500; `--iters auto:N` sets
   another cap and `--iters N` still runs exactly N iterations. Validation found

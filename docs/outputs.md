@@ -24,7 +24,7 @@ baysor run -m 30 -s 8 --output-style parquet -o out molecules.csv
 
 While a run is in progress, the directory also holds the run's chunk scratch
 in `chunks/` (removed after a successful run unless `--keep-scratch`, see
-[Checkpoints and resume](checkpoints.md)), and files being written carry a
+[Resume and scratch](resume.md)), and files being written carry a
 `.tmp` suffix until they are complete. Of the molecule table, cell statistics
 and count matrix, the count matrix is written last.
 
@@ -94,7 +94,7 @@ It needs 36 bytes of memory per molecule during segmentation.
 A run resumed with `--resume` writes the same expected counts as an
 uninterrupted run: the chunk scratch stores the segmentation result and the
 expected-count entries, and a resumed run reuses the finished chunks. The
-option is part of the [resume check](checkpoints.md#resume): a scratch written
+option is part of the [resume check](resume.md#resume): a scratch written
 with `--no-expected-counts` is resumed only with it, and the reverse.
 
 Scanpy, from the Loom file (`h5py` + AnnData; `sc.read_loom` also works

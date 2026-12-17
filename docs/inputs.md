@@ -121,8 +121,9 @@ round), Baysor stops with an error instead of writing an empty or corrupt
 output bundle.
 
 These errors are printed on stderr (`Error: …`), written to the log of `run`
-and exit with code 1; they leave no checkpoint. See
-[exit codes](checkpoints.md#exit-codes-and-partial-results).
+and exit with code 1; they are found before the store, so they leave no
+scratch and no resume hint. See
+[exit codes](resume.md#exit-codes-and-partial-results).
 
 ## 2D and 3D
 
