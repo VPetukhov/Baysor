@@ -1046,7 +1046,7 @@ TEST(Components, GapLinkingMatchesTheBruteForcePartition) {
 
 TEST(Components, LargeGapLinksTheRunsOfTheRows) {
     // 25 blobs of 20 x 20 bins over a 2000 x 2000-bin extent (32 mm at 16 um),
-    // 400 bins apart: with --component-gap 5000 um (312 bins) the neighbours
+    // 400 bins apart: with [components] gap = 5000 um (312 bins) the neighbours
     // stay separate; the linking walks the runs of the rows, so the cost does
     // not grow with the square of the gap.
     const std::int64_t kBlob = 20, kPitch = 400;
@@ -1236,10 +1236,12 @@ TEST(ComponentsCli, DryRunPrintsTableAndWritesNothing) {
     r = run_cli(tmp, "run '" + f + "' -m 5 -s 5 --dry-run --no-components");
     EXPECT_EQ(r.exit_code, 0) << r.err;
     EXPECT_EQ(r.out.find("Tissue pieces"), std::string::npos) << r.out;
-    r = run_cli(tmp, "run '" + f + "' -m 5 -s 5 --dry-run --component-gap 400");
+    const std::string gap400 = tmp.write("gap400.toml", "[components]\ngap = 400\n");
+    r = run_cli(tmp, "run '" + f + "' -m 5 -s 5 --dry-run -c '" + gap400 + "'");
     EXPECT_EQ(r.exit_code, 0) << r.err;
     EXPECT_NE(r.out.find("Tissue pieces: one component"), std::string::npos) << r.out;
-    r = run_cli(tmp, "run '" + f + "' -m 5 -s 5 --dry-run --component-gap -1");
+    const std::string gap_bad = tmp.write("gap_bad.toml", "[components]\ngap = -1\n");
+    r = run_cli(tmp, "run '" + f + "' -m 5 -s 5 --dry-run -c '" + gap_bad + "'");
     EXPECT_NE(r.exit_code, 0);
 }
 

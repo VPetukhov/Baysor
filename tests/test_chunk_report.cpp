@@ -82,7 +82,7 @@ nlohmann::json manifold_payload(const std::string& html) {
 }
 
 
-/// Two tissue blobs far enough apart for two pieces (`--component-gap 50`). `extra_gene`: a
+/// Two tissue blobs far enough apart for two pieces (`[components] gap = 50`). `extra_gene`: a
 /// gene "A0" (sorting before G1) that only the second piece has. 5 x 5 cells
 /// of 40 molecules per blob: 1,000 rows each (TCHUNK-2).
 std::string write_two_blobs(const TempDir& tmp, const std::string& name, bool extra_gene = false) {
@@ -417,8 +417,9 @@ TEST(ChunkReportCli, SeveralChunksWriteOneReportWithTheSchematic) {
 TEST(ChunkReportCli, TwoPiecesWriteOneReportForTheWholeRun) {
     TempDir tmp("chunk_report_two_pieces");
     const std::string f = write_two_blobs(tmp, "two.csv");
+    const std::string cfg = tmp.write("gap50.toml", "[components]\ngap = 50\n");
     const std::string opts =
-        " -m 5 -s 4 --iters 8 -t 1 --n-clusters 2 --chunk-size 600 --component-gap 50 -p"
+        " -m 5 -s 4 --iters 8 -t 1 --n-clusters 2 --chunk-size 600 -c '" + cfg + "' -p"
         " --ncv-method full";
     const std::string out = tmp.file("out");
     const std::string scratch = tmp.file("scratch");
@@ -482,8 +483,9 @@ TEST(ChunkReportCli, ResumeKeepsTheChunksOfTheFinishedPieces) {
     // segmented the finished piece again.
     TempDir tmp("chunk_two_pieces_resume");
     const std::string f = write_two_blobs(tmp, "two.csv");
+    const std::string cfg = tmp.write("gap50.toml", "[components]\ngap = 50\n");
     const std::string opts =
-        " -m 5 -s 4 --iters 12 -t 1 --n-clusters 2 --chunk-size 600 --component-gap 50"
+        " -m 5 -s 4 --iters 12 -t 1 --n-clusters 2 --chunk-size 600 -c '" + cfg + "'"
         " --ncv-method no";
     const std::string out = tmp.file("out");
     const std::string scratch = tmp.file("scratch");
@@ -541,8 +543,9 @@ TEST(ChunkReportCli, AnInterruptionDuringTheLastChunkStopsTheRun) {
     TempDir tmp("chunk_last_interrupt");
     const std::string f = write_two_blobs(tmp, "two.csv");
     const std::string out = tmp.file("out");
+    const std::string cfg = tmp.write("gap50.toml", "[components]\ngap = 50\n");
     const std::string run = "run '" + f + "' -m 5 -s 4 --iters 12 -t 1 --n-clusters 2 "
-                            "--chunk-size 600 --component-gap 50 --ncv-method no -o '" + out + "'";
+                            "--chunk-size 600 -c '" + cfg + "' --ncv-method no -o '" + out + "'";
     const auto first = run_cli(tmp, run, "BAYSOR_TEST=interrupt_at=chunk:4");
     ASSERT_EQ(first.exit_code, 143) << first.out << first.err;
     EXPECT_FALSE(fs::exists(fs::path(out) / "segmentation.csv"));
@@ -557,8 +560,9 @@ TEST(ChunkReportCli, TwoPiecesOneChunkEachHasTheSplitSection) {
     TempDir tmp("chunk_report_two_pieces_one_chunk");
     const std::string f = write_two_blobs(tmp, "two.csv");
     const std::string out = tmp.file("out");
+    const std::string cfg = tmp.write("gap50.toml", "[components]\ngap = 50\n");
     auto r = run_cli(tmp, "run '" + f + "' -m 5 -s 4 --iters 8 -t 1 --n-clusters 2"
-                               " --component-gap 50 --ncv-method no -p"
+                               " -c '" + cfg + "' --ncv-method no -p"
                                " -o '" + out + "'");
     ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
     const std::string html = read_text_file(fs::path(out) / "report.html");
@@ -598,8 +602,9 @@ TEST(ChunkReportCli, TheGeneManifoldColoursAreInTheReportsGeneOrder) {
     // columns while the points are numbered in the union of the pieces' genes: a gene that only
     // the second piece has shifted every later gene by one.
     TempDir tmp("chunk_report_manifold_genes");
+    const std::string cfg = tmp.write("gap50.toml", "[components]\ngap = 50\n");
     const std::string opts =
-        " -m 5 -s 4 --iters 8 -t 1 --n-clusters 2 --chunk-size 600 --component-gap 50 -p"
+        " -m 5 -s 4 --iters 8 -t 1 --n-clusters 2 --chunk-size 600 -c '" + cfg + "' -p"
         " --ncv-method full";
     std::map<std::string, std::map<std::string, int>> cluster_of_gene;  // run -> gene -> k
     for (const bool extra : {false, true}) {

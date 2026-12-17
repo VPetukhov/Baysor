@@ -243,9 +243,11 @@ TEST(CliResume, ResumeRefusesChangedParametersOrInput) {
     // The [components] keys are not result parameters: changing one keeps the
     // scratch and gives the same data outputs.
     const fs::path out2 = tmp.path / "out2";
+    const std::string gap200 = tmp.write("gap200.toml", "[components]\ngap = 200\n");
     ASSERT_EQ(run_cli(tmp, resume_run_args(csv, out2, " --keep-scratch", 2),
                       "BAYSOR_TEST=interrupt_at=chunk:1").exit_code, 143);
-    const auto comp_keys = run_cli(tmp, resume_run_args(csv, out2, " --resume --keep-scratch --component-gap 200", 2));
+    const auto comp_keys = run_cli(tmp, resume_run_args(
+        csv, out2, " --resume --keep-scratch -c '" + gap200 + "'", 2));
     ASSERT_EQ(comp_keys.exit_code, 0) << comp_keys.all();
     for (const char* file : {"segmentation.csv", "segmentation_cell_stats.csv",
                              "segmentation_counts.tsv"}) {

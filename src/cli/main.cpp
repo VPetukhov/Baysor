@@ -561,8 +561,6 @@ void register_subcommands(CLI::App& app, CliArgs& args, RunOptions& opts, bool h
     add_flag_off(opts_run, "--no-component-mask", opts.components.mask,
         "Do not remove the sparse molecules of ambient RNA from the tissue map before the "
         "pieces are linked (the mask is on by default)");
-    opts_run->add_option("--component-gap", opts.components.gap,
-        "Tissue pieces closer than this (coordinate units, default 150) are one component");
     add_flag_off(opts_run, "--no-chunks", opts.chunks.enabled,
         "Do not cut tissue pieces into chunks: one piece runs as one monolith run, and several "
         "pieces still go through the chunk store with one chunk per piece (each needs its whole "

@@ -749,7 +749,7 @@ TissuePieces find_tissue_pieces(const DensityGrid& grid, const ComponentParams& 
     // so a run stands for all of them: one union per pair of runs with a bin of
     // the other within the disc is enough. The cost follows the tissue runs of
     // the rows within the gap, not every bin of a half disc (it grew with
-    // gap^2 and --component-gap has no upper bound).
+    // gap^2 and the gap has no upper bound).
     const double r = std::max(params.gap / bin, std::sqrt(2.0));
     const std::int64_t ri = static_cast<std::int64_t>(std::floor(r));
     UnionFind uf(n);
@@ -1337,7 +1337,7 @@ std::vector<ComponentMessage> component_messages(const ComponentDetection& det,
         out.push_back({true, "Tissue pieces: components " + std::to_string(p.a) + " and " +
                       std::to_string(p.b) + " are only " + fmt_coord(p.distance) +
                       " apart (gap threshold " + fmt_double("%g", det.params.gap) +
-                      "): borderline, check components.png; --component-gap joins or separates them."});
+                      "): borderline, check components.png; the [components] gap key joins or separates them."});
     }
     for (const auto& c : det.components) {
         if (c.dense_pieces < 2) continue;

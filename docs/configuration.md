@@ -155,7 +155,7 @@ loading. It never changes the segmentation.
 | Key | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `detect` | bool | `true` | Find the pieces, log the table and write `components.png` and `components.json`; `--no-components` sets `false`: the whole dataset is one piece planned by `--memory-limit` like any other, with no component files. |
-| `gap` | float | `150` | Pieces whose tissue comes closer than this (coordinate units) are one component; `--component-gap`. |
+| `gap` | float | `150` | Pieces whose tissue comes closer than this (coordinate units) are one component. Config key only: there is no CLI flag. |
 | `mask` | bool | `true` | Remove the sparse molecules of an ambient-RNA cloud from the tissue map before the pieces are linked, and ignore pieces without dense tissue (see [tissue pieces](resources.md#tissue-pieces)); `--no-component-mask` sets `false`. |
 
 The section is written to the params dump only when a key differs from its

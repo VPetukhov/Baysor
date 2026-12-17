@@ -61,7 +61,7 @@ image_origin_y = 0.0
 
 [components]
 detect = true # Find disconnected tissue pieces before loading and segment them one at a time (--no-components sets false)
-gap = 150.0 # Pieces whose tissue comes closer than this (coordinate units) are one component
+gap = 150.0 # Pieces whose tissue comes closer than this (coordinate units) are one component; config key only
 mask = true # Remove the ambient-RNA cloud from the tissue map before linking the pieces (--no-component-mask sets false)
 
 [chunks]

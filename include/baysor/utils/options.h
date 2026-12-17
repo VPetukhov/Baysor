@@ -126,7 +126,7 @@ struct PlottingOptions {
 /// the config; see data_loading/components.h).
 struct ComponentOptions {
     bool detect = true;    ///< `--no-components` / `detect = false` turns it off
-    double gap = 150.0;    ///< `--component-gap`: pieces closer than this are one component
+    double gap = 150.0;    ///< `[components] gap` (config only): pieces closer than this are one component
     bool mask = true;      ///< `--no-component-mask` / `mask = false` turns the tissue mask off
 };
 

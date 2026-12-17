@@ -294,7 +294,7 @@ void fill_and_check_component_options(const RunOptions& opts) {
     if (opts.components.detect &&
         (!std::isfinite(opts.components.gap) || opts.components.gap <= 0)) {
         throw std::invalid_argument(
-            "--component-gap (config [components] gap) must be a positive number.");
+            "[components] gap must be a positive number.");
     }
 }
 

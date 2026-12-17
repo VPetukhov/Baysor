@@ -421,7 +421,7 @@ How the pieces are found:
   at four times the threshold (10 %), i.e. dense tissue joined only by sparse
   tissue, is kept together and reported in the log;
 - tissue bins whose centres are at most the gap threshold apart
-  (`--component-gap`, default 150) belong to one component. Holes and tears
+  (`[components] gap`, default 150; config key only) belong to one component. Holes and tears
   narrower than the gap do not split a piece. The threshold is applied at the
   resolution of the bins: with 16 µm bins, pieces closer than 127 µm are
   always joined and pieces farther than 173 µm always separated. The default exceeds the reach of every
@@ -484,7 +484,7 @@ The component of a molecule is a function of its x and y only: it does not
 depend on the row order of the input or on the number of threads.
 
 Warnings name two components closer than twice the gap threshold (borderline:
-check the map, and join or separate them with `--component-gap`), the debris
+check the map, and join or separate them with the `[components] gap` key), the debris
 and background molecules that were attached (a warning when they are at least
 1 % of the molecules), and a largest component whose predicted peak exceeds the
 available memory (then processing the pieces one at a time would not be enough

@@ -49,7 +49,7 @@ using baysor_test::h5_strings;
 namespace fs = std::filesystem;
 
 
-/// Two tissue blobs far enough apart for two pieces (`--component-gap 50`), 4,000
+/// Two tissue blobs far enough apart for two pieces (`[components] gap = 50`), 4,000
 /// molecules each.
 std::string write_two_blobs(const TempDir& tmp, const std::string& name) {
     std::mt19937 rng(7);
@@ -660,8 +660,9 @@ TEST(ChunkCli, SplitChunkedParquetMergesThePolygons) {
     TempDir tmp("chunk_split_parquet");
     const std::string f = write_two_blobs(tmp, "two.csv");
     const std::string out = tmp.file("out");
+    const std::string cfg = tmp.write("gap50.toml", "[components]\ngap = 50\n");
     const auto r = run_cli(tmp, "run '" + f + "' -m 5 -s 4 --iters 12 -t 1 --n-clusters 2 "
-                                "--chunk-size 3000 --component-gap 50 --ncv-method no "
+                                "--chunk-size 3000 -c '" + cfg + "' --ncv-method no "
                                 "--output-style parquet -o '" + out + "'");
     ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
     const fs::path o(out);
@@ -893,8 +894,9 @@ TEST(ChunkCli, EveryChunkedPieceHasItsOwnScaleFromItsPriorCells) {
     TempDir tmp("chunk_piece_scales");
     const std::string f = write_two_prior_blobs(tmp, "two.csv");
     const std::string out = tmp.file("out");
+    const std::string cfg = tmp.write("gap50.toml", "[components]\ngap = 50\n");
     const auto r = run_cli(tmp, "run '" + f + "' :prior -m 5 --iters 8 -t 1 --n-clusters 2 "
-                                "--chunk-size 3000 --component-gap 50 --ncv-method no "
+                                "--chunk-size 3000 -c '" + cfg + "' --ncv-method no "
                                 "--unassigned-prior-label 0 -o '" + out + "'");
     ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
     const fs::path o(out);
@@ -1206,8 +1208,9 @@ std::string write_two_blobs_3d(const TempDir& tmp, const std::string& name) {
 TEST(ChunkCli, ResumeOfInterruptedMultiPieceChunkedRunsGivesTheUninterruptedBytes) {
     TempDir tmp("chunk_multi_resume_points");
     const std::string f = write_two_blobs(tmp, "two.csv");
+    const std::string cfg = tmp.write("gap50.toml", "[components]\ngap = 50\n");
     const std::string opts =
-        " -m 5 -s 4 --iters 8 -t 1 --n-clusters 2 --chunk-size 600 --component-gap 50 "
+        " -m 5 -s 4 --iters 8 -t 1 --n-clusters 2 --chunk-size 600 -c '" + cfg + "' "
         "--ncv-method no --count-matrix-format tsv";
     const std::string ref_out = tmp.file("ref_out");
     const std::string ref_scratch = tmp.file("ref_scratch");
@@ -1263,9 +1266,10 @@ TEST(ChunkCli, ThreeDimensionalMultiPieceChunkedRunReadsBackMergedCells) {
     TempDir tmp("chunk_3d_pieces");
     const std::string f = write_two_blobs_3d(tmp, "two3d.csv");
     const std::string out = tmp.file("out");
+    const std::string cfg = tmp.write("gap50.toml", "[components]\ngap = 50\n");
     const auto r = run_cli(tmp, "run '" + f + "' -z z -m 5 -s 4 --iters 10 -t 1 "
                                 "--skip-ncv-color --n-clusters 2 --chunk-size 800 "
-                                "--component-gap 50 --ncv-method no -o '" + out + "'");
+                                "-c '" + cfg + "' --ncv-method no -o '" + out + "'");
     ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
     const fs::path o(out);
     EXPECT_FALSE(fs::exists(o / "components"));
@@ -1768,10 +1772,11 @@ TEST(ChunkCli, MultiPieceParquetTsvAndReport) {
 TEST(ChunkCli, MultiPieceCutWithGraphClusteringRunsEachCutPieceAsOneChunk) {
     TempDir tmp("chunk_cli_graph_one_chunk");
     const std::string f = write_two_blobs(tmp, "two.csv");
+    const std::string cfg = tmp.write("gap50.toml", "[components]\ngap = 50\n");
     for (const char* method : {"leiden", "louvain"}) {
         const std::string out = tmp.file(std::string("out_") + method);
         const auto r = run_cli(tmp, "run '" + f + "' -m 5 -s 4 --iters 8 -t 1 --n-clusters 2 "
-                                    "--chunk-size 600 --component-gap 50 --ncv-method no "
+                                    "--chunk-size 600 -c '" + cfg + "' --ncv-method no "
                                     "--cluster-basis-sample-size 200 --cluster-method " +
                                     std::string(method) + " -o '" + out + "'");
         ASSERT_EQ(r.exit_code, 0) << method << r.out << r.err;
