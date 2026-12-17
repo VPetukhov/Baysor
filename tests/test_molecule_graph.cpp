@@ -589,7 +589,7 @@ void check_real_builder(int dims, bool duplicates, bool filter, bool force_wide)
 
     // A direct build gives the same graph: one triangulation and one jitter.
     baysor::reset_global_xoshiro_rng();
-    const auto direct = baysor::build_molecule_graph_compact<IdxT>(
+    const auto direct = baysor_test::build_graph_for_test<IdxT>(
         data, filter);
     expect_same_adj(direct.template to_adj_list<IdxT>(), compact.template to_adj_list<IdxT>());
 }

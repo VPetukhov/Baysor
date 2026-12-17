@@ -43,17 +43,6 @@ MoleculeGraph build_molecule_graph_compact_from_edges(
     const AdjacencyResult<IdxT>& edges, std::int64_t n_molecules,
     const GraphParams* fixed = nullptr, GraphParams* recorded = nullptr);
 
-/// Build the molecule adjacency graph (MRF).
-template<class IdxT = NarrowMoleculeIndex>
-MoleculeGraph build_molecule_graph_compact(
-    const MoleculeData& data,
-    bool filter = true,
-    /// Unfiltered edges from the confidence stage (then filtered here).
-    std::optional<AdjacencyResult<IdxT>> precomputed_edges = std::nullopt,
-    const GraphParams* fixed_graph = nullptr,
-    GraphParams* recorded_graph = nullptr
-);
-
 /// Full initialization of BmmData from molecule data (adj_list is moved in)
 template<int N, class IdxT = NarrowMoleculeIndex>
 BmmData<N, IdxT> initialize_bmm_data(
@@ -74,12 +63,6 @@ build_molecule_graph_compact_from_edges<NarrowMoleculeIndex>(
 extern template MoleculeGraph
 build_molecule_graph_compact_from_edges<WideMoleculeIndex>(
     const AdjacencyResult<WideMoleculeIndex>&, std::int64_t, const GraphParams*, GraphParams*);
-extern template MoleculeGraph build_molecule_graph_compact<NarrowMoleculeIndex>(
-    const MoleculeData&, bool, std::optional<AdjacencyResult<NarrowMoleculeIndex>>,
-    const GraphParams*, GraphParams*);
-extern template MoleculeGraph build_molecule_graph_compact<WideMoleculeIndex>(
-    const MoleculeData&, bool, std::optional<AdjacencyResult<WideMoleculeIndex>>,
-    const GraphParams*, GraphParams*);
 extern template BmmData<2, NarrowMoleculeIndex> initialize_bmm_data<2, NarrowMoleculeIndex>(
     const MoleculeData&, MoleculeGraph, int, double,
     const std::string&, double, int, bool, const std::vector<NarrowMoleculeIndex>*);

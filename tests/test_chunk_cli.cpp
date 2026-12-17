@@ -99,7 +99,7 @@ TEST(ChunkCli, OneChunkPieceWritesTheMonolithsOutputs) {
     const std::string chunk = tmp.file("chunk");
     auto r = run_cli(tmp, "run '" + f + "'" + opts + " --no-chunks -o '" + mono + "'");
     ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
-    r = run_cli(tmp, "run '" + f + "'" + opts + " --chunks-force -o '" + chunk + "'");
+    r = run_cli(tmp, "run '" + f + "'" + opts + " -o '" + chunk + "'");
     ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
     for (const char* file : {"segmentation.csv", "segmentation_cell_stats.csv",
                              "segmentation_polygons_2d.json"}) {
@@ -155,7 +155,7 @@ TEST(ChunkCli, OneChunkPieceHasTheMonolithsOutputSchemas) {
         const std::string chunk = tmp.file(std::string("chunk_") + style);
         auto r = run_cli(tmp, "run '" + f + "'" + opts + o + " --no-chunks -o '" + mono + "'");
         ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
-        r = run_cli(tmp, "run '" + f + "'" + opts + o + " --chunks-force -o '" + chunk + "'");
+        r = run_cli(tmp, "run '" + f + "'" + opts + o + " -o '" + chunk + "'");
         ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
         for (const char* file : {"segmentation.csv", "segmentation_cell_stats.csv"}) {
             EXPECT_EQ(read_text_file(fs::path(mono) / file), read_text_file(fs::path(chunk) / file))
@@ -191,7 +191,7 @@ TEST(ChunkCli, OneChunkPieceWithCoincidentMoleculesWritesTheMonolithsOutputs) {
     const std::string chunk = tmp.file("chunk");
     auto r = run_cli(tmp, "run '" + f + "'" + opts + " --no-chunks -o '" + mono + "'");
     ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
-    r = run_cli(tmp, "run '" + f + "'" + opts + " --chunks-force -o '" + chunk + "'");
+    r = run_cli(tmp, "run '" + f + "'" + opts + " -o '" + chunk + "'");
     ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
     for (const char* file : {"segmentation.csv", "segmentation_cell_stats.csv",
                              "segmentation_polygons_2d.json", "segmentation_counts.tsv"}) {
@@ -240,7 +240,7 @@ TEST(ChunkCli, OneChunkPieceOf3dDataWithCopiedMoleculesRunsAndWritesTheMonoliths
     const std::string chunk = tmp.file("chunk");
     auto r = run_cli(tmp, "run '" + f + "'" + opts + " --no-chunks -o '" + mono + "'");
     ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
-    r = run_cli(tmp, "run '" + f + "'" + opts + " --chunks-force -o '" + chunk + "'");
+    r = run_cli(tmp, "run '" + f + "'" + opts + " -o '" + chunk + "'");
     ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
     for (const char* file : {"segmentation.csv", "segmentation_cell_stats.csv"}) {
         EXPECT_EQ(read_text_file(fs::path(mono) / file), read_text_file(fs::path(chunk) / file))
@@ -921,7 +921,7 @@ TEST(ChunkCli, TheMemoryTraceFollowsTheValueOfItsVariable) {
     TempDir tmp("chunk_mem_trace");
     const std::string f = write_field(tmp, "field.csv", 20, 15, 19, 400);
     const std::string args = "run '" + f + "' -m 5 -s 4 --iters 6 -t 1 --skip-ncv-color "
-                             "--chunks-force -o '" + tmp.file("out") + "'";
+                             "-o '" + tmp.file("out") + "'";
     auto r = run_cli(tmp, args, "BAYSOR_CHUNK_MEM_TRACE=0");
     ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
     EXPECT_EQ((r.out + r.err).find("memory after"), std::string::npos);
@@ -955,12 +955,16 @@ TEST(ChunkCli, AResumeWithPlotFinalisesTheChunksThatHaveNoOutlines) {
     EXPECT_TRUE(fs::exists(fs::path(out) / "report.html"));
 }
 
-TEST(ChunkCli, ARunTheChunkLineCannotServeFallsBackToTheMonolith) {
-    // E-32 (b) / D1: a cut piece with Leiden or Louvain clustering cannot share
-    // the clusters across chunks; it falls back to one monolith per piece and
-    // says so. A one-chunk piece accepts both methods (the tests below).
-    TempDir tmp("chunk_monolith_fallback");
+TEST(ChunkCli, SingleCutPieceWithGraphClusteringRunsAsOneChunk) {
+    // A9: a single piece above the chunk cap with Leiden or Louvain clustering
+    // runs whole as one chunk with the multi-piece rule's warning (one code
+    // path for both), and writes the same data as the default one-chunk run.
+    TempDir tmp("chunk_graph_one_chunk_single");
     const std::string f = write_field(tmp, "field.csv", 20, 15, 22, 400);
+    const std::string ref = tmp.file("ref");
+    auto rr = run_cli(tmp, "run '" + f + "' -m 5 -s 4 --iters 6 -t 1 --skip-ncv-color "
+                               "--cluster-method none -o '" + ref + "'");
+    ASSERT_EQ(rr.exit_code, 0) << rr.out << rr.err;
     for (const char* method : {"leiden", "louvain"}) {
         const std::string out = tmp.file(std::string("out_") + method);
         const auto r = run_cli(tmp, "run '" + f + "' -m 5 -s 4 --iters 6 -t 1 --skip-ncv-color "
@@ -968,12 +972,25 @@ TEST(ChunkCli, ARunTheChunkLineCannotServeFallsBackToTheMonolith) {
                                     " -o '" + out + "'");
         ASSERT_EQ(r.exit_code, 0) << method << r.out << r.err;
         const std::string log = r.out + r.err;
-        EXPECT_NE(log.find("It falls back to segmenting"), std::string::npos) << method << log;
-        EXPECT_NE(log.find("predicted to peak at"), std::string::npos) << method << log;
-        EXPECT_NE(log.find(std::string(method) + " clustering is not supported for a tissue "
-                           "piece cut into several chunks"), std::string::npos) << method << log;
+        EXPECT_NE(log.find("The run would be chunked, but " + std::string(method) +
+                           " clustering is not supported for a tissue piece cut into several chunks"),
+                  std::string::npos) << method << log;
+        EXPECT_NE(log.find("Piece 1 runs as one chunk, predicted to peak at"), std::string::npos)
+            << method << log;
+        EXPECT_EQ(log.find("It falls back to segmenting"), std::string::npos) << method << log;
         EXPECT_TRUE(fs::exists(fs::path(out) / "segmentation.csv"));
+        const auto info = nlohmann::json::parse(read_text_file(fs::path(out) / "run_info.json"));
+        ASSERT_TRUE(info.contains("chunks"));
+        EXPECT_EQ(info["chunks"]["n_chunks"], 1);
+        EXPECT_EQ(info["chunks"]["components"].size(), 1u);
+        EXPECT_EQ(info["chunks"]["components"][0]["chunks"].size(), 1u);
         EXPECT_FALSE(fs::exists(fs::path(out) / "chunks"));
+    }
+    // The graph-clustering one-chunk run has the same shape of outputs and cells
+    // as the other one-chunk run (labels differ, the data files exist).
+    for (const char* file : {"segmentation.csv", "segmentation_cell_stats.csv",
+                             "segmentation_polygons_2d.json", "segmentation_counts.loom"}) {
+        EXPECT_TRUE(fs::exists(fs::path(ref) / file)) << file;
     }
 }
 
@@ -990,7 +1007,7 @@ TEST(ChunkCli, OneChunkPieceWithGraphClusteringWritesTheMonolithsOutputs) {
         const std::string chunk = tmp.file(std::string("chunk_") + method);
         auto r = run_cli(tmp, "run '" + f + "'" + opts + " --no-chunks -o '" + mono + "'");
         ASSERT_EQ(r.exit_code, 0) << method << r.out << r.err;
-        r = run_cli(tmp, "run '" + f + "'" + opts + " --chunks-force -o '" + chunk + "'");
+        r = run_cli(tmp, "run '" + f + "'" + opts + " -o '" + chunk + "'");
         ASSERT_EQ(r.exit_code, 0) << method << r.out << r.err;
         EXPECT_EQ((r.out + r.err).find("It falls back to segmenting"), std::string::npos)
             << method;
@@ -1079,7 +1096,7 @@ TEST(ChunkCli, OneChunkPieceWithImageOrBoundaryPriorWritesTheMonolithsOutputs) {
                               " --no-chunks -o '" + mono + "'");
         ASSERT_EQ(r.exit_code, 0) << kind << r.out << r.err;
         r = run_cli(tmp, "run '" + fixture.csv + "' '" + prior + "'" + opts +
-                              " --chunks-force -o '" + chunk + "'");
+                              " -o '" + chunk + "'");
         ASSERT_EQ(r.exit_code, 0) << kind << r.out << r.err;
         EXPECT_EQ((r.out + r.err).find("It falls back to segmenting"), std::string::npos)
             << kind;
@@ -1096,80 +1113,49 @@ TEST(ChunkCli, OneChunkPieceWithImageOrBoundaryPriorWritesTheMonolithsOutputs) {
     }
 }
 
-// E-1: a piece below the chunk core cap whose monolith estimate is above
-// --memory-limit is routed to the chunk line as one chunk; just below the limit
-// it stays a monolith. The limit is the model's own estimate of the fixture
-// (a Leiden fixed block puts the monolith above the chunk line's floor).
-TEST(ChunkCli, TheMemoryLimitWindowRoutesAPieceToOneChunk) {
+// E-1: every run prints the chunk plan of the path that will run; the old
+// monolith-estimate routing line is gone for a single piece, whatever the
+// limit. The monolith estimate text stays until E3.
+TEST(ChunkCli, DryRunPrintsTheChunkPlanForEveryMemoryLimit) {
     TempDir tmp("chunk_limit_window");
     const std::string f = write_field(tmp, "field.csv", 20, 15, 17, 400);
-    SegmentationOptions seg;
-    seg.cluster_method = ClusterMethod::Leiden;
-    const ResourceEstimate mono = estimate_for_run(20 * 15 * 40 + 400, /*n_genes=*/4, 2,
-                                                    /*n_threads=*/1, "no", false, seg);
-    const auto bytes_arg = [](double bytes) {
-        return std::to_string(static_cast<long long>(bytes)) + "B";
-    };
-    const std::string limit_routes = bytes_arg(std::floor(mono.peak_rss_bytes) - 1.0);
-    const std::string limit_monolith = bytes_arg(std::ceil(mono.peak_rss_bytes) + 4.0);
     const std::string opts = " -m 5 -s 6 --iters 8 -t 1 --skip-ncv-color --cluster-method leiden";
-    const auto dry = [&](const std::string& limit, const std::string& out) {
-        return run_cli(tmp, "run '" + f + "'" + opts + " --memory-limit " + limit +
-                               " --dry-run -o '" + out + "'");
-    };
-    // A limit just above the estimate: the piece is a monolith, as before.
-    auto r = dry(limit_monolith, tmp.file("monolith"));
-    ASSERT_EQ(r.exit_code, 0) << r.all();
-    EXPECT_EQ(r.all().find("runs as one chunk"), std::string::npos) << r.all();
-    EXPECT_EQ(r.all().find("Chunk plan (dry run"), std::string::npos) << r.all();
-    // Just below it: the piece is routed to the chunk line as one chunk and the
-    // dry run names the routing.
-    r = dry(limit_routes, tmp.file("routes"));
-    ASSERT_EQ(r.exit_code, 0) << r.all();
-    EXPECT_NE(r.all().find("Piece 1 runs as one chunk: its monolith estimate"),
-              std::string::npos) << r.all();
-    EXPECT_NE(r.all().find("is above --memory-limit"), std::string::npos) << r.all();
-    EXPECT_NE(r.all().find("Chunk plan (dry run"), std::string::npos) << r.all();
-    EXPECT_NE(r.all().find("1 chunk for "), std::string::npos) << r.all();
+    for (const char* limit : {"250M", "6G"}) {
+        const std::string out = tmp.file(std::string("dry_") + limit);
+        const auto r = run_cli(tmp, "run '" + f + "'" + opts + " --memory-limit " + limit +
+                                   " --dry-run -o '" + out + "'");
+        ASSERT_EQ(r.exit_code, 0) << limit << r.all();
+        EXPECT_NE(r.all().find("Chunk plan (dry run"), std::string::npos) << limit << r.all();
+        EXPECT_NE(r.all().find("1 chunk for "), std::string::npos) << limit << r.all();
+        EXPECT_EQ(r.all().find("Piece 1 runs as one chunk: its monolith estimate"),
+                  std::string::npos) << limit << r.all();
+        EXPECT_EQ(r.all().find("is above --memory-limit"), std::string::npos) << limit << r.all();
+    }
 }
 
-// mem3d: the same window for a 3D piece: its monolith estimate (with the z
-// term) just above the limit is a monolith, just below it one chunk whose plan
-// is printed with a predicted peak not below the smallest 3D chunk stage's
-// fixed block. The dry run says "3D" and the plan names the dimension's rows.
-TEST(ChunkCli, TheMemoryLimitWindowRoutesAThreeDPieceToOneChunk) {
+// mem3d: the same chunk-plan dry run for a 3D piece: a single piece is one
+// chunk without halo and the plan names the dimension's rows and predicted peak.
+TEST(ChunkCli, DryRunPrintsTheThreeDChunkPlanForEveryMemoryLimit) {
     TempDir tmp("chunk_limit_window_3d");
     const std::string f = write_field_3d(tmp, "field3d.csv", 21);
-    SegmentationOptions seg;
-    seg.cluster_method = ClusterMethod::Leiden;
-    const ResourceEstimate mono = estimate_for_run(30 * 40 * 40, /*n_genes=*/4, 3,
-                                                    /*n_threads=*/1, "no", false, seg);
-    const auto bytes_arg = [](double bytes) {
-        return std::to_string(static_cast<long long>(bytes)) + "B";
-    };
     const std::string opts =
         " -z z -m 5 -s 4 --iters 8 -t 1 --skip-ncv-color --cluster-method leiden";
-    const auto dry = [&](const std::string& limit, const std::string& out) {
-        return run_cli(tmp, "run '" + f + "'" + opts + " --memory-limit " + limit +
-                               " --dry-run -o '" + out + "'");
-    };
-    auto r = dry(bytes_arg(std::ceil(mono.peak_rss_bytes) + 4.0), tmp.file("monolith"));
-    ASSERT_EQ(r.exit_code, 0) << r.all();
-    EXPECT_NE(r.all().find("dimensions       3D"), std::string::npos) << r.all();
-    EXPECT_EQ(r.all().find("runs as one chunk"), std::string::npos) << r.all();
-    r = dry(bytes_arg(std::floor(mono.peak_rss_bytes) - 1.0), tmp.file("routes"));
-    ASSERT_EQ(r.exit_code, 0) << r.all();
-    EXPECT_NE(r.all().find("Piece 1 runs as one chunk: its monolith estimate"),
-              std::string::npos) << r.all();
-    EXPECT_NE(r.all().find("1 chunk for 48,000 molecules"), std::string::npos) << r.all();
-    // The chunk's predicted peak is the model's: the 3D chunk stages' largest
-    // fixed block (the NCV fit's floor, 235 MiB) is below it.
-    const std::regex peak_re(R"(\n\s*1\s+1\s+48,000\s+0\s+[\d,]+\s+(\d+) MiB)");
-    std::smatch m;
-    const std::string text = r.all();
-    ASSERT_TRUE(std::regex_search(text, m, peak_re)) << text;
-    EXPECT_GE(std::stoi(m[1].str()),
-              static_cast<int>(chunk_stage_model("NCV fit").floor_bytes / (1024.0 * 1024.0))) << text;
+    for (const char* limit : {"250M", "6G"}) {
+        const std::string out = tmp.file(std::string("dry_") + limit);
+        const auto r = run_cli(tmp, "run '" + f + "'" + opts + " --memory-limit " + limit +
+                                   " --dry-run -o '" + out + "'");
+        ASSERT_EQ(r.exit_code, 0) << limit << r.all();
+        EXPECT_NE(r.all().find("dimensions       3D"), std::string::npos) << limit << r.all();
+        EXPECT_NE(r.all().find("1 chunk for 48,000 molecules"), std::string::npos) << limit << r.all();
+        EXPECT_EQ(r.all().find("Piece 1 runs as one chunk: its monolith estimate"),
+                  std::string::npos) << limit << r.all();
+        const std::regex peak_re(R"(\n\s*1\s+1\s+48,000\s+0\s+[\d,]+\s+(\d+) MiB)");
+        std::smatch m;
+        const std::string text = r.all();
+        ASSERT_TRUE(std::regex_search(text, m, peak_re)) << text;
+        EXPECT_GE(std::stoi(m[1].str()),
+                  static_cast<int>(chunk_stage_model("NCV fit").floor_bytes / (1024.0 * 1024.0))) << text;
+    }
 }
 
 /// Two 3D tissue blobs far enough apart for two pieces, with 25 distinct z
@@ -1509,13 +1495,39 @@ TEST(ChunkCli, MultiPieceRunsGoThroughTheChunkStoreAndMergeDirectly) {
     EXPECT_EQ(list[1]["cell_offset"], cells1);
     EXPECT_TRUE(info.contains("chunks"));
 
-    // --no-components: one monolith run, no component column or directories.
+    // --no-components: no piece detection, the whole dataset is one piece
+    // planned by --memory-limit like any other, no components files and
+    // run_info.json as for one piece (no components list).
     const std::string single = tmp.file("single");
     r = run_cli(tmp, "run '" + f + "'" + opts + " --no-components -o '" + single + "'");
     ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
     EXPECT_FALSE(fs::exists(fs::path(single) / "components"));
+    EXPECT_FALSE(fs::exists(fs::path(single) / "components.json"));
+    EXPECT_FALSE(fs::exists(fs::path(single) / "components.png"));
     EXPECT_EQ(lines_of(read_text_file(fs::path(single) / "segmentation.csv"))[0].find("component"),
               std::string::npos);
+    {
+        const auto one = nlohmann::json::parse(read_text_file(fs::path(single) / "run_info.json"));
+        ASSERT_TRUE(one.contains("chunks"));
+        EXPECT_EQ(one["chunks"]["n_chunks"], 1);
+        EXPECT_EQ(one["chunks"]["components"].size(), 1u);
+        EXPECT_EQ(one["chunks"]["components"][0]["chunks"][0]["halo_molecules"], 0);
+        EXPECT_FALSE(one.contains("components"));
+    }
+    // Above the cap the same one piece is cut by the plan.
+    const std::string cut_single = tmp.file("single_cut");
+    r = run_cli(tmp, "run '" + f + "' -m 5 -s 4 --iters 8 -t 1 --skip-ncv-color"
+                       " --no-components --chunk-size 1000 -o '" + cut_single + "'");
+    ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
+    EXPECT_FALSE(fs::exists(fs::path(cut_single) / "components.json"));
+    EXPECT_FALSE(fs::exists(fs::path(cut_single) / "components.png"));
+    {
+        const auto cut = nlohmann::json::parse(read_text_file(fs::path(cut_single) / "run_info.json"));
+        ASSERT_TRUE(cut.contains("chunks"));
+        EXPECT_GT(cut["chunks"]["n_chunks"].get<int>(), 1);
+        EXPECT_EQ(cut["chunks"]["components"].size(), 1u);
+        EXPECT_FALSE(cut.contains("components"));
+    }
 
     // --no-chunks with several pieces still goes through the store, with one
     // chunk per piece and no cut (even with a tiny --chunk-size).
@@ -1792,7 +1804,7 @@ TEST(ChunkCli, OneChunkPieceTakesAStdZeroPriorScale) {
                                " --no-chunks -o '" + mono + "'");
     ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
     r = run_cli(tmp, "run '" + csv + "' :prior --unassigned-prior-label 0" + opts +
-                          " --chunks-force -o '" + chunk + "'");
+                          " -o '" + chunk + "'");
     ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
     const std::string mono_dump = read_text_file(fs::path(mono) / "segmentation_params.dump.toml");
     const std::string chunk_dump = read_text_file(fs::path(chunk) / "segmentation_params.dump.toml");
@@ -1818,7 +1830,7 @@ TEST(ChunkCli, OneChunkComponentsHaveNoChunkLayer) {
     const std::string chunk = tmp.file("chunk");
     auto r = run_cli(tmp, "run '" + f + "'" + opts + " --no-chunks -o '" + mono + "'");
     ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
-    r = run_cli(tmp, "run '" + f + "'" + opts + " --chunks-force -o '" + chunk + "'");
+    r = run_cli(tmp, "run '" + f + "'" + opts + " -o '" + chunk + "'");
     ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
     const std::string json = read_text_file(fs::path(chunk) / "components.json");
     EXPECT_EQ(json.find("\"chunks\""), std::string::npos) << json;
@@ -1845,7 +1857,7 @@ TEST(ChunkCli, AFailedNcvStageOfAOneChunkPieceEndsWithExitCode3) {
     for (const auto& failure : failures) {
         SCOPED_TRACE(failure.point);
         const std::string out = tmp.file("out_" + std::to_string(i++));
-        const auto r = run_cli(tmp, "run '" + f + "' -m 5 -s 5 --iters 8 -t 1 --chunks-force"
+        const auto r = run_cli(tmp, "run '" + f + "' -m 5 -s 5 --iters 8 -t 1"
                                     " -o '" + out + "'",
                                std::string("BAYSOR_TEST=fail_at=") + failure.point);
         ASSERT_EQ(r.exit_code, 3) << r.out << r.err;
@@ -1869,7 +1881,7 @@ TEST(ChunkCli, AFailedPolygonStageOfAOneChunkPieceEndsWithExitCode3) {
     TempDir tmp("chunk_fail_polygons_one");
     const std::string f = write_field(tmp, "field.csv", 10, 8, 16, 100);
     const std::string out = tmp.file("out");
-    const auto r = run_cli(tmp, "run '" + f + "' -m 5 -s 5 --iters 8 -t 1 --chunks-force"
+    const auto r = run_cli(tmp, "run '" + f + "' -m 5 -s 5 --iters 8 -t 1"
                                 " --skip-ncv-color -o '" + out + "'",
                            "BAYSOR_TEST=fail_at=polygons");
     ASSERT_EQ(r.exit_code, 3) << r.out << r.err;

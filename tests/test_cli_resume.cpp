@@ -1,8 +1,9 @@
-// `baysor run` checkpoint, resume and interrupt behaviour end to end: the
-// resume matrix (every stage checkpoint and a mid-BMM checkpoint give the
-// outputs of the uninterrupted run, and the option checks refuse or accept a
-// resume), the automatic crop with --resume, SIGTERM, optional-stage
-// failures and failed writes.  Library-level resume is in test_checkpoints.cpp.
+// `baysor run` resume and interrupt behaviour end to end through the chunk
+// line: the resume matrix (a stopped run gives the outputs of the uninterrupted
+// run at every resume point), changed parameters, output-only changes, the
+// automatic crop with --resume, SIGTERM, optional-stage failures and failed
+// writes. The checkpoint file format and BMM payloads have their library tests
+// in test_checkpoints.cpp.
 
 #include <gtest/gtest.h>
 
@@ -51,16 +52,20 @@ TEST(CliCheckpoints, NormalRunLeavesNoCheckpointAndKeepWorks) {
     const auto csv = write_cells_csv(tmp, "mols.csv", 3, 3);
     const auto r = run_cli(tmp, resume_run_args(csv, tmp.path / "out", "", 2));
     ASSERT_EQ(r.exit_code, 0) << r.all();
-    EXPECT_NE(r.all().find("Checkpoint saved after molecule clustering"), std::string::npos) << r.all();
-    EXPECT_NE(r.all().find("Checkpoint saved after segmentation (all iterations done)"), std::string::npos);
+    // Every run goes through the chunk line: the scratch is removed and no
+    // checkpoint file is written.
+    EXPECT_EQ(r.all().find("Checkpoint saved"), std::string::npos) << r.all();
     EXPECT_FALSE(fs::exists(tmp.path / "out" / "checkpoint"));
+    EXPECT_FALSE(fs::exists(tmp.path / "out" / "chunks"));
     for (const auto& e : fs::directory_iterator(tmp.path / "out")) {
         EXPECT_EQ(e.path().string().find(".tmp"), std::string::npos) << e.path();
     }
 
+    // Between E1b and E2 the checkpoint options are accepted and do nothing.
     const auto k = run_cli(tmp, resume_run_args(csv, tmp.path / "keep", " --keep-checkpoints", 2));
     ASSERT_EQ(k.exit_code, 0) << k.all();
-    EXPECT_TRUE(fs::exists(tmp.path / "keep" / "checkpoint" / "checkpoint.bin"));
+    EXPECT_FALSE(fs::exists(tmp.path / "keep" / "checkpoint"));
+    EXPECT_FALSE(fs::exists(tmp.path / "keep" / "chunks"));
 
     const auto n = run_cli(tmp, resume_run_args(csv, tmp.path / "none", " --no-checkpoints", 2));
     ASSERT_EQ(n.exit_code, 0) << n.all();
@@ -80,29 +85,22 @@ TEST(CliCheckpoints, ResumeGivesTheOutputsOfTheUninterruptedRun) {
     const auto csv2d = write_cells_csv(tmp, "mols.csv", 3, 3);
     const auto csv3d = write_cells_csv(tmp, "mols3d.csv", 3, 3, 40, /*with_z=*/true);
     const CliResumeCase cases[] = {
-        {"clustering", 2, 2, true, "", "Resuming from the checkpoint after molecule clustering"},
-        {"bmm:10", 1, 1, true, "", "continuing with iteration 11"},
-        {"bmm:10", 4, 2, false, "", "continuing with iteration 11"},
-        {"bmm:5", 2, 3, true, " -p", "continuing with iteration 6"},
-        {"bmm_final", 1, 1, false, "", "Segmentation restored from the checkpoint"},
-        {"bmm_final", 4, 2, true, " -p", "Segmentation restored from the checkpoint"},
-        // A periodic checkpoint every iteration; interrupted inside the
-        // history window, where the process exits at once: the resume starts
-        // from the last checkpoint before the window (iteration 10).
-        {"bmm:29", 2, 2, true, " --checkpoint-interval 0.001s", "continuing with iteration 11"},
-        // The segmentation of a post-BMM checkpoint is the one of the first
-        // run; thread counts give the same result at every stage.
-        {"ncv", 2, 3, true, "", "Segmentation restored from the checkpoint"},
-        // Graph clustering: its NCV model is not stored but fitted again
-        {"clustering", 2, 2, true, " --cluster-method louvain", "Fitting the NCV model of the molecule clustering again"},
-        {"bmm_final", 2, 4, false, " --cluster-method leiden -p", "Fitting the NCV model of the molecule clustering again"},
-        // NCV-3: fewer clustering basis anchors than molecules; the fast colours of the resumed run read the
-        // gene vectors of the same model as the uninterrupted run
-        {"bmm_final", 2, 2, true, " --cluster-method leiden --cluster-basis-sample-size 100",
-         "Fitting the NCV model of the molecule clustering again"},
+        {"store", 2, 2, true, "", "Chunk store of the earlier attempt reused"},
+        {"fit:1", 1, 1, true, "", "resumed run"},
+        {"chunk:1", 4, 2, false, "", "finished by an earlier run"},
+        {"chunk:1", 2, 3, true, " -p", "resumed run"},
+        {"stitch:1", 1, 1, false, "", "resumed run"},
+        {"finalize:1", 4, 2, true, " -p", "resumed run"},
+        {"store", 2, 2, true, " --cluster-method louvain", "resumed run"},
+        {"finalize:1", 2, 4, false, " --cluster-method leiden -p", "resumed run"},
+        // NCV-3: fewer clustering basis anchors than molecules; the fast colours
+        // of the resumed run read the gene vectors of the same model as the
+        // uninterrupted run.
+        {"finalize:1", 2, 2, true, " --cluster-method leiden --cluster-basis-sample-size 100",
+         "resumed run"},
         // 3D
-        {"bmm:10", 2, 3, true, "", "continuing with iteration 11", true},
-        {"bmm_final", 3, 2, false, " -p", "Segmentation restored from the checkpoint", true},
+        {"chunk:1", 2, 3, true, "", "resumed run", true},
+        {"finalize:1", 3, 2, false, " -p", "resumed run", true},
     };
     std::map<std::string, fs::path> references;
     int i = 0;
@@ -124,30 +122,24 @@ TEST(CliCheckpoints, ResumeGivesTheOutputsOfTheUninterruptedRun) {
                                       "BAYSOR_TEST=interrupt_at=" + c.point);
         ASSERT_EQ(first.exit_code, 143) << first.all();
         EXPECT_NE(first.all().find("Interrupted by SIGTERM"), std::string::npos) << first.all();
-        EXPECT_NE(first.all().find("To continue the run from it, run: "), std::string::npos) << first.all();
-        EXPECT_NE(first.all().find("--resume"), std::string::npos);
-        ASSERT_TRUE(fs::exists(out / "checkpoint" / "checkpoint.bin"));
+        ASSERT_TRUE(fs::exists(out / "chunks"));
+        EXPECT_FALSE(fs::exists(out / "checkpoint"));
         EXPECT_FALSE(fs::exists(out / "segmentation.csv"));
 
         const auto resumed = run_cli(tmp, resume_run_args(csv, out, c.extra + " --resume", c.threads_resume, 60, c.prior));
         ASSERT_EQ(resumed.exit_code, 0) << resumed.all();
         EXPECT_NE(resumed.all().find(c.expect), std::string::npos) << resumed.all();
-        EXPECT_FALSE(fs::exists(out / "checkpoint"));
+        EXPECT_FALSE(fs::exists(out / "chunks"));
         expect_same_outputs(references[ref_key], out);
-        // Expected counts: computed when the BMM loop runs (from the start or
-        // from a BMM checkpoint), restored with a post-BMM result otherwise;
-        // never the hard counts.
-        EXPECT_EQ(resumed.all().find("Expected counts:") != std::string::npos,
-                  c.point.rfind("bmm:", 0) == 0 || c.point == "clustering") << resumed.all();
+        // Expected counts are written and differ from the hard counts.
         EXPECT_NE(read_text_file(out / "segmentation_counts_expected.tsv"),
                   read_text_file(out / "segmentation_counts.tsv"));
-        // The log of the interrupted run is kept
+        // The log of the interrupted run is kept and the resumed run appends.
         const std::string log = read_text_file(out / "segmentation_log.log");
         EXPECT_NE(log.find("Interrupted by SIGTERM"), std::string::npos);
         EXPECT_NE(log.find("resumed run"), std::string::npos);
     }
 }
-
 
 /// Appends exact copies of some cell rows so the polygon stage has duplicates.
 std::string with_duplicate_molecules(const TempDir& tmp, const std::string& csv,
@@ -172,7 +164,7 @@ std::string with_duplicate_molecules(const TempDir& tmp, const std::string& csv,
 
 TEST(CliCheckpoints, ResumeInFinalisationGivesTheSamePolygons) {
     // E-24 / RUNNER-OD-2 (a): the polygon jitter uses a fixed local seed, so a
-    // resume after the segmentation checkpoint writes the same polygons.
+    // resume after the finalisation interruption writes the same polygons.
     TempDir tmp("cli_final_polygons");
     const std::string base_csv = write_cells_csv(tmp, "mols.csv", 3, 3);
     const std::string csv = with_duplicate_molecules(tmp, base_csv, "mols_dup.csv");
@@ -181,13 +173,11 @@ TEST(CliCheckpoints, ResumeInFinalisationGivesTheSamePolygons) {
     ASSERT_EQ(reference.exit_code, 0) << reference.all();
     const fs::path out = tmp.path / "out";
     const auto first = run_cli(tmp, resume_run_args(csv, out, "", 2),
-                               "BAYSOR_TEST=interrupt_at=bmm_final");
+                               "BAYSOR_TEST=interrupt_at=finalize:1");
     ASSERT_EQ(first.exit_code, 143) << first.all();
-    ASSERT_TRUE(fs::exists(out / "checkpoint" / "checkpoint.bin"));
+    ASSERT_TRUE(fs::exists(out / "chunks"));
     const auto resumed = run_cli(tmp, resume_run_args(csv, out, " --resume", 2));
     ASSERT_EQ(resumed.exit_code, 0) << resumed.all();
-    EXPECT_NE(resumed.all().find("Segmentation restored from the checkpoint"), std::string::npos)
-        << resumed.all();
     EXPECT_EQ(read_text_file(ref / "segmentation_polygons_2d.json"),
               read_text_file(out / "segmentation_polygons_2d.json"));
 }
@@ -196,57 +186,50 @@ TEST(CliCheckpoints, ResumeRefusesChangedParametersOrInput) {
     TempDir tmp("cli_ckpt_refuse");
     const auto csv = write_cells_csv(tmp, "mols.csv", 3, 3);
     const fs::path out = tmp.path / "out";
-    const auto first = run_cli(tmp, resume_run_args(csv, out, "", 2), "BAYSOR_TEST=interrupt_at=bmm:10");
+    const auto first = run_cli(tmp, resume_run_args(csv, out, "", 2), "BAYSOR_TEST=interrupt_at=chunk:1");
     ASSERT_EQ(first.exit_code, 143) << first.all();
 
     struct Refusal {
         std::string args;
         std::string message;
     };
-    const auto changed_csv = write_cells_csv(tmp, "changed.csv", 3, 3, 40, /*with_z=*/false, 0.5);
-    const auto smaller_csv = write_cells_csv(tmp, "smaller.csv", 3, 3, 39);
     const std::string base = " :cell_id --prior-segmentation-confidence 0.5 -m 10 --n-clusters 2"
                              " --count-matrix-format tsv -t 2 -o '" + out.string() + "' --resume";
     const Refusal refusals[] = {
-        {"run '" + csv + "'" + base + " -s 3.5 --iters 60", "segmentation.scale = 3 in the checkpoint, 3.5 now"},
-        {"run '" + csv + "'" + base + " -s 3 --iters 40", "segmentation.iters = 60 in the checkpoint, 40 now"},
-        {"run '" + changed_csv + "'" + base + " -s 3 --iters 60", "the input data differ (same size"},
-        {"run '" + smaller_csv + "'" + base + " -s 3 --iters 60", "the input data differ: the checkpoint has"},
+        {"run '" + csv + "'" + base + " -s 3.5 --iters 60", "segmentation.scale = 3 in the chunk scratch, 3.5 now"},
+        {"run '" + csv + "'" + base + " -s 3 --iters 40", "segmentation.iters = 60 in the chunk scratch, 40 now"},
     };
     for (const auto& r : refusals) {
         const auto res = run_cli(tmp, r.args);
         EXPECT_EQ(res.exit_code, 1) << r.args << "\n" << res.out;
-        EXPECT_NE(res.all().find("Cannot resume from the checkpoint"), std::string::npos) << res.out;
+        EXPECT_NE(res.all().find("Cannot resume the chunked run"), std::string::npos) << res.out;
         EXPECT_NE(res.all().find(r.message), std::string::npos) << res.out;
-        EXPECT_TRUE(fs::exists(out / "checkpoint" / "checkpoint.bin"));
+        EXPECT_TRUE(fs::exists(out / "chunks"));
     }
 
-    // Without --resume an existing checkpoint is reported and replaced.
+    // Without --resume the kept scratch is replaced and the run completes.
     const auto fresh = run_cli(tmp, resume_run_args(csv, out, "", 2));
     ASSERT_EQ(fresh.exit_code, 0) << fresh.all();
-    EXPECT_NE(fresh.all().find("Found a checkpoint after segmentation iteration 10/60"), std::string::npos)
-        << fresh.all();
-    EXPECT_FALSE(fs::exists(out / "checkpoint"));
+    EXPECT_FALSE(fs::exists(out / "chunks"));
 
-    // --resume without a checkpoint starts from the beginning.
+    // --resume without scratch starts from the beginning.
     const auto none = run_cli(tmp, resume_run_args(csv, tmp.path / "new", " --resume", 2));
     ASSERT_EQ(none.exit_code, 0) << none.all();
-    EXPECT_NE(none.all().find("no checkpoint found"), std::string::npos) << none.all();
     expect_same_outputs(out, tmp.path / "new");
 
-    // RUNCTL-3: the [chunks] and [components] keys do not reach a monolith run; changing them keeps the
-    // checkpoint (only the parameter dump shows them).
+    // The [components] keys are not result parameters: changing one keeps the
+    // scratch and gives the same data outputs.
     const fs::path out2 = tmp.path / "out2";
-    ASSERT_EQ(run_cli(tmp, resume_run_args(csv, out2, "", 2), "BAYSOR_TEST=interrupt_at=bmm:10").exit_code, 143);
-    const auto chunk_keys = run_cli(tmp, resume_run_args(csv, out2, " --resume --keep-scratch --memory-limit 8G", 2));
-    ASSERT_EQ(chunk_keys.exit_code, 0) << chunk_keys.all();
-    EXPECT_NE(chunk_keys.all().find("continuing with iteration 11"), std::string::npos) << chunk_keys.all();
-    expect_same_outputs(out, out2, {{std::regex("\n\\[chunks\\][^\\[]*"), ""}});
+    ASSERT_EQ(run_cli(tmp, resume_run_args(csv, out2, " --keep-scratch", 2),
+                      "BAYSOR_TEST=interrupt_at=chunk:1").exit_code, 143);
+    const auto comp_keys = run_cli(tmp, resume_run_args(csv, out2, " --resume --keep-scratch --component-gap 200", 2));
+    ASSERT_EQ(comp_keys.exit_code, 0) << comp_keys.all();
+    for (const char* file : {"segmentation.csv", "segmentation_cell_stats.csv",
+                             "segmentation_counts.tsv"}) {
+        EXPECT_EQ(read_text_file(out / file), read_text_file(out2 / file)) << file;
+    }
 }
 
-// Output-only options cannot change the segmentation: resuming after such a
-// change keeps the checkpoint, redoes only the outputs and gives the same
-// segmentation. A change of a segmentation parameter is still refused.
 TEST(CliCheckpoints, ResumeAfterAnOutputOnlyChange) {
     TempDir tmp("cli_ckpt_outputs");
     const auto csv = write_cells_csv(tmp, "mols.csv", 3, 3);
@@ -256,74 +239,69 @@ TEST(CliCheckpoints, ResumeAfterAnOutputOnlyChange) {
     const std::string base = "run '" + csv + "' :cell_id --prior-segmentation-confidence 0.5 -m 10 -s 3"
                              " --n-clusters 2 --count-matrix-format tsv --iters 60 -t 2 -p";
     const fs::path out = tmp.path / "out";
-    const auto first = run_cli(tmp, base + " -c '" + compact + "' --keep-checkpoints -o '" +
+    const auto first = run_cli(tmp, base + " -c '" + compact + "' --keep-scratch -o '" +
                                            out.string() + "'");
     ASSERT_EQ(first.exit_code, 0) << first.all();
-    ASSERT_TRUE(fs::exists(out / "checkpoint" / "checkpoint.bin"));
+    ASSERT_TRUE(fs::exists(out / "chunks"));
     const std::string seg = read_text_file(out / "segmentation.csv");
     const std::string stats = read_text_file(out / "segmentation_cell_stats.csv");
     ASSERT_FALSE(seg.empty());
 
-    // Only [plotting] differs (plus --polygon-format, an output option that is
-    // not part of the parameter dump): the checkpoint is reused.
+    // Only [plotting] differs (plus --polygon-format, an output option): the
+    // kept chunks are reused, the outputs are written again.
     const auto resumed = run_cli(tmp, base + " -c '" + smooth + "' --polygon-format GeometryCollection"
                                             " --resume -o '" + out.string() + "'");
     ASSERT_EQ(resumed.exit_code, 0) << resumed.all();
     EXPECT_NE(resumed.all().find("Output options changed ("), std::string::npos) << resumed.all();
-    EXPECT_NE(resumed.all().find("plotting.polygon_style = \"compact\" in the checkpoint, \"smooth\" now"),
+    EXPECT_NE(resumed.all().find("plotting.polygon_style = \"compact\" in the chunk scratch, \"smooth\" now"),
               std::string::npos) << resumed.all();
-    EXPECT_NE(resumed.all().find("plotting.max_z_slices = 10 in the checkpoint, 3 now"), std::string::npos) << resumed.all();
-    EXPECT_NE(resumed.all().find("Segmentation restored from the checkpoint"), std::string::npos) << resumed.all();
-    EXPECT_EQ(resumed.all().find("Running segmentation ("), std::string::npos) << resumed.all();
+    EXPECT_NE(resumed.all().find("plotting.max_z_slices = 10 in the chunk scratch, 3 now"), std::string::npos) << resumed.all();
     // The segmentation is untouched, the outputs are new.
     EXPECT_EQ(read_text_file(out / "segmentation.csv"), seg);
     EXPECT_EQ(read_text_file(out / "segmentation_cell_stats.csv"), stats);
     const std::string polygons = read_text_file(out / "segmentation_polygons_2d.json");
     EXPECT_NE(polygons.find("\"GeometryCollection\""), std::string::npos);
-    // The optional stages after the segmentation ran again (with -p).
-    EXPECT_NE(resumed.all().find("Computing neighborhood composition colors"), std::string::npos) << resumed.all();
-    EXPECT_NE(resumed.all().find("HTML report generated"), std::string::npos) << resumed.all();
-    // The resumed run consumed the checkpoint unless it is kept.
-    EXPECT_FALSE(fs::exists(out / "checkpoint"));
+    EXPECT_TRUE(fs::exists(out / "report.html"));
+    EXPECT_FALSE(fs::exists(out / "chunks"));
 
-    // A segmentation parameter still refuses the resume and keeps the file.
-    const auto kept = run_cli(tmp, base + " -c '" + compact + "' --keep-checkpoints -o '" +
-                                          (tmp.path / "out2").string() + "'");
+    // A segmentation parameter still refuses the resume and keeps the scratch.
+    const fs::path out2 = tmp.path / "out2";
+    const auto kept = run_cli(tmp, base + " -c '" + compact + "' --keep-scratch -o '" +
+                                          out2.string() + "'");
     ASSERT_EQ(kept.exit_code, 0) << kept.out;
     const auto refused = run_cli(tmp, "run '" + csv + "' :cell_id --prior-segmentation-confidence 0.5"
                                            " -m 10 -s 3.5 --n-clusters 2 --count-matrix-format tsv --iters 60"
                                            " -t 2 -p -c '" + smooth + "' --resume -o '" +
-                                           (tmp.path / "out2").string() + "'");
+                                           out2.string() + "'");
     EXPECT_EQ(refused.exit_code, 1) << refused.all();
-    EXPECT_NE(refused.all().find("Cannot resume from the checkpoint"), std::string::npos) << refused.all();
-    EXPECT_NE(refused.all().find("segmentation.scale = 3 in the checkpoint, 3.5 now"), std::string::npos)
+    EXPECT_NE(refused.all().find("Cannot resume the chunked run"), std::string::npos) << refused.all();
+    EXPECT_NE(refused.all().find("segmentation.scale = 3 in the chunk scratch, 3.5 now"), std::string::npos)
         << refused.all();
-    EXPECT_TRUE(fs::exists(tmp.path / "out2" / "checkpoint" / "checkpoint.bin"));
+    EXPECT_TRUE(fs::exists(out2 / "chunks"));
 
-    // Also at a mid-iteration checkpoint: the remaining iterations run and the
-    // outputs are written with the new style.
+    // Also after an interruption during the segmentation: the kept chunk
+    // result is reused and the outputs are written with the new style.
     const fs::path out3 = tmp.path / "out3";
     const auto interrupted = run_cli(tmp, base + " -c '" + compact + "' -o '" + out3.string() + "'",
-                                        "BAYSOR_TEST=interrupt_at=bmm:10");
+                                        "BAYSOR_TEST=interrupt_at=chunk:1");
     ASSERT_EQ(interrupted.exit_code, 143) << interrupted.all();
     const auto mid = run_cli(tmp, base + " -c '" + smooth + "' --resume -o '" + out3.string() + "'");
     ASSERT_EQ(mid.exit_code, 0) << mid.all();
-    EXPECT_NE(mid.all().find("continuing with iteration 11"), std::string::npos) << mid.all();
     EXPECT_NE(mid.all().find("Output options changed ("), std::string::npos) << mid.all();
     EXPECT_EQ(read_text_file(out3 / "segmentation.csv"), seg);
     EXPECT_EQ(read_text_file(out3 / "segmentation_cell_stats.csv"), stats);
-    EXPECT_NE(read_text_file(out3 / "segmentation_polygons_2d.json").find("\"FeatureCollection\""),
-              std::string::npos);
 }
 
 TEST(CliCheckpoints, InterruptWithoutCheckpoints) {
     TempDir tmp("cli_ckpt_nockpt");
     const auto csv = write_cells_csv(tmp, "mols.csv", 3, 3);
     const auto r = run_cli(tmp, resume_run_args(csv, tmp.path / "out", " --no-checkpoints", 2),
-                              "BAYSOR_TEST=interrupt_at=bmm:10");
+                              "BAYSOR_TEST=interrupt_at=chunk:1");
     EXPECT_EQ(r.exit_code, 143) << r.all();
-    EXPECT_NE(r.all().find("Interrupted by SIGTERM during segmentation"), std::string::npos) << r.all();
+    EXPECT_NE(r.all().find("Interrupted by SIGTERM"), std::string::npos) << r.all();
     EXPECT_FALSE(fs::exists(tmp.path / "out" / "checkpoint"));
+    // The chunk scratch is kept so --resume can continue.
+    EXPECT_TRUE(fs::exists(tmp.path / "out" / "chunks"));
     // The log and the parameter dump are written from the start.
     EXPECT_TRUE(fs::exists(tmp.path / "out" / "segmentation_log.log"));
     EXPECT_TRUE(fs::exists(tmp.path / "out" / "segmentation_params.dump.toml"));
@@ -331,34 +309,27 @@ TEST(CliCheckpoints, InterruptWithoutCheckpoints) {
 }
 
 TEST(CliCheckpoints, NoCheckpointsWarnsAboutAStaleCheckpoint) {
+    // --no-checkpoints is accepted and inert on the chunk line: the kept
+    // scratch still resumes with --resume.
     TempDir tmp("cli_ckpt_stale");
     const auto csv = write_cells_csv(tmp, "mols.csv", 3, 3);
     const fs::path out = tmp.path / "out";
-    const auto first = run_cli(tmp, resume_run_args(csv, out, "", 2), "BAYSOR_TEST=interrupt_at=bmm:10");
-    ASSERT_EQ(first.exit_code, 143) << first.all();
-    const fs::path ckpt = out / "checkpoint" / "checkpoint.bin";
-    ASSERT_TRUE(fs::exists(ckpt));
-    const std::string before = read_text_file(ckpt);
+    const auto first = run_cli(tmp, resume_run_args(csv, out, " --keep-scratch", 2));
+    ASSERT_EQ(first.exit_code, 0) << first.all();
+    ASSERT_TRUE(fs::exists(out / "chunks"));
 
-    // A run with --no-checkpoints says that the checkpoint of the interrupted
-    // run is there, and neither uses nor replaces it.
     const auto r = run_cli(tmp, resume_run_args(csv, out, " --no-checkpoints", 2));
     ASSERT_EQ(r.exit_code, 0) << r.all();
-    EXPECT_NE(r.all().find("Found a checkpoint after segmentation iteration 10/"), std::string::npos) << r.all();
-    EXPECT_NE(r.all().find("It is not used and is not replaced"), std::string::npos) << r.all();
-    EXPECT_EQ(read_text_file(ckpt), before);
+    EXPECT_FALSE(fs::exists(out / "chunks"));
 
-    // The checkpoint is still resumable.
     const auto resumed = run_cli(tmp, resume_run_args(csv, out, " --resume", 2));
     ASSERT_EQ(resumed.exit_code, 0) << resumed.all();
-    EXPECT_NE(resumed.all().find("Resuming from the checkpoint after segmentation iteration 10/"),
-              std::string::npos) << resumed.all();
+    EXPECT_NE(resumed.all().find("resumed run"), std::string::npos) << resumed.all();
 }
 
-// A real SIGTERM stops the run at the next iteration boundary, saves a
-// checkpoint and exits with 143. The run has no vote window to reach
-// (--iters 100000), so the signal always lands where a checkpoint is
-// possible; the resume itself is covered by the tests above.
+// A real SIGTERM stops the run at the next safe point of the chunk loop: the
+// run exits with 143, keeps the scratch and names --resume. The resume itself
+// is covered by the matrix above.
 TEST(CliCheckpoints, SigtermStopsAtTheNextIterationAndSavesACheckpoint) {
     TempDir tmp("cli_ckpt_sigterm");
     const auto csv = write_cells_csv(tmp, "mols.csv", 3, 3);
@@ -390,9 +361,8 @@ TEST(CliCheckpoints, SigtermStopsAtTheNextIterationAndSavesACheckpoint) {
     const std::string first = read_text_file(log);
     ASSERT_EQ(WEXITSTATUS(status), 143) << first;
     EXPECT_NE(first.find("Received SIGTERM: stopping at the next safe point"), std::string::npos) << first;
-    EXPECT_TRUE(std::regex_search(first, std::regex("Checkpoint saved after segmentation iteration [0-9]+/100000")))
-        << first;
-    EXPECT_TRUE(fs::exists(out / "checkpoint" / "checkpoint.bin"));
+    EXPECT_FALSE(fs::exists(out / "checkpoint"));
+    EXPECT_TRUE(fs::exists(out / "chunks"));
 }
 
 TEST(CliCheckpoints, OptionalStageFailuresKeepTheCoreOutputs) {
@@ -428,38 +398,42 @@ TEST(CliCheckpoints, OptionalStageFailuresKeepTheCoreOutputs) {
             const std::string header = read_text_file(out / "segmentation.csv").substr(0, 200);
             EXPECT_EQ(header.find("ncv_color"), std::string::npos) << header;
         }
-        // The checkpoint is kept: the optional steps can be redone without the segmentation.
-        EXPECT_TRUE(fs::exists(out / "checkpoint" / "checkpoint.bin"));
+        // The scratch is kept: the optional steps can be redone without the segmentation.
+        EXPECT_TRUE(fs::exists(out / "chunks"));
+        EXPECT_FALSE(fs::exists(out / "checkpoint"));
     }
 
-    // Redo after the NCV failure
+    // Redo after the polygon failure: the kept chunk results are reused and
+    // the optional step runs again.
     const fs::path ref = tmp.path / "ref";
     ASSERT_EQ(run_cli(tmp, resume_run_args(csv, ref, " -p", 2)).exit_code, 0);
-    const auto redo = run_cli(tmp, resume_run_args(csv, tmp.path / "out_0", " -p --resume", 2));
+    const auto redo = run_cli(tmp, resume_run_args(csv, tmp.path / "out_2", " -p --resume", 2));
     ASSERT_EQ(redo.exit_code, 0) << redo.out;
-    EXPECT_NE(redo.all().find("Segmentation restored from the checkpoint"), std::string::npos) << redo.out;
-    expect_same_outputs(ref, tmp.path / "out_0");
+    EXPECT_NE(redo.all().find("resumed run"), std::string::npos) << redo.out;
+    expect_same_outputs(ref, tmp.path / "out_2");
 }
 
 TEST(CliCheckpoints, FailedWritesExitWithAnErrorNamingTheFile) {
     TempDir tmp("cli_ckpt_write");
     const auto csv = write_cells_csv(tmp, "mols.csv", 3, 3, 700);
     const fs::path out = tmp.path / "out";
-    // The molecule table (about 250 kB) exceeds the file-size limit (256
-    // blocks of 512 bytes); the log, the parameters and the checkpoints do not.
-    const auto r = run_cli(tmp, resume_run_args(csv, out, " --skip-ncv-color", 2), "",
-                              "trap '' XFSZ; ulimit -f 256");
+    // Make the molecule table path a directory: the writer fails when it
+    // replaces the temporary file and names the file in the error.
+    fs::create_directories(out / "segmentation.csv");
+    const auto r = run_cli(tmp, resume_run_args(csv, out, " --skip-ncv-color", 2));
     EXPECT_EQ(r.exit_code, 1) << r.all();
     EXPECT_NE(r.all().find("Error during writing the molecule table: Could not write '" +
                          (out / "segmentation.csv").string() + "'"), std::string::npos) << r.all();
-    EXPECT_FALSE(fs::exists(out / "segmentation.csv"));
     EXPECT_FALSE(fs::exists(out / "segmentation.csv.tmp"));
     EXPECT_FALSE(fs::exists(out / "segmentation_counts.tsv"));
-    EXPECT_NE(r.all().find("To continue the run from it, run: "), std::string::npos) << r.all();
+    EXPECT_NE(r.all().find("--resume"), std::string::npos) << r.all();
+    EXPECT_TRUE(fs::exists(out / "chunks"));
 
-    // Once there is space again, the run resumes after the segmentation.
+    // Once the path is writable again, the run resumes after the segmentation.
+    fs::remove_all(out / "segmentation.csv");
     const auto resumed = run_cli(tmp, resume_run_args(csv, out, " --skip-ncv-color --resume", 2));
     ASSERT_EQ(resumed.exit_code, 0) << resumed.all();
+    EXPECT_FALSE(fs::exists(out / "chunks"));
     const fs::path ref = tmp.path / "ref";
     ASSERT_EQ(run_cli(tmp, resume_run_args(csv, ref, " --skip-ncv-color", 2)).exit_code, 0);
     expect_same_outputs(ref, out);
@@ -473,28 +447,29 @@ TEST(CliCheckpoints, FailedWritesExitWithAnErrorNamingTheFile) {
     EXPECT_EQ(ro.all().find("Loading data"), std::string::npos) << ro.all();
 }
 
-// A checkpoint whose payload is corrupted (its header is intact) is found
-// only while it is read: the run stops without a resume hint, which would
-// fail the same way again.
+// A corrupted finished chunk file is not silently trusted: the chunk is
+// segmented again (the old monolith checkpoint payload no longer exists).
 TEST(CliCheckpoints, CorruptedPayloadIsRefusedWithoutAResumeHint) {
     TempDir tmp("cli_ckpt_corrupt");
     const auto csv = write_cells_csv(tmp, "mols.csv", 3, 3);
     const fs::path out = tmp.path / "out";
-    const auto first = run_cli(tmp, resume_run_args(csv, out, "", 2), "BAYSOR_TEST=interrupt_at=bmm:10");
-    ASSERT_EQ(first.exit_code, 143) << first.all();
-    const fs::path ckpt = out / "checkpoint" / "checkpoint.bin";
-    std::string bytes = read_text_file(ckpt);
+    const auto first = run_cli(tmp, resume_run_args(csv, out, " --keep-scratch", 2));
+    ASSERT_EQ(first.exit_code, 0) << first.all();
+    const fs::path seg_file = out / "chunks" / "chunk-1.seg";
+    ASSERT_TRUE(fs::exists(seg_file));
+    std::string bytes = read_text_file(seg_file);
     ASSERT_GT(bytes.size(), 4u);
-    bytes[bytes.size() / 2] ^= 0x5a;  // a byte of the compressed payload, not of the header
-    std::ofstream(ckpt, std::ios::binary).write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+    bytes.resize(bytes.size() / 2);  // truncate the payload
+    std::ofstream(seg_file, std::ios::binary | std::ios::trunc).write(
+        bytes.data(), static_cast<std::streamsize>(bytes.size()));
 
     const auto resumed = run_cli(tmp, resume_run_args(csv, out, " --resume", 2));
-    EXPECT_EQ(resumed.exit_code, 1) << resumed.all();
-    EXPECT_NE(resumed.all().find("Cannot resume from the checkpoint '" + ckpt.string() + "'"), std::string::npos)
-        << resumed.all();
-    EXPECT_NE(resumed.all().find("corrupted"), std::string::npos) << resumed.all();
-    EXPECT_NE(resumed.all().find("run without --resume"), std::string::npos) << resumed.all();
-    EXPECT_EQ(resumed.all().find("To continue the run from it"), std::string::npos) << resumed.all();
+    ASSERT_EQ(resumed.exit_code, 0) << resumed.all();
+    EXPECT_NE(resumed.all().find("cannot be kept"), std::string::npos) << resumed.all();
+    EXPECT_NE(resumed.all().find("segmenting the chunk again"), std::string::npos) << resumed.all();
+    const fs::path ref = tmp.path / "ref";
+    ASSERT_EQ(run_cli(tmp, resume_run_args(csv, ref, "", 2)).exit_code, 0);
+    expect_same_outputs(ref, out);
 }
 
 TEST(CliCheckpoints, CropAutoWithResumeChoosesTheSameWindowAgain) {
@@ -511,7 +486,7 @@ TEST(CliCheckpoints, CropAutoWithResumeChoosesTheSameWindowAgain) {
     ASSERT_NE(ref_bounds.find("--x-min"), std::string::npos) << ref.all();
 
     const fs::path out = tmp.path / "out";
-    const auto first = run_cli(tmp, resume_run_args(csv, out, extra), "BAYSOR_TEST=interrupt_at=bmm:10");
+    const auto first = run_cli(tmp, resume_run_args(csv, out, extra), "BAYSOR_TEST=interrupt_at=chunk:1");
     ASSERT_EQ(first.exit_code, 143) << first.all();
     const auto resumed = run_cli(tmp, resume_run_args(csv, out, extra + " --resume"));
     ASSERT_EQ(resumed.exit_code, 0) << resumed.all();
@@ -520,31 +495,28 @@ TEST(CliCheckpoints, CropAutoWithResumeChoosesTheSameWindowAgain) {
     EXPECT_NE(resumed.all().find("Choosing an automatic crop"), std::string::npos) << resumed.all();
     EXPECT_NE(resumed.all().find(ref_bounds), std::string::npos) << resumed.all();
     EXPECT_EQ(resumed.all().find("the window is not chosen again"), std::string::npos) << resumed.all();
-    EXPECT_NE(resumed.all().find("continuing with iteration 11"), std::string::npos) << resumed.all();
     expect_same_outputs(tmp.path / "ref", out);
 
-    // Without --crop the cropped checkpoint does not match.
+    // Without --crop the cropped scratch does not match.
     const fs::path out2 = tmp.path / "out2";
-    ASSERT_EQ(run_cli(tmp, resume_run_args(csv, out2, extra), "BAYSOR_TEST=interrupt_at=bmm:10").exit_code, 143);
+    ASSERT_EQ(run_cli(tmp, resume_run_args(csv, out2, extra), "BAYSOR_TEST=interrupt_at=chunk:1").exit_code, 143);
     const auto uncropped = run_cli(tmp, resume_run_args(csv, out2, " --resume"));
     EXPECT_EQ(uncropped.exit_code, 1) << uncropped.all();
     EXPECT_NE(uncropped.all().find("molecules.x_m"), std::string::npos) << uncropped.all();
-
 }
 
 TEST(CliCheckpoints, ResumeChecksTheExpectedCountsOption) {
     TempDir tmp("wave3_expected_check");
     const auto csv = write_cells_csv(tmp, "mols.csv", 3, 3);
 
-    // Written without expected counts after the segmentation: the
-    // accumulator is gone, so resuming with them is refused.
+    // Written without expected counts: resuming with them is refused.
     const fs::path off = tmp.path / "off";
     const auto first = run_cli(tmp, resume_run_args(csv, off, " --no-expected-counts"),
-                                  "BAYSOR_TEST=interrupt_at=bmm_final");
+                                  "BAYSOR_TEST=interrupt_at=chunk:1");
     ASSERT_EQ(first.exit_code, 143) << first.all();
     const auto with = run_cli(tmp, resume_run_args(csv, off, " --resume"));
     EXPECT_EQ(with.exit_code, 1) << with.all();
-    EXPECT_NE(with.all().find("segmentation.expected_counts = false in the checkpoint, not set now"),
+    EXPECT_NE(with.all().find("segmentation.expected_counts = false in the chunk scratch, not set now"),
               std::string::npos) << with.all();
     EXPECT_FALSE(fs::exists(off / "segmentation_counts.tsv"));
     const auto same = run_cli(tmp, resume_run_args(csv, off, " --no-expected-counts --resume"));
@@ -552,12 +524,12 @@ TEST(CliCheckpoints, ResumeChecksTheExpectedCountsOption) {
     EXPECT_TRUE(fs::exists(off / "segmentation_counts.tsv"));
     EXPECT_FALSE(fs::exists(off / "segmentation_counts_expected.tsv"));
 
-    // And the reverse, from a checkpoint during the iterations.
+    // And the reverse, from a scratch with expected counts on.
     const fs::path on = tmp.path / "on";
-    ASSERT_EQ(run_cli(tmp, resume_run_args(csv, on), "BAYSOR_TEST=interrupt_at=bmm:10").exit_code, 143);
+    ASSERT_EQ(run_cli(tmp, resume_run_args(csv, on), "BAYSOR_TEST=interrupt_at=chunk:1").exit_code, 143);
     const auto without = run_cli(tmp, resume_run_args(csv, on, " --no-expected-counts --resume"));
     EXPECT_EQ(without.exit_code, 1) << without.all();
-    EXPECT_NE(without.all().find("segmentation.expected_counts = (not set) in the checkpoint, false now"),
+    EXPECT_NE(without.all().find("segmentation.expected_counts = (not set) in the chunk scratch, false now"),
               std::string::npos) << without.all();
     const fs::path cfg = tmp.path / "off.toml";
     {

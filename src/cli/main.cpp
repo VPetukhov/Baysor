@@ -1,7 +1,6 @@
 #include <third_party/CLI11.hpp>
 #include "baysor/cli/run_driver.h"
 #include "baysor/pipeline/chunk_run.h"
-#include "baysor/processing/segmentation_run.h"
 #include "baysor/utils/docs_links.h"
 #include <spdlog/spdlog.h>
 #include <spdlog/sinks/basic_file_sink.h>
@@ -35,7 +34,6 @@
 #include "baysor/processing/bmm_algorithm/gene_structure.h"
 #include "baysor/processing/ncv_fast.h"
 #include "baysor/reporting/output.h"
-#include "baysor/reporting/output_stage.h"
 #include "baysor/reporting/qc_flags.h"
 #include "baysor/reporting/report_image.h"
 #include "baysor/reporting/reports.h"
@@ -598,9 +596,6 @@ void register_subcommands(CLI::App& app, CliArgs& args, RunOptions& opts, bool h
     add_flag_off(opts_run, "--no-chunk-prior-cells", opts.chunks.prior_cells,
         "Do not snap whole prior cells into one chunk: a cell may be cut by the geometric "
         "seams (the default keeps every eligible prior cell whole)");
-    opts_run->add_flag("--chunks-force", opts.chunks.force_single,
-        "Developer option: plan one chunk per tissue piece whatever --chunk-size says, so the "
-        "chunk machinery runs on a single block (it must reproduce the monolith's parameters)");
     opts_run->add_flag("--dry-run", args.run_dry_run,
         "Predict peak memory and CPU/wall time for these inputs, then exit "
         "without segmenting");

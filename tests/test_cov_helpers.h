@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <cstdint>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -17,6 +18,7 @@
 #include <string>
 #include <system_error>
 #include <utility>
+#include <unordered_map>
 #include <vector>
 
 #include <Eigen/Dense>
@@ -27,6 +29,11 @@
 #include <spdlog/spdlog.h>
 
 #include "baysor/processing/data_processing/boundary_estimation.h"
+#include "baysor/data_loading/data.h"
+#include "baysor/data_loading/prior_segmentation.h"
+#include "baysor/processing/data_processing/initialization.h"
+#include "baysor/processing/data_processing/triangulation.h"
+#include "baysor/processing/utils/stats.h"
 #include "baysor/processing/distributions/categorical_smoothed.h"
 #include "baysor/processing/models/assignment_vote_table.h"
 #include "baysor/processing/models/molecule_graph.h"
@@ -275,10 +282,15 @@ inline void expect_same_outputs(
         text = std::regex_replace(text, std::regex("\nthreads = [0-9]+"), "\nthreads = X");
         text = std::regex_replace(text, std::regex("<tr><td>Command</td><td><code>[^<]*</code>"),
                                   "<tr><td>Command</td><td><code>X</code>");
+        // The report states the run's process peak, which is runtime-dependent.
+        text = std::regex_replace(text, std::regex("[0-9.,]+ (?:KiB|MiB|GiB) \\(the whole process"),
+                                  "<RSS> (the whole process");
         if (name == "run_info.json") {
             text = std::regex_replace(text, std::regex("\"command\": \"[^\"]*\""),
                                       "\"command\": \"X\"");
             text = std::regex_replace(text, std::regex("\"threads\": [0-9]+"), "\"threads\": X");
+            text = std::regex_replace(text, std::regex("\"peak_rss_bytes\": [0-9]+"),
+                                      "\"peak_rss_bytes\": <RSS>");
         }
         for (const auto& [pattern, replacement] : extra) {
             text = std::regex_replace(text, pattern, replacement);
@@ -505,5 +517,178 @@ inline CliResult run_cli(const TempDir& tmp, const std::string& args,
 }
 
 }  // namespace cli
+
+
+// Builds the molecule graph the way the old monolith wrapper did (the same
+// adjacency_list + filter + from_edges steps the chunk line uses); tests of the
+// shared kernels call this instead of the removed wrapper.
+template<class IdxT = baysor::NarrowMoleculeIndex>
+baysor::MoleculeGraph build_graph_for_test(
+    const baysor::MoleculeData& data, bool filter = true,
+    std::optional<baysor::AdjacencyResult<IdxT>> precomputed_edges = std::nullopt,
+    const baysor::GraphParams* fixed_graph = nullptr,
+    baysor::GraphParams* recorded_graph = nullptr) {
+    if (!precomputed_edges.has_value()) {
+        precomputed_edges = baysor::adjacency_list<IdxT>(data.position_matrix(), /*filter=*/false);
+    }
+    if (filter) {
+        baysor::filter_long_edges(*precomputed_edges, /*n_mads=*/2.0, fixed_graph,
+                                  precomputed_edges->normalization_factor, recorded_graph);
+    }
+    return baysor::build_molecule_graph_compact_from_edges<IdxT>(
+        *precomputed_edges, data.n_molecules(), fixed_graph, recorded_graph);
+}
+
+// ---- prior-segmentation helpers used by the tests of the shared labelers ----
+// (The old monolith wrappers were removed in wave E; these use the shared
+// streaming labelers, the label filter and scale_from_centres directly.)
+
+inline std::pair<double, double> direct_scale_from_assignment(
+    const baysor::MoleculeData& data, const std::vector<int>& assignment,
+    int min_molecules_per_cell) {
+    int max_label = assignment.empty() ? 0 : *std::max_element(assignment.begin(), assignment.end());
+    if (max_label <= 0) {
+        throw std::runtime_error("No assigned molecules found for scale estimation");
+    }
+    const int n_dims = data.n_dims();
+    Eigen::MatrixXd sums = Eigen::MatrixXd::Zero(n_dims, max_label);
+    std::vector<std::int64_t> counts(static_cast<std::size_t>(max_label), 0);
+    for (std::size_t i = 0; i < assignment.size(); ++i) {
+        const int label = assignment[i];
+        if (label <= 0 || label > max_label) continue;
+        const auto col = static_cast<Eigen::Index>(label - 1);
+        sums(0, col) += data.x[i];
+        sums(1, col) += data.y[i];
+        if (n_dims == 3) sums(2, col) += data.z[i];
+        ++counts[static_cast<std::size_t>(label - 1)];
+    }
+    std::vector<int> kept;
+    for (int k = 0; k < max_label; ++k) {
+        if (counts[static_cast<std::size_t>(k)] >= min_molecules_per_cell) kept.push_back(k);
+    }
+    if (kept.size() < 3) {
+        throw std::runtime_error(
+            "Not enough prior cells pass the min_molecules_per_cell threshold (" +
+            std::to_string(kept.size()) + " < 3). Please specify scale manually.");
+    }
+    Eigen::MatrixXd centers(n_dims, static_cast<Eigen::Index>(kept.size()));
+    for (std::size_t i = 0; i < kept.size(); ++i) {
+        const auto count = static_cast<double>(counts[static_cast<std::size_t>(kept[i])]);
+        centers.col(static_cast<Eigen::Index>(i)) =
+            sums.col(static_cast<Eigen::Index>(kept[i])) / count;
+    }
+    return baysor::scale_from_centres(centers);
+}
+
+struct DirectImagePriorResult {
+    std::vector<int> segment_per_molecule;
+    std::vector<std::size_t> component_pixel_areas;
+};
+
+inline DirectImagePriorResult direct_load_prior_from_image(
+    const std::string& image_path, const std::vector<double>& mol_x,
+    const std::vector<double>& mol_y, int min_molecules_per_segment) {
+    baysor::ImagePriorLabeler labeler(image_path);
+    baysor::PriorImageWindow window;
+    window.full_width = labeler.full_width();
+    window.full_height = labeler.full_height();
+    for (std::size_t i = 0; i < mol_x.size() && i < mol_y.size(); ++i) {
+        std::uint32_t row = 0, col = 0;
+        if (!baysor::image_window_pixel(mol_x[i], mol_y[i], window.full_width,
+                                        window.full_height, &row, &col)) continue;
+        if (!window.valid) {
+            window.valid = true;
+            window.row0 = window.row1 = row;
+            window.col0 = window.col1 = col;
+            continue;
+        }
+        window.row0 = std::min(window.row0, row);
+        window.row1 = std::max(window.row1, row);
+        window.col0 = std::min(window.col0, col);
+        window.col1 = std::max(window.col1, col);
+    }
+    labeler.prepare(window, false);
+    const std::int64_t n = static_cast<std::int64_t>(mol_x.size());
+    std::vector<int> labels(static_cast<std::size_t>(n), 0);
+    if (labeler.empty()) return {labels, {}};
+    for (std::int64_t i = 0; i < n; ++i) {
+        labels[static_cast<std::size_t>(i)] =
+            labeler.label(mol_x[static_cast<std::size_t>(i)], mol_y[static_cast<std::size_t>(i)]);
+    }
+    std::unordered_map<int, std::int64_t> counts;
+    for (int lab : labels) if (lab > 0) ++counts[lab];
+    baysor::filter_segmentation_labels(labels, min_molecules_per_segment);
+    const auto all_areas = labeler.label_areas();
+    std::vector<std::size_t> pixel_areas;
+    if (labeler.multi_label()) {
+        pixel_areas.reserve(all_areas.size());
+        for (const auto& [lab, area] : all_areas) {
+            const auto it = counts.find(lab);
+            if (it != counts.end() && it->second >= min_molecules_per_segment)
+                pixel_areas.push_back(area);
+        }
+    } else {
+        int max_label = 0;
+        for (const auto& [lab, area] : all_areas) max_label = std::max(max_label, lab);
+        (void)max_label;
+        pixel_areas.assign(static_cast<std::size_t>(max_label), 0);
+        for (const auto& [lab, area] : all_areas) {
+            const auto it = counts.find(lab);
+            const bool kept = min_molecules_per_segment <= 0 ||
+                              (it != counts.end() && it->second >= min_molecules_per_segment);
+            if (kept && lab >= 1) pixel_areas[static_cast<std::size_t>(lab - 1)] = area;
+        }
+    }
+    return {labels, pixel_areas};
+}
+
+inline std::pair<double, double> direct_load_prior_segmentation(
+    baysor::MoleculeData& data, const baysor::PriorInputOptions& prior_opts,
+    int min_molecules_per_cell) {
+    const auto seg_type = prior_opts.type;
+    if (seg_type == baysor::PriorInputType::None) return {-1.0, -1.0};
+    std::vector<std::size_t> pixel_areas;
+    bool scale_is_optional = false;
+    if (seg_type == baysor::PriorInputType::Column) {
+        if (data.prior_segmentation.empty()) {
+            throw std::runtime_error(
+                "Prior segmentation column '" + prior_opts.column_name +
+                "' was requested, but no prior labels were loaded from the molecule file");
+        }
+    } else if (seg_type == baysor::PriorInputType::Boundary) {
+        baysor::PriorBounds bounds;
+        if (!data.x.empty()) {
+            const auto x = std::minmax_element(data.x.begin(), data.x.end());
+            const auto y = std::minmax_element(data.y.begin(), data.y.end());
+            bounds.valid = true;
+            bounds.min_x = *x.first; bounds.max_x = *x.second;
+            bounds.min_y = *y.first; bounds.max_y = *y.second;
+        }
+        baysor::BoundaryPriorLabeler labeler(prior_opts.path, &bounds, false);
+        data.prior_segmentation.resize(data.x.size());
+        for (std::size_t i = 0; i < data.x.size(); ++i) {
+            data.prior_segmentation[i] = labeler.label(data.x[i], data.y[i]);
+        }
+        baysor::filter_segmentation_labels(data.prior_segmentation,
+                                           prior_opts.min_molecules_per_segment);
+        scale_is_optional = true;
+    } else {
+        auto result = direct_load_prior_from_image(
+            prior_opts.path, data.x, data.y, prior_opts.min_molecules_per_segment);
+        data.prior_segmentation = std::move(result.segment_per_molecule);
+        pixel_areas = std::move(result.component_pixel_areas);
+        scale_is_optional = true;
+    }
+    if (!prior_opts.estimate_scale_from_prior) return {-1.0, -1.0};
+    try {
+        const auto [scale, scale_std] = pixel_areas.empty()
+            ? direct_scale_from_assignment(data, data.prior_segmentation, min_molecules_per_cell)
+            : baysor::estimate_scale_from_image_areas(pixel_areas);
+        return {scale, scale_std};
+    } catch (const std::exception&) {
+        if (!scale_is_optional) throw;
+    }
+    return {-1.0, -1.0};
+}
 
 }  // namespace baysor_test

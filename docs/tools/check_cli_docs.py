@@ -63,9 +63,8 @@ MIGRATION_OPTIONS = {"docs/migrating.md": {"--tol"}}
 # --- flags the extractor does not see: CLI11's --help, set_version_flag ----
 UNIVERSAL_OPTIONS = {"--help", "--version"}
 
-# Developer options that are deliberately undocumented (E-11: the test suite
-# passes --chunks-force; it is not a supported flag and has no doc row).
-UNDOCUMENTED_OPTIONS = {"--chunks-force"}
+# Developer options that are deliberately undocumented.
+UNDOCUMENTED_OPTIONS = set()
 
 # --- snake_case identifiers that are not config keys ----------------------
 KNOWN_IDENTIFIERS = {

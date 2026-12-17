@@ -33,23 +33,6 @@ struct BoundaryPolygon {
     double bbox_area = 0.0;
 };
 
-/// The molecules' bounding box (invalid for an empty input).
-PriorBounds compute_molecule_bounds(
-    const std::vector<double>& mol_x,
-    const std::vector<double>& mol_y)
-{
-    PriorBounds bounds;
-    if (mol_x.empty() || mol_y.empty()) return bounds;
-    const auto x = std::minmax_element(mol_x.begin(), mol_x.end());
-    const auto y = std::minmax_element(mol_y.begin(), mol_y.end());
-    bounds.valid = true;
-    bounds.min_x = *x.first;
-    bounds.max_x = *x.second;
-    bounds.min_y = *y.first;
-    bounds.max_y = *y.second;
-    return bounds;
-}
-
 /// Drops the polygons whose box does not overlap the molecules' box.
 void filter_boundary_polygons_to_molecule_bounds(
     std::vector<BoundaryPolygon>& polygons,
@@ -229,25 +212,6 @@ struct BoundaryQuery {
     }
 };
 
-std::vector<int> assign_molecules_to_boundaries(
-    const std::vector<double>& mol_x,
-    const std::vector<double>& mol_y,
-    const std::vector<BoundaryPolygon>& polygons,
-    int min_molecules_per_segment
-) {
-    const BoundaryQuery query(polygons);
-    std::vector<int> labels(mol_x.size(), 0);
-    const std::int64_t n_molecules = static_cast<std::int64_t>(mol_x.size());
-    // One molecule per iteration, no shared writes: the result does not depend
-    // on the thread count.
-    parallel_for_static(0, n_molecules, [&](std::int64_t i) {
-        const auto iu = static_cast<std::size_t>(i);
-        labels[iu] = query.label_at(mol_x[iu], mol_y[iu]);
-    });
-    filter_segmentation_labels(labels, min_molecules_per_segment);
-    return labels;
-}
-
 } // anonymous namespace
 
 struct BoundaryPriorLabeler::Impl {
@@ -389,55 +353,6 @@ std::vector<int> encode_prior_labels(
     return result;
 }
 
-// ============================================================================
-// Estimate scale from assignment (center-to-center distances)
-// ============================================================================
-
-std::pair<double, double> estimate_scale_from_assignment(
-    const MoleculeData& data,
-    const std::vector<int>& assignment,
-    int min_molecules_per_cell
-) {
-    int max_label = *std::max_element(assignment.begin(), assignment.end());
-    if (max_label <= 0) {
-        throw std::runtime_error("No assigned molecules found for scale estimation");
-    }
-
-    // One pass over the molecule coordinates: per-label coordinate sums and
-    // counts, accumulated in ascending molecule index (one matrix, not a heap
-    // vector per label).
-    const int n_dims = data.n_dims();
-    Eigen::MatrixXd sums = Eigen::MatrixXd::Zero(n_dims, max_label);
-    std::vector<std::int64_t> counts(static_cast<std::size_t>(max_label), 0);
-    for (std::size_t i = 0; i < assignment.size(); ++i) {
-        const int label = assignment[i];
-        if (label <= 0 || label > max_label) continue;
-        const auto col = static_cast<Eigen::Index>(label - 1);
-        sums(0, col) += data.x[i];
-        sums(1, col) += data.y[i];
-        if (n_dims == 3) sums(2, col) += data.z[i];
-        ++counts[static_cast<std::size_t>(label - 1)];
-    }
-
-    // Centers of the groups that pass the size threshold
-    std::vector<int> kept;
-    for (int k = 0; k < max_label; ++k) {
-        if (counts[static_cast<std::size_t>(k)] >= min_molecules_per_cell) kept.push_back(k);
-    }
-    if (kept.size() < 3) {
-        throw std::runtime_error(
-            "Not enough prior cells pass the min_molecules_per_cell threshold (" +
-            std::to_string(kept.size()) + " < 3). Please specify scale manually.");
-    }
-    Eigen::MatrixXd centers(n_dims, static_cast<Eigen::Index>(kept.size()));
-    for (std::size_t i = 0; i < kept.size(); ++i) {
-        const auto count = static_cast<double>(counts[static_cast<std::size_t>(kept[i])]);
-        centers.col(static_cast<Eigen::Index>(i)) =
-            sums.col(static_cast<Eigen::Index>(kept[i])) / count;
-    }
-    return scale_from_centres(centers);
-}
-
 std::pair<double, double> scale_from_centres(const Eigen::MatrixXd& centres) {
     const int n_centers = static_cast<int>(centres.cols());
     // For each center, find distance to nearest neighbor, then take radius = dist / 2.
@@ -526,32 +441,6 @@ static std::tuple<TIFF*, uint32_t, uint32_t, uint16_t> open_tiff_with_metadata(
                                  "strips, e.g. with tifffile.imwrite(...) without tile=");
     }
     return {tif, w, h, bps};
-}
-
-static PriorImageWindow image_window_from_molecules(
-    const std::vector<double>& mol_x,
-    const std::vector<double>& mol_y,
-    uint32_t full_width,
-    uint32_t full_height)
-{
-    PriorImageWindow window;
-    window.full_width = full_width;
-    window.full_height = full_height;
-    for (std::size_t i = 0; i < mol_x.size() && i < mol_y.size(); ++i) {
-        std::uint32_t row = 0, col = 0;
-        if (!image_window_pixel(mol_x[i], mol_y[i], full_width, full_height, &row, &col)) continue;
-        if (!window.valid) {
-            window.valid = true;
-            window.row0 = window.row1 = row;
-            window.col0 = window.col1 = col;
-            continue;
-        }
-        window.row0 = std::min(window.row0, row);
-        window.row1 = std::max(window.row1, row);
-        window.col0 = std::min(window.col0, col);
-        window.col1 = std::max(window.col1, col);
-    }
-    return window;
 }
 
 // Read the window while it still looks binary: the normalised 0/1 mask grows
@@ -837,124 +726,5 @@ std::vector<std::pair<int, std::size_t>> ImagePriorLabeler::label_areas() const 
 }
 bool ImagePriorLabeler::multi_label() const { return impl_->multi; }
 bool ImagePriorLabeler::empty() const { return !impl_->prepared || impl_->empty_; }
-
-ImageSegResult load_prior_from_image(
-    const std::string& image_path,
-    const std::vector<double>& mol_x,
-    const std::vector<double>& mol_y,
-    int min_molecules_per_segment
-) {
-    ImagePriorLabeler labeler(image_path);
-    const std::uint32_t full_width = labeler.full_width();
-    const std::uint32_t full_height = labeler.full_height();
-
-    // Molecule bounding box next to the mask size, so a unit or origin
-    // mismatch (um molecules on a pixel mask) is visible before the run.
-    if (!mol_x.empty()) {
-        const auto [min_x, max_x] = std::minmax_element(mol_x.begin(), mol_x.end());
-        const auto [min_y, max_y] = std::minmax_element(mol_y.begin(), mol_y.end());
-        spdlog::info("Prior image '{}': mask {}x{} px; molecules span "
-                     "x=[{:.4g}, {:.4g}], y=[{:.4g}, {:.4g}]",
-                     image_path, full_width, full_height, *min_x, *max_x, *min_y, *max_y);
-    }
-
-    labeler.prepare(image_window_from_molecules(mol_x, mol_y, full_width, full_height));
-
-    const std::int64_t n_mols = static_cast<std::int64_t>(mol_x.size());
-    std::vector<int> segment_per_molecule(static_cast<std::size_t>(n_mols), 0);
-    if (labeler.empty()) return {segment_per_molecule, {}};
-    std::int64_t n_assigned = 0;
-    for (std::int64_t i = 0; i < n_mols; ++i) {
-        const int lab = labeler.label(mol_x[static_cast<std::size_t>(i)],
-                                      mol_y[static_cast<std::size_t>(i)]);
-        segment_per_molecule[static_cast<std::size_t>(i)] = lab;
-        if (lab > 0) ++n_assigned;
-    }
-    std::unordered_map<int, std::int64_t> molecule_counts;
-    for (int label : segment_per_molecule) if (label > 0) ++molecule_counts[label];
-    filter_segmentation_labels(segment_per_molecule, min_molecules_per_segment);
-    const auto all_areas = labeler.label_areas();
-    std::vector<std::size_t> pixel_areas;
-    if (labeler.multi_label()) {
-        spdlog::info("{}/{} molecules overlap a prior segment", n_assigned, n_mols);
-        pixel_areas.reserve(all_areas.size());
-        for (const auto& [label, area] : all_areas) {
-            const auto it = molecule_counts.find(label);
-            if (it != molecule_counts.end() && it->second >= min_molecules_per_segment) {
-                pixel_areas.push_back(area);
-            }
-        }
-    } else {
-        int max_label = 0;
-        for (const auto& [label, area] : all_areas) max_label = std::max(max_label, label);
-        pixel_areas.assign(static_cast<std::size_t>(max_label), 0);
-        for (const auto& [label, area] : all_areas) {
-            const auto it = molecule_counts.find(label);
-            const bool kept = min_molecules_per_segment <= 0 ||
-                              (it != molecule_counts.end() &&
-                               it->second >= min_molecules_per_segment);
-            if (kept && label >= 1) pixel_areas[static_cast<std::size_t>(label - 1)] = area;
-        }
-    }
-    return {segment_per_molecule, pixel_areas};
-}
-
-// ============================================================================
-// Top-level: load prior segmentation
-// ============================================================================
-
-std::pair<double, double> load_prior_segmentation(
-    MoleculeData& data,
-    const PriorInputOptions& prior_opts,
-    int min_molecules_per_cell
-) {
-    const auto seg_type = prior_opts.type;
-    if (seg_type == PriorInputType::None) return {-1.0, -1.0};
-
-    /// Pixel areas of an image prior's cells: its scale is estimated from them
-    /// instead of from the labels' centroids.
-    std::vector<size_t> pixel_areas;
-    /// A prior the user may run without a usable scale: a failed estimate is a
-    /// warning there (a column prior's labels come with the molecules, so it
-    /// cannot be missing one).
-    bool scale_is_optional = false;
-
-    if (seg_type == PriorInputType::Column) {
-        if (data.prior_segmentation.empty()) {
-            throw std::runtime_error(
-                "Prior segmentation column '" + prior_opts.column_name +
-                "' was requested, but no prior labels were loaded from the molecule file");
-        }
-    } else if (seg_type == PriorInputType::Boundary) {
-        auto polygons = load_boundary_polygons(prior_opts.path);
-        filter_boundary_polygons_to_molecule_bounds(
-            polygons, compute_molecule_bounds(data.x, data.y));
-        data.prior_segmentation = assign_molecules_to_boundaries(
-            data.x, data.y, polygons, prior_opts.min_molecules_per_segment);
-        scale_is_optional = true;
-    } else {
-        auto result = load_prior_from_image(
-            prior_opts.path, data.x, data.y, prior_opts.min_molecules_per_segment);
-        data.prior_segmentation = std::move(result.segment_per_molecule);
-        pixel_areas = std::move(result.component_pixel_areas);
-        scale_is_optional = true;
-    }
-
-    if (!prior_opts.estimate_scale_from_prior) return {-1.0, -1.0};
-    try {
-        // An image prior: the sqrt(area/pi) radii of its cells, or the
-        // assignment when no cell area survived.
-        const auto [scale, scale_std] = pixel_areas.empty()
-            ? estimate_scale_from_assignment(data, data.prior_segmentation, min_molecules_per_cell)
-            : estimate_scale_from_image_areas(pixel_areas);
-        spdlog::info("Estimated scale from prior segmentation: {:.2f} (std: {:.2f})",
-                     scale, scale_std);
-        return {scale, scale_std};
-    } catch (const std::exception& e) {
-        if (!scale_is_optional) throw;
-        spdlog::warn("Could not estimate scale from prior: {}", e.what());
-    }
-    return {-1.0, -1.0};
-}
 
 } // namespace baysor

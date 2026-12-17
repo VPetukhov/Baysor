@@ -153,7 +153,7 @@ MonolithRun run_monolith(MoleculeData data, int nn_id, double prior_confidence) 
     out.unfiltered_lengths = details.adjacency.edge_dists;
     out.fit = std::move(details.fit_result);
     GraphParams graph;
-    MoleculeGraph adj = build_molecule_graph_compact<NarrowMoleculeIndex>(
+    MoleculeGraph adj = baysor_test::build_graph_for_test<NarrowMoleculeIndex>(
         data, /*filter=*/true, std::move(details.adjacency),
         nullptr, &graph);
     out.graph = graph;

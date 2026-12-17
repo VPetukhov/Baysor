@@ -580,19 +580,20 @@ TEST(Cov5CliRun, ResumeAfterReportFailureWritesTheReportsWithNewImages) {
 
     auto failed = run_cli(tmp, base);
     EXPECT_EQ(failed.exit_code, 3) << failed.out << failed.err;
-    EXPECT_TRUE(fs::exists(out / "checkpoint" / "checkpoint.bin"));
-    EXPECT_NE(failed.out.find("--resume"), std::string::npos) << failed.out;
+    EXPECT_TRUE(fs::exists(out / "chunks"));
+    EXPECT_FALSE(fs::exists(out / "checkpoint"));
+    EXPECT_NE((failed.out + failed.err).find("--resume"), std::string::npos) << failed.all();
 
     fs::remove(out / "report.html");
     auto resumed = run_cli(tmp, base + " --resume --image 'dapi=" + tif.string() + "' --image-pixel-size 1");
     ASSERT_TRUE(cli_success(resumed));
-    EXPECT_NE(resumed.out.find("Segmentation restored from the checkpoint"), std::string::npos) << resumed.out;
-    // The stain layer is keyed by position (HTML-10); its name is the label.
+    // Stain images only affect the reports, so they may be added on resume
+    // without refusing the parameters; the report is written anew.
     EXPECT_NE(read_text_file(out / "report.html").find("data-g=\"bg\" data-k=\"s0\" data-all=\"1\""),
               std::string::npos);
     EXPECT_FALSE(fs::exists(out / "dataset_report.html"));
     EXPECT_FALSE(fs::exists(out / "segmentation_report.html"));
-    EXPECT_FALSE(fs::exists(out / "checkpoint"));
+    EXPECT_FALSE(fs::exists(out / "chunks"));
 }
 
 TEST(Cov5CliRun, ImagePriorNoClusteringTsvWithoutPolygons) {
@@ -835,10 +836,9 @@ TEST(Cov5CliRun, CoordinatesAreRestoredBitForBitAfterTheSegmentation) {
         const fs::path out = tmp.path / "seg";
         const auto r = run_cli(tmp, "run '" + (tmp.path / "mols.csv").string() +
                                         "' -m 10 -s 2.5 --iters 55 --n-clusters 2 --output-style parquet"
-                                        " --skip-ncv-color --checkpoint-interval 0.001s -t 2 -o '" +
+                                        " --skip-ncv-color -t 2 -o '" +
                                         out.string() + "'");
         ASSERT_TRUE(cli_success(r));
-        EXPECT_NE(r.out.find("Checkpoint saved after segmentation iteration"), std::string::npos) << r.out;
 
         auto expect_column = [&](const std::string& name, const std::vector<std::string>& values) {
             const auto got = baysor::read_double_column((out / "molecules.parquet").string(), name);

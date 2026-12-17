@@ -165,7 +165,7 @@ static void warn_about_the_chunk_plan(const ChunkPlan& plan, const RunOptions& o
     for (const auto& note : plan.notes) spdlog::warn("Chunk plan: {}", note);
     const MemoryBudget budget = query_memory_budget();
     const std::int64_t largest = largest_chunk_peak(plan);
-    if (budget.known && !opts.chunks.force_single &&
+    if (budget.known &&
         static_cast<double>(opts.chunks.memory_limit) > budget.available_bytes) {
         spdlog::warn("Chunk plan: --memory-limit is {} but the machine has {} available; a chunk "
                      "that reaches the limit may not fit.",
@@ -238,32 +238,17 @@ ChunkPreparation prepare_chunks(
 ) {
     ChunkPreparation out;
     const bool multi_piece = tissue.det.components.size() >= 2;
-    // A single piece with --no-chunks stays a monolith, as before. A
-    // multi-piece run without chunks still goes through the chunk store, with
-    // one chunk per piece and no piece cut.
-    if (!opts.chunks.enabled && !multi_piece) return out;
     const bool no_cut = !opts.chunks.enabled;
-    const bool force_one = opts.chunks.force_single || no_cut;
     const bool graph_clustering = opts.segmentation.cluster_method == ClusterMethod::Louvain ||
                                   opts.segmentation.cluster_method == ClusterMethod::Leiden;
 
     // The cap has a per-cell term (the segmentation and the finalisation hold
     // state per initial cell), so it needs the piece's initial cells per
     // molecule. That comes from the tables pass (the same `piece_n_cells_init`
-    // the fits use). Until then, gate the scan with the largest cell count any
-    // piece can have: `n_cells_init` is at most 2 x molecules / -m, so a piece
-    // below the cap at that bound cannot need chunking.
-    // The core cap of the plan: --chunk-size when given, else the limit's cap.
+    // the fits use).
     const std::int64_t option_core_cap = opts.chunks.molecules > 0
         ? opts.chunks.molecules
         : chunk_core_cap(static_cast<double>(opts.chunks.memory_limit));
-    const double max_cells_per_row =
-        2.0 / static_cast<double>(std::max(opts.molecules.min_molecules_per_cell, 3));
-    std::int64_t plan_budget = opts.chunks.molecules > 0
-        ? option_core_cap
-        : chunk_core_cap(static_cast<double>(opts.chunks.memory_limit), max_cells_per_row,
-                         tissue.n_dims, tissue.n_genes);
-    std::int64_t plan_row_cap = 0;
     const std::vector<std::int64_t> masses = tissue.plan_grid.component_masses();
     const std::vector<double> monolith_peaks = monolith_peaks_by_component(tissue, masses.size());
     const double memory_limit = static_cast<double>(opts.chunks.memory_limit);
@@ -274,28 +259,7 @@ ChunkPreparation prepare_chunks(
         }
         return all;
     };
-    if (force_one) {
-        // --chunks-force / --no-chunks with several pieces: one chunk per
-        // piece. The budget only has to be below every piece's mass (the
-        // smallest piece's) for plan_chunks() to plan it; the plan cuts
-        // nothing, so the piece stays a single chunk.
-        std::int64_t smallest = 0;
-        for (std::size_t c = 1; c < masses.size(); ++c) {
-            if (masses[c] > 0 && (smallest == 0 || masses[c] < smallest)) smallest = masses[c];
-        }
-        plan_budget = std::max<std::int64_t>(1, smallest - 1);
-    }
-    std::vector<int> routed;
-    if (no_cut) {
-        routed = all_active();
-    } else {
-        routed = pieces_needing_chunks(masses, monolith_peaks, plan_budget,
-                                       opts.chunks.force_single ? 0.0 : memory_limit);
-        if (routed.empty() && !multi_piece) return out;
-        if (routed.empty()) routed = all_active();
-    }
-    if (routed.empty()) return out;
-    out.needed = true;
+    const std::vector<int> active = all_active();
     const bool halo_from_scale = opts.chunks.halo <= 0;
     double scale = chunk_scale_from_options(opts);
     const bool need_prior_cells = opts.chunks.prior_cells && prior_has_labels(opts.prior);
@@ -305,7 +269,7 @@ ChunkPreparation prepare_chunks(
         spdlog::info("Loading data from '{}' ({} bytes)...", coordinates,
                      input_ec ? "unknown" : std::to_string(input_bytes));
     }
-    read_chunk_tables(tissue, coordinates, opts, routed.size(), need_tables, need_prior_cells,
+    read_chunk_tables(tissue, coordinates, opts, active.size(), need_tables, need_prior_cells,
                       halo_from_scale, scale, out);
     if (need_tables && out.has_tables) {
         std::int64_t n_molecules = 0;
@@ -317,17 +281,23 @@ ChunkPreparation prepare_chunks(
         spdlog::info("Loaded {} transcripts, {} genes.", n_molecules, genes.size());
     }
     if (halo_from_scale && scale <= 0) {
+        if (prior_has_labels(opts.prior)) {
+            spdlog::warn("Could not estimate scale from prior: not enough prior cells pass the "
+                         "size threshold");
+            throw std::runtime_error(
+                "Scale could not be determined from the prior segmentation. Set --scale "
+                "explicitly, or check the prior file and units.");
+        }
         throw std::runtime_error(
             "the chunk halo is h = 6 x scale, but the scale is not known before loading: pass "
             "--scale or a column prior (the scale is then "
             "estimated from the prior segments).");
     }
-    const std::vector<int> active = multi_piece ? all_active() : routed;
     const double cells_per_row = chunk_cells_per_row(masses, active, out.tables, opts);
     std::int64_t core_cap = option_core_cap;
-    std::int64_t row_cap = chunk_row_cap(static_cast<double>(opts.chunks.memory_limit),
-                                         cells_per_row, tissue.n_dims, tissue.n_genes);
-    if (!force_one && row_cap < 1) {
+    const std::int64_t row_cap = chunk_row_cap(static_cast<double>(opts.chunks.memory_limit),
+                                               cells_per_row, tissue.n_dims, tissue.n_genes);
+    if (!no_cut && row_cap < 1) {
         // The limit does not cover a stage's fixed part and one row: every
         // chunk would be one molecule and the run would exceed the limit.
         const ChunkMinMemoryLimit need = chunk_min_memory_limit(
@@ -344,40 +314,20 @@ ChunkPreparation prepare_chunks(
             "M or more, or --no-chunks.");
     }
     std::vector<int> single_chunk_components;
-    if (!force_one) {
+    if (no_cut) {
+        single_chunk_components = active;
+    } else {
         // An explicit --chunk-size is the user's core budget; otherwise the
         // limit's cap, with the per-cell term, is.
         if (opts.chunks.molecules <= 0) {
             core_cap = chunk_core_cap(static_cast<double>(opts.chunks.memory_limit),
                                       cells_per_row, tissue.n_dims, tissue.n_genes);
         }
-        plan_budget = core_cap;
-        plan_row_cap = row_cap;
-        // A piece below the core cap whose monolith estimate is above the limit
-        // runs as one chunk through the chunk line (E-1): it is not cut by the
-        // soft target, and the dry run names the routing. In a multi-piece run
-        // every piece below the chunk thresholds also stays one chunk.
-        for (std::size_t c = 1; c < masses.size(); ++c) {
-            if (masses[c] <= 0 || masses[c] > core_cap) continue;
-            const double peak = c < monolith_peaks.size() ? monolith_peaks[c] : 0.0;
-            if (peak > memory_limit) {
-                single_chunk_components.push_back(static_cast<int>(c));
-                out.routing_lines.push_back(fmt::format(
-                    "Piece {} runs as one chunk: its monolith estimate {} is above "
-                    "--memory-limit {}.", c, format_bytes(peak), format_bytes(memory_limit)));
-            } else if (multi_piece) {
-                single_chunk_components.push_back(static_cast<int>(c));
-            }
+        // A piece at or below the core cap is one chunk without halo.
+        for (int c : active) {
+            if (masses[static_cast<std::size_t>(c)] <= core_cap)
+                single_chunk_components.push_back(c);
         }
-        if (!multi_piece &&
-            pieces_needing_chunks(masses, monolith_peaks, core_cap, memory_limit).empty()) {
-            // The per-cell term brought the cap above every piece and every
-            // monolith estimate fits the limit: it fits as it is.
-            out.needed = false;
-            return out;
-        }
-    } else {
-        single_chunk_components = all_active();
     }
     std::sort(single_chunk_components.begin(), single_chunk_components.end());
     single_chunk_components.erase(
@@ -386,20 +336,20 @@ ChunkPreparation prepare_chunks(
     const std::int64_t target = std::max<std::int64_t>(
         1, static_cast<std::int64_t>(std::llround(
                opts.chunks.target * static_cast<double>(core_cap))));
-    const std::int64_t plan_target = force_one ? 0 : target;
+    const std::int64_t plan_target = no_cut ? 0 : target;
     ChunkParams params;
-    params.molecule_budget = plan_budget;
+    params.molecule_budget = core_cap;
     params.target_molecules = plan_target;
-    params.row_budget = plan_row_cap;
+    params.row_budget = no_cut ? 0 : row_cap;
     // Every piece of the dataset goes through this path (the small ones as a
     // single chunk), so that a run with one big and one small piece writes all
     // of its outputs here.
     params.chunk_every_component = true;
-    params.single_chunk = force_one;
+    params.single_chunk = no_cut;
     params.single_chunk_components = std::move(single_chunk_components);
     params.halo_um = opts.chunks.halo > 0 ? opts.chunks.halo : -1.0;
     params.prior_cells = opts.chunks.prior_cells;
-    if (!force_one) {
+    if (!no_cut) {
         const std::int64_t cap_cells = static_cast<std::int64_t>(
             std::ceil(cells_per_row * static_cast<double>(row_cap)));
         const ChunkStageModel& binding =
@@ -429,12 +379,12 @@ ChunkPreparation prepare_chunks(
     }
     out.plan = plan_chunks(tissue.plan_grid, params, scale,
                            prior_input.cells.empty() ? nullptr : &prior_input);
-    // E-32 for a multi-piece run: a cut piece with Leiden/Louvain runs as one
-    // chunk (the whole piece in memory, as in D1) with a warning stating its
-    // estimated peak; it stops only when that estimate exceeds the host's
-    // memory. Single-piece runs keep the monolith fall-back in cmd_run.
+    // E-32: a cut piece with Leiden/Louvain runs as one chunk (the whole piece
+    // in memory, as in D1) with a warning stating its estimated peak; it stops
+    // only when that estimate exceeds the host's memory. One rule for a single
+    // piece and a piece of a multi-piece run.
     bool graph_one_chunk = false;
-    if (graph_clustering && multi_piece) {
+    if (graph_clustering) {
         std::vector<int> cut;
         for (int c : active) {
             if (out.plan.n_chunks_of_component(c) > 1) cut.push_back(c);
@@ -449,7 +399,7 @@ ChunkPreparation prepare_chunks(
                 if (budget.known && peak > budget.available_bytes) {
                     throw std::runtime_error(
                         "piece " + std::to_string(c) + " runs as one chunk for " + method +
-                        " clustering, but its monolith estimate " + format_bytes(peak) +
+                        " clustering, but its predicted peak " + format_bytes(peak) +
                         " is above the available memory (" +
                         format_bytes(budget.available_bytes) +
                         "). Use --cluster-method mrf or none to keep the chunks, or run on a "
@@ -474,8 +424,8 @@ ChunkPreparation prepare_chunks(
             graph_one_chunk = true;
         }
     }
-    if (!force_one && !graph_one_chunk && plan_row_cap > 0 &&
-        out.plan.largest_chunk_molecules() > plan_row_cap) {
+    if (!no_cut && !graph_one_chunk && row_cap > 0 &&
+        out.plan.largest_chunk_molecules() > row_cap) {
         // The core cap is not above the halo scale: after the post-halo splits a
         // chunk still holds more rows than the limit allows, and every further
         // split only adds halo.
@@ -485,7 +435,7 @@ ChunkPreparation prepare_chunks(
         const std::int64_t mib = 1LL << 20;
         throw std::runtime_error(
             "--memory-limit " + format_bytes(static_cast<double>(opts.chunks.memory_limit)) +
-            " is too small for this dataset: its row cap is " + format_count(plan_row_cap) +
+            " is too small for this dataset: its row cap is " + format_count(row_cap) +
             " molecules per chunk, but with a halo of " + format_count(
                 static_cast<std::int64_t>(std::llround(out.plan.halo_um))) +
             " um the largest chunk of the plan (core + halo) holds " + format_count(largest) +
@@ -494,10 +444,7 @@ ChunkPreparation prepare_chunks(
             "M holds it; use that or more (a larger limit gives larger and fewer chunks), "
             "or --no-chunks.");
     }
-    if (opts.chunks.force_single) {
-        out.plan.notes.push_back(
-            "forced single chunk per piece (--chunks-force): the budget is not applied");
-    } else if (no_cut) {
+    if (no_cut) {
         out.plan.notes.push_back(
             "no piece is cut (--no-chunks): every piece runs as one chunk through the store");
     }
@@ -573,14 +520,16 @@ ChunkStoreMeta store_chunks(
         }
         BoundaryPriorLabeler labeler(opts.prior.path, ub.valid ? &ub : nullptr);
     }
-    const bool chunked_layout = plan_has_multi_chunk_piece(chunks.plan);
-    write_text_file_atomically((std::filesystem::path(output) / "components.json").string(),
-                               components_json(tissue.det, tissue.peaks,
-                                               chunked_layout ? &chunks.plan : nullptr));
-    const std::vector<std::uint8_t> png =
-        chunked_layout ? chunks_png(tissue.det, chunks.plan) : components_png(tissue.det);
-    write_text_file_atomically((std::filesystem::path(output) / "components.png").string(),
-                               std::string(png.begin(), png.end()));
+    if (opts.components.detect) {
+        const bool chunked_layout = plan_has_multi_chunk_piece(chunks.plan);
+        write_text_file_atomically((std::filesystem::path(output) / "components.json").string(),
+                                   components_json(tissue.det, tissue.peaks,
+                                                   chunked_layout ? &chunks.plan : nullptr));
+        const std::vector<std::uint8_t> png =
+            chunked_layout ? chunks_png(tissue.det, chunks.plan) : components_png(tissue.det);
+        write_text_file_atomically((std::filesystem::path(output) / "components.png").string(),
+                                   std::string(png.begin(), png.end()));
+    }
     return meta;
 }
 
@@ -745,11 +694,14 @@ constexpr std::int64_t kReportSampleFloor = 500'000;
 /// and its per-cell cost) against the memory limit. The stride is the number of
 /// rows one sample row stands for.
 std::int64_t report_sample_stride_for(double memory_limit, std::int64_t core_molecules,
-                                             std::int64_t cells, std::int64_t n_genes) {
+                                             std::int64_t cells, std::int64_t n_genes,
+                                             bool one_piece_one_chunk) {
     const std::int64_t budget = memory_limit > 0
         ? report_sample_row_budget(memory_limit, cells, n_genes) : kReportSampleCap;
+    const std::int64_t model_rows = budget > 0 ? budget : 0;
     const std::int64_t cap = std::max<std::int64_t>(
-        kReportSampleFloor, std::min(kReportSampleCap, budget > 0 ? budget : 0));
+        kReportSampleFloor,
+        one_piece_one_chunk ? model_rows : std::min(kReportSampleCap, model_rows));
     return core_molecules <= cap ? 1 : (core_molecules + cap - 1) / cap;
 }
 
@@ -954,9 +906,11 @@ struct ChunkedRun {
             if (runs[static_cast<std::size_t>(chunk.component - 1)].failure.empty())
                 planned_cells += chunk.predicted_cells_init;
         }
+        const bool one_piece_one_chunk =
+            runs.size() == 1 && chunk_work.plan.chunks.size() == 1;
         report_sample_stride = report_sample_stride_for(
             static_cast<double>(opts.chunks.memory_limit), total_core_molecules, planned_cells,
-            tissue.n_genes);
+            tissue.n_genes, one_piece_one_chunk);
         if (report_sample_stride > 1) {
             spdlog::info("Report sample: one in {} core rows ({} initial cells predicted, report model "
                          "{}, limit {}).", report_sample_stride, format_count(planned_cells),
@@ -1491,29 +1445,6 @@ int run_chunked_run(
     return run.run();
 }
 
-
-/// A run that would be chunked but that the chunk line cannot serve (`reason`) segments each
-/// piece in one run, as in `cpp-0.9.0`: warn with the predicted peak of that run and stop only
-/// when the peak is above the memory the machine has available (false, error logged).
-bool fall_back_to_the_monolith(const TissueComponents& tissue, const std::string& reason) {
-    const double peak = tissue.det.components.size() >= 2 && !tissue.peaks.per_component.empty()
-        ? *std::max_element(tissue.peaks.per_component.begin(), tissue.peaks.per_component.end())
-        : tissue.peaks.whole;
-    const MemoryBudget budget = query_memory_budget();
-    const std::string which = tissue.det.components.size() >= 2 ? "the largest piece" : "the dataset";
-    if (budget.known && peak > budget.available_bytes) {
-        spdlog::error(
-            "The run needs chunks, but {}. Segmenting {} in one run is predicted to peak at {}, "
-            "above the available memory ({}). Use --cluster-method mrf or none to keep the "
-            "chunks, or run on a crop (--crop auto) or a machine with more memory.", reason,
-            which, format_bytes(peak), format_bytes(budget.available_bytes));
-        return false;
-    }
-    spdlog::warn(
-        "The run would be chunked, but {}. It falls back to segmenting {} in one run, predicted "
-        "to peak at {} (--memory-limit does not bind it).", reason, which, format_bytes(peak));
-    return true;
-}
 
 /// Removes <output>/components/<id> for every id above `n_pieces` (all of
 /// them for `n_pieces == 0`): what an earlier build's multi-piece run left in

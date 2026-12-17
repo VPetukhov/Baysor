@@ -1007,7 +1007,7 @@ TEST(ChunksStore, TheStoreRemovalCleansADirectoryWithoutTheMarker) {
 }
 
 // STORE-1 / STORE-30: the scale the chunk tables estimate from a prior column is
-// the monolith's `estimate_scale_from_assignment` on the loaded molecules, also
+// the shared centroid scale estimator on the loaded molecules, also
 // when --exclude-genes removes rows of labelled cells and when
 // --min-molecules-per-gene drops a gene (the centroid sums and the divisor
 // used to cover different rows; 5.40 instead of 4.45 on the Xenium sample).
@@ -1045,7 +1045,7 @@ void expect_prior_scale_equals_the_monoliths(bool parquet, int min_molecules_per
     const ChunkTableResult info = scan_chunk_tables(spec);
     ASSERT_EQ(info.components.size(), 1u);
     const MoleculeData all = load_molecules(path, mol, prior);
-    const auto [scale, scale_std] = estimate_scale_from_assignment(all, all.prior_segmentation, 20);
+    const auto [scale, scale_std] = baysor_test::direct_scale_from_assignment(all, all.prior_segmentation, 20);
     EXPECT_NEAR(info.components[0].scale, scale, 1e-9)
         << (parquet ? "parquet" : "csv") << ", min_molecules_per_gene " << min_molecules_per_gene;
     EXPECT_NEAR(info.components[0].scale_std, scale_std, 1e-9);

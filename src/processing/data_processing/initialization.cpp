@@ -102,7 +102,7 @@ static std::vector<IdxT> select_ids_uniformly(
 }
 
 // ============================================================================
-// build_molecule_graph_compact
+// build_molecule_graph_compact_from_edges
 // ============================================================================
 
 namespace {
@@ -147,27 +147,6 @@ MoleculeGraph build_molecule_graph_compact_from_edges(
         n_edges,
         n
     );
-}
-
-template<class IdxT>
-MoleculeGraph build_molecule_graph_compact(
-    const MoleculeData& data,
-    bool filter,
-    std::optional<AdjacencyResult<IdxT>> precomputed_edges,
-    const GraphParams* fixed_graph,
-    GraphParams* recorded_graph
-) {
-    // The confidence stage's edges are the segmentation graph's: one
-    // triangulation and one duplicate-point jitter.
-    if (!precomputed_edges.has_value()) {
-        precomputed_edges = adjacency_list<IdxT>(data.position_matrix(), /*filter=*/false);
-    }
-    if (filter) {
-        filter_long_edges(*precomputed_edges, /*n_mads=*/2.0, fixed_graph,
-                          precomputed_edges->normalization_factor, recorded_graph);
-    }
-    return build_molecule_graph_compact_from_edges<IdxT>(
-        *precomputed_edges, data.n_molecules(), fixed_graph, recorded_graph);
 }
 
 // ============================================================================
@@ -367,9 +346,6 @@ template InitialParams<3> cell_centers_uniformly<3, WideMoleculeIndex>(
 #define BAYSOR_INSTANTIATE_GRAPH(IDXT)                                                    \
     template MoleculeGraph build_molecule_graph_compact_from_edges<IDXT>(            \
         const AdjacencyResult<IDXT>&, std::int64_t, const GraphParams*, GraphParams*);     \
-    template MoleculeGraph build_molecule_graph_compact<IDXT>(                       \
-        const MoleculeData&, bool, std::optional<AdjacencyResult<IDXT>>,                   \
-        const GraphParams*, GraphParams*);                                                 \
     template BmmData<2, IDXT> initialize_bmm_data<2, IDXT>(                                \
         const MoleculeData&, MoleculeGraph, int, double, const std::string&, double,  \
         int, bool, const std::vector<IDXT>*);                                              \

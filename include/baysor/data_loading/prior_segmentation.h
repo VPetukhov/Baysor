@@ -35,40 +35,11 @@ std::vector<int> encode_prior_labels(
     bool log = true
 );
 
-/// A prior loaded from a TIFF label mask.
-struct ImageSegResult {
-    std::vector<int> segment_per_molecule;
-    /// Pixel area (foreground pixel count) for each connected component,
-    /// indexed by label-1 (index 0 -> label 1).
-    /// Components filtered out by min_molecules_per_segment are zeroed.
-    /// Empty for multi-label masks (not needed there).
-    std::vector<size_t> component_pixel_areas;
-};
-
 /// Estimate scale from pixel areas of connected components (image-based prior).
 /// Uses sqrt(area / π) as the radius of each nucleus.
 /// Returns (median_radius, mad_radius).
 std::pair<double, double> estimate_scale_from_image_areas(
     const std::vector<size_t>& component_pixel_areas
-);
-
-/// Load prior segmentation from a TIFF label mask (the only image format read):
-/// molecules map to pixels by coordinate rounding, and segments with fewer
-/// than min_molecules_per_segment molecules are dropped.
-ImageSegResult load_prior_from_image(
-    const std::string& image_path,
-    const std::vector<double>& mol_x,
-    const std::vector<double>& mol_y,
-    int min_molecules_per_segment = 0
-);
-
-/// Top-level: load prior segmentation into MoleculeData.
-/// Handles column, image/mask, and boundary priors.
-/// Returns (scale, scale_std) if estimated from the prior, or (-1, -1) if not.
-std::pair<double, double> load_prior_segmentation(
-    MoleculeData& data,
-    const PriorInputOptions& prior_opts,
-    int min_molecules_per_cell = 3
 );
 
 // Reusable label queries of image and boundary priors (for streaming passes).
@@ -101,7 +72,7 @@ bool image_window_pixel(double x, double y, std::uint32_t full_width,
                         std::uint32_t* col);
 
 /// A TIFF label mask queried one molecule at a time in loader molecule order
-/// (binary components numbered in first-seen order, as `load_prior_from_image`).
+/// (binary components numbered in first-seen order).
 class ImagePriorLabeler {
 public:
     explicit ImagePriorLabeler(const std::string& path);
@@ -153,14 +124,5 @@ void filter_segmentation_labels(std::vector<int>& labels, int min_molecules_per_
 /// column per cell): the median of half the distance to the nearest other
 /// centre, and that median's normalised MAD. Throws below three centres.
 std::pair<double, double> scale_from_centres(const Eigen::MatrixXd& centres);
-
-/// Estimate scale from inter-center distances of prior segments, computed
-/// from the molecule coordinates of `data` and its `assignment` labels.
-/// Returns (median_radius, mad_radius).
-std::pair<double, double> estimate_scale_from_assignment(
-    const MoleculeData& data,
-    const std::vector<int>& assignment,
-    int min_molecules_per_cell
-);
 
 } // namespace baysor
