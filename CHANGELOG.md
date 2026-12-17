@@ -7,7 +7,7 @@ All notable changes to the C++ line of Baysor are documented here.
 ### Added
 
 - **Resume from the chunk scratch and `--resume`.** Every run keeps its
-  finished work in the chunk scratch (`--chunk-scratch`, default
+  finished work in the chunk scratch (`--chunk-scratch`, a CLI flag only, default
   `<output>/chunks`), and `--resume` continues an interrupted or failed run
   from the kept store, finished chunks, stitch and finalisation fragments.
   **The resume unit is a chunk: there is no resume point inside a chunk's

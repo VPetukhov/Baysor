@@ -729,7 +729,6 @@ RunOptions load_config(const std::string& path, const RunOptions& base) {
         }
         opts.chunks.molecules = toml_get_int64(sec, "molecules", opts.chunks.molecules);
         opts.chunks.target = toml_get_double(sec, "target", opts.chunks.target);
-        opts.chunks.scratch = toml_get(sec, "scratch", opts.chunks.scratch);
         opts.chunks.keep_scratch = toml_get_bool(sec, "keep_scratch", opts.chunks.keep_scratch);
         opts.chunks.halo = toml_get_double(sec, "halo", opts.chunks.halo);
         opts.chunks.prior_cells = toml_get_bool(sec, "prior_cells", opts.chunks.prior_cells);
@@ -756,7 +755,7 @@ bool chunk_options_are_default(const ChunkOptions& opts) {
     const ChunkOptions def;
     return opts.enabled == def.enabled && opts.memory_limit == def.memory_limit &&
            opts.molecules == def.molecules && opts.target == def.target &&
-           opts.scratch == def.scratch && opts.keep_scratch == def.keep_scratch &&
+           opts.keep_scratch == def.keep_scratch &&
            opts.halo == def.halo && opts.prior_cells == def.prior_cells;
 }
 
@@ -876,9 +875,6 @@ std::string params_toml_string(const RunOptions& opts, const std::string& cli_cm
           << "\"\n";
         f << "molecules = " << opts.chunks.molecules << "\n";
         f << "target = " << opts.chunks.target << "\n";
-        if (!opts.chunks.scratch.empty()) {
-            f << "scratch = \"" << opts.chunks.scratch << "\"\n";
-        }
         f << "keep_scratch = " << (opts.chunks.keep_scratch ? "true" : "false") << "\n";
         f << "halo = " << opts.chunks.halo << "\n";
         // The default is true; omit it like the other default keys so that a

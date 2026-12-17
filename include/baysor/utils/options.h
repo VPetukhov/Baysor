@@ -153,7 +153,8 @@ struct ChunkOptions {
     /// the seams can move mass up to the cap. 0.9 by default; 1.0 targets the
     /// cap itself.
     double target = 0.9;
-    /// Scratch directory of the store; empty = <output>/chunks.
+    /// Scratch directory of the store from `--chunk-scratch` (CLI only, no
+    /// config key); empty = <output>/chunks.
     std::string scratch;
     bool keep_scratch = false;        ///< `--keep-scratch`
     /// Halo size h in coordinate units; <= 0 = 6 x scale.

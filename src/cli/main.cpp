@@ -583,7 +583,8 @@ void register_subcommands(CLI::App& app, CliArgs& args, RunOptions& opts, bool h
         "0.9): the plan aims below the cap so the seams can move mass up to the cap; 1 "
         "targets the cap itself");
     opts_run->add_option("--chunk-scratch", opts.chunks.scratch,
-        "Scratch directory of the chunk store (default: <output>/chunks)");
+        "Scratch directory of the chunk store (default: <output>/chunks); flag only, "
+        "no config key");
     opts_run->add_flag("--keep-scratch", opts.chunks.keep_scratch,
         "Keep the chunk store after a run that no longer needs it");
     opts_run->add_option("--chunk-halo", opts.chunks.halo,

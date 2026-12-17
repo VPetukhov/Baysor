@@ -174,13 +174,14 @@ cross a seam and writes the piece's merged outputs.
 | `memory_limit` | string | `"6G"` | Memory limit of one chunk; a plain number is GiB, `B`/`K`/`M`/`G`/`T` suffixes are accepted; `--memory-limit`. |
 | `molecules` | int | `0` | Molecules in a chunk core, the hard core cap; `0` derives it from `memory_limit`, an explicit value overrides it (`--chunk-size`) without lifting the cap on core + halo. |
 | `target` | float | `0.9` | Target core as a fraction of the derived core cap; the seams may move mass up to the cap; `1` targets the cap (`--chunk-target`). |
-| `scratch` | string | `<output>/chunks` | Scratch directory of the store; `--chunk-scratch`. |
 | `keep_scratch` | bool | `false` | Keep the store when it is no longer needed; `--keep-scratch`. |
 | `halo` | float | `-1` | Halo size; negative means `6 x scale`; `--chunk-halo`. |
 | `prior_cells` | bool | `true` | Snap every eligible prior cell whole into one chunk and prefer seams that cross few prior cells; `false` restores the geometric rule (`--no-chunk-prior-cells`). |
 
 Like `[components]`, the section is written to the params dump only when a key
-differs from its default.
+differs from its default. The scratch directory is the `--chunk-scratch` CLI
+flag only: it belongs to the machine and the run, not to the analysis settings,
+and `[chunks] scratch` is rejected as an unknown key.
 
 ## Unknown sections and keys
 

@@ -728,6 +728,21 @@ TEST(ConfigValues, IntegralFloatsAndDigitSeparatorsAreAccepted) {
     EXPECT_DOUBLE_EQ(load_config_text("[molecules]\nx_min = 1_234.5\n").molecules.x_min, 1234.5);
 }
 
+TEST(ConfigValues, RemovedChunkAndComponentKeysAreRejected) {
+    // Keys of options removed after cpp-0.9.0 are unknown keys, not aliases:
+    // the error names the key.
+    const struct {
+        const char* toml;
+        const char* key;
+    } cases[] = {
+        {"[chunks]\nscratch = \"/tmp/scratch\"\n", "scratch"},
+    };
+    for (const auto& c : cases) {
+        EXPECT_THROW_MSG(load_config_text(c.toml), std::runtime_error,
+                         std::string("Unknown config key '") + c.key + "'");
+    }
+}
+
 TEST(ConfigValues, NonIntegralOutOfRangeAndMalformedValuesAreRejected) {
     const struct {
         std::string section, key, value;
