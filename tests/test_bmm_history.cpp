@@ -5,8 +5,10 @@
 #include <gtest/gtest.h>
 
 #include "baysor/processing/bmm_algorithm/bmm_algorithm.h"
+#include "baysor/processing/bmm_algorithm/segmentation_stage.h"
 #include "baysor/processing/bmm_algorithm/tracing.h"
 #include "baysor/processing/models/assignment_vote_table.h"
+#include "baysor/processing/models/expected_counts.h"
 #include "baysor/utils/thread_pool.h"
 #include "test_cov_helpers.h"
 
@@ -191,6 +193,98 @@ BmmData<2, IdxT> data_with_components(int n, const std::vector<int>& guids) {
         data.components.emplace_back(pos, comp, std::nullopt, g);
     }
     return data;
+}
+
+constexpr int kIters = 40;
+constexpr int kDepth = 4;
+
+// 9 cells on a grid, 5 genes with cell-type-specific frequencies, uniform
+// noise; prior labels for the molecules of the cells (some unassigned).
+baysor::MoleculeData make_molecules(int per_cell, bool with_prior) {
+    std::mt19937 rng(7);
+    std::normal_distribution<double> jitter(0.0, 1.6);
+    std::uniform_real_distribution<double> unif(0.0, 36.0);
+    std::uniform_int_distribution<int> any_gene(1, 5);
+    baysor::MoleculeData d;
+    d.gene_names = {"A", "B", "C", "D", "E"};
+    for (int c = 0; c < 9; ++c) {
+        const double cx = 6.0 + 12.0 * (c % 3), cy = 6.0 + 12.0 * (c / 3);
+        for (int i = 0; i < per_cell; ++i) {
+            d.x.push_back(cx + jitter(rng));
+            d.y.push_back(cy + jitter(rng));
+            d.gene.push_back((i % 3 == 0) ? any_gene(rng) : 1 + (c % 3) + (i % 2));
+            if (with_prior) d.prior_segmentation.push_back(i % 4 == 0 ? 0 : c + 1);
+        }
+    }
+    for (int i = 0; i < per_cell; ++i) {
+        d.x.push_back(unif(rng));
+        d.y.push_back(unif(rng));
+        d.gene.push_back(any_gene(rng));
+        if (with_prior) d.prior_segmentation.push_back(0);
+    }
+    d.confidence.assign(d.x.size(), 0.9);
+    return d;
+}
+
+baysor::BmmData<2> init_bmm(const baysor::MoleculeData& mols, double prior_confidence) {
+    auto adj = baysor_test::build_graph_for_test(mols, /*filter=*/true);
+    auto data = baysor::initialize_bmm_data<2>(mols, std::move(adj), /*n_cells_init=*/30, /*scale=*/3.0,
+                                               "25%", prior_confidence, /*min_molecules_per_cell=*/10,
+                                               /*verbose=*/false);
+    data.cluster_per_molecule.resize(mols.n_molecules());
+    for (int i = 0; i < mols.n_molecules(); ++i) data.cluster_per_molecule[i] = 1 + (mols.gene[i] % 2);
+    return data;
+}
+
+/// bmm() options of these tests: kIters iterations, vote window kDepth.
+baysor::BmmOptions bmm_options() {
+    baysor::BmmOptions opts;
+    opts.n_iters = kIters;
+    opts.assignment_history_depth = kDepth;
+    opts.verbose = false;
+    opts.min_molecules_display = 10;
+    return opts;
+}
+
+struct BmmOutcome {
+    baysor::SegmentationResult result;
+    std::vector<int> guids;
+    std::vector<double> mu_x;
+    std::vector<int> n_samples;
+};
+
+BmmOutcome outcome_of(baysor::BmmData<2>& data, const baysor::BmmHistorySummary& summary) {
+    BmmOutcome o;
+    o.result = baysor::make_segmentation_result(data, summary.cell_lifespan);
+    for (const auto& c : data.components) {
+        o.guids.push_back(c.guid);
+        o.mu_x.push_back(c.position_params.mu(0));
+        o.n_samples.push_back(c.n_samples);
+    }
+    return o;
+}
+
+void expect_same(const BmmOutcome& a, const BmmOutcome& b) {
+    EXPECT_EQ(a.result.assignment, b.result.assignment);
+    EXPECT_EQ(a.result.assignment_confidence, b.result.assignment_confidence);
+    EXPECT_EQ(a.result.cluster_per_cell, b.result.cluster_per_cell);
+    EXPECT_EQ(a.result.cell_lifespan, b.result.cell_lifespan);
+    EXPECT_EQ(a.result.n_components_trace, b.result.n_components_trace);
+    EXPECT_EQ(a.guids, b.guids);
+    EXPECT_EQ(a.mu_x, b.mu_x);
+    EXPECT_EQ(a.n_samples, b.n_samples);
+}
+
+// Short windows that fire at the first check from iteration 15 on (the change
+// fraction can never fall by more than 100 %).
+baysor::PlateauRule quick_plateau() {
+    baysor::PlateauRule r;
+    r.change_window = 6;
+    r.change_tol = 1.0;
+    r.cell_window = 9;
+    r.cell_tol = 10.0;
+    r.min_iter = 15;
+    return r;
 }
 
 } // namespace
@@ -577,4 +671,163 @@ TEST(BmmPlateau, AutoStopWording) {
     const std::string capped = baysor::format_auto_stop(s);
     EXPECT_NE(capped.find("no plateau before iteration 450"), std::string::npos) << capped;
     EXPECT_NE(capped.find("ran all 500 iterations"), std::string::npos) << capped;
+}
+
+
+// ============================================================================
+// BMM loop: history window, history summary and auto stop
+// ============================================================================
+
+// The iteration hook reports an empty assignment history only outside the
+// final vote window, so the expected-count accumulation starts at the window.
+TEST(BmmHistoryWindow, AfterIterationIsOutsideTheHistoryOnlyBeforeTheWindow) {
+    PoolSizeGuard pool(2);
+    const auto mols = make_molecules(30, false);
+    auto data = init_bmm(mols, 0.5);
+    std::vector<int> outside_window;
+    baysor::BmmOptions opts = bmm_options();
+    opts.after_iteration = [&](int iter, bool outside_history_window) {
+        if (outside_history_window) outside_window.push_back(iter);
+        if (iter == kIters) EXPECT_FALSE(outside_history_window);
+    };
+    baysor::bmm(data, opts);
+    ASSERT_FALSE(outside_window.empty());
+    EXPECT_EQ(outside_window.back(), kIters - kDepth);
+    EXPECT_EQ(outside_window.size(), static_cast<std::size_t>(kIters - kDepth));
+}
+
+// bmm() derives the stability line from the loop's change series and the cell
+// lifespans from the assignment history right after the vote, then releases the
+// history; nothing below the vote reads it. The summary must equal the values
+// derived from those two.
+TEST(BmmHistorySummary, MatchesTheHistoryItReleases) {
+    baysor_test::GlobalRngGuard rng_guard;
+    for (int threads : {1, 4}) {
+        for (bool prior : {false, true}) {
+            SCOPED_TRACE("threads " + std::to_string(threads) + ", prior " + std::to_string(prior));
+            PoolSizeGuard pool(threads);
+            const auto mols = make_molecules(60, prior);
+
+            baysor::reset_global_xoshiro_rng(11);
+            auto data = init_bmm(mols, 0.5);
+            // A copy of the history the vote reads: the one of the last iteration.
+            baysor::AssignmentVoteTable history;
+            std::vector<double> change_fracs;
+            baysor::BmmOptions opts = bmm_options();
+            opts.after_iteration = [&](int iter, bool) {
+                if (iter == kIters) {
+                    history = data.assignment_history;
+                    change_fracs = data.change_frac_trace;
+                }
+            };
+            const auto summary = baysor::bmm(data, opts);
+            EXPECT_TRUE(data.assignment_history.empty());
+            ASSERT_FALSE(history.empty());
+            EXPECT_EQ(summary.stability.history_window, static_cast<int>(history.size()));
+
+            const auto ref_stability = baysor::estimate_stability(
+                change_fracs, static_cast<int>(history.size()), data.n_components_trace,
+                /*min_molecules_display=*/10);
+            const auto& st = summary.stability;
+            EXPECT_EQ(st.history_window, ref_stability.history_window);
+            EXPECT_EQ(st.change_iters, ref_stability.change_iters);
+            EXPECT_EQ(st.drift_iters, ref_stability.drift_iters);
+            EXPECT_EQ(st.n_cells_end, ref_stability.n_cells_end);
+            EXPECT_TRUE(st.change_frac == ref_stability.change_frac ||
+                        (std::isnan(st.change_frac) && std::isnan(ref_stability.change_frac)));
+            EXPECT_TRUE(st.cell_drift == ref_stability.cell_drift ||
+                        (std::isnan(st.cell_drift) && std::isnan(ref_stability.cell_drift)));
+            EXPECT_TRUE(st.has_change());
+
+            const auto lifespans = history.lifespans();
+            ASSERT_FALSE(lifespans.empty());
+            ASSERT_EQ(summary.cell_lifespan.size(), static_cast<std::size_t>(data.n_components()));
+            for (int ci = 0; ci < data.n_components(); ++ci) {
+                const int g = data.components[ci].guid;
+                EXPECT_EQ(summary.cell_lifespan[static_cast<std::size_t>(ci)],
+                          g < static_cast<int>(lifespans.size()) ? lifespans[g] : -1);
+            }
+        }
+    }
+}
+
+// ============================================================================
+// --iters auto: the plateau stop at the library level
+// ============================================================================
+
+// The plateau fires at iteration t: the loop runs the vote window after it and
+// stops at t + depth, exactly like a fixed run of t + depth iterations (same
+// history window, expected-count window and forced last split).
+TEST(BmmAutoStop, StopsAfterTheVoteWindowLikeTheFixedIterationCount) {
+    baysor_test::GlobalRngGuard rng_guard;
+    PoolSizeGuard pool(2);
+    const auto mols = make_molecules(60, true);
+
+    baysor::reset_global_xoshiro_rng(11);
+    auto fixed = init_bmm(mols, 0.5);
+    baysor::ExpectedCountsAccumulator acc_fixed;
+    fixed.expected_counts = &acc_fixed;
+    baysor::BmmOptions fixed_opts = bmm_options();
+    fixed_opts.n_iters = 15 + kDepth;
+    const auto fixed_summary = baysor::bmm(fixed, fixed_opts);
+
+    baysor::reset_global_xoshiro_rng(11);
+    auto data = init_bmm(mols, 0.5);
+    baysor::ExpectedCountsAccumulator acc_auto;
+    data.expected_counts = &acc_auto;
+    baysor::BmmOptions opts = bmm_options();
+    opts.plateau = quick_plateau();
+    std::vector<int> outside_window, seen;
+    opts.after_iteration = [&](int iter, bool outside_history_window) {
+        seen.push_back(iter);
+        if (outside_history_window) outside_window.push_back(iter);
+    };
+    const auto data_summary = baysor::bmm(data, opts);  // cap kIters = 40
+    EXPECT_EQ(opts.plateau_iter, 15);
+    EXPECT_EQ(opts.end_iter, 15 + kDepth);
+    ASSERT_FALSE(seen.empty());
+    EXPECT_EQ(seen.back(), 15 + kDepth);
+    // The plateau iteration is the last one outside the history window.
+    ASSERT_FALSE(outside_window.empty());
+    EXPECT_EQ(outside_window.back(), 15);
+    EXPECT_EQ(data.change_frac_trace.size(), static_cast<size_t>(15 + kDepth));
+    expect_same(outcome_of(fixed, fixed_summary), outcome_of(data, data_summary));
+    ASSERT_EQ(acc_auto.size(), acc_fixed.size());
+    for (int m = 0; m < acc_fixed.size(); ++m) {
+        ASSERT_EQ(acc_fixed.noise_sum(m), acc_auto.noise_sum(m)) << m;
+        for (int k = 0; k < baysor::ExpectedCountsAccumulator::kSlots; ++k) {
+            ASSERT_EQ(acc_fixed.slot_sum(m, k), acc_auto.slot_sum(m, k)) << m;
+        }
+    }
+}
+
+// Without a plateau before cap - depth the run is the fixed run of `cap`
+// iterations; a plateau exactly at cap - depth ends at the cap as well.
+TEST(BmmAutoStop, WithoutAPlateauRunsToTheCap) {
+    baysor_test::GlobalRngGuard rng_guard;
+    PoolSizeGuard pool(2);
+    const auto mols = make_molecules(60, false);
+    baysor::reset_global_xoshiro_rng(11);
+    auto fixed = init_bmm(mols, 0.5);
+    baysor::BmmOptions fixed_opts = bmm_options();
+    const auto ref = outcome_of(fixed, baysor::bmm(fixed, fixed_opts));
+
+    baysor::PlateauRule never = quick_plateau();
+    never.cell_tol = -1.0;  // a relative change is never below -1
+    baysor::PlateauRule late = quick_plateau();
+    late.min_iter = kIters - kDepth;
+    baysor::PlateauRule too_late = quick_plateau();
+    too_late.min_iter = kIters - kDepth + 3;
+    const std::pair<baysor::PlateauRule, int> cases[] = {{never, 0}, {late, kIters - kDepth}, {too_late, 0}};
+    for (const auto& [rule, expected_plateau] : cases) {
+        SCOPED_TRACE("min_iter " + std::to_string(rule.min_iter));
+        baysor::reset_global_xoshiro_rng(11);
+        auto data = init_bmm(mols, 0.5);
+        baysor::BmmOptions opts = bmm_options();
+        opts.plateau = rule;
+        const auto summary = baysor::bmm(data, opts);
+        EXPECT_EQ(opts.plateau_iter, expected_plateau);
+        EXPECT_EQ(opts.end_iter, kIters);
+        expect_same(ref, outcome_of(data, summary));
+    }
 }

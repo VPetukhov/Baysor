@@ -2,7 +2,7 @@
 
 #include "baysor/chunked/chunk_runner.h"
 #include "baysor/chunked/chunks.h"
-#include "baysor/utils/checkpoint_io.h"
+#include "baysor/utils/file_io.h"
 #include "baysor/utils/general.h"
 #include "baysor/utils/thread_pool.h"
 

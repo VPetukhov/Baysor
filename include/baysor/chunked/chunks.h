@@ -832,6 +832,11 @@ ChunkStoreMeta write_chunk_store(const ChunkPlan& plan, const ChunkScanSpec& spe
 /// loaded molecules.
 void compute_chunk_store_bounds(const std::string& dir, ChunkStoreMeta* meta);
 
+/// Fingerprint of the input files (the path, size and modification time of the
+/// input, or of every regular file under it, and of an image or boundary prior
+/// file): what a resumed run compares with the run that wrote the scratch.
+std::string input_files_fingerprint(const std::string& input, const PriorInputOptions& prior);
+
 /// The store of an earlier attempt in `dir` when it was written for the same
 /// input, options, plan and tables (`chunks.fingerprint` matches) and every
 /// chunk file has its full size; nothing otherwise. A resumed run reuses it

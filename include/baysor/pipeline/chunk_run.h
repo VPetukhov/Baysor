@@ -17,8 +17,6 @@
 
 namespace baysor {
 
-class RunCheckpoints;
-
 /// Everything a chunked run needs before the store:
 struct ChunkPreparation {
     ChunkPlan plan;
@@ -68,7 +66,8 @@ int run_chunked_run(
     const RunArgs& args,
     const OutputPaths& out_paths,
     const std::string& cli_cmd,
-    RunCheckpoints& checkpoints,
+    bool resume,
+    const std::string& resume_command,
     int n_threads,
     const std::vector<StainImageSpec>& stain_specs,
     const TissueComponents& tissue,

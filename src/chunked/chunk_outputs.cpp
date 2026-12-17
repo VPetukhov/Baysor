@@ -14,7 +14,7 @@
 #include "baysor/reporting/output_stage.h"
 #include "baysor/reporting/report_image.h"
 #include "baysor/reporting/qc_flags.h"
-#include "baysor/utils/checkpoint_io.h"
+#include "baysor/utils/file_io.h"
 #include "baysor/utils/general.h"
 #include "baysor/utils/resource_estimate.h"
 #include "baysor/utils/run_control.h"

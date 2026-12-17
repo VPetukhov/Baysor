@@ -29,6 +29,7 @@ enum class ScratchKind : int {
     StoreJson,
     StoreFingerprint,
     RunParams,
+    RunInput,
     // fits
     ChunkNbr,
     ChunkNoiseCache,

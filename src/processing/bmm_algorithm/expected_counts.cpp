@@ -155,8 +155,7 @@ AnyCountMatrix expected_count_matrix(
 
     // The sparse index width follows the number of non-zeros: 32-bit below
     // 2^31, 64-bit above. The hidden force switch selects the 64-bit layout so
-    // that forced-wide runs exercise the marker-2 checkpoint path and the
-    // 64-bit writers end to end.
+    // that forced-wide runs exercise the 64-bit matrix layout end to end.
     const std::int64_t total = std::accumulate(nnz.begin(), nnz.end(), std::int64_t{0});
     const bool narrow = count_matrix_index_fits_int32(total) && !force_wide_indices();
 

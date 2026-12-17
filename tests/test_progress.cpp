@@ -155,7 +155,7 @@ void update_bar_while_another_thread_logs() {
 #endif
 
 // A log line from another thread redraws the bar while the main thread
-// updates it (the checkpoint commit and the signal thread do this). Runs this
+// updates it (the signal thread and logging do this). Runs this
 // test binary again with stderr on a pseudo-terminal, so that the bar is
 // interactive, and checks every frame it drew.
 TEST(Progress, LogFromAnotherThreadDuringBarUpdates) {

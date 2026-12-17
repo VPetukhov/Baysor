@@ -406,7 +406,7 @@ resumed run keeps the registration.
 Paths are checked before the run starts; a missing pixel size or file is an
 error. A failure to read an image or to write a report after the run is logged
 as an error; the segmentation outputs are kept and `run` exits with code 3 (see
-[exit codes](checkpoints.md#exit-codes-and-partial-results)). The checkpoint is
+[exit codes](resume.md#exit-codes-and-partial-results)). The chunk scratch is
 kept as well, so the same command with `--resume` regenerates `report.html`
 without repeating the segmentation; the images may be changed for it.
 
@@ -482,7 +482,7 @@ Fixed pixel budgets, not molecule count, bound the report:
 | Interactive line charts | plotted points as JSON plus one shared script; static SVG retained |
 
 On the 2 × 2 mm Xenium pancreas crop (2.0 M molecules, two stains, smooth
-outlines), measured from the same kept checkpoint with four threads:
+outlines), measured from the same kept scratch with four threads:
 `report.html` is **40.58 MB**. Sharing identical image payloads keeps it small;
 dataset insets and the full-resolution overview remain. Thumbnails and differently sized/cropped images still need separate
 payloads. The inset side follows tissue density (about 25,000 molecules per

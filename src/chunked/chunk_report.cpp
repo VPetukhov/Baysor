@@ -8,7 +8,7 @@
 #include "baysor/chunked/chunk_stitch.h"
 #include "baysor/chunked/chunk_outputs.h"
 #include "baysor/reporting/report_image.h"
-#include "baysor/utils/checkpoint_io.h"
+#include "baysor/utils/file_io.h"
 #include "baysor/utils/resource_estimate.h"
 
 #include "../reporting/report_internal.h"

@@ -1,7 +1,7 @@
 // `--iters auto`: option parsing, the config key, the parameter dump and the
 // CLI behaviour (the stop equals a fixed --iters run, resume after SIGTERM).
 // The plateau rule and the loop are covered in test_bmm_history.cpp and
-// test_checkpoints.cpp.
+// test_bmm_history.cpp.
 
 #include <gtest/gtest.h>
 

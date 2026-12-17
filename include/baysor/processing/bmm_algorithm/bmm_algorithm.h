@@ -24,8 +24,8 @@ struct BmmHistorySummary {
     std::vector<int> cell_lifespan;
 };
 
-/// Parameters and hooks of one bmm() run: the loop knobs, then the checkpoint
-/// and interruption hooks, whose loop state bmm() reports back.
+/// Parameters and hooks of one bmm() run: the loop knobs and the iteration
+/// hook.
 struct BmmOptions {
     int n_iters = 500;
     int assignment_history_depth = 0;
@@ -34,15 +34,11 @@ struct BmmOptions {
     /// 0: the per-iteration drop threshold, 2.
     int min_molecules_display = 0;
 
-    /// Above 1: the loop state after iteration start_iter - 1 was restored
-    /// (read_bmm_state); the loop skips the initial M-step and continues
-    /// with iteration start_iter.
-    int start_iter = 1;
     /// Called after every iteration, after its M-step, tracing and the
-    /// plateau check. `can_checkpoint`: no assignment history is recorded yet,
-    /// so the loop state can be saved with write_bmm_state. May throw to stop
-    /// the loop.
-    std::function<void(int iter, bool can_checkpoint)> after_iteration;
+    /// plateau check. `outside_history_window`: no assignment history is
+    /// recorded yet (the loop is before the final vote window). May throw to
+    /// stop the loop.
+    std::function<void(int iter, bool outside_history_window)> after_iteration;
     /// `--iters auto`: when the plateau rule fires at iteration t (t <= n_iters
     /// - assignment_history_depth), the loop runs the vote window after it and
     /// stops at t + assignment_history_depth, exactly like `--iters` with that

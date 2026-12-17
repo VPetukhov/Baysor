@@ -139,19 +139,21 @@ previous iteration, so the result is the same at any `--threads`. The previous
 values are kept as a 16-bit copy and the probabilities as 32-bit floats; the
 neighbour sums, normalisation and accumulators use double.
 
-## Long runs: checkpoints and resume
+## Long runs: resume and scratch
 
 Every run keeps its resume state in the chunk scratch: if a run is interrupted
 or fails, rerun the same command with `--resume`; the log of the stopped run
-prints this command. The resumed run keeps finished chunks, the stitch and the
-finalisation fragments and gives the same results as an uninterrupted one.
-Ctrl-C or SIGTERM during a chunk stops the run at the next safe point; no
-checkpoint is written inside a piece's segmentation loop. A successful run
-removes the whole chunk scratch unless `--keep-scratch` is given. The
-checkpoint options (`--checkpoint-interval`, `--checkpoint-dir`,
-`--keep-checkpoints`) and `--no-checkpoints` are currently accepted and have
-no effect on a run. See [Checkpoints and resume](checkpoints.md) for
-`--resume`, exit codes and use with SLURM or workflow managers.
+prints the scratch directory and this command. The resumed run keeps finished
+chunks, the stitch and the finalisation fragments and gives the same results
+as an uninterrupted one. Ctrl-C or SIGTERM during a chunk stops the run at the
+next safe point. **There is no resume point inside a chunk's segmentation
+loop**: with the default 6 GiB limit a piece of up to about 16 million
+molecules is one chunk, whose loop can run for hours. For closer resume
+points, lower `--memory-limit` or use a smaller `--chunk-size`; the piece is
+then cut into more chunks, at the cost of seams. A successful run removes the
+whole chunk scratch unless `--keep-scratch` is given. See [Resume and
+scratch](resume.md) for the resume points, the scratch size and free-space
+check, exit codes and use with SLURM or workflow managers.
 
 ## Progress and logging
 
@@ -176,7 +178,7 @@ Two environment variables control the behaviour:
 | `BAYSOR_NO_PROGRESS` | Set to `1`/`true`/`yes`/`on` to disable the interactive bar even on a terminal. |
 
 On Ctrl-C or SIGTERM the bar line is ended before the interruption messages
-and the resume command are printed (see [Checkpoints and resume](checkpoints.md)).
+and the resume command are printed (see [Resume and scratch](resume.md)).
 
 Warnings and errors go to **stderr** as well as to the log and stdout, so a
 pipeline that keeps only stderr (Nextflow `.command.err`, sopa) still sees the

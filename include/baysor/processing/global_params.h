@@ -59,7 +59,7 @@ struct ProfileTrajectory {
 
 /// Everything a run estimates from its molecules and can share with another
 /// run. Optional parts are absent for stages that did not run (e.g. no MRF
-/// clustering or a graph restored from a checkpoint).
+/// clustering or a graph from another run).
 struct GlobalParams {
     int version = kGlobalParamsVersion;
 

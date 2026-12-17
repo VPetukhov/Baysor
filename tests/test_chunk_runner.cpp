@@ -25,7 +25,7 @@
 #include "baysor/data_loading/components.h"
 #include "baysor/data_loading/data.h"
 #include "baysor/processing/bmm_algorithm/bmm_algorithm.h"
-#include "baysor/processing/bmm_algorithm/checkpoint.h"
+#include "baysor/processing/bmm_algorithm/segmentation_stage.h"
 #include "baysor/processing/bmm_algorithm/molecule_clustering.h"
 #include "baysor/processing/data_processing/initialization.h"
 #include "baysor/processing/data_processing/molecule_order.h"

@@ -50,7 +50,7 @@ EXTERNAL_OPTIONS = {
     "--no-local", "--rm", "--strict", "--check", "--ignore-missing",
     # docker run (user override in the installation page's Docker section)
     "--user",
-    # sbatch (SLURM job script in the checkpoints page)
+    # sbatch (SLURM job script in the resume page)
     "--time", "--requeue", "--signal",
     # Julia-era Baysor flags quoted in the migration guide (docs/migrating.md)
     "--save-polygons", "--no-ncv-estimation",

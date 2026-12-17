@@ -11,7 +11,7 @@
 #include "baysor/processing/data_processing/initialization.h"
 #include "baysor/processing/data_processing/triangulation.h"
 #include "baysor/processing/ncv_fast.h"
-#include "baysor/utils/checkpoint_io.h"
+#include "baysor/utils/file_io.h"
 #include "baysor/utils/general.h"
 #include "baysor/utils/resource_estimate.h"
 #include "baysor/utils/options.h"

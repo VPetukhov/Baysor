@@ -1,6 +1,6 @@
 #include "baysor/utils/scratch_file.h"
 
-#include "baysor/utils/checkpoint_io.h"
+#include "baysor/utils/file_io.h"
 
 #include <algorithm>
 #include <cstring>
@@ -18,6 +18,7 @@ const ScratchKindInfo kKinds[] = {
     {"", "chunks.json", nullptr, kScratchStore, false, false, "chunk store metadata"},
     {"", "chunks.fingerprint", nullptr, kScratchStore, false, false, "chunk store fingerprint"},
     {"", "run_params.toml", nullptr, kScratchRun, false, false, "chunk run parameter dump"},
+    {"", "run_input.fingerprint", nullptr, kScratchRun, false, false, "run input fingerprint"},
     {".nbr", "chunk-", "BAYSORNBR", kScratchFits, true, false, "phase-1 neighbour file"},
     {".nzg", "chunk-", "BAYSORNZGRF", kScratchFits, true, false, "noise graph cache"},
     {".mrf", "chunk-", "BAYSORMRF", kScratchFits, true, false, "MRF input file"},

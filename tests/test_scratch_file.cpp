@@ -14,6 +14,10 @@
 #include <string>
 #include <vector>
 
+#ifdef __linux__
+#include <iterator>
+#endif
+
 namespace {
 
 using namespace baysor;
@@ -145,3 +149,26 @@ TEST(ScratchFile, RemoveScratchRemovesEveryKindAndTemporary) {
     EXPECT_FALSE(std::filesystem::exists(std::filesystem::path(dir) / "final"));
     EXPECT_TRUE(std::filesystem::exists(std::filesystem::path(dir) / "notes.txt"));
 }
+
+#ifdef __linux__
+// A scratch reader whose prefix is refused (truncated, foreign kind or another
+// build) closes its file when it goes out of scope.
+TEST(ScratchFile, RefusedReadClosesTheFile) {
+    baysor_test::TempDir tmp("scratch_fd");
+    const std::string path = tmp.write("text.bin", "hello world, this is not a scratch file");
+    auto open_files = [] {
+        return std::distance(std::filesystem::directory_iterator("/proc/self/fd"),
+                             std::filesystem::directory_iterator{});
+    };
+    const auto before = open_files();
+    for (int i = 0; i < 10; ++i) {
+        try {
+            ScratchReader in(path);
+            in.prefix(ScratchKind::ChunkSeg);
+            FAIL() << "a foreign file accepted";
+        } catch (const std::runtime_error&) {
+        }
+    }
+    EXPECT_EQ(open_files(), before);
+}
+#endif

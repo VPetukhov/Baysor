@@ -4,7 +4,6 @@
 // in progress (for error messages) and test hooks that simulate interruptions
 // and failures at given points.
 
-#include <functional>
 #include <optional>
 #include <string>
 
@@ -23,14 +22,14 @@ namespace run_control {
 /// other thread is started (threads inherit the signal mask).
 ///
 /// The first signal sets the stop flag when the run is in a deferrable stage
-/// (see set_deferrable): the run then stops at the next safe point, writes a
-/// checkpoint and exits with 128 + signal. Outside deferrable stages, and on
-/// a second signal, the process logs the interruption with exit_hint() and
-/// exits immediately with 128 + signal.
+/// (see set_deferrable): the run then stops at the next safe point and exits
+/// with 128 + signal. Outside deferrable stages, and on a second signal, the
+/// process logs the interruption with the exit note and exits immediately
+/// with 128 + signal.
 void install_signal_handling();
 
 /// Whether a signal should wait for the next safe point (true only in stages
-/// that reach a safe point within seconds and write a checkpoint there).
+/// that reach a safe point within seconds).
 void set_deferrable(bool deferrable);
 
 bool stop_requested();
@@ -48,14 +47,8 @@ void throw_if_stopped();
 void set_stage(const std::string& name);
 std::string stage();
 
-/// Called by exit_now before it logs and exits: returns the line to log under
-/// the interruption message (empty for none). A checkpointed run waits here
-/// for the checkpoint being flushed to disk and says how to resume. nullptr to
-/// remove; removing it waits for a call in progress.
-void set_exit_handler(std::function<std::string()> handler);
-/// A second line logged after the exit hint (empty: none), for what the
-/// checkpoint hint does not know: a split run sets which of its components
-/// are complete, a chunked run that its finished chunks are kept.
+/// A second line logged after the interruption message (empty: none): how to
+/// continue the run and where its finished work is kept.
 void set_exit_note(const std::string& note);
 std::string exit_note();
 
@@ -74,11 +67,6 @@ void test_interrupt_point(const std::string& point);
 /// Test hook: with `BAYSOR_TEST=fail_at=<point>`, throws std::runtime_error;
 /// with `fail_at=<point>:oom`, throws std::bad_alloc.
 void test_fail_point(const std::string& point);
-
-/// Parses a duration: a number with an optional unit s, m (minutes) or h,
-/// or a sequence such as "1h30m". A bare number means minutes. Returns
-/// seconds; throws std::invalid_argument.
-double parse_duration_seconds(const std::string& text);
 
 } // namespace run_control
 } // namespace baysor

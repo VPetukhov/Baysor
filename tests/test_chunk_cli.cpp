@@ -1607,7 +1607,7 @@ TEST(ChunkCli, PieceThatFailsADatasetCheckIsReportedAndTheOthersAreMerged) {
     EXPECT_NE((r.out + r.err).find("finished by an earlier run"), std::string::npos) << r.all();
 }
 
-TEST(ChunkCli, ResumeOfAFinishedMultiPieceRunComparesParametersLikeACheckpoint) {
+TEST(ChunkCli, ResumeOfAFinishedMultiPieceRunComparesScratchParameters) {
     TempDir tmp("chunk_cli_resume_params");
     const std::string f = write_two_pieces_split(tmp, "m.csv");
     const std::string args = " -m 10 -s 6 --iters 10 --n-clusters 2";

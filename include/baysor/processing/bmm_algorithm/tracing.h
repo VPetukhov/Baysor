@@ -86,7 +86,7 @@ struct BmmStabilityStats {
 };
 
 /// Calls `field(member)` for every member of `s` in a fixed order: the one
-/// serialization of the stats, used by the checkpoint and the chunk report
+/// serialization of the stats, used by the chunk report
 /// files (`S` is BmmStabilityStats, const or not).
 template<class S, class F>
 void for_each_stability_field(S& s, F&& field) {

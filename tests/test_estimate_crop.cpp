@@ -603,16 +603,15 @@ TEST(CliDryRun, RejectsInvalidCropSpec) {
 }
 
 TEST(CliDryRun, AcceptsTheBoundaryValueOfEveryCheckedOption) {
-    // E-19: five option values are checked by the parser; the valid boundary
+    // E-19: four option values are checked by the parser; the valid boundary
     // of each (the legacy alias, the largest non-default style, the smallest
-    // suffixed size that fits, no interval, the smallest crop target) is
-    // accepted and the dry run proceeds.
+    // suffixed size that fits, the smallest crop target) is accepted and the
+    // dry run proceeds.
     TempDir tmp("cli_option_values");
     Table t = make_two_region_table(100, 100, 10.0, 50.0, 4);
     const std::string path = write_table_csv(tmp, "molecules.csv", t);
     const auto r = run_cli(tmp, "run '" + path + "' -m 3 -s 5 --dry-run --cluster-method ica_mrf"
-                                " --output-style legacy --memory-limit 6144M"
-                                " --checkpoint-interval 0 --crop auto:100");
+                                " --output-style legacy --memory-limit 6144M --crop auto:100");
     ASSERT_EQ(r.exit_code, 0) << r.all();
     EXPECT_NE(r.out.find("Dry run"), std::string::npos) << r.out;
 }
@@ -699,14 +698,13 @@ TEST(CliCrop, PreviewAcceptsCrop) {
 }
 
 // Every dry-run shape: the estimate is printed, the flags are reported and no
-// output directory (or checkpoint directory) is created.
+// output directory is created.
 TEST(CliDryRun, PrintsTheEstimateAndWritesNothing) {
     TempDir tmp("cli_dry_run");
     Table t = make_two_region_table(2000, 2000, 20.0, 200.0, 4);
     const std::string path = write_table_csv(tmp, "molecules.csv", t);
     const std::string cells = write_cells_csv(tmp, "mols.csv", 3, 3);
     const fs::path out = tmp.path / "out";
-    const fs::path ckpt = tmp.path / "ckpt";
     const struct {
         std::string extra;
         const char* line;
@@ -715,17 +713,14 @@ TEST(CliDryRun, PrintsTheEstimateAndWritesNothing) {
         {" --dry-run", "NCV colours      fast"},
         {" --dry-run", "expected counts  on (36 B per molecule)"},
         {" --dry-run --no-expected-counts", "expected counts  off (--no-expected-counts)"},
-        {" --dry-run --resume -p --crop auto:200 --checkpoint-dir '" + ckpt.string() + "'",
-         "plot report      on (-p)"},
-        {" --dry-run --resume -p --crop auto:200 --checkpoint-dir '" + ckpt.string() + "'",
-         "auto crop:"},
+        {" --dry-run --resume -p --crop auto:200", "plot report      on (-p)"},
+        {" --dry-run --resume -p --crop auto:200", "auto crop:"},
     };
     for (const auto& c : cases) {
         const auto r = run_cli(tmp, resume_run_args(cells, out, c.extra));
         ASSERT_EQ(r.exit_code, 0) << c.extra << "\n" << r.all();
         EXPECT_NE(r.all().find(c.line), std::string::npos) << c.extra << "\n" << r.all();
         EXPECT_FALSE(fs::exists(out)) << "a dry run must not create the output directory";
-        EXPECT_FALSE(fs::exists(ckpt));
     }
     // The bigger table reports its molecule count and the fast NCV colours.
     const auto r = run_cli(tmp, "run '" + path + "' -m 5 -s 5 -o '" + out.string() + "' --dry-run");

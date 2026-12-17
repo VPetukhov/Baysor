@@ -297,8 +297,6 @@ TEST(Cov5Cli, InvalidInvocationsFailWithMessage) {
         {"run " + csv + " -m 10 -s 2.5 --cluster-method kmeans", 105, {"cluster_method must be one of"}},
         {"run " + csv + " -m 10 -s 2.5 --memory-limit 6X", 105, {"unknown memory size suffix"}},
         {"run " + csv + " -m 10 -s 2.5 --memory-limit 0G", 105, {"expected a positive memory size"}},
-        {"run " + csv + " -m 10 -s 2.5 --checkpoint-interval 5q", 105, {"invalid duration"}},
-        {"run " + csv + " -m 10 -s 2.5 --checkpoint-interval -5", 105, {"invalid duration"}},
         {"run " + csv + " -m 10 -s 2.5 --crop dense", 105, {"Invalid --crop value"}},
         {"run " + csv + " -m 10 -s 2.5 --crop auto:0", 105, {"positive integer"}},
         {"run " + csv + " -m 10", 1, {"Either prior_segmentation or --scale must be provided."}},
@@ -565,10 +563,10 @@ TEST(Cov5CliRun, PlotHtmlWriteFailuresAreReported) {
                        "segmentation_params.dump.toml"});
 }
 
-// The reports are an optional stage of a checkpointed run: after a report
-// failure (exit 3) the same command with --resume writes them from the kept
-// checkpoint. Stain images only affect the reports, so they may be added on
-// resume without the parameter check refusing the checkpoint.
+// The reports are an optional stage of a run: after a report failure (exit 3)
+// the same command with --resume writes them from the kept chunk scratch.
+// Stain images only affect the reports, so they may be added on resume
+// without the parameter check refusing the scratch.
 TEST(Cov5CliRun, ResumeAfterReportFailureWritesTheReportsWithNewImages) {
     TempDir tmp("run_plot_resume");
     auto csv = write_wide_csv(tmp, 20);
@@ -654,14 +652,16 @@ TEST(Cov5CliRun, ZeroCellsGuardStopsBeforeOutputs) {
     // Stop before writing the segmentation table and count matrix.
     EXPECT_FALSE(fs::exists(out / "segmentation.csv"));
     EXPECT_FALSE(fs::exists(out / "segmentation_counts.loom"));
-    // Resuming cannot help: the checkpoint is removed; the error is in the log.
+    // The error is in the log and no output or legacy checkpoint directory
+    // is left.
     EXPECT_FALSE(fs::exists(out / "checkpoint"));
     EXPECT_NE(read_text_file(out / "segmentation_log.log").find("0 cells"), std::string::npos);
 }
 
 // Invalid input stops after the log and the parameter dump are written: the
-// error goes to stderr and to the log, and no checkpoint is left.
-TEST(Cov5CliRun, InvalidInputStopsWithoutACheckpoint) {
+// error goes to stderr and to the log, no scratch is started and no resume
+// hint is printed.
+TEST(Cov5CliRun, InvalidInputStopsWithoutScratch) {
     TempDir tmp("run_invalid_input");
     std::string csv = "x,y,gene\n";
     for (int i = 0; i < 200; ++i) {
@@ -677,6 +677,7 @@ TEST(Cov5CliRun, InvalidInputStopsWithoutACheckpoint) {
     EXPECT_NE(r.err.find("--ignore-input-errors"), std::string::npos) << r.err;
     EXPECT_EQ(r.out.find("Input validation failed"), std::string::npos) << r.out;
     EXPECT_NE(read_text_file(out / "segmentation_log.log").find("Input validation failed"), std::string::npos);
+    EXPECT_FALSE(fs::exists(out / "chunks"));
     EXPECT_FALSE(fs::exists(out / "checkpoint"));
     EXPECT_EQ(r.err.find("--resume"), std::string::npos) << r.err;
 }
@@ -805,8 +806,7 @@ TEST(Cov5CliRun, ExpectedCountsParquetAndTsvFiles) {
 // cmd_run releases MoleculeData's coordinates for the segmentation loop and
 // restores them from the loop's position matrix afterwards. The molecule
 // table must carry the input coordinates bit for bit (2D and 3D; with MRF
-// clustering and a checkpoint every iteration, whose payload swaps the
-// cluster labels).
+// clustering and the chunk scratch files).
 TEST(Cov5CliRun, CoordinatesAreRestoredBitForBitAfterTheSegmentation) {
     for (bool with_z : {false, true}) {
         SCOPED_TRACE(with_z ? "3D" : "2D");

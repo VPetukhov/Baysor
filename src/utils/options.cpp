@@ -2,7 +2,7 @@
 
 #include <limits>
 #include "baysor/utils/general.h"
-#include "baysor/utils/checkpoint_io.h"
+#include "baysor/utils/file_io.h"
 #include "baysor/utils/docs_links.h"
 
 #include <fstream>
@@ -747,7 +747,7 @@ namespace {
 
 /// Coordinate bounds are written with enough digits to reproduce the exact
 /// double (an automatic crop records its window here; a resumed run reads it
-/// back from the checkpoint): at least 10 significant digits, more when 10 do
+/// back from the scratch): at least 10 significant digits, more when 10 do
 /// not round-trip. Infinite bounds keep the plain `inf` / `-inf` text of
 /// earlier versions.
 /// True when every `[chunks]` option is still at its default value: the

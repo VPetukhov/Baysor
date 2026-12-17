@@ -9,13 +9,13 @@
 #include "baysor/chunked/chunks.h"
 #include "baysor/data_loading/data.h"
 #include "baysor/data_loading/dataset_checks.h"
-#include "baysor/processing/bmm_algorithm/checkpoint.h"
+#include "baysor/utils/run_params.h"
 #include "baysor/chunked/chunk_report.h"
 #include "baysor/reporting/qc_flags.h"
 #include "baysor/reporting/output_stage.h"
 #include "baysor/reporting/report_image.h"
 #include "baysor/reporting/reports.h"
-#include "baysor/utils/checkpoint_io.h"
+#include "baysor/utils/file_io.h"
 #include "baysor/utils/general.h"
 #include "baysor/utils/options.h"
 #include "baysor/utils/resource_estimate.h"
@@ -764,7 +764,8 @@ struct ChunkedRun {
     const RunArgs& args;
     const OutputPaths& out_paths;
     const std::string& cli_cmd;
-    RunCheckpoints& checkpoints;
+    bool resume_requested = false;
+    const std::string& resume_command;
     const std::vector<StainImageSpec>& stain_specs;
     const TissueComponents& tissue;
     ChunkPreparation& chunk_work;
@@ -1283,50 +1284,70 @@ struct ChunkedRun {
     int run() {
         using run_control::set_stage;
         run_started = std::chrono::steady_clock::now();
-        resume = checkpoints.options().resume;
+        resume = resume_requested;
         scratch_dir = chunk_scratch_dir(opts.chunks, args.output);
         namespace fs = std::filesystem;
         const std::string params_path = scratch_path(scratch_dir, ScratchKind::RunParams);
+        const std::string input_path = scratch_path(scratch_dir, ScratchKind::RunInput);
         const std::string params_now = params_toml_string(opts, "");
+        const std::string input_now = input_files_fingerprint(coordinates, opts.prior);
+        auto read_text = [](const std::string& path) {
+            std::string text;
+            std::ifstream in(path);
+            if (in) {
+                std::ostringstream ss;
+                ss << in.rdbuf();
+                text = ss.str();
+            }
+            while (!text.empty() && (text.back() == '\n' || text.back() == '\r')) text.pop_back();
+            return text;
+        };
         auto join_diffs = [](const std::vector<std::string>& items) {
             std::string out;
             for (const auto& item : items) out += (out.empty() ? "" : "; ") + item;
             return out;
         };
+        // The one resume hint: printed by every interruption and failure that
+        // leaves the scratch to continue from, also before the store.
+        run_control::set_exit_note("The run's scratch is kept in '" + scratch_dir +
+                                   "'. To continue the run, run: " + resume_command);
         bool resegment_for_outputs = false;
+        auto write_records = [&]() {
+            write_text_file_atomically(params_path, params_now + "\n");
+            write_text_file_atomically(input_path, input_now + "\n");
+        };
         if (!resume) {
             std::error_code ec;
             fs::create_directories(scratch_dir, ec);
             remove_scratch(scratch_dir, /*whole=*/false);
-            write_text_file_atomically(params_path, params_now + "\n");
+            write_records();
         } else {
-            std::string saved;
-            {
-                std::ifstream in(params_path);
-                if (in) {
-                    std::ostringstream ss;
-                    ss << in.rdbuf();
-                    saved = ss.str();
-                }
-            }
-            while (!saved.empty() && (saved.back() == '\n' || saved.back() == '\r')) saved.pop_back();
+            const std::string saved = read_text(params_path);
             if (saved.empty()) {
-                // A scratch without the run parameters of an earlier attempt:
-                // start its results from the beginning (the store may still be
-                // reused by its own fingerprint).
+                // No scratch of an earlier run to continue from: start from the
+                // beginning (the store may still be reused by its fingerprint).
+                spdlog::warn("--resume: no earlier run found in '{}', starting from the "
+                             "beginning.", scratch_dir);
                 std::error_code ec;
                 fs::create_directories(scratch_dir, ec);
                 remove_scratch(scratch_dir, /*whole=*/false);
-                write_text_file_atomically(params_path, params_now + "\n");
+                write_records();
             } else {
                 const ParamDiffs diffs =
                     compare_run_params(saved, params_now, "in the chunk scratch");
                 if (!diffs.result.empty()) {
-                    throw CheckpointMismatch(
+                    throw std::runtime_error(
                         "Cannot resume the chunked run in '" + scratch_dir +
                         "': the parameters differ: " + join_diffs(diffs.result) +
                         ". Run with the original parameters, or without --resume to start from "
                         "the beginning.");
+                }
+                const std::string saved_input = read_text(input_path);
+                if (!saved_input.empty() && saved_input != input_now) {
+                    throw std::runtime_error(
+                        "Cannot resume the chunked run in '" + scratch_dir +
+                        "': the input data differ. Run with the original input, or without "
+                        "--resume to start from the beginning.");
                 }
                 if (!diffs.output.empty()) {
                     spdlog::info("Output options changed ({}): they cannot affect the "
@@ -1342,7 +1363,7 @@ struct ChunkedRun {
                 }
                 std::error_code ec;
                 fs::create_directories(scratch_dir, ec);
-                write_text_file_atomically(params_path, params_now + "\n");
+                write_records();
             }
         }
         reuse_chunks = resume && !resegment_for_outputs;
@@ -1387,12 +1408,7 @@ struct ChunkedRun {
         plan_report_sample();
 
         // Every piece: segment its chunks, fit its fast colours and stitch it.
-        run_control::set_exit_note(
-            "The finished chunks are kept: re-run with --resume to continue the run.");
         for (int c = 1; c <= static_cast<int>(runs.size()); ++c) run_piece(c);
-        run_control::set_exit_note(
-            "The pieces are complete and kept; --resume finishes the run: " +
-            checkpoints.resume_command());
         // The run's shared output files, written once from the chunks'
         // fragments; then the pieces' cell offsets (the same numbering) for the
         // report and run_info.
@@ -1415,9 +1431,7 @@ struct ChunkedRun {
                 spdlog::error("The run completed with errors (see above). The molecule table, cell "
                               "stats and count matrix are complete.");
             }
-            spdlog::error("The chunk scratch is kept in '{}'. To redo the failed steps without "
-                          "repeating the segmentation, run: {}", scratch_dir,
-                          checkpoints.resume_command());
+            spdlog::error("{}", run_control::exit_note());
         }
         clean_scratch(failed);
         if (report_failed) return kExitCompletedWithErrors;
@@ -1433,13 +1447,14 @@ int run_chunked_run(
     const RunArgs& args,
     const OutputPaths& out_paths,
     const std::string& cli_cmd,
-    RunCheckpoints& checkpoints,
+    bool resume,
+    const std::string& resume_command,
     int n_threads,
     const std::vector<StainImageSpec>& stain_specs,
     const TissueComponents& tissue,
     ChunkPreparation& chunk_work
 ) {
-    ChunkedRun run{coordinates, opts, args, out_paths, cli_cmd, checkpoints, stain_specs,
+    ChunkedRun run{coordinates, opts, args, out_paths, cli_cmd, resume, resume_command, stain_specs,
                    tissue, chunk_work};
     run.n_threads = n_threads;
     return run.run();

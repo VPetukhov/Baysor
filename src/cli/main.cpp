@@ -25,7 +25,6 @@
 #include "baysor/processing/data_processing/initialization.h"
 #include "baysor/processing/data_processing/molecule_order.h"
 #include "baysor/processing/bmm_algorithm/bmm_algorithm.h"
-#include "baysor/processing/bmm_algorithm/checkpoint.h"
 #include "baysor/processing/bmm_algorithm/molecule_clustering.h"
 #include "baysor/processing/bmm_algorithm/segmentation_stage.h"
 #include "baysor/processing/utils/utils.h"
@@ -38,7 +37,7 @@
 #include "baysor/reporting/report_image.h"
 #include "baysor/reporting/reports.h"
 
-#include "baysor/utils/checkpoint_io.h"
+#include "baysor/utils/file_io.h"
 #include "baysor/utils/general.h"
 #include "baysor/utils/run_control.h"
 #include "baysor/utils/thread_pool.h"
@@ -366,14 +365,10 @@ struct CliArgs {
     std::string run_cluster_method;
     std::string run_memory_limit;
     std::string run_crop;
-    std::string run_checkpoint_dir;
-    std::string run_checkpoint_interval = "30m";
     bool run_plot = false;
     bool run_skip_ncv_color = false;
     bool run_dry_run = false;
     bool run_resume = false;
-    bool run_no_checkpoints = false;
-    bool run_keep_checkpoints = false;
 
     std::string prev_coordinates, prev_output = "preview.html", prev_crop;
     std::string sf_coordinates, sf_output = "ncvs.loom";
@@ -653,21 +648,9 @@ void register_subcommands(CLI::App& app, CliArgs& args, RunOptions& opts, bool h
     add_threads_option(opts_run, opts);
     add_image_options(opts_run, args, opts);
 
-    auto* resume_flag = opts_run->add_flag("--resume", args.run_resume,
-        "Continue an interrupted run from its checkpoint (starts from the beginning if there is none)");
-    auto* no_checkpoints_flag = opts_run->add_flag("--no-checkpoints", args.run_no_checkpoints,
-        "Do not write checkpoints");
-    resume_flag->excludes(no_checkpoints_flag);
-    opts_run->add_option("--checkpoint-interval", args.run_checkpoint_interval,
-        "Time between checkpoints during the segmentation iterations, e.g. 30m, 1h, 90s; "
-        "0 = checkpoints only after molecule clustering and after segmentation (default: 30m)")
-        ->check(checked_value([](const std::string& value) {
-            run_control::parse_duration_seconds(value);
-        }));
-    opts_run->add_option("--checkpoint-dir", args.run_checkpoint_dir,
-        "Checkpoint directory (default: <output>/checkpoint)");
-    opts_run->add_flag("--keep-checkpoints", args.run_keep_checkpoints,
-        "Keep the checkpoint after a successful run");
+    opts_run->add_flag("--resume", args.run_resume,
+        "Continue an interrupted run from its chunk scratch (starts from the beginning if "
+        "there is none)");
 
     // ---- preview ----
     CLI::App* opts_preview = add_subcommand(app, "preview", "Plot a dataset preview");
@@ -863,25 +846,17 @@ int dispatch_run(CliArgs& args, RunOptions& opts, const PlatformPreset& preset, 
     run_args.count_matrix_format = args.run_count_format;
     run_args.crop = args.run_crop;
     run_args.notes = platform_notes;
-    CheckpointOptions checkpoint_opts;
-    checkpoint_opts.interval_seconds = run_control::parse_duration_seconds(args.run_checkpoint_interval);
     // After the option checks and before anything is written: a dry run creates
-    // no output directory, log or checkpoint.
+    // no output directory or log.
     if (args.run_dry_run) {
         for (const auto& note : platform_notes) spdlog::info("{}", note);
         return dry_run(resolved_run_input, opts, run_args, n_threads);
     }
-    checkpoint_opts.enabled = !args.run_no_checkpoints;
-    checkpoint_opts.resume = args.run_resume;
-    checkpoint_opts.keep = args.run_keep_checkpoints;
-    checkpoint_opts.dir = args.run_checkpoint_dir.empty()
-        ? (std::filesystem::path(args.run_output) / "checkpoint").string()
-        : args.run_checkpoint_dir;
 
     // The command that resumes this run (no second --resume on a resumed run).
     const std::string resume_cmd = cli_cmd + (args.run_resume ? "" : " --resume");
 
-    return run_command(resolved_run_input, opts, run_args, checkpoint_opts, cli_cmd, resume_cmd,
+    return run_command(resolved_run_input, opts, run_args, args.run_resume, cli_cmd, resume_cmd,
                        n_threads);
 }
 

@@ -222,7 +222,8 @@ endif()
 # --- Library target ---
 add_library(baysor_lib
     # Utils
-    src/utils/checkpoint_io.cpp
+    src/utils/file_io.cpp
+    src/utils/run_params.cpp
     src/utils/general.cpp
     src/utils/jpeg2000.cpp
     src/utils/options.cpp
@@ -273,7 +274,6 @@ add_library(baysor_lib
     # Processing - bmm_algorithm
     src/processing/bmm_algorithm/bmm_algorithm.cpp
     src/processing/bmm_algorithm/segmentation_stage.cpp
-    src/processing/bmm_algorithm/checkpoint.cpp
     src/processing/bmm_algorithm/expected_counts.cpp
     src/processing/bmm_algorithm/gene_pair_matrix.cpp
     src/processing/bmm_algorithm/molecule_clustering.cpp
@@ -371,7 +371,7 @@ add_custom_target(baysor_git_commit
     COMMENT "Recording the git commit")
 add_dependencies(baysor baysor_git_commit)
 target_include_directories(baysor PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
-# The library writes run_info.json and the checkpoint version too (the split and
+# The library writes run_info.json and the version too (the split and
 # chunked drivers say who they are), so it sees the same version and commit.
 add_dependencies(baysor_lib baysor_git_commit)
 target_include_directories(baysor_lib PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
@@ -418,20 +418,19 @@ if(BAYSOR_WITH_TESTS)
     # ctest entry, so `ctest -L cli` selects them.  The filter follows the
     # suite names (mostly `*Cli`) plus the tests that run the binary under a
     # different name.
-    set(BAYSOR_CLI_TESTS "CliCheckpoints.*:CliDryRun.*:CliCrop.*:CliEstimateCrop.*:ItersAutoCli.*:Cov5Cli*:NcvColorCli.*:Bug1_Cli.*:ChunkCli.*:ChunkReportCli.*:ComponentsCli.*:DetCli.*:MoleculeOrderCli.*:NcvFastCli.*:PlatformCli.*:Bug2IcaFallback.Cli*:Bug117PriorConsistency.*:Atera.PresetResolvesManifestLogsAndCliCanRunIt")
+    set(BAYSOR_CLI_TESTS "CliResume.*:CliDryRun.*:CliCrop.*:CliEstimateCrop.*:ItersAutoCli.*:Cov5Cli*:NcvColorCli.*:Bug1_Cli.*:ChunkCli.*:ChunkReportCli.*:ComponentsCli.*:DetCli.*:MoleculeOrderCli.*:NcvFastCli.*:PlatformCli.*:Bug2IcaFallback.Cli*:Bug117PriorConsistency.*:Atera.PresetResolvesManifestLogsAndCliCanRunIt")
     add_test(NAME baysor_tests COMMAND baysor_tests --gtest_filter=-${BAYSOR_CLI_TESTS})
     set_tests_properties(baysor_tests PROPERTIES TIMEOUT 900
         ENVIRONMENT "TMPDIR=${CMAKE_BINARY_DIR}/test-tmp")
     add_test(NAME baysor_cli_tests COMMAND baysor_tests --gtest_filter=${BAYSOR_CLI_TESTS})
     set_tests_properties(baysor_cli_tests PROPERTIES TIMEOUT 900 LABELS cli
         ENVIRONMENT "TMPDIR=${CMAKE_BINARY_DIR}/test-tmp")
-    # E-30 / TRUN-OD-4: the resume matrix and the BMM checkpoint run a second
-    # time with 64-bit molecule indices (the wide instantiations of the
-    # checkpoint code, the test part of D-3). `run_cli` passes the environment
-    # on to the `baysor` child.
-    add_test(NAME baysor_checkpoint_wide
-        COMMAND baysor_tests --gtest_filter=CliCheckpoints.*:BmmCheckpoint.*)
-    set_tests_properties(baysor_checkpoint_wide PROPERTIES TIMEOUT 900
+    # E-30 / TRUN-OD-4: the resume matrix and the BMM loop tests run a second
+    # time with 64-bit molecule indices (the wide instantiations, the test
+    # part of D-3). `run_cli` passes the environment on to the `baysor` child.
+    add_test(NAME baysor_resume_wide
+        COMMAND baysor_tests --gtest_filter=CliResume.*:BmmHistorySummary.*:BmmAutoStop.*)
+    set_tests_properties(baysor_resume_wide PROPERTIES TIMEOUT 900
         ENVIRONMENT "TMPDIR=${CMAKE_BINARY_DIR}/test-tmp;BAYSOR_FORCE_WIDE_INDICES=1")
 endif()
 
