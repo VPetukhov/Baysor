@@ -1728,29 +1728,46 @@ MrfChunkGraph load_mrf_graph(const std::string& dir, const ChunkPhase1Info& info
     return read_mrf_fit_graph(dir, info);
 }
 
+/// The core molecules of one chunk grouped by gene in increasing molecule
+/// order (the CSR of the monolith's M-step): each gene's sums therefore see
+/// its molecules in the same order at any thread count, and one worker owns a
+/// gene's sum, so no atomics and no bit change.
+struct ProfileGeneIndex {
+    std::vector<std::int64_t> offsets;
+    std::vector<NarrowMoleculeIndex> molecules;
+};
+
+void build_profile_gene_index(const MrfInput& input, const std::vector<std::uint8_t>& core,
+                              int n_genes, ProfileGeneIndex* out) {
+    out->molecules = detail::molecules_by_gene<NarrowMoleculeIndex>(
+        input.genes, n_genes, out->offsets,
+        [&](std::size_t i) { return core[i] != 0; });
+}
+
 /// Add the core molecules' confidence-weighted probabilities to the profile
-/// sums, in molecule order (the order of the monolith's gene-wise M-step).
-/// Workers own disjoint genes (`gene % threads == worker`), so every
-/// (cluster, gene) sum sees its molecules in the same order at any thread
-/// count and the result is bitwise the monolith's.
-void accumulate_profile_sums(const MrfInput& input, const std::vector<std::uint8_t>* core,
+/// sums, in gene-wise molecule order (the order of the monolith's M-step).
+/// Workers own disjoint genes, so every (cluster, gene) sum adds its molecules
+/// in the same order at any thread count and the result is bitwise the
+/// monolith's. The old row scan had every worker walk the whole chunk.
+void accumulate_profile_sums(const MrfInput& input, const ProfileGeneIndex& index,
                              const float* probs, int n_clusters, Eigen::MatrixXd* sums) {
-    const int n_threads = std::max(1, thread_pool_size());
-    auto add_rows = [&](int worker) {
-        for (std::int64_t i = 0; i < input.n_rows; ++i) {
-            if (core != nullptr && !(*core)[static_cast<std::size_t>(i)]) continue;
-            const int g0 = input.genes[static_cast<std::size_t>(i)] - 1;
-            if (g0 < 0 || g0 % n_threads != worker) continue;
-            const double conf = input.confidence[static_cast<std::size_t>(i)];
+    const int n_genes = static_cast<int>(index.offsets.size()) - 1;
+    auto add_gene = [&](int g) {
+        const std::int64_t end = index.offsets[static_cast<std::size_t>(g) + 1];
+        for (std::int64_t j = index.offsets[static_cast<std::size_t>(g)]; j < end; ++j) {
+            const std::size_t i =
+                static_cast<std::size_t>(index.molecules[static_cast<std::size_t>(j)]);
+            const double conf = input.confidence[i];
+            const float* p = probs + i * static_cast<std::size_t>(n_clusters);
             for (int k = 0; k < n_clusters; ++k)
-                (*sums)(k, g0) += conf * probs[static_cast<std::size_t>(i) * n_clusters + k];
+                (*sums)(k, g) += conf * static_cast<double>(p[k]);
         }
     };
-    if (n_threads == 1) {
-        add_rows(0);
+    if (thread_pool_size() <= 1) {
+        for (int g = 0; g < n_genes; ++g) add_gene(g);
         return;
     }
-    parallel_for_static(0, n_threads, add_rows);
+    parallel_for(0, n_genes, 16, add_gene);
 }
 
 /// Read a probabilities file into `buffer`, which a streamed fit reuses.
@@ -1923,7 +1940,6 @@ ProfileFitResult fit_profile_chunks(const std::string& dir,
         options.profile_probabilities_in_memory, options.profile_graphs_in_memory);
     const bool in_memory = residency.probabilities_in_memory;
     const bool graphs_in_memory = residency.resident_chunks == static_cast<int>(chunks.size());
-    const bool any_graphs_in_memory = residency.resident_chunks > 0;
     result.probabilities_in_memory = in_memory;
     result.graphs_in_memory = graphs_in_memory;
     result.em_budget_bytes = residency.budget_bytes;
@@ -1944,19 +1960,11 @@ ProfileFitResult fit_profile_chunks(const std::string& dir,
                          static_cast<int>(chunks.size()), residency);
     }
 
-    // The resident chunks' arrays. They are read after the gene-pair start (see
-    // below), so the fit's largest fixed block never meets the resident set.
+    // The resident chunks' arrays, read once in the gene-pair start below and
+    // kept for the iterations: a resident chunk is decoded once per fit, not
+    // once for the start and again for the loop.
     std::vector<MrfInput> resident_inputs(chunks.size());
     std::vector<MrfChunkGraph> resident_graphs(chunks.size());
-    auto load_resident = [&]() {
-        if (!any_graphs_in_memory) return;
-        for (std::size_t c = 0; c < chunks.size(); ++c) {
-            if (!residency.chunk_resident[c]) continue;
-            const ChunkPhase1Info& info = chunks[c];
-            resident_inputs[c] = read_mrf_input(dir, info.chunk_id, info.rows);
-            resident_graphs[c] = read_mrf_fit_graph(dir, info);
-        }
-    };
 
     // The streamed reads reuse one set of buffers, sized once to the largest
     // chunk. The chunk order repeats every iteration, so from the second
@@ -1978,20 +1986,25 @@ ProfileFitResult fit_profile_chunks(const std::string& dir,
     Eigen::MatrixXd dense_matrix;
     Eigen::SparseMatrix<double> sparse_matrix;
     std::vector<std::int64_t> gene_counts(static_cast<std::size_t>(n_genes), 0);
-    // The gene-pair start streams every chunk, resident or not: its builders
-    // size their row loops by the input vectors, so it reads exact vectors, and
-    // running it before the resident set is loaded keeps the fit's largest
-    // fixed block (the gene matrices of a dense or sparse panel) away from the
-    // resident data. The resident chunks are read once more below; that read
-    // happens once per fit, against the 98 iterations it saves.
+    // The gene-pair start reads each chunk once: a resident chunk is loaded
+    // into its iteration arrays and stays there, a streamed one uses the
+    // reusable streamed buffers the iterations read too. Both paths go through
+    // the same file readers; there is no second decode of a resident chunk.
     for (std::size_t c = 0; c < chunks.size(); ++c) {
         const ChunkPhase1Info& info = chunks[c];
-        MrfInput temp_input;
-        MrfChunkGraph temp_graph;
-        temp_input = read_mrf_input(dir, info.chunk_id, info.rows);
-        temp_graph = read_mrf_fit_graph(dir, info);
-        const MrfInput* input = &temp_input;
-        const MrfChunkGraph* chunk = &temp_graph;
+        const MrfInput* input = nullptr;
+        const MrfChunkGraph* chunk = nullptr;
+        if (residency.chunk_resident[c]) {
+            resident_inputs[c] = read_mrf_input(dir, info.chunk_id, info.rows);
+            resident_graphs[c] = read_mrf_fit_graph(dir, info);
+            input = &resident_inputs[c];
+            chunk = &resident_graphs[c];
+        } else {
+            read_mrf_input_into(dir, info.chunk_id, info.rows, &streamed_input);
+            read_mrf_fit_graph_into(dir, info, &streamed_graph);
+            input = &streamed_input;
+            chunk = &streamed_graph;
+        }
         const std::vector<std::uint8_t>* core = &chunk->core;
         // The gene frequencies of the rows the fit sees: the hash start below
         // must be the monolith's, which counts its molecules' genes.
@@ -2030,9 +2043,16 @@ ProfileFitResult fit_profile_chunks(const std::string& dir,
     release_free_heap();
     if (exprs.size() == 0)
         exprs = detail::hash_initial_profiles(gene_counts, n_clusters);
-    // Now that the gene-pair start's fixed block is gone, take the resident
-    // chunks' arrays; the EM iterations only add the streamed chunk on top.
-    load_resident();
+
+    // The resident chunks' gene indexes are built once here; a streamed chunk
+    // builds its index on load, in the same reusable scratch.
+    std::vector<ProfileGeneIndex> resident_gene_index(chunks.size());
+    for (std::size_t c = 0; c < chunks.size(); ++c) {
+        if (residency.chunk_resident[c])
+            build_profile_gene_index(resident_inputs[c], resident_graphs[c].core, n_genes,
+                                     &resident_gene_index[c]);
+    }
+    ProfileGeneIndex streamed_gene_index;
 
     // ------------------------------------------------ initial probabilities
     // The resident chunks' probabilities stay in their own vectors; the others
@@ -2130,8 +2150,14 @@ ProfileFitResult fit_profile_chunks(const std::string& dir,
             total.max_diff = std::max(total.max_diff, stats.max_diff);
             total.changed += stats.changed;
             total.above_tol_counted += stats.above_tol_counted;
-            const std::vector<std::uint8_t>* core = &chunk->core;
-            accumulate_profile_sums(*input, core, probs, n_clusters, &sums);
+            const ProfileGeneIndex* gene_index = nullptr;
+            if (residency.chunk_resident[c]) {
+                gene_index = &resident_gene_index[c];
+            } else {
+                build_profile_gene_index(*input, chunk->core, n_genes, &streamed_gene_index);
+                gene_index = &streamed_gene_index;
+            }
+            accumulate_profile_sums(*input, *gene_index, probs, n_clusters, &sums);
             if (!residency.probabilities_resident[c])
                 write_probabilities(chunk_mrf_probabilities_path(dir, info.chunk_id), probs,
                                     prob_count);
