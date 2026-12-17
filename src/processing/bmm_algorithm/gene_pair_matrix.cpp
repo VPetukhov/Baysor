@@ -17,12 +17,15 @@ Eigen::MatrixXd detail::dense_gene_pair_weights(
     const MoleculeGraph& adj_list,
     const std::vector<std::uint8_t>* core,
     double confidence_threshold,
-    int n_genes_arg
+    int n_genes_arg,
+    std::int64_t n_rows
 ) {
-    const std::int64_t n = static_cast<std::int64_t>(genes.size());
+    const std::int64_t n = n_rows < 0
+        ? static_cast<std::int64_t>(genes.size())
+        : std::min(n_rows, static_cast<std::int64_t>(genes.size()));
     // No molecules means no genes to take a maximum of (a crop can leave none).
     const int n_genes = n_genes_arg > 0 ? n_genes_arg
-        : (genes.empty() ? 0 : *std::max_element(genes.begin(), genes.end()));  // 1-based max
+        : (n == 0 ? 0 : *std::max_element(genes.begin(), genes.begin() + n));  // 1-based max
 
     Eigen::MatrixXd cor_mat = Eigen::MatrixXd::Zero(n_genes, n_genes);
     std::vector<int> counts_per_gene(n_genes, 0);
@@ -89,11 +92,15 @@ Eigen::SparseMatrix<double> sparse_gene_pair_weights(
     const MoleculeGraph& adj_list,
     const std::vector<std::uint8_t>* core,
     double confidence_threshold,
-    int n_genes_arg
+    int n_genes_arg,
+    std::int64_t n_rows
 ) {
-    const std::int64_t n = static_cast<std::int64_t>(genes.size());
+    const std::int64_t n = n_rows < 0
+        ? static_cast<std::int64_t>(genes.size())
+        : std::min(n_rows, static_cast<std::int64_t>(genes.size()));
     const int n_genes = n_genes_arg > 0
-        ? n_genes_arg : *std::max_element(genes.begin(), genes.end());
+        ? n_genes_arg
+        : (n == 0 ? 0 : *std::max_element(genes.begin(), genes.begin() + n));
 
     // Source molecules above the confidence threshold, grouped by gene in
     // molecule order. With `core` only core sources are used.
@@ -107,7 +114,7 @@ Eigen::SparseMatrix<double> sparse_gene_pair_weights(
     std::vector<std::int64_t> gene_offsets;
     const std::vector<std::int64_t> mols_by_gene = detail::molecules_by_gene<std::int64_t>(
         genes, n_genes, gene_offsets,
-        [&](std::size_t gi) { return !source_skipped(static_cast<std::int64_t>(gi)); });
+        [&](std::size_t gi) { return !source_skipped(static_cast<std::int64_t>(gi)); }, n);
 
     // Row g2 (the column g2 of the transpose): summed neighbour edge weights
     // per neighbour gene, accumulated in the same order as the dense builder,

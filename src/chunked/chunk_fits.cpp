@@ -1741,7 +1741,7 @@ void build_profile_gene_index(const MrfInput& input, const std::vector<std::uint
                               int n_genes, ProfileGeneIndex* out) {
     out->molecules = detail::molecules_by_gene<NarrowMoleculeIndex>(
         input.genes, n_genes, out->offsets,
-        [&](std::size_t i) { return core[i] != 0; });
+        [&](std::size_t i) { return core[i] != 0; }, input.n_rows);
 }
 
 /// Add the core molecules' confidence-weighted probabilities to the profile
@@ -2017,12 +2017,14 @@ ProfileFitResult fit_profile_chunks(const std::string& dir,
         }
         if (dense) {
             Eigen::MatrixXd part = detail::dense_gene_pair_weights(
-                input->genes, input->confidence, chunk->graph, core, 0.95, n_genes);
+                input->genes, input->confidence, chunk->graph, core, 0.95, n_genes,
+                input->n_rows);
             if (dense_matrix.size() == 0) dense_matrix = std::move(part);
             else dense_matrix += part;
         } else {
             Eigen::SparseMatrix<double> part = detail::sparse_gene_pair_weights(
-                input->genes, input->confidence, chunk->graph, core, 0.95, n_genes);
+                input->genes, input->confidence, chunk->graph, core, 0.95, n_genes,
+                input->n_rows);
             if (sparse_matrix.size() == 0) sparse_matrix = std::move(part);
             else sparse_matrix += part;
         }

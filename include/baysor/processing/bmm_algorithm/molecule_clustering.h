@@ -104,18 +104,24 @@ namespace detail {
 
 /// Molecules with a known gene, grouped by gene in increasing molecule order
 /// (CSR): `offsets` gets n_genes + 1 entries and the returned vector holds the
-/// molecules of the 1-based gene g in [offsets[g], offsets[g + 1]). keep(i)
-/// selects the molecules.
+/// molecules of the 0-based gene column g in [offsets[g], offsets[g + 1]).
+/// keep(i) selects the molecules. `n_rows` limits the read to the first rows
+/// of a reusable buffer (-1: all of `genes`), so a stream read whose vectors
+/// keep their capacity never groups stale rows of an earlier chunk.
 template<class IdxT, class Keep>
 std::vector<IdxT> molecules_by_gene(const std::vector<int>& genes, int n_genes,
-                                    std::vector<std::int64_t>& offsets, Keep keep) {
+                                    std::vector<std::int64_t>& offsets, Keep keep,
+                                    std::int64_t n_rows = -1) {
+    const std::size_t n = n_rows < 0
+        ? genes.size()
+        : std::min(static_cast<std::size_t>(n_rows), genes.size());
     offsets.assign(static_cast<std::size_t>(n_genes) + 1, 0);
-    for (std::size_t i = 0; i < genes.size(); ++i)
+    for (std::size_t i = 0; i < n; ++i)
         if (keep(i) && genes[i] >= 1) ++offsets[static_cast<std::size_t>(genes[i])];
     std::partial_sum(offsets.begin(), offsets.end(), offsets.begin());
     std::vector<IdxT> mols(static_cast<std::size_t>(offsets.back()));
     std::vector<std::int64_t> next(offsets.begin(), offsets.end() - 1);
-    for (std::size_t i = 0; i < genes.size(); ++i) {
+    for (std::size_t i = 0; i < n; ++i) {
         if (!keep(i) || genes[i] < 1) continue;
         mols[static_cast<std::size_t>(next[static_cast<std::size_t>(genes[i] - 1)]++)] =
             static_cast<IdxT>(i);
