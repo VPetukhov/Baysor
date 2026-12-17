@@ -112,7 +112,7 @@ TEST(ChunkReport, SummaryRoundTrip) {
     TempDir tmp("chunk_report_summary");
     ChunkReportSummary s;
     s.chunk_id = 7;
-    s.component = 2;
+    s.section = 2;
     s.n_core = 10;
     ChunkReportMolecule m;
     m.x = 1.5; m.y = 2.5; m.z = 3.5; m.gene = 1; m.confidence = 0.25f;
@@ -131,7 +131,7 @@ TEST(ChunkReport, SummaryRoundTrip) {
     write_chunk_report_summary(path, s);
     const ChunkReportSummary r = read_chunk_report_summary(path);
     EXPECT_EQ(r.chunk_id, 7);
-    EXPECT_EQ(r.component, 2);
+    EXPECT_EQ(r.section, 2);
     EXPECT_EQ(r.n_core, 10);
     ASSERT_EQ(r.molecules.size(), 1u);
     EXPECT_DOUBLE_EQ(r.molecules[0].x, 1.5);
@@ -273,7 +273,7 @@ TEST(ChunkReport, StoreInsetsReadTheChunkBoxesFromDisk) {
         options.n_clusters = 2;
         InsetMolecules rows;
         ChunkInsetMoleculeSource source;
-        source.component = 1;  // no molecule table: the store is the fallback
+        source.section = 1;  // no molecule table: the store is the fallback
         const std::size_t kept =
             read_inset_molecules(scratch, m, {source}, windows, drawn, options, &rows);
         EXPECT_EQ(rows.x.size(), kept);
@@ -416,7 +416,7 @@ TEST(ChunkReportCli, SeveralChunksWriteOneReportWithTheSchematic) {
     EXPECT_NE(html.find(" (" + std::to_string(total_core) + ")<"), std::string::npos);
 }
 
-TEST(ChunkReportCli, TwoPiecesWriteOneReportForTheWholeRun) {
+TEST(ChunkReportCli, TwoSectionsWriteOneReportForTheWholeRun) {
     TempDir tmp("chunk_report_two_pieces");
     const std::string f = write_two_blobs(tmp, "two.csv");
     const std::string cfg = tmp.write("cfg600.toml", "[components]\ngap = 50\n[chunks]\nmolecules = 600\n");
@@ -468,19 +468,19 @@ TEST(ChunkReportCli, TwoPiecesWriteOneReportForTheWholeRun) {
     // E-27 (CHUNKOUT-OD-4): the noise model, the convergence and the manifold
     // are the fits of the piece with the most molecules, and the split section
     // names it.
-    std::int64_t per_piece[3] = {0, 0, 0};
+    std::int64_t per_section[3] = {0, 0, 0};
     for (const auto& c : list) {
-        const int component = c.at("component").get<int>();
-        if (component >= 1 && component <= 2) {
-            per_piece[component] += c.at("core_rows").get<std::int64_t>();
+        const int section = c.at("component").get<int>();
+        if (section >= 1 && section <= 2) {
+            per_section[section] += c.at("core_rows").get<std::int64_t>();
         }
     }
-    const int largest = per_piece[2] > per_piece[1] ? 2 : 1;
+    const int largest = per_section[2] > per_section[1] ? 2 : 1;
     const std::string charts = "Charts from</td><td>piece " + std::to_string(largest);
     EXPECT_NE(html.find(charts, split), std::string::npos) << html.substr(split, 4000);
 }
 
-TEST(ChunkReportCli, ResumeKeepsTheChunksOfTheFinishedPieces) {
+TEST(ChunkReportCli, ResumeKeepsTheChunksOfTheFinishedSections) {
     // RUNNER-1: starting piece 2 deleted the .seg files of piece 1, so a resumed run
     // segmented the finished piece again.
     TempDir tmp("chunk_two_pieces_resume");
@@ -559,7 +559,7 @@ TEST(ChunkReportCli, AnInterruptionDuringTheLastChunkStopsTheRun) {
 
 // R1: more than one piece gets the Split section even when every piece is one
 // chunk (the condition is >1 piece or >1 chunk).
-TEST(ChunkReportCli, TwoPiecesOneChunkEachHasTheSplitSection) {
+TEST(ChunkReportCli, TwoSectionsOneChunkEachHasTheSplitSection) {
     TempDir tmp("chunk_report_two_pieces_one_chunk");
     const std::string f = write_two_blobs(tmp, "two.csv");
     const std::string out = tmp.file("out");
@@ -576,7 +576,7 @@ TEST(ChunkReportCli, TwoPiecesOneChunkEachHasTheSplitSection) {
 
 // R8/O11: the report failure of a one-chunk piece uses the monolith's optional
 // stage wording, exits with code 3, keeps the scratch and resumes.
-TEST(ChunkReportCli, AFailedReportOfAOneChunkPieceEndsWithExitCode3) {
+TEST(ChunkReportCli, AFailedReportOfAOneChunkSectionEndsWithExitCode3) {
     TempDir tmp("chunk_report_one_fail");
     const std::string f = write_field(tmp, "field.csv", 8, 6, 15, 80);
     const std::string out = tmp.file("out");

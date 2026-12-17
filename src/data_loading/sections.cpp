@@ -1,4 +1,4 @@
-#include "baysor/data_loading/components.h"
+#include "baysor/data_loading/sections.h"
 #include "baysor/chunked/chunks.h"
 
 #include <algorithm>
@@ -259,7 +259,7 @@ std::vector<std::uint32_t> local_count_sums(const FineGrid& fine, int window) {
 /// iterations). `values` are (x, weight) pairs; the signal is the component
 /// with the smaller mean.
 struct WeightedTwoNormal {
-    bool two_components = false;  ///< false: one mode (or a failed fit)
+    bool two_sections = false;  ///< false: one mode (or a failed fit)
     double mu_signal = 0.0;
     double mu_noise = 0.0;
 };
@@ -349,17 +349,17 @@ WeightedTwoNormal fit_two_normals(std::vector<std::pair<double, double>> values)
         !(mu[1] > mu[0])) {
         return result;  // degenerate: no two distinct components
     }
-    result.two_components = true;
+    result.two_sections = true;
     result.mu_signal = mu[0];
     result.mu_noise = mu[1];
     return result;
 }
 
 /// Side of the local-count window in fine cells (odd).
-int mask_window(const ComponentParams& params) { return std::max(params.mask_window, 1) | 1; }
+int mask_window(const SectionParams& params) { return std::max(params.mask_window, 1) | 1; }
 
 /// The cut, on the local sums of the fine grid (`local` empty: computed here).
-MaskCut mask_cut_with(const FineGrid& fine, const ComponentParams& params,
+MaskCut mask_cut_with(const FineGrid& fine, const SectionParams& params,
                       const std::vector<std::uint32_t>* given) {
     MaskCut cut;
     cut.factor = params.mask_cut_factor;
@@ -405,7 +405,7 @@ MaskCut mask_cut_with(const FineGrid& fine, const ComponentParams& params,
                             static_cast<double>(w));
     }
     const WeightedTwoNormal fit = fit_two_normals(std::move(values));
-    if (!fit.two_components) return cut;
+    if (!fit.two_sections) return cut;
     const double d_cut = fit.mu_signal * std::max(cut.factor, 1e-9);
     const double rho = params.mask_nn_k / (kPi * d_cut * d_cut);
     if (!(rho > 0.0) || !std::isfinite(rho)) return cut;
@@ -462,7 +462,7 @@ DensityGrid masked_grid_with(const DensityGrid& all_molecules, const FineGrid& f
 
 } // namespace
 
-MaskCut mask_cut(const FineGrid& fine, const ComponentParams& params) {
+MaskCut mask_cut(const FineGrid& fine, const SectionParams& params) {
     return mask_cut_with(fine, params, nullptr);
 }
 
@@ -472,7 +472,7 @@ DensityGrid masked_grid(const DensityGrid& all_molecules, const FineGrid& fine,
 }
 
 DensityGrid scan_density_grid(const std::string& path, const MoleculeInputOptions& opts,
-                              const ComponentParams& params, DatasetSummary* summary, FineGrid* fine) {
+                              const SectionParams& params, DatasetSummary* summary, FineGrid* fine) {
     DensityGridBuilder builder(params.base_bin, params.max_bins);
     std::optional<FineGridBuilder> fine_builder;
     // The fine grid's base cells divide the density grid's base cells.
@@ -549,8 +549,8 @@ DensityGrid scan_density_grid(const std::string& path, const MoleculeInputOption
     return builder.finish();
 }
 
-ComponentParams component_params(const ComponentOptions& opts) {
-    ComponentParams p;
+SectionParams section_params(const SectionOptions& opts) {
+    SectionParams p;
     p.gap = opts.gap;
     return p;
 }
@@ -559,9 +559,9 @@ ComponentParams component_params(const ComponentOptions& opts) {
 // Component map
 // ============================================================================
 
-double ComponentMap::bin_size() const { return base_bin * std::ldexp(1.0, level); }
+double SectionMap::bin_size() const { return base_bin * std::ldexp(1.0, level); }
 
-int ComponentMap::component_of(double x, double y) const {
+int SectionMap::section_of(double x, double y) const {
     if (labels.empty()) return 0;
     std::int64_t i = shift_down(base_bin_index(x, base_bin), level) - origin_x;
     std::int64_t j = shift_down(base_bin_index(y, base_bin), level) - origin_y;
@@ -572,25 +572,25 @@ int ComponentMap::component_of(double x, double y) const {
 
 namespace {
 
-nlohmann::ordered_json map_json(const ComponentMap& m) {
+nlohmann::ordered_json map_json(const SectionMap& m) {
     return nlohmann::ordered_json{
         {"base_bin", m.base_bin},
         {"level", m.level},
         {"bin", m.bin_size()},
         {"origin", {m.origin_x, m.origin_y}},
         {"shape", {m.nx, m.ny}},
-        {"n_components", m.n_components},
+        {"n_components", m.n_sections},
         {"labels_rle", nlohmann::json::parse(labels_rle_json(m.labels))},
     };
 }
 
 } // namespace
 
-std::string ComponentMap::to_json() const { return map_json(*this).dump(); }
+std::string SectionMap::to_json() const { return map_json(*this).dump(); }
 
-bool ComponentMap::operator==(const ComponentMap& o) const {
+bool SectionMap::operator==(const SectionMap& o) const {
     return base_bin == o.base_bin && level == o.level && origin_x == o.origin_x &&
-           origin_y == o.origin_y && nx == o.nx && ny == o.ny && n_components == o.n_components &&
+           origin_y == o.origin_y && nx == o.nx && ny == o.ny && n_sections == o.n_sections &&
            labels == o.labels;
 }
 
@@ -699,8 +699,8 @@ struct Box {
 };
 
 /// Tissue bins of a grid at a density threshold, joined into pieces.
-struct TissuePieces {
-    std::vector<std::int32_t> piece;        ///< per bin: piece (raster order of its first bin), -1 not tissue
+struct TissuePartition {
+    std::vector<std::int32_t> section;        ///< per bin: piece (raster order of its first bin), -1 not tissue
     std::vector<std::int64_t> molecules;    ///< per piece
     std::vector<std::int64_t> bins;         ///< per piece
     std::vector<std::uint8_t> significant;  ///< per piece: not debris
@@ -708,7 +708,7 @@ struct TissuePieces {
     double min_area = 0;                    ///< the area floor of this partition
 };
 
-TissuePieces find_tissue_pieces(const DensityGrid& grid, const ComponentParams& params, double threshold,
+TissuePartition find_tissue_sections(const DensityGrid& grid, const SectionParams& params, double threshold,
                                 const std::vector<std::int64_t>* molcounts = nullptr) {
     const std::int64_t nx = grid.nx, ny = grid.ny;
     const std::size_t n = static_cast<std::size_t>(nx * ny);
@@ -806,30 +806,30 @@ TissuePieces find_tissue_pieces(const DensityGrid& grid, const ComponentParams& 
         }
     }
 
-    TissuePieces tp;
-    tp.piece.assign(n, -1);
+    TissuePartition tp;
+    tp.section.assign(n, -1);
     {
-        std::vector<std::int32_t> root_piece(n, -1);
+        std::vector<std::int32_t> root_section(n, -1);
         for (std::size_t b = 0; b < n; ++b) {
             if (!tissue[b]) continue;
             const std::int32_t root = uf.find(static_cast<std::int32_t>(b));
-            if (root_piece[static_cast<std::size_t>(root)] < 0) {
-                root_piece[static_cast<std::size_t>(root)] = static_cast<std::int32_t>(tp.molecules.size());
+            if (root_section[static_cast<std::size_t>(root)] < 0) {
+                root_section[static_cast<std::size_t>(root)] = static_cast<std::int32_t>(tp.molecules.size());
                 tp.molecules.push_back(0);
                 tp.bins.push_back(0);
             }
-            const std::int32_t p = root_piece[static_cast<std::size_t>(root)];
-            tp.piece[b] = p;
+            const std::int32_t p = root_section[static_cast<std::size_t>(root)];
+            tp.section[b] = p;
             tp.molecules[static_cast<std::size_t>(p)] += molc[b];
             ++tp.bins[static_cast<std::size_t>(p)];
         }
     }
     tp.largest_bins = tp.bins.empty() ? 0 : *std::max_element(tp.bins.begin(), tp.bins.end());
-    const double min_area = std::min(params.min_component_area,
-                                     params.min_component_area_fraction * static_cast<double>(tp.largest_bins) * bin * bin);
+    const double min_area = std::min(params.min_section_area,
+                                     params.min_section_area_fraction * static_cast<double>(tp.largest_bins) * bin * bin);
     tp.min_area = min_area;
-    const double min_molecules = std::min(params.min_component_molecule_fraction * static_cast<double>(grid.n_molecules()),
-                                          static_cast<double>(params.min_component_molecules));
+    const double min_molecules = std::min(params.min_section_molecule_fraction * static_cast<double>(grid.n_molecules()),
+                                          static_cast<double>(params.min_section_molecules));
     tp.significant.resize(tp.bins.size());
     for (std::size_t p = 0; p < tp.bins.size(); ++p) {
         tp.significant[p] = static_cast<double>(tp.bins[p]) * bin * bin >= min_area &&
@@ -885,9 +885,9 @@ std::vector<std::int32_t> labels_from_rle_json(const std::string& rle_json,
     return labels;
 }
 
-ComponentDetection detect_components(const DensityGrid& grid_all, const FineGrid* fine,
-                                     const ComponentParams& params) {
-    ComponentDetection det;
+SectionDetection detect_sections(const DensityGrid& grid_all, const FineGrid* fine,
+                                     const SectionParams& params) {
+    SectionDetection det;
     det.params = params;
     det.grid = grid_all;
     det.map.base_bin = grid_all.base_bin;
@@ -946,13 +946,13 @@ ComponentDetection detect_components(const DensityGrid& grid_all, const FineGrid
     }
     det.tissue_threshold = std::max(params.tissue_fraction * det.reference_count,
                                     static_cast<double>(params.tissue_min_count));
-    const TissuePieces tp = find_tissue_pieces(*signal, params, det.tissue_threshold, &counts);
-    const std::vector<std::int32_t>& piece = tp.piece;
-    const std::vector<std::int64_t>& piece_molecules = tp.molecules;
+    const TissuePartition tp = find_tissue_sections(*signal, params, det.tissue_threshold, &counts);
+    const std::vector<std::int32_t>& section = tp.section;
+    const std::vector<std::int64_t>& section_molecules = tp.molecules;
     std::vector<std::uint8_t> significant = tp.significant;
     det.dense_threshold = std::max(params.dense_factor * params.tissue_fraction * det.reference_count,
                                    static_cast<double>(params.tissue_min_count));
-    const TissuePieces dense = find_tissue_pieces(*signal, params, det.dense_threshold);
+    const TissuePartition dense = find_tissue_sections(*signal, params, det.dense_threshold);
     // No component without dense tissue: a piece must hold at least the size
     // rule's minimum area of tissue at the dense-check threshold (10 % of the
     // reference); a clump of ambient RNA (or dust) that passes the size rule
@@ -962,34 +962,34 @@ ComponentDetection detect_components(const DensityGrid& grid_all, const FineGrid
     if (det.mask.applied && params.mask_require_dense_tissue) {
         std::vector<std::int64_t> dense_bins(significant.size(), 0);
         for (std::size_t b = 0; b < n; ++b) {
-            const std::int32_t p = piece[b];
-            if (p >= 0 && dense.piece[b] >= 0) ++dense_bins[static_cast<std::size_t>(p)];
+            const std::int32_t p = section[b];
+            if (p >= 0 && dense.section[b] >= 0) ++dense_bins[static_cast<std::size_t>(p)];
         }
         for (std::size_t p = 0; p < significant.size(); ++p) {
             if (!significant[p]) continue;
             if (static_cast<double>(dense_bins[p]) * bin * bin >= tp.min_area) continue;
             significant[p] = 0;
-            ++det.demoted_pieces;
-            det.demoted_molecules += piece_molecules[p];
+            ++det.demoted_sections;
+            det.demoted_molecules += section_molecules[p];
         }
     }
     std::int64_t largest = tp.largest_bins;
     bool any_significant = false;
     for (std::size_t p = 0; p < significant.size(); ++p) any_significant |= significant[p] != 0;
     if (!any_significant) largest = 0;
-    for (std::size_t p = 0; p < piece_molecules.size(); ++p) {
+    for (std::size_t p = 0; p < section_molecules.size(); ++p) {
         if (!significant[p]) {
             ++det.n_debris;
-            det.debris_molecules += piece_molecules[p];
+            det.debris_molecules += section_molecules[p];
         }
     }
 
     det.tissue.assign(n, 0);
     std::vector<std::uint8_t> source(n, 0);
     for (std::size_t b = 0; b < n; ++b) {
-        if (piece[b] < 0) {
+        if (section[b] < 0) {
             det.background_molecules += counts[b];
-        } else if (significant[static_cast<std::size_t>(piece[b])]) {
+        } else if (significant[static_cast<std::size_t>(section[b])]) {
             det.tissue[b] = 1;
             source[b] = 1;
         } else {
@@ -1003,18 +1003,18 @@ ComponentDetection detect_components(const DensityGrid& grid_all, const FineGrid
     const bool single = largest == 0;
     std::vector<std::int32_t> nearest;
     if (single) {
-        det.map.n_components = 1;
+        det.map.n_sections = 1;
         det.map.labels.assign(n, 1);
     } else {
         // Background bins go to the component of their nearest significant
         // tissue bin; a debris piece goes whole to the component of its bin
         // closest to a significant tissue bin (ties: raster order).
         nearest = nearest_source_impl(source, nx, ny);
-        const std::size_t n_pieces = piece_molecules.size();
-        std::vector<std::int32_t> debris_source(n_pieces, -1);
-        std::vector<std::int64_t> debris_dist(n_pieces, std::numeric_limits<std::int64_t>::max());
+        const std::size_t n_sections = section_molecules.size();
+        std::vector<std::int32_t> debris_source(n_sections, -1);
+        std::vector<std::int64_t> debris_dist(n_sections, std::numeric_limits<std::int64_t>::max());
         for (std::size_t b = 0; b < n; ++b) {
-            const std::int32_t p = piece[b];
+            const std::int32_t p = section[b];
             if (p < 0 || significant[static_cast<std::size_t>(p)]) continue;
             const std::int32_t s = nearest[b];
             if (s < 0) continue;
@@ -1029,47 +1029,47 @@ ComponentDetection detect_components(const DensityGrid& grid_all, const FineGrid
         }
         std::vector<std::int32_t> raw_label(n);
         for (std::size_t b = 0; b < n; ++b) {
-            const std::int32_t p = piece[b];
+            const std::int32_t p = section[b];
             if (p >= 0 && !significant[static_cast<std::size_t>(p)]) {
                 const std::int32_t s = debris_source[static_cast<std::size_t>(p)];
                 if (s >= 0) nearest[b] = s;
-                raw_label[b] = piece[static_cast<std::size_t>(s >= 0 ? s : nearest[b])];
+                raw_label[b] = section[static_cast<std::size_t>(s >= 0 ? s : nearest[b])];
             } else {
-                raw_label[b] = piece[static_cast<std::size_t>(nearest[b])];
+                raw_label[b] = section[static_cast<std::size_t>(nearest[b])];
             }
         }
         // Number the components by decreasing molecules (ties: raster order).
-        std::vector<std::int64_t> assigned(piece_molecules.size(), 0);
+        std::vector<std::int64_t> assigned(section_molecules.size(), 0);
         for (std::size_t b = 0; b < n; ++b) assigned[static_cast<std::size_t>(raw_label[b])] += counts[b];
         std::vector<std::int32_t> order;
-        for (std::size_t p = 0; p < piece_molecules.size(); ++p) {
+        for (std::size_t p = 0; p < section_molecules.size(); ++p) {
             if (significant[p]) order.push_back(static_cast<std::int32_t>(p));
         }
         std::stable_sort(order.begin(), order.end(), [&](std::int32_t a, std::int32_t b) {
             return assigned[static_cast<std::size_t>(a)] > assigned[static_cast<std::size_t>(b)];
         });
-        std::vector<std::int32_t> id_of(piece_molecules.size(), 0);
+        std::vector<std::int32_t> id_of(section_molecules.size(), 0);
         for (std::size_t k = 0; k < order.size(); ++k) {
             id_of[static_cast<std::size_t>(order[k])] = static_cast<std::int32_t>(k + 1);
         }
-        det.map.n_components = static_cast<int>(order.size());
+        det.map.n_sections = static_cast<int>(order.size());
         det.map.labels.resize(n);
         for (std::size_t b = 0; b < n; ++b) det.map.labels[b] = id_of[static_cast<std::size_t>(raw_label[b])];
     }
 
     // Statistics: molecule counts, the boxes of the occupied and of the tissue
     // bins, and the centroid of the tissue (for the label position).
-    const std::size_t n_comp = static_cast<std::size_t>(det.map.n_components);
-    det.components.resize(n_comp);
+    const std::size_t n_comp = static_cast<std::size_t>(det.map.n_sections);
+    det.sections.resize(n_comp);
     std::vector<double> sum_i(n_comp, 0), sum_j(n_comp, 0);
     std::vector<std::int64_t> n_bins(n_comp, 0);
     std::vector<Box> mol_box(n_comp), tissue_box(n_comp);
-    for (std::size_t k = 0; k < n_comp; ++k) det.components[k].id = static_cast<int>(k + 1);
+    for (std::size_t k = 0; k < n_comp; ++k) det.sections[k].id = static_cast<int>(k + 1);
     for (std::int64_t j = 0; j < ny; ++j) {
         for (std::int64_t i = 0; i < nx; ++i) {
             const std::size_t b = static_cast<std::size_t>(j * nx + i);
             const std::size_t k = static_cast<std::size_t>(det.map.labels[b] - 1);
-            ComponentInfo& c = det.components[k];
+            SectionInfo& c = det.sections[k];
             const double x0 = static_cast<double>(grid_all.origin_x + i) * bin;
             const double y0 = static_cast<double>(grid_all.origin_y + j) * bin;
             c.n_molecules += counts[b];
@@ -1084,7 +1084,7 @@ ComponentDetection detect_components(const DensityGrid& grid_all, const FineGrid
         }
     }
     for (std::size_t k = 0; k < n_comp; ++k) {
-        ComponentInfo& c = det.components[k];
+        SectionInfo& c = det.sections[k];
         c.mol_box = BBox{mol_box[k].x_min, mol_box[k].y_min, mol_box[k].x_max, mol_box[k].y_max};
         // Without tissue the box of the component is the box of its molecules.
         const Box& box = tissue_box[k].empty() ? mol_box[k] : tissue_box[k];
@@ -1097,10 +1097,10 @@ ComponentDetection detect_components(const DensityGrid& grid_all, const FineGrid
     if (!single) {
         std::vector<char> counted(dense.bins.size(), 0);
         for (std::size_t b = 0; b < n; ++b) {
-            const std::int32_t p = dense.piece[b];
+            const std::int32_t p = dense.section[b];
             if (p < 0 || !dense.significant[static_cast<std::size_t>(p)] || counted[static_cast<std::size_t>(p)]) continue;
             counted[static_cast<std::size_t>(p)] = 1;  // the piece's first bin in raster order
-            ++det.components[static_cast<std::size_t>(det.map.labels[b] - 1)].dense_pieces;
+            ++det.sections[static_cast<std::size_t>(det.map.labels[b] - 1)].dense_sections;
         }
     }
 
@@ -1119,13 +1119,13 @@ ComponentDetection detect_components(const DensityGrid& grid_all, const FineGrid
                                  (static_cast<double>(j) - cj) * (static_cast<double>(j) - cj);
                 if (d < best[k]) {
                     best[k] = d;
-                    det.components[k].label_x = (static_cast<double>(grid_all.origin_x + i) + 0.5) * bin;
-                    det.components[k].label_y = (static_cast<double>(grid_all.origin_y + j) + 0.5) * bin;
+                    det.sections[k].label_x = (static_cast<double>(grid_all.origin_x + i) + 0.5) * bin;
+                    det.sections[k].label_y = (static_cast<double>(grid_all.origin_y + j) + 0.5) * bin;
                 }
             }
         }
         if (single) {
-            ComponentInfo& c = det.components[0];
+            SectionInfo& c = det.sections[0];
             c.label_x = 0.5 * (c.box.x_min + c.box.x_max);
             c.label_y = 0.5 * (c.box.y_min + c.box.y_max);
         }
@@ -1161,7 +1161,7 @@ ComponentDetection detect_components(const DensityGrid& grid_all, const FineGrid
         for (int side = 0; side < 2; ++side) {
             const int a = side == 0 ? key.first : key.second;
             const int other = side == 0 ? key.second : key.first;
-            ComponentInfo& c = det.components[static_cast<std::size_t>(a - 1)];
+            SectionInfo& c = det.sections[static_cast<std::size_t>(a - 1)];
             if (c.nearest == 0 || d < c.nearest_distance) {
                 c.nearest = other;
                 c.nearest_distance = d;
@@ -1172,8 +1172,8 @@ ComponentDetection detect_components(const DensityGrid& grid_all, const FineGrid
     return det;
 }
 
-ComponentDetection single_piece_detection(const DensityGrid& grid) {
-    ComponentDetection det;
+SectionDetection single_section_detection(const DensityGrid& grid) {
+    SectionDetection det;
     det.grid = grid;
     det.map.base_bin = grid.base_bin;
     det.map.level = grid.level;
@@ -1186,7 +1186,7 @@ ComponentDetection single_piece_detection(const DensityGrid& grid) {
         det.map.nx = det.map.ny = 0;
         return det;
     }
-    det.map.n_components = 1;
+    det.map.n_sections = 1;
     det.map.labels.assign(n, 1);
     const double bin = grid.bin_size();
     bool any = false;
@@ -1207,8 +1207,8 @@ ComponentDetection single_piece_detection(const DensityGrid& grid) {
             }
         }
     }
-    det.components.resize(1);
-    ComponentInfo& c = det.components[0];
+    det.sections.resize(1);
+    SectionInfo& c = det.sections[0];
     c.id = 1;
     c.n_molecules = grid.n_molecules();
     c.n_tissue_molecules = c.n_molecules;
@@ -1243,8 +1243,8 @@ std::string fmt_coord(double v) { return fmt_double("%.0f", v); }
 
 } // namespace
 
-std::vector<std::string> format_component_table(const ComponentDetection& det,
-                                                const ComponentPeaks& peaks) {
+std::vector<std::string> format_section_table(const SectionDetection& det,
+                                                const SectionPeaks& peaks) {
     std::vector<std::string> lines;
     const double bin = det.grid.bin_size();
     const std::string geometry = "gap threshold " + fmt_double("%g", det.params.gap) +
@@ -1253,18 +1253,18 @@ std::vector<std::string> format_component_table(const ComponentDetection& det,
         lines.push_back("Tissue pieces: no molecules.");
         return lines;
     }
-    if (det.components.size() <= 1) {
+    if (det.sections.size() <= 1) {
         lines.push_back("Tissue pieces: one component (" + format_count(det.n_molecules()) +
                         " molecules; " + geometry + ").");
         return lines;
     }
-    lines.push_back("Tissue pieces: " + std::to_string(det.components.size()) + " components (" +
+    lines.push_back("Tissue pieces: " + std::to_string(det.sections.size()) + " components (" +
                     geometry + "; coordinates and distances in input units, area in mm² for µm):");
     std::vector<std::vector<std::string>> rows;
     rows.push_back({"id", "molecules", "%", "x range", "y range", "area", "nearest", "peak alone"});
     const double total = static_cast<double>(std::max<std::int64_t>(det.n_molecules(), 1));
-    for (std::size_t k = 0; k < det.components.size(); ++k) {
-        const ComponentInfo& c = det.components[k];
+    for (std::size_t k = 0; k < det.sections.size(); ++k) {
+        const SectionInfo& c = det.sections[k];
         rows.push_back({
             std::to_string(c.id),
             format_count(c.n_molecules),
@@ -1273,7 +1273,7 @@ std::vector<std::string> format_component_table(const ComponentDetection& det,
             fmt_coord(c.box.y_min) + ".." + fmt_coord(c.box.y_max),
             fmt_double("%.2f", c.tissue_area / 1e6),
             c.nearest > 0 ? "#" + std::to_string(c.nearest) + " at " + fmt_coord(c.nearest_distance) : "-",
-            k < peaks.per_component.size() ? format_bytes(peaks.per_component[k]) : "-",
+            k < peaks.per_section.size() ? format_bytes(peaks.per_section[k]) : "-",
         });
     }
     rows.push_back({"all", format_count(det.n_molecules()), "100.0", "", "", "", "",
@@ -1292,9 +1292,9 @@ std::vector<std::string> format_component_table(const ComponentDetection& det,
     return lines;
 }
 
-std::vector<ComponentMessage> component_messages(const ComponentDetection& det,
-                                                 const ComponentPeaks& peaks, double available_bytes) {
-    std::vector<ComponentMessage> out;
+std::vector<SectionMessage> section_messages(const SectionDetection& det,
+                                                 const SectionPeaks& peaks, double available_bytes) {
+    std::vector<SectionMessage> out;
     const double bin = det.grid.bin_size();
     const double total = static_cast<double>(std::max<std::int64_t>(det.n_molecules(), 1));
     if (det.mask.computed) {
@@ -1318,8 +1318,8 @@ std::vector<ComponentMessage> component_messages(const ComponentDetection& det,
                     "the all-molecule one.";
         }
         out.push_back({false, line});
-        if (det.demoted_pieces > 0) {
-            out.push_back({false, "Tissue mask: " + std::to_string(det.demoted_pieces) +
+        if (det.demoted_sections > 0) {
+            out.push_back({false, "Tissue mask: " + std::to_string(det.demoted_sections) +
                            " piece(s) without the size rule's area of tissue at the dense threshold (" +
                            fmt_double("%g", 100.0 * det.params.dense_factor * det.params.tissue_fraction) +
                            "% of the reference density) joined the nearest component (" +
@@ -1338,16 +1338,16 @@ std::vector<ComponentMessage> component_messages(const ComponentDetection& det,
                       " apart (gap threshold " + fmt_double("%g", det.params.gap) +
                       "): borderline, check components.png; the [components] gap key joins or separates them."});
     }
-    for (const auto& c : det.components) {
-        if (c.dense_pieces < 2) continue;
+    for (const auto& c : det.sections) {
+        if (c.dense_sections < 2) continue;
         out.push_back({false, "Tissue pieces: component " + std::to_string(c.id) + " holds " +
-                      std::to_string(c.dense_pieces) + " pieces of denser tissue joined only by sparse tissue "
+                      std::to_string(c.dense_sections) + " pieces of denser tissue joined only by sparse tissue "
                       "(below " + fmt_double("%g", 100.0 * det.params.dense_factor * det.params.tissue_fraction) +
                       " % of the reference density); they are kept together, since a split through tissue "
                       "would cut the cells there."});
     }
     const std::int64_t attached = det.debris_molecules + det.background_molecules;
-    if (det.components.size() > 1 && attached > 0) {
+    if (det.sections.size() > 1 && attached > 0) {
         std::string text = "Tissue pieces: attached to the nearest component: ";
         if (det.n_debris > 0) {
             text += std::to_string(det.n_debris) + " small piece" + (det.n_debris > 1 ? "s" : "") +
@@ -1362,22 +1362,22 @@ std::vector<ComponentMessage> component_messages(const ComponentDetection& det,
         }
         out.push_back({static_cast<double>(attached) >= 0.01 * total, text + "."});
     }
-    if (det.components.size() > 1 && available_bytes >= 0 && !peaks.per_component.empty() &&
-        peaks.per_component[0] > available_bytes) {
+    if (det.sections.size() > 1 && available_bytes >= 0 && !peaks.per_section.empty() &&
+        peaks.per_section[0] > available_bytes) {
         out.push_back({true, "Tissue pieces: the largest component alone is predicted to need " +
-                      format_bytes(peaks.per_component[0]) + ", more than the available " +
+                      format_bytes(peaks.per_section[0]) + ", more than the available " +
                       format_bytes(available_bytes) +
                       ": processing the pieces one at a time will not be enough."});
     }
     return out;
 }
 
-std::string components_json(const ComponentDetection& det, const ComponentPeaks& peaks,
+std::string sections_json(const SectionDetection& det, const SectionPeaks& peaks,
                             const ChunkPlan* chunks) {
     using ojson = nlohmann::ordered_json;
     ojson comps = ojson::array();
-    for (std::size_t k = 0; k < det.components.size(); ++k) {
-        const ComponentInfo& c = det.components[k];
+    for (std::size_t k = 0; k < det.sections.size(); ++k) {
+        const SectionInfo& c = det.sections[k];
         ojson j = {
             {"id", c.id},
             {"molecules", c.n_molecules},
@@ -1387,12 +1387,12 @@ std::string components_json(const ComponentDetection& det, const ComponentPeaks&
             {"tissue_area", c.tissue_area},
             {"tissue_bbox", {c.box.x_min, c.box.y_min, c.box.x_max, c.box.y_max}},
             {"molecule_bbox", {c.mol_box.x_min, c.mol_box.y_min, c.mol_box.x_max, c.mol_box.y_max}},
-            {"dense_pieces", c.dense_pieces},
+            {"dense_pieces", c.dense_sections},
             {"label_position", {c.label_x, c.label_y}},
             {"nearest", c.nearest > 0 ? ojson(c.nearest) : ojson(nullptr)},
             {"nearest_distance", c.nearest > 0 ? ojson(c.nearest_distance) : ojson(nullptr)},
         };
-        if (k < peaks.per_component.size()) j["predicted_peak_bytes"] = std::round(peaks.per_component[k]);
+        if (k < peaks.per_section.size()) j["predicted_peak_bytes"] = std::round(peaks.per_section[k]);
         comps.push_back(j);
     }
     ojson close = ojson::array();
@@ -1402,7 +1402,7 @@ std::string components_json(const ComponentDetection& det, const ComponentPeaks&
         {"version", 1},
         {"units", "input coordinate units after --coordinate-scale (micrometres on every documented platform)"},
         {"n_molecules", det.n_molecules()},
-        {"n_components", det.map.n_components},
+        {"n_components", det.map.n_sections},
         {"parameters", {
             {"gap", det.params.gap},
             {"base_bin", det.params.base_bin},
@@ -1410,10 +1410,10 @@ std::string components_json(const ComponentDetection& det, const ComponentPeaks&
             {"tissue_fraction", det.params.tissue_fraction},
             {"tissue_min_count", det.params.tissue_min_count},
             {"dense_factor", det.params.dense_factor},
-            {"min_component_molecule_fraction", det.params.min_component_molecule_fraction},
-            {"min_component_molecules", det.params.min_component_molecules},
-            {"min_component_area", det.params.min_component_area},
-            {"min_component_area_fraction", det.params.min_component_area_fraction},
+            {"min_component_molecule_fraction", det.params.min_section_molecule_fraction},
+            {"min_component_molecules", det.params.min_section_molecules},
+            {"min_component_area", det.params.min_section_area},
+            {"min_component_area_fraction", det.params.min_section_area_fraction},
         }},
         {"reference_count", det.reference_count},
         {"tissue_threshold", det.tissue_threshold},
@@ -1435,7 +1435,7 @@ std::string components_json(const ComponentDetection& det, const ComponentPeaks&
             {"bin", det.mask.bin_um},
             {"window", det.mask.window},
             {"dropped_fraction", det.mask.dropped_fraction},
-            {"demoted_pieces", det.demoted_pieces},
+            {"demoted_pieces", det.demoted_sections},
             {"demoted_molecules", det.demoted_molecules},
         };
     }
@@ -1523,8 +1523,8 @@ Rgb mix(Rgb a, Rgb b, double t) {
 
 } // namespace
 
-Image8 component_schematic(const ComponentDetection& det, const ChunkMap* chunks) {
-    const ComponentMap& map = det.map;
+Image8 section_schematic(const SectionDetection& det, const ChunkMap* chunks) {
+    const SectionMap& map = det.map;
     const Rgb white{255, 255, 255};
     if (map.labels.empty()) return Image8(64, 64, 3, 255);
     const std::int64_t nx = map.nx, ny = map.ny, longest = std::max(nx, ny);
@@ -1643,11 +1643,11 @@ Image8 component_schematic(const ComponentDetection& det, const ChunkMap* chunks
 
     const int text_scale = std::clamp(std::max(width, height) / 300, 2, 6);
     const Rgb black{0, 0, 0};
-    for (int k = 0; k < map.n_components; ++k) {
+    for (int k = 0; k < map.n_sections; ++k) {
         const std::string s = std::to_string(k + 1);
         const auto [lx, ly] = std::pair<double, double>{
-            det.components[static_cast<std::size_t>(k)].label_x,
-            det.components[static_cast<std::size_t>(k)].label_y};
+            det.sections[static_cast<std::size_t>(k)].label_x,
+            det.sections[static_cast<std::size_t>(k)].label_y};
         const int tw = text_width(s, text_scale), th = 7 * text_scale;
         const int px = std::clamp(static_cast<int>(std::lround((lx - x0) * px_per_unit)) - tw / 2,
                                   text_scale, std::max(text_scale, width - tw - text_scale));
@@ -1675,8 +1675,8 @@ Image8 component_schematic(const ComponentDetection& det, const ChunkMap* chunks
     return img;
 }
 
-std::vector<std::uint8_t> components_png(const ComponentDetection& det, const ChunkMap* chunks) {
-    return encode_png_image(component_schematic(det, chunks));
+std::vector<std::uint8_t> sections_png(const SectionDetection& det, const ChunkMap* chunks) {
+    return encode_png_image(section_schematic(det, chunks));
 }
 
 } // namespace baysor

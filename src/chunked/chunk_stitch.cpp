@@ -339,9 +339,9 @@ nlohmann::json stitch_record_json(const ChunkStitchResult& r) {
     };
 }
 
-ChunkStitchResult result_from_json(int component, const nlohmann::json& j) {
+ChunkStitchResult result_from_json(int section, const nlohmann::json& j) {
     ChunkStitchResult r;
-    r.component = component;
+    r.section = section;
     r.fingerprint = j.value("fingerprint", std::uint64_t{0});
     r.n_chunks = j.value("n_chunks", 0);
     r.n_cells = j.value("n_cells", 0);
@@ -818,24 +818,24 @@ void ChunkFinStream::fill() {
     if (size_ == 0) throw std::runtime_error("chunk stitch: a .fin file is truncated");
 }
 
-ChunkStitchResult stitch_chunks(const std::string& dir, int component,
+ChunkStitchResult stitch_chunks(const std::string& dir, int section,
                                 const ChunkStitchOptions& options) {
     const auto t0 = std::chrono::steady_clock::now();
     ChunkStore store(dir);
     const ChunkStoreMeta& meta = store.meta();
     std::vector<ChunkStoreChunk> chunks;
     for (const auto& c : meta.chunks) {
-        if (c.component == component) chunks.push_back(c);
+        if (c.section == section) chunks.push_back(c);
     }
     if (chunks.empty()) {
         throw std::runtime_error("chunk stitch: the store has no chunk of tissue piece " +
-                                 std::to_string(component));
+                                 std::to_string(section));
     }
     std::sort(chunks.begin(), chunks.end(),
               [](const ChunkStoreChunk& a, const ChunkStoreChunk& b) { return a.id < b.id; });
 
     ChunkStitchResult result;
-    result.component = component;
+    result.section = section;
     result.n_chunks = static_cast<int>(chunks.size());
     std::vector<int> chunk_ids;
     std::vector<std::int64_t> chunk_rows;
@@ -849,7 +849,7 @@ ChunkStitchResult stitch_chunks(const std::string& dir, int component,
         ChunkSegMeta seg_meta;
         std::vector<ChunkSegCell> cells;
         read_chunk_seg_cells(chunk_seg_path(dir, id), &seg_meta, &cells);
-        if (seg_meta.component != component) {
+        if (seg_meta.section != section) {
             throw std::runtime_error("chunk stitch: chunk " + std::to_string(id) +
                                      " belongs to another tissue piece");
         }
@@ -899,7 +899,7 @@ ChunkStitchResult stitch_chunks(const std::string& dir, int component,
     hasher.update_string("baysor-chunk-stitch");
     hasher.update(&kStitchVersion, sizeof(kStitchVersion));
     {
-        const std::int32_t c32 = component;
+        const std::int32_t c32 = section;
         hasher.update(&c32, sizeof(c32));
         hasher.update_string(map.to_json());
         const double min_jaccard = options.rules.min_jaccard;
@@ -916,7 +916,7 @@ ChunkStitchResult stitch_chunks(const std::string& dir, int component,
     // Resume: a complete, matching stitch of this piece.
     const nlohmann::json stitch_json = read_stitch_json(dir);
     if (options.resume) {
-        const std::string key = std::to_string(component);
+        const std::string key = std::to_string(section);
         if (stitch_json["pieces"].contains(key)) {
             const auto& record = stitch_json["pieces"][key];
             if (record.value("fingerprint", std::uint64_t{0}) == result.fingerprint) {
@@ -935,23 +935,23 @@ ChunkStitchResult stitch_chunks(const std::string& dir, int component,
                     }
                 }
                 if (complete) {
-                    ChunkStitchResult kept = result_from_json(component, record);
+                    ChunkStitchResult kept = result_from_json(section, record);
                     kept.skipped = true;
                     kept.seconds = std::chrono::duration<double>(
                         std::chrono::steady_clock::now() - t0).count();
                     if (options.verbose) {
                         spdlog::info("Chunks of piece {}: stitched by an earlier run ({} cells), "
-                                     "kept.", component, kept.n_cells);
+                                     "kept.", section, kept.n_cells);
                     }
                     return kept;
                 }
                 if (options.verbose) {
                     spdlog::warn("Chunks of piece {}: the stitch record matches but its files are "
-                                 "incomplete ({}); stitching again.", component, why);
+                                 "incomplete ({}); stitching again.", section, why);
                 }
             } else if (options.verbose) {
                 spdlog::info("Chunks of piece {}: the chunk results changed; stitching again.",
-                             component);
+                             section);
             }
         }
     }
@@ -972,11 +972,11 @@ ChunkStitchResult stitch_chunks(const std::string& dir, int component,
     result.diag = labeling.diag;
     if (options.verbose) {
         spdlog::info("Chunks of piece {}: {} matched group(s) hold two cells of one chunk.",
-                     component, labeling.diag.groups_with_two_cells_of_one_chunk);
+                     section, labeling.diag.groups_with_two_cells_of_one_chunk);
     }
     if (options.verbose && labeling.diag.empty_cells > 0) {
         spdlog::info("Chunks of piece {}: {} kept cell(s) hold no molecule of their chunk after the "
-                     "stitch and get no number.", component, labeling.diag.empty_cells);
+                     "stitch and get no number.", section, labeling.diag.empty_cells);
     }
     result.read_seconds =
         std::chrono::duration<double>(std::chrono::steady_clock::now() - t_read).count() -
@@ -1049,16 +1049,16 @@ ChunkStitchResult stitch_chunks(const std::string& dir, int component,
 
     // stitch.json: this piece's record (the others are kept).
     nlohmann::json j = stitch_json;
-    j["pieces"][std::to_string(component)] = stitch_record_json(result);
+    j["pieces"][std::to_string(section)] = stitch_record_json(result);
     write_text_file_atomically(chunk_stitch_json_path(dir), j.dump(2) + "\n");
     return result;
 }
 
-std::optional<ChunkStitchResult> read_stitch_record(const std::string& dir, int component) {
+std::optional<ChunkStitchResult> read_stitch_record(const std::string& dir, int section) {
     const nlohmann::json j = read_stitch_json(dir);
-    const std::string key = std::to_string(component);
+    const std::string key = std::to_string(section);
     if (!j["pieces"].contains(key)) return std::nullopt;
-    return result_from_json(component, j["pieces"][key]);
+    return result_from_json(section, j["pieces"][key]);
 }
 
 

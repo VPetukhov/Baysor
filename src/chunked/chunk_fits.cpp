@@ -527,7 +527,7 @@ double bin_log_hi(std::int64_t bin) {
 ///    edge in the piece's normalised units.
 template <class DistSink, class EdgeSink>
 void walk_chunk_values(const std::string& dir, const std::vector<ChunkPhase1Info>& chunks,
-                       double piece_factor,
+                       double section_factor,
                        DistSink&& on_distance, EdgeSink&& on_edge) {
     std::vector<double> buffer;
     std::vector<double> logs;
@@ -535,7 +535,7 @@ void walk_chunk_values(const std::string& dir, const std::vector<ChunkPhase1Info
     for (const auto& chunk : chunks) {
         NbrFile file(chunk_nbr_path(dir, chunk.chunk_id));
         const NbrHeader& h = file.header();
-        const double ratio = chunk.normalization_factor / piece_factor;
+        const double ratio = chunk.normalization_factor / section_factor;
         if (h.n_rows > 0) {
             file.read(h.core_offset, 0, h.n_rows, &flags);
             for (std::int64_t begin = 0; begin < h.n_rows; begin += kReadBlock) {
@@ -646,7 +646,7 @@ ChunkPhase1Info phase1_one(const std::string& dir, const ChunkStore& store, int 
     }
     for (const auto& chunk : store.meta().chunks) {
         if (chunk.id != chunk_id) continue;
-        info.component = chunk.component;
+        info.section = chunk.section;
         info.local_id = chunk.local_id;
     }
     info.rows = n;
@@ -1177,17 +1177,17 @@ void write_chunk_confidence(const std::string& dir, int chunk_id, const NoisePar
 // Piece inputs and helpers
 // ============================================================================
 
-struct PieceInputs {
+struct SectionInputs {
     std::vector<std::string> gene_names;
     std::vector<std::int64_t> gene_counts;
     double scale = -1.0;
     bool has_prior = false;
 };
 
-PieceInputs piece_inputs(const ChunkStore& store, int component) {
-    PieceInputs inputs;
-    for (const auto& c : store.meta().components) {
-        if (c.id != component) continue;
+SectionInputs section_inputs(const ChunkStore& store, int section) {
+    SectionInputs inputs;
+    for (const auto& c : store.meta().sections) {
+        if (c.id != section) continue;
         inputs.gene_names = c.gene_names;
         inputs.gene_counts = c.gene_counts;
         inputs.scale = c.scale;
@@ -1195,19 +1195,19 @@ PieceInputs piece_inputs(const ChunkStore& store, int component) {
     inputs.has_prior = (store.meta().flags & kChunkHasPrior) != 0;
     if (inputs.gene_names.empty()) {
         throw std::runtime_error("chunk fits: the store has no component " +
-                                 std::to_string(component));
+                                 std::to_string(section));
     }
     return inputs;
 }
 
-std::vector<int> component_chunks(const ChunkStore& store, int component) {
+std::vector<int> section_chunks(const ChunkStore& store, int section) {
     std::vector<int> ids;
     for (const auto& c : store.meta().chunks) {
-        if (c.component == component) ids.push_back(c.id);
+        if (c.section == section) ids.push_back(c.id);
     }
     if (ids.empty()) {
         throw std::runtime_error("chunk fits: the store has no chunk of component " +
-                                 std::to_string(component));
+                                 std::to_string(section));
     }
     std::sort(ids.begin(), ids.end());
     return ids;
@@ -2329,7 +2329,7 @@ ChunkFitChunk shared_chunk_entry(const ChunkPhase1Info& info, int n_cells_init,
                                  const NoiseParams& noise) {
     ChunkFitChunk out;
     out.chunk_id = info.chunk_id;
-    out.component = info.component;
+    out.section = info.section;
     out.local_id = info.local_id;
     out.rows = info.rows;
     out.core_rows = info.core_rows;
@@ -2343,14 +2343,14 @@ ChunkFitChunk shared_chunk_entry(const ChunkPhase1Info& info, int n_cells_init,
 
 /// The per-chunk cells of a shared piece.
 std::vector<ChunkFitChunk> shared_chunks(const std::vector<ChunkPhase1Info>& phase1,
-                                         std::int64_t n_core, int piece_cells,
+                                         std::int64_t n_core, int section_cells,
                                          const NoiseParams& noise) {
     std::vector<ChunkFitChunk> out;
     out.reserve(phase1.size());
     for (const auto& info : phase1) {
         // The piece's density of initial cells over everything the chunk
         // runs (core and halo).
-        out.push_back(shared_chunk_entry(info, round_share(info.rows, n_core, piece_cells),
+        out.push_back(shared_chunk_entry(info, round_share(info.rows, n_core, section_cells),
                                          noise));
     }
     return out;
@@ -2358,7 +2358,7 @@ std::vector<ChunkFitChunk> shared_chunks(const std::vector<ChunkPhase1Info>& pha
 
 BlockNoiseFitResult fit_shared_blocks(const std::string& dir,
                                       const std::vector<ChunkPhase1Info>& phase1,
-                                      const ChunkQuantiles& quantiles, double piece_factor,
+                                      const ChunkQuantiles& quantiles, double section_factor,
                                       const ChunkEmLoopResidency& residency,
                                       const ChunkFitOptions& options,
                                       double prior_confidence, bool has_prior,
@@ -2371,7 +2371,7 @@ BlockNoiseFitResult fit_shared_blocks(const std::string& dir,
     blocks.reserve(phase1.size());
     for (std::size_t i = 0; i < phase1.size(); ++i) {
         const ChunkPhase1Info& info = phase1[i];
-        const double ratio = piece_factor / info.normalization_factor;
+        const double ratio = section_factor / info.normalization_factor;
         storage.push_back(std::make_unique<ChunkNoiseBlock>(
             dir, info.chunk_id, info.rows, quantiles.noise_min_edge_length * ratio,
             has_prior, prior_confidence,
@@ -2391,7 +2391,7 @@ BlockNoiseFitResult fit_shared_blocks(const std::string& dir,
     return result;
 }
 
-GlobalParams piece_global_params(const PieceInputs& inputs, const ChunkFitOptions& options,
+GlobalParams section_global_params(const SectionInputs& inputs, const ChunkFitOptions& options,
                                  std::int64_t n_molecules, int n_cells_init,
                                  const NoiseParams& noise, const ChunkQuantiles& quantiles) {
     GlobalParams params;
@@ -2638,7 +2638,7 @@ struct CentreKey {
 /// The piece's processing-order grid: the monolith's spatial_molecule_order()
 /// on the piece (its bounding box is the union of the chunks' boxes, its
 /// molecules the chunks' core rows).
-MoleculeOrderGrid piece_order_grid(const std::vector<ChunkPhase1Info>& phase1) {
+MoleculeOrderGrid section_order_grid(const std::vector<ChunkPhase1Info>& phase1) {
     if (phase1.empty()) return {};
     BBox bounds = phase1.front().box;
     std::int64_t n = 0;
@@ -2760,10 +2760,10 @@ private:
 /// The chunks' sorted candidates are merged, so no chunk holds another one's.
 /// Writes `centres-<component>.bin` and returns, per chunk, the centres among
 /// its rows (core and halo): the chunk's n_cells_init.
-std::map<int, int> write_piece_centres(const std::string& dir, int component,
+std::map<int, int> write_section_centres(const std::string& dir, int section,
                                        const std::vector<ChunkPhase1Info>& phase1,
                                        int n_cells_init, std::int64_t* n_candidates) {
-    const MoleculeOrderGrid grid = piece_order_grid(phase1);
+    const MoleculeOrderGrid grid = section_order_grid(phase1);
     std::int64_t hc = 0;
     for (const auto& info : phase1) hc += write_chunk_centre_keys(dir, info, grid);
     if (n_candidates) *n_candidates = hc;
@@ -2772,7 +2772,7 @@ std::map<int, int> write_piece_centres(const std::string& dir, int component,
     std::int64_t n = n_cells_init;
     if (hc < n) {
         spdlog::warn("Piece {}: n_cells_init={} is larger than the {} molecules with confidence "
-                     ">= {}; all of them are initial centres.", component, n_cells_init, hc,
+                     ">= {}; all of them are initial centres.", section, n_cells_init, hc,
                      kCentreConfidence);
         n = hc;
     }
@@ -2816,11 +2816,11 @@ std::map<int, int> write_piece_centres(const std::string& dir, int component,
     for (const auto& info : phase1) remove_if_exists(chunk_centre_keys_path(dir, info.chunk_id));
     std::sort(centres.begin(), centres.end());
 
-    const std::string path = chunk_component_centres_path(dir, component);
+    const std::string path = chunk_section_centres_path(dir, section);
     {
         const std::int64_t count = static_cast<std::int64_t>(centres.size());
         ScratchWriter out(path, std::size_t{1} << 16);
-        out.prefix(ScratchKind::PieceCentres);
+        out.prefix(ScratchKind::SectionCentres);
         out.put(count);
         for (const auto& [row, rank] : centres) {
             out.put(row);
@@ -2988,8 +2988,8 @@ std::string chunk_labels_path(const std::string& dir, int chunk_id) {
     return scratch_path(dir, ScratchKind::ChunkLabels, chunk_id);
 }
 
-std::string chunk_component_params_path(const std::string& dir, int component) {
-    return scratch_path(dir, ScratchKind::PieceParams, component);
+std::string chunk_section_params_path(const std::string& dir, int section) {
+    return scratch_path(dir, ScratchKind::SectionParams, section);
 }
 
 std::vector<double> chunk_phase1_distances(const std::string& dir, int chunk_id) {
@@ -2999,19 +2999,19 @@ std::vector<double> chunk_phase1_distances(const std::string& dir, int chunk_id)
     return distances;
 }
 
-std::string chunk_component_centres_path(const std::string& dir, int component) {
-    return scratch_path(dir, ScratchKind::PieceCentres, component);
+std::string chunk_section_centres_path(const std::string& dir, int section) {
+    return scratch_path(dir, ScratchKind::SectionCentres, section);
 }
 
-std::vector<PieceCentre> read_piece_centres(const std::string& path) {
+std::vector<SectionCentre> read_section_centres(const std::string& path) {
     ScratchReader in(path);
-    in.prefix(ScratchKind::PieceCentres);
+    in.prefix(ScratchKind::SectionCentres);
     const std::int64_t count = in.get<std::int64_t>("the centre count");
     if (count < 0 ||
         in.bytes() != static_cast<std::int64_t>(sizeof(ScratchPrefix)) + 8 + count * 16) {
         throw std::runtime_error("chunk fits: '" + path + "' is not a centres file");
     }
-    std::vector<PieceCentre> out(static_cast<std::size_t>(count));
+    std::vector<SectionCentre> out(static_cast<std::size_t>(count));
     for (auto& c : out) {
         c.input_row = in.get<std::int64_t>("a centre row");
         c.rank = in.get<std::int64_t>("a centre rank");
@@ -3045,7 +3045,7 @@ Eigen::SparseMatrix<double> chunk_gene_pair_matrix_sparse(
     return chunk_gene_pair_matrix_sparse_impl(dir, chunks, quantiles);
 }
 
-int piece_n_cells_init(std::int64_t n_molecules,
+int section_n_cells_init(std::int64_t n_molecules,
                        const std::vector<std::int64_t>& prior_counts,
                        int min_molecules_per_cell) {
     int inferred = default_param_value("n_cells_init", min_molecules_per_cell, n_molecules);
@@ -3076,17 +3076,17 @@ std::vector<ChunkPhase1Info> write_chunk_phase1_impl(const std::string& dir,
     out.reserve(chunk_ids.size());
     for (int chunk_id : chunk_ids) {
         std::int64_t rows = 0;
-        int piece = 0;
+        int section = 0;
         for (const auto& c : store.meta().chunks) {
             if (c.id == chunk_id) {
                 rows = c.core_rows + c.halo_rows;
-                piece = c.component;
+                section = c.section;
             }
         }
         if (rows <= 0) {
             throw std::runtime_error("chunk fits: the store has no chunk " + std::to_string(chunk_id));
         }
-        const MemoryStage stage("phase 1", piece, chunk_id, rows);
+        const MemoryStage stage("phase 1", section, chunk_id, rows);
         out.push_back(phase1_one(dir, store, chunk_id, nn_id, keep));
     }
     return out;
@@ -3100,7 +3100,7 @@ std::vector<ChunkPhase1Info> write_chunk_phase1(const std::string& dir,
     return write_chunk_phase1_impl(dir, chunk_ids, nn_id, nullptr);
 }
 
-double piece_normalization_factor(const std::vector<ChunkPhase1Info>& chunks) {
+double section_normalization_factor(const std::vector<ChunkPhase1Info>& chunks) {
     if (chunks.empty()) return 1.0;
     bool has_z = false;
     BBox bounds = chunks[0].box;
@@ -3546,17 +3546,17 @@ private:
 
 ChunkQuantiles compute_chunk_quantiles_of_edges(const std::string& dir,
                                                 const std::vector<ChunkPhase1Info>& chunks,
-                                                double piece_factor) {
+                                                double section_factor) {
     const auto t0 = clock_type::now();
     ChunkQuantiles out;
-    out.normalization_factor = piece_factor;
+    out.normalization_factor = section_factor;
     int passes = 0;
 
     // ---------------------------------------------------------------- pass 1
     std::vector<std::uint64_t> distance_counts(kHistogramBins, 0);
     std::vector<std::uint64_t> length_counts(kHistogramBins, 0);
     std::int64_t n_distances = 0, n_edges = 0;
-    walk_chunk_values(dir, chunks, piece_factor,
+    walk_chunk_values(dir, chunks, section_factor,
         [&](double logv, double) {
             ++distance_counts[static_cast<std::size_t>(histogram_bin(logv))];
             ++n_distances;
@@ -3722,7 +3722,7 @@ ChunkQuantiles compute_chunk_quantiles_of_edges(const std::string& dir,
         plan();
         if (distance_bins.failed() || length_bins.failed()) break;
         if (!distance_bins.pending() && !length_bins.pending()) break;
-        walk_chunk_values(dir, chunks, piece_factor,
+        walk_chunk_values(dir, chunks, section_factor,
             [&](double logv, double v) { distance_bins.offer(logv, v); },
             [&](double logv, double v) { length_bins.offer(logv, v); });
         ++passes;
@@ -3753,17 +3753,17 @@ ChunkQuantiles compute_chunk_quantiles_of_edges(const std::string& dir,
 
 ChunkQuantiles compute_chunk_quantiles(const std::string& dir,
                                        const std::vector<ChunkPhase1Info>& chunks,
-                                       double piece_factor) {
-    return compute_chunk_quantiles_of_edges(dir, chunks, piece_factor);
+                                       double section_factor) {
+    return compute_chunk_quantiles_of_edges(dir, chunks, section_factor);
 }
 
-ChunkComponentFit fit_chunk_component(const std::string& dir, int component,
+ChunkSectionFit fit_chunk_section(const std::string& dir, int section,
                                       const ChunkFitOptions& options) {
     ChunkStore store(dir);
-    ChunkComponentFit out;
-    out.component = component;
-    const PieceInputs inputs = piece_inputs(store, component);
-    const std::vector<int> ids = component_chunks(store, component);
+    ChunkSectionFit out;
+    out.section = section;
+    const SectionInputs inputs = section_inputs(store, section);
+    const std::vector<int> ids = section_chunks(store, section);
     std::shared_ptr<NcvProjectedModel> clustering_projected;
 
     ChunkFitOptions opts = options;
@@ -3810,7 +3810,7 @@ ChunkComponentFit fit_chunk_component(const std::string& dir, int component,
             spdlog::info("Chunk {} of piece {} ({} of {}): {} molecules ({} core, {} halo), "
                          "{} edges ({} counted), normalisation factor {:.6g}, {:.1f} s "
                          "({} jittered).",
-                         info.chunk_id, component, info.local_id, static_cast<int>(phase1.size()),
+                         info.chunk_id, section, info.local_id, static_cast<int>(phase1.size()),
                          format_count(info.rows), format_count(info.core_rows),
                          format_count(info.rows - info.core_rows), format_count(info.edges),
                          format_count(info.counted_edges), info.normalization_factor,
@@ -3824,13 +3824,13 @@ ChunkComponentFit fit_chunk_component(const std::string& dir, int component,
         const auto tf = clock_type::now();
         std::int64_t largest = 0;
         for (const auto& info : phase1) largest = std::max(largest, info.rows);
-        const MemoryStage far_stage("far distances", component, 0, largest);
+        const MemoryStage far_stage("far distances", section, 0, largest);
         out.far_distances = exact_far_distances(dir, phase1, opts.nn_id, store.meta().halo_um);
         out.far_seconds = seconds_since(tf);
         if (opts.log && out.far_distances > 0) {
             spdlog::info("Piece {}: {} core molecule(s) have a neighbourhood beyond their chunk's "
                          "halo; their k-th neighbour distances were recomputed over the piece "
-                         "({:.1f} s).", component, format_count(out.far_distances),
+                         "({:.1f} s).", section, format_count(out.far_distances),
                          out.far_seconds);
         }
     }
@@ -3839,10 +3839,10 @@ ChunkComponentFit fit_chunk_component(const std::string& dir, int component,
     for (const auto& info : phase1) n_core += info.core_rows;
     out.n_molecules = n_core;
     const std::vector<std::int64_t> prior_counts = sum_prior_counts(phase1);
-    const int piece_cells = opts.n_cells_init > 0
+    const int section_cells = opts.n_cells_init > 0
         ? opts.n_cells_init
-        : piece_n_cells_init(n_core, prior_counts, opts.min_molecules_per_cell);
-    out.n_cells_init = piece_cells;
+        : section_n_cells_init(n_core, prior_counts, opts.min_molecules_per_cell);
+    out.n_cells_init = section_cells;
     if (monolith_log && opts.n_cells_init <= 0 && prior_counts.size() > 1) {
         int active = 0;
         for (std::size_t label = 1; label < prior_counts.size(); ++label) {
@@ -3854,7 +3854,7 @@ ChunkComponentFit fit_chunk_component(const std::string& dir, int component,
                                                   n_core);
             spdlog::info("Using prior-aware n_cells_init={} (active prior segments={}, "
                          "unassigned molecules={}, default without prior would be {}).",
-                         piece_cells, active, unassigned, plain);
+                         section_cells, active, unassigned, plain);
         }
     }
 
@@ -3865,10 +3865,10 @@ ChunkComponentFit fit_chunk_component(const std::string& dir, int component,
     std::optional<MemoryStage> stage;
 
     // -------------------------------------------------- the piece's fits
-    const double piece_factor = piece_normalization_factor(phase1);
+    const double section_factor = section_normalization_factor(phase1);
     const auto t2 = clock_type::now();
-    stage.emplace("quantiles", component, 0, largest_rows);
-    out.quantiles = compute_chunk_quantiles(dir, phase1, piece_factor);
+    stage.emplace("quantiles", section, 0, largest_rows);
+    out.quantiles = compute_chunk_quantiles(dir, phase1, section_factor);
     stage.reset();
     out.quantiles_seconds = seconds_since(t2);
     if (opts.log) log_quantiles(out.quantiles);
@@ -3888,7 +3888,7 @@ ChunkComponentFit fit_chunk_component(const std::string& dir, int component,
         opts.noise_graphs_in_memory != 0) {
         const ChunkPhase1Info& info = phase1[0];
         const double min_edge =
-            out.quantiles.noise_min_edge_length * (piece_factor / info.normalization_factor);
+            out.quantiles.noise_min_edge_length * (section_factor / info.normalization_factor);
         for (double& w : p1mem.lengths) w = edge_weight_from_length(w, min_edge);
         GraphImage image = build_graph_image(
             info.rows, p1mem.src.data(), p1mem.dst.data(), p1mem.lengths.data(),
@@ -3930,7 +3930,7 @@ ChunkComponentFit fit_chunk_component(const std::string& dir, int component,
     }
     if (!noise_in_memory) {
         for (const auto& info : phase1) {
-            const double ratio = piece_factor / info.normalization_factor;
+            const double ratio = section_factor / info.normalization_factor;
             write_noise_fit_cache(
                 dir, info, out.quantiles.noise_min_edge_length * ratio, inputs.has_prior,
                 opts.prior_confidence);
@@ -3981,7 +3981,7 @@ ChunkComponentFit fit_chunk_component(const std::string& dir, int component,
     if (opts.log) {
         spdlog::info("Noise fit of piece {}: {} chunk(s), {} of graph and distances written ({}), "
                      "{} of probabilities, kept {}.",
-                     component, static_cast<int>(phase1.size()),
+                     section, static_cast<int>(phase1.size()),
                      format_bytes(static_cast<double>(cache_bytes)),
                      graphs_in_memory ? "in memory" : "in files",
                      format_bytes(static_cast<double>(probs_bytes)),
@@ -3991,9 +3991,9 @@ ChunkComponentFit fit_chunk_component(const std::string& dir, int component,
     }
 
     std::vector<ChunkFitChunk> chunks =
-        shared_chunks(phase1, n_core, piece_cells, NoiseParams{});
+        shared_chunks(phase1, n_core, section_cells, NoiseParams{});
     const auto t3 = clock_type::now();
-    stage.emplace("noise fit", component, 0, largest_rows);
+    stage.emplace("noise fit", section, 0, largest_rows);
     BlockNoiseFitResult fit;
     if (noise_in_memory) {
         InMemoryNoiseBlock block(p1mem.distances, noise_memory_graph,
@@ -4009,7 +4009,7 @@ ChunkComponentFit fit_chunk_component(const std::string& dir, int component,
         fit = fit_noise_probabilities_blocks(blocks, fit_options);
         for (auto& chunk : chunks) chunk.iterations = fit.n_iters;
     } else {
-        fit = fit_shared_blocks(dir, phase1, out.quantiles, piece_factor, residency, opts,
+        fit = fit_shared_blocks(dir, phase1, out.quantiles, section_factor, residency, opts,
                                 opts.prior_confidence, inputs.has_prior, &chunks);
     }
     out.noise_bytes_per_iteration = fit.bytes_per_iteration;
@@ -4031,12 +4031,12 @@ ChunkComponentFit fit_chunk_component(const std::string& dir, int component,
         std::vector<std::int32_t>().swap(p1mem.dst);
         std::vector<double>().swap(p1mem.lengths);
     }
-    out.params = piece_global_params(inputs, opts, n_core, piece_cells, fit.params,
+    out.params = section_global_params(inputs, opts, n_core, section_cells, fit.params,
                                     out.quantiles);
     out.chunks = std::move(chunks);
     for (auto& chunk : out.chunks) chunk.noise = fit.params;
     const auto tc = clock_type::now();
-    stage.emplace("confidence", component, 0, largest_rows);
+    stage.emplace("confidence", section, 0, largest_rows);
     for (const auto& chunk : out.chunks) {
         write_chunk_confidence(dir, chunk.chunk_id, chunk.noise, inputs.has_prior,
                                opts.prior_confidence);
@@ -4049,27 +4049,27 @@ ChunkComponentFit fit_chunk_component(const std::string& dir, int component,
     // Several chunks start from the monolith's initial cells: the piece's
     // selection, each chunk the centres among its rows. One chunk selects
     // them itself, exactly as the monolith does.
-    if (phase1.size() > 1 && piece_cells > 1) {
+    if (phase1.size() > 1 && section_cells > 1) {
         const auto tcen = clock_type::now();
-        const MemoryStage centre_stage("initial cells", component, 0, largest_rows);
-        const std::map<int, int> per_chunk = write_piece_centres(
-            dir, component, phase1, piece_cells, &out.centre_candidates);
+        const MemoryStage centre_stage("initial cells", section, 0, largest_rows);
+        const std::map<int, int> per_chunk = write_section_centres(
+            dir, section, phase1, section_cells, &out.centre_candidates);
         for (auto& chunk : out.chunks) {
             const auto it = per_chunk.find(chunk.chunk_id);
             // A chunk without a centre (no confident molecule) starts
             // from one cell of its own.
             if (it != per_chunk.end()) chunk.n_cells_init = std::max(it->second, 1);
         }
-        out.centres = std::min<std::int64_t>(piece_cells, out.centre_candidates);
+        out.centres = std::min<std::int64_t>(section_cells, out.centre_candidates);
         out.centres_seconds = seconds_since(tcen);
         if (opts.log) {
             spdlog::info("Initial cells of piece {}: the monolith's {} centres among {} "
-                         "molecules with confidence >= {}; {:.1f} s.", component,
+                         "molecules with confidence >= {}; {:.1f} s.", section,
                          format_count(out.centres), format_count(out.centre_candidates),
                          kCentreConfidence, out.centres_seconds);
         }
     } else {
-        remove_if_exists(chunk_component_centres_path(dir, component));
+        remove_if_exists(chunk_section_centres_path(dir, section));
     }
     const bool graph_clustering = opts.cluster_method == ClusterMethod::Louvain ||
                                   opts.cluster_method == ClusterMethod::Leiden;
@@ -4087,11 +4087,11 @@ ChunkComponentFit fit_chunk_component(const std::string& dir, int component,
         if (phase1.size() != 1) {
             throw std::runtime_error(
                 "chunk fits: " + cluster_method_to_string(opts.cluster_method) +
-                " clustering of piece " + std::to_string(component) + " needs one chunk (the "
+                " clustering of piece " + std::to_string(section) + " needs one chunk (the "
                 "run falls back to one monolith per piece when a piece is cut)");
         }
         const auto tp = clock_type::now();
-        const MemoryStage graph_stage("graph clustering", component, 0, largest_rows);
+        const MemoryStage graph_stage("graph clustering", section, 0, largest_rows);
         const ChunkPhase1Info& info = phase1.front();
         ChunkProcessingRows rows =
             load_chunk_processing_rows(store, dir, info.chunk_id);
@@ -4132,7 +4132,7 @@ ChunkComponentFit fit_chunk_component(const std::string& dir, int component,
         }
     } else if (opts.cluster_method == ClusterMethod::Mrf && opts.n_clusters > 1) {
         const auto tp = clock_type::now();
-        const MemoryStage mrf_stage("mrf fit", component, 0, largest_rows);
+        const MemoryStage mrf_stage("mrf fit", section, 0, largest_rows);
         ProfileFitResult profile =
             fit_profile_chunks(dir, phase1, out.quantiles, inputs.gene_names, opts);
         out.profile_seconds = seconds_since(tp);
@@ -4180,9 +4180,9 @@ ChunkComponentFit fit_chunk_component(const std::string& dir, int component,
             {
                 // The stage ends before the calibration starts: a nested stage
                 // would reset the peak this one reports.
-                const MemoryStage ncv_stage("ncv fit", component, 0, largest_rows);
+                const MemoryStage ncv_stage("ncv fit", section, 0, largest_rows);
                 ncv = fit_chunk_ncv_model(
-                    dir, component, phase1, inputs.gene_names, ncv_opts,
+                    dir, section, phase1, inputs.gene_names, ncv_opts,
                     clustering_projected ? &clustering_projected->basis : nullptr);
             }
             if (ncv.usable && ncv.model.fast) {
@@ -4190,9 +4190,9 @@ ChunkComponentFit fit_chunk_component(const std::string& dir, int component,
                 // stage, because it holds the rows and the graph of one chunk at
                 // a time on top of the fit's blocks.
                 {
-                    const MemoryStage cal_stage("ncv calibration", component, 0, largest_rows);
+                    const MemoryStage cal_stage("ncv calibration", section, 0, largest_rows);
                     ncv.calibration_seconds =
-                        calibrate_chunk_ncv_fast(dir, component, phase1, ncv_opts, ncv.model);
+                        calibrate_chunk_ncv_fast(dir, section, phase1, ncv_opts, ncv.model);
                 }
                 ncv.seconds += ncv.calibration_seconds;
                 ncv.usable = ncv.model.usable();
@@ -4222,15 +4222,15 @@ ChunkComponentFit fit_chunk_component(const std::string& dir, int component,
             out.params.ncv.reset();
         }
     }
-    out.params_path = chunk_component_params_path(dir, component);
+    out.params_path = chunk_section_params_path(dir, section);
     write_global_params(out.params_path, out.params);
     if (opts.log) {
-        log_noise("Noise model of piece " + std::to_string(component) + ":",
+        log_noise("Noise model of piece " + std::to_string(section) + ":",
                   fit.params, fit.n_iters);
         spdlog::info("Piece {}: {} molecules in {} chunk(s), n_cells_init={} "
                      "({} prior label(s)), {} MRF iteration(s), parameters written to '{}'.",
-                     component, format_count(n_core), static_cast<int>(phase1.size()),
-                     piece_cells,
+                     section, format_count(n_core), static_cast<int>(phase1.size()),
+                     section_cells,
                      prior_counts.size() > 1 ? static_cast<int>(prior_counts.size()) - 1 : 0,
                      out.profile_iterations,
                      out.params_path);
@@ -4241,8 +4241,8 @@ ChunkComponentFit fit_chunk_component(const std::string& dir, int component,
 
 
 
-void write_chunk_fits_json(const std::string& dir, const std::vector<ChunkComponentFit>& fits) {
-    nlohmann::ordered_json pieces = nlohmann::ordered_json::array();
+void write_chunk_fits_json(const std::string& dir, const std::vector<ChunkSectionFit>& fits) {
+    nlohmann::ordered_json sections = nlohmann::ordered_json::array();
     for (const auto& fit : fits) {
         nlohmann::ordered_json chunks = nlohmann::ordered_json::array();
         for (const auto& chunk : fit.chunks) {
@@ -4263,8 +4263,8 @@ void write_chunk_fits_json(const std::string& dir, const std::vector<ChunkCompon
         if (fit.params.noise) noise = noise_params_json(*fit.params.noise);
         nlohmann::ordered_json graph = nullptr;
         if (fit.params.graph) graph = graph_params_json(*fit.params.graph);
-        pieces.push_back({
-            {"component", fit.component},
+        sections.push_back({
+            {"component", fit.section},
             {"probabilities_in_memory", fit.probabilities_in_memory},
             {"noise_graphs_in_memory", fit.noise_graphs_in_memory},
             {"noise_em_budget_bytes", fit.noise_em_budget_bytes},
@@ -4321,7 +4321,7 @@ void write_chunk_fits_json(const std::string& dir, const std::vector<ChunkCompon
     const nlohmann::ordered_json j{
         {"format", "baysor-chunk-fits"},
         {"version", 1},
-        {"pieces", pieces},
+        {"pieces", sections},
     };
     write_text_file_atomically((fs::path(dir) / "fits.json").string(), j.dump(2) + "\n");
 }

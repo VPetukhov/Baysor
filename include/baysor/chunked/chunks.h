@@ -60,7 +60,7 @@
 #include <utility>
 #include <vector>
 
-#include "baysor/data_loading/components.h"
+#include "baysor/data_loading/sections.h"
 #include "baysor/data_loading/data.h"
 #include "baysor/data_loading/dataset_checks.h"
 #include "baysor/data_loading/prior_segmentation.h"
@@ -80,7 +80,7 @@ enum class ChunkStageGate : std::uint8_t {
     GraphClustering,  ///< --cluster-method louvain or leiden
     MrfClustering,    ///< --cluster-method mrf with clusters
     MultiChunk,       ///< a piece cut into more than one chunk
-    MultiPiece,       ///< a run with more than one tissue piece
+    MultiSection,       ///< a run with more than one tissue piece
 };
 
 /// The peak of one stage of the one memory model:
@@ -162,7 +162,7 @@ inline constexpr std::array<ChunkStageModel, 7> kChunkStageModels = {{
     {"seg write", 113.5647 * kChunkModelMiB, 0.0, 138.720, 66.2960, 0.0000, 0.0000, 0, 0.0, ChunkStageGate::Always, 0, false, 0.000, 0.0000 * kChunkModelMiB, 0.000},
     {"finalisation", 100.6818 * kChunkModelMiB, 0.0, 169.912, 139.4368, 0.0000, 0.0000, 0, 0.0, ChunkStageGate::Always, 0, false, 0.000, 0.0000 * kChunkModelMiB, 0.000},
 }};
-inline constexpr std::array<ChunkStageModel, 18> kPieceWideStageModels = {{
+inline constexpr std::array<ChunkStageModel, 18> kSectionWideStageModels = {{
     {"store", 0.0971 * kChunkModelGiB, 0.0, 2.420, 2242.0000, 0.0000, 0.0000, 0, 0.0, ChunkStageGate::Always, 0, false, 0.000, 0.0000 * kChunkModelMiB, 0.000},
     {"report", 153.3056 * kChunkModelMiB, 0.0, 237.592, 101.0000, 0.0000, 0.0000, 0, 0.0, ChunkStageGate::Plot, 0, false, 0.000, 0.0000 * kChunkModelMiB, 0.000},
     {"stitch", 91.0481 * kChunkModelMiB, 0.0, 61.937, 0.0000, 0.0000, 0.0000, 0, 0.0, ChunkStageGate::Always, 0, false, 0.000, 0.0000 * kChunkModelMiB, 0.000},
@@ -170,7 +170,7 @@ inline constexpr std::array<ChunkStageModel, 18> kPieceWideStageModels = {{
     {"count matrices", 120.5855 * kChunkModelMiB, 0.0, 13.377, 724.1242, 0.0000, 0.0000, 0, 0.0, ChunkStageGate::Always, 0, false, 0.000, 0.0000 * kChunkModelMiB, 0.000},
     {"molecule table", 100.0000 * kChunkModelMiB, 0.0, 24.000, 0.0000, 0.0000, 0.0000, 0, 0.0, ChunkStageGate::Always, 0, false, 0.000, 0.0000 * kChunkModelMiB, 0.000, 3.4000 * kChunkModelMiB},
     {"polygons", 119.8480 * kChunkModelMiB, 0.0, 17.195, 422.4652, 0.0000, 0.0000, 0, 0.0, ChunkStageGate::Always, 0, false, 0.000, 0.0000 * kChunkModelMiB, 0.000},
-    {"merge: pieces", 120.0000 * kChunkModelMiB, 0.0, 0.000, 390.0000, 0.0000, 0.0000, 0, 0.0, ChunkStageGate::MultiPiece, 0, false, 0.000, 0.0000 * kChunkModelMiB, 0.000},
+    {"merge: pieces", 120.0000 * kChunkModelMiB, 0.0, 0.000, 390.0000, 0.0000, 0.0000, 0, 0.0, ChunkStageGate::MultiSection, 0, false, 0.000, 0.0000 * kChunkModelMiB, 0.000},
     {"far distances", 97.5515 * kChunkModelMiB, 0.0, 0.000, 0.0000, 0.0000, 0.0000, 0, 0.0, ChunkStageGate::MultiChunk, 0, false, 72.600, 0.0000 * kChunkModelMiB, 0.000},
     {"quantiles", 130.0419 * kChunkModelMiB, 0.0, 0.000, 0.0000, 0.0000, 0.0000, 0, 0.0, ChunkStageGate::Always, 0, false, 80.842, 0.0000 * kChunkModelMiB, 0.000},
     {"noise fit", 96.2518 * kChunkModelMiB, 0.0, 0.000, 854.6360, 0.0000, 0.0000, 0, 0.0, ChunkStageGate::Always, 0, false, 95.038, 0.0000 * kChunkModelMiB, 0.000},
@@ -195,8 +195,8 @@ struct ChunkPeakInfo {
 struct ChunkPlanPrediction {
     ChunkPeakInfo whole;
     ChunkPeakInfo largest_chunk;
-    std::vector<std::pair<int, ChunkPeakInfo>> pieces;  ///< by component id
-    const ChunkPeakInfo* piece(int component) const;
+    std::vector<std::pair<int, ChunkPeakInfo>> sections;  ///< by component id
+    const ChunkPeakInfo* section(int section) const;
 };
 
 /// The predicted peak of one stage for `rows` rows and `cells` cells (see
@@ -218,7 +218,7 @@ double chunk_stage_fixed_bytes(const ChunkStageModel& stage, std::int64_t n_gene
 const ChunkStageModel& chunk_stage_model(const std::string& stage);
 /// True when the stage's option gate is open for these inputs and piece shape.
 bool chunk_stage_gate_open(const ChunkStageModel& stage, const ChunkModelInputs& inputs,
-                           bool multi_chunk_piece, bool multi_piece);
+                           bool multi_chunk_section, bool multi_section);
 /// Fill ChunkModelInputs from a run's options.
 ChunkModelInputs chunk_model_inputs(const RunOptions& opts, int n_genes, int n_dims, bool plot);
 /// The per-chunk stage with the largest predicted peak for a chunk of `rows`
@@ -397,7 +397,7 @@ ChunkMinMemoryLimit chunk_min_memory_limit(std::int64_t min_rows = 1,
 /// the per-chunk minimum for a one-row chunk and the piece-wide stages' peaks
 /// of a whole-piece one-chunk plan (the same numbers `predict_chunk_peaks`
 /// predicts). `prior_labels` is the piece's plan's active prior label count.
-ChunkMinMemoryLimit chunk_min_memory_limit_for_piece(
+ChunkMinMemoryLimit chunk_min_memory_limit_for_section(
     std::int64_t rows, double cells_per_row, int dims, std::int64_t n_genes,
     std::int64_t prior_labels, const ChunkModelInputs& inputs);
 
@@ -421,11 +421,11 @@ struct ChunkParams {
     /// Plan every component of the piece, whatever its mass: a component at or
     /// below the budget becomes one chunk. A run that chunked a dataset uses
     /// this so that its small pieces are written by the same path.
-    bool chunk_every_component = false;
+    bool chunk_every_section = false;
     /// Components kept as one chunk even when the soft target would ask for
     /// several: pieces at or below the core cap and cut pieces that run whole
     /// for graph clustering. Empty leaves every component to the budget.
-    std::vector<int> single_chunk_components;
+    std::vector<int> single_chunk_sections;
 };
 
 /// The plan grid's bin in coordinate units and the halo per unit of scale
@@ -451,7 +451,7 @@ struct ChunkGrid {
     std::int64_t ny = 0;
     std::vector<std::int64_t> mass;       ///< all kept molecules per bin
     std::vector<std::int64_t> signal;     ///< masked molecules per bin
-    std::vector<std::int32_t> component;  ///< component of the bin; 0 outside
+    std::vector<std::int32_t> section;  ///< component of the bin; 0 outside
 
     std::int64_t n_bins() const { return nx * ny; }
     std::int64_t mass_at(std::int64_t i, std::int64_t j) const {
@@ -460,18 +460,18 @@ struct ChunkGrid {
     std::int64_t signal_at(std::int64_t i, std::int64_t j) const {
         return signal[static_cast<std::size_t>(j * nx + i)];
     }
-    std::int32_t component_at(std::int64_t i, std::int64_t j) const {
-        return component[static_cast<std::size_t>(j * nx + i)];
+    std::int32_t section_at(std::int64_t i, std::int64_t j) const {
+        return section[static_cast<std::size_t>(j * nx + i)];
     }
     std::int64_t index_of(double x, double y) const;
     /// The molecules of every component, indexed by component (0: outside).
-    std::vector<std::int64_t> component_masses() const;
+    std::vector<std::int64_t> section_masses() const;
     /// The occupied bounding box of every component in grid bins, half-open
     /// (i1 <= i0 for a component without molecules), indexed by component.
     struct Box {
         std::int64_t i0, j0, i1, j1;
     };
-    std::vector<Box> component_boxes() const;
+    std::vector<Box> section_boxes() const;
 };
 
 /// One prior cell as the planner and the store see it: the exact rows of the
@@ -479,12 +479,12 @@ struct ChunkGrid {
 /// and the plan bins those rows occupy. The bins are a CSR into
 /// `ChunkPriorInput::bins` / `bin_counts`.
 struct ChunkPriorCell {
-    int component = 0;
+    int section = 0;
     int prior_index = 0;  ///< index into the component table's prior_names
     std::int64_t molecules = 0;  ///< stored rows of the cell (gene filters on)
     double x_min = 0, x_max = 0, y_min = 0, y_max = 0;  ///< coordinate units
     double cx = 0, cy = 0;                              ///< centroid
-    bool crosses_pieces = false;  ///< its label appears in two tissue pieces
+    bool crosses_sections = false;  ///< its label appears in two tissue pieces
     bool bin_overflow = false;    ///< more than the inline bin list of the scan
     std::int64_t bin_begin = 0, bin_end = 0;
 
@@ -509,7 +509,7 @@ enum class ChunkPriorStatus : std::uint8_t {
     Snapped = 0,
     TooLarge = 1,           ///< bounding-box diagonal above the cap
     TooManyMolecules = 2,   ///< above kChunkPriorCellMassFraction of the budget
-    CrossingPieces = 3,     ///< the label appears in more than one tissue piece
+    CrossingSections = 3,     ///< the label appears in more than one tissue piece
     NoMolecules = 4,        ///< no stored molecule after the gene filters
     NoChunk = 5,            ///< no chunk holds the centroid or most of its bins
     NotEvaluated = 6,       ///< snapping is off
@@ -517,7 +517,7 @@ enum class ChunkPriorStatus : std::uint8_t {
 
 /// What the plan did with one prior cell.
 struct ChunkPriorCellResult {
-    int component = 0;
+    int section = 0;
     int prior_index = 0;
     int chunk = 0;  ///< the snapped core chunk; 0 when it kept the geometric rule
     ChunkPriorStatus status = ChunkPriorStatus::NotEvaluated;
@@ -531,7 +531,7 @@ struct ChunkPriorStats {
     std::int64_t snapped = 0;   ///< cells moved whole into one core
     std::int64_t left_too_large = 0;
     std::int64_t left_too_many_molecules = 0;
-    std::int64_t left_crossing_pieces = 0;
+    std::int64_t left_crossing_sections = 0;
     std::int64_t left_no_molecules = 0;
     std::int64_t left_no_chunk = 0;
     /// Input rows with no assigned prior label (they keep the geometric rule).
@@ -541,7 +541,7 @@ struct ChunkPriorStats {
 /// One chunk of the plan.
 struct ChunkInfo {
     int id = 0;            ///< global 1..n_chunks
-    int component = 0;     ///< the tissue piece
+    int section = 0;     ///< the tissue piece
     int local_id = 0;      ///< 1..n_chunks_of_component (depth-first)
     /// Stored molecules of the core after snapping (the grid mass of the
     /// territory when no prior cell is snapped); core_bins is the geometric
@@ -620,7 +620,7 @@ struct ChunkPlan {
 
     std::int64_t chunked_molecules() const;          ///< the chunked components
     std::int64_t largest_chunk_molecules() const;    ///< core + halo
-    std::size_t n_chunks_of_component(int component) const;
+    std::size_t n_chunks_of_section(int section) const;
 };
 
 /// Plan the chunks of every component that holds more than
@@ -671,7 +671,7 @@ ChunkPlanPrediction predict_chunk_peaks(ChunkPlan& plan, const ChunkModelInputs&
 /// grid of the same pass, signal from the detection's masked grid (computed
 /// once by detect_components), component from the detection map.
 ChunkGrid chunk_grid_from_detection(const DensityGrid& density16,
-                                    const ComponentDetection& detection);
+                                    const SectionDetection& detection);
 
 // ============================================================================
 // Component tables of a chunked run
@@ -692,8 +692,8 @@ struct ChunkPriorGeometry {
 
 /// The gene and prior tables of one chunked component, exactly as the
 /// monolith loader would build them from the component's rows.
-struct ChunkComponentTable {
-    int component = 0;
+struct ChunkSectionTable {
+    int section = 0;
     std::vector<std::string> gene_names;   ///< sorted; gene id = index + 1
     std::vector<std::int64_t> gene_counts;
     std::vector<std::string> prior_names;  ///< sorted labels seen by the loader
@@ -717,14 +717,14 @@ struct ChunkComponentTable {
     bool prior_geometry_set = false;
     /// Parallel to prior_names, filled by the run: 1 when the label appears in
     /// two or more tissue pieces.
-    std::vector<std::uint8_t> prior_crosses_pieces;
+    std::vector<std::uint8_t> prior_crosses_sections;
     double scale = -1;
     double scale_std = -1;
     bool has_prior_column = false;
 };
 
 struct ChunkTableResult {
-    std::vector<ChunkComponentTable> components;
+    std::vector<ChunkSectionTable> sections;
     bool input_has_z = false;
     bool input_has_transcript_id = false;
     bool input_has_confidence = false;
@@ -748,7 +748,7 @@ struct ChunkScanSpec {
     std::string input;
     MoleculeInputOptions molecules;
     PriorInputOptions prior;
-    ComponentMap components;
+    SectionMap sections;
     int min_molecules_per_segment = 0;
     int min_molecules_per_cell = 3;
     /// Estimate the scale from the prior (column priors only): the radii of the
@@ -785,7 +785,7 @@ ChunkTableResult scan_chunk_tables(const ChunkScanSpec& spec);
 /// `prior_crosses_pieces` is set); the caller must have asked the scan for
 /// `need_prior_cells`. `unassigned_molecules` is the scan's count of rows with
 /// no assigned prior label.
-ChunkPriorInput collect_chunk_prior_cells(std::vector<ChunkComponentTable>& tables,
+ChunkPriorInput collect_chunk_prior_cells(std::vector<ChunkSectionTable>& tables,
                                           std::int64_t unassigned_molecules);
 
 // ============================================================================
@@ -805,7 +805,7 @@ enum ChunkStoreFlags : int {
 /// One chunk as the store records it (the plan plus the measured rows).
 struct ChunkStoreChunk {
     int id = 0;
-    int component = 0;
+    int section = 0;
     int local_id = 0;
     std::int64_t core_rows = 0;
     std::int64_t halo_rows = 0;
@@ -814,7 +814,7 @@ struct ChunkStoreChunk {
 };
 
 /// One component of the store and its whole-piece gene table.
-struct ChunkStoreComponent {
+struct ChunkStoreSection {
     int id = 0;
     std::int64_t n_molecules = 0;  ///< all molecules of the component
     std::vector<std::string> gene_names;
@@ -836,13 +836,13 @@ struct ChunkStoreMeta {
     std::int64_t n_input_rows = 0;  ///< rows of the input table
     std::int64_t scratch_bytes = 0;
     ChunkMap map;
-    std::vector<ChunkStoreComponent> components;
+    std::vector<ChunkStoreSection> sections;
     std::vector<ChunkStoreChunk> chunks;
     /// The box of the stored core molecules (all pieces and per piece); not
     /// written to chunks.json, filled by the store pass or by
     /// compute_chunk_store_bounds() when a store is reused.
     MoleculeBox molecule_bounds;
-    std::vector<MoleculeBox> component_bounds;
+    std::vector<MoleculeBox> section_bounds;
 };
 
 /// Write the store of `plan` into `dir` (one `chunk-<id>.mol` per chunk with
@@ -988,12 +988,12 @@ std::vector<std::string> format_chunk_table(const ChunkPlan& plan);
 /// plan's prior-label count, which the store's tables are held per (STORE-15);
 /// negative charges the store per `cells` instead. `multi_chunk_piece` and
 /// `multi_piece` open the multi-chunk and merge stages.
-std::string chunk_piece_wide_summary(std::int64_t core_molecules, std::int64_t cells,
+std::string chunk_section_wide_summary(std::int64_t core_molecules, std::int64_t cells,
                                      std::int64_t sample_rows,
                                      const ChunkModelInputs& inputs,
                                      std::int64_t prior_labels = -1,
-                                     bool multi_chunk_piece = false,
-                                     bool multi_piece = false,
+                                     bool multi_chunk_section = false,
+                                     bool multi_section = false,
                                      std::int64_t largest_chunk_rows = -1,
                                      std::int64_t halo_rows = 0,
                                      std::int64_t chunks = 1);
@@ -1007,7 +1007,7 @@ struct ChunkEmResidencyPlan {
     ChunkEmLoopResidency mrf;
     ChunkEmLoopResidency noise;
 };
-ChunkEmResidencyPlan chunk_em_residency_plan(const ChunkPlan& plan, int component,
+ChunkEmResidencyPlan chunk_em_residency_plan(const ChunkPlan& plan, int section,
                                              int n_clusters, std::int64_t memory_limit_bytes);
 
 /// The dry run's lines for the plan's pieces: one line per EM loop and piece
@@ -1025,6 +1025,6 @@ std::string chunks_json(const ChunkPlan& plan);
 std::string chunks_run_info_json(const ChunkPlan& plan, const ChunkStoreMeta* store = nullptr);
 /// components.png with the chunk borders and ids (the same image as
 /// components_png without a plan).
-std::vector<std::uint8_t> chunks_png(const ComponentDetection& det, const ChunkPlan& plan);
+std::vector<std::uint8_t> chunks_png(const SectionDetection& det, const ChunkPlan& plan);
 
 } // namespace baysor

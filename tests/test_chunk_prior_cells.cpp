@@ -18,7 +18,7 @@
 #include <vector>
 
 #include "baysor/chunked/chunks.h"
-#include "baysor/data_loading/components.h"
+#include "baysor/data_loading/sections.h"
 #include "baysor/data_loading/data.h"
 #include "baysor/utils/options.h"
 #include "test_cov_helpers.h"
@@ -84,7 +84,7 @@ std::string write_cell_table(const TempDir& dir, const CellTable& t) {
 struct Fixture {
     std::string path;
     ChunkGrid grid;
-    ComponentDetection det;
+    SectionDetection det;
     ChunkScanSpec spec;
     ChunkTableResult tables;
     ChunkPlan plan;
@@ -110,14 +110,14 @@ Fixture make_fixture(const TempDir& dir, const CellTable& t) {
     f.spec.need_prior_cells = true;
     DatasetSummary summary;
     FineGrid fine;
-    const ComponentParams cparams;
+    const SectionParams cparams;
     const DensityGrid density = scan_density_grid(f.path, f.spec.molecules, cparams, &summary, &fine);
-    f.det = detect_components(density, &fine, cparams);
+    f.det = detect_sections(density, &fine, cparams);
     f.grid = chunk_grid_from_detection(density, f.det);
-    f.spec.components = f.det.map;
+    f.spec.sections = f.det.map;
     f.spec.plan_grid = &f.grid;
     f.tables = scan_chunk_tables(f.spec);
-    f.cells = collect_chunk_prior_cells(f.tables.components,
+    f.cells = collect_chunk_prior_cells(f.tables.sections,
                                         f.tables.unassigned_prior_rows);
     return f;
 }
@@ -131,7 +131,7 @@ ChunkParams cell_params(const ChunkGrid& grid) {
     params.target_molecules = 1000;
     params.row_budget = 0;
     params.halo_um = 40.0;
-    params.chunk_every_component = true;
+    params.chunk_every_section = true;
     return params;
 }
 
@@ -170,7 +170,7 @@ TEST(ChunkPriorCells, TheRescanGeometryMatchesAScanWithoutTheDroppedRows) {
     // and the plan grid are identical; only the rows differ.
     DatasetSummary summary;
     FineGrid fine;
-    const ComponentParams cparams;
+    const SectionParams cparams;
     const DensityGrid density = scan_density_grid(full_path, [&] {
         MoleculeInputOptions mol;
         mol.record_input_rows = true;
@@ -178,7 +178,7 @@ TEST(ChunkPriorCells, TheRescanGeometryMatchesAScanWithoutTheDroppedRows) {
         mol.force_2d = true;
         return mol;
     }(), cparams, &summary, &fine);
-    const ComponentDetection det = detect_components(density, &fine, cparams);
+    const SectionDetection det = detect_sections(density, &fine, cparams);
     const ChunkGrid grid = chunk_grid_from_detection(density, det);
 
     auto scan = [&](const std::string& path, std::int64_t min_genes) {
@@ -197,7 +197,7 @@ TEST(ChunkPriorCells, TheRescanGeometryMatchesAScanWithoutTheDroppedRows) {
         spec.min_molecules_per_cell = 3;
         spec.need_prior_counts = true;
         spec.need_prior_cells = true;
-        spec.components = det.map;
+        spec.sections = det.map;
         spec.plan_grid = &grid;
         return scan_chunk_tables(spec);
     };
@@ -205,10 +205,10 @@ TEST(ChunkPriorCells, TheRescanGeometryMatchesAScanWithoutTheDroppedRows) {
     const ChunkTableResult reduced_scan = scan(reduced_path, 1);
     EXPECT_EQ(dropped.passes, 2);
     EXPECT_EQ(reduced_scan.passes, 1);
-    ASSERT_EQ(dropped.components.size(), reduced_scan.components.size());
-    for (std::size_t c = 0; c < dropped.components.size(); ++c) {
-        const auto& a = dropped.components[c];
-        const auto& b = reduced_scan.components[c];
+    ASSERT_EQ(dropped.sections.size(), reduced_scan.sections.size());
+    for (std::size_t c = 0; c < dropped.sections.size(); ++c) {
+        const auto& a = dropped.sections[c];
+        const auto& b = reduced_scan.sections[c];
         EXPECT_EQ(a.gene_names, b.gene_names);
         EXPECT_EQ(a.gene_counts, b.gene_counts);
         EXPECT_TRUE(a.prior_geometry_set);
@@ -241,7 +241,7 @@ TEST(ChunkPriorCells, SnapsEligibleCellsWhole) {
     EXPECT_GT(f.plan.prior_stats.crossed, 0);
     EXPECT_EQ(f.plan.prior_stats.snapped + f.plan.prior_stats.left_too_large +
                   f.plan.prior_stats.left_too_many_molecules +
-                  f.plan.prior_stats.left_crossing_pieces +
+                  f.plan.prior_stats.left_crossing_sections +
                   f.plan.prior_stats.left_no_molecules +
                   f.plan.prior_stats.left_no_chunk,
               f.plan.prior_stats.cells);
@@ -258,7 +258,7 @@ TEST(ChunkPriorCells, SnapsEligibleCellsWhole) {
     std::unordered_map<int, int> expected_chunk;
     for (const auto& r : f.plan.prior_results) {
         if (r.status != ChunkPriorStatus::Snapped) continue;
-        const ChunkComponentTable& table = f.tables.components[0];
+        const ChunkSectionTable& table = f.tables.sections[0];
         const int prior_id = table.prior_ids[static_cast<std::size_t>(r.prior_index)];
         EXPECT_GT(prior_id, 0);
         expected_chunk[prior_id] = r.chunk;
@@ -362,7 +362,7 @@ TEST(ChunkPriorCells, HaloSourceIsTheSnappedCellBoxNotItsCentroid) {
         static_cast<std::size_t>(plan.grid.nx * plan.grid.ny);
     plan.grid.mass.assign(n_bins, 1);
     plan.grid.signal.assign(n_bins, 1);
-    plan.grid.component.assign(n_bins, 1);
+    plan.grid.section.assign(n_bins, 1);
     plan.map.base_bin = plan.grid.bin_um;
     plan.map.origin_x = plan.grid.origin_x;
     plan.map.origin_y = plan.grid.origin_y;
@@ -375,7 +375,7 @@ TEST(ChunkPriorCells, HaloSourceIsTheSnappedCellBoxNotItsCentroid) {
     plan.margin_bins = static_cast<int>(std::ceil(4.0 * plan.halo_um / plan.grid.bin_um));
     ChunkInfo info;
     info.id = 1;
-    info.component = 1;
+    info.section = 1;
     plan.chunks.push_back(info);
 
     // One cell spanning x 100..120, y 100..101: bins (6..7, 6).

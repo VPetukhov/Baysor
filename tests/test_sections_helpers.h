@@ -12,22 +12,22 @@
 
 #include <nlohmann/json.hpp>
 
-#include "baysor/data_loading/components.h"
+#include "baysor/data_loading/sections.h"
 
 namespace baysor_test {
 
 /// The map of a components.json text, or of its `map` block alone.
-inline baysor::ComponentMap component_map_from_json(const std::string& text) {
+inline baysor::SectionMap section_map_from_json(const std::string& text) {
     nlohmann::json j = nlohmann::json::parse(text);
     if (j.contains("map")) j = j.at("map");
-    baysor::ComponentMap m;
+    baysor::SectionMap m;
     m.base_bin = j.at("base_bin").get<double>();
     m.level = j.at("level").get<int>();
     m.origin_x = j.at("origin").at(0).get<std::int64_t>();
     m.origin_y = j.at("origin").at(1).get<std::int64_t>();
     m.nx = j.at("shape").at(0).get<std::int64_t>();
     m.ny = j.at("shape").at(1).get<std::int64_t>();
-    m.n_components = j.at("n_components").get<int>();
+    m.n_sections = j.at("n_components").get<int>();
     if (!(m.base_bin > 0) || m.level < 0 || m.level > 40 || m.nx < 0 || m.ny < 0) {
         throw std::runtime_error("components map: invalid grid geometry");
     }
@@ -38,7 +38,7 @@ inline baysor::ComponentMap component_map_from_json(const std::string& text) {
     for (std::size_t k = 0; k < rle.size(); k += 2) {
         const auto label = rle[k].get<std::int32_t>();
         const auto run = rle[k + 1].get<std::int64_t>();
-        if (label < 0 || label > m.n_components || run <= 0 ||
+        if (label < 0 || label > m.n_sections || run <= 0 ||
             static_cast<std::int64_t>(m.labels.size()) + run > n) {
             throw std::runtime_error("components map: invalid run");
         }
@@ -53,7 +53,7 @@ inline baysor::ComponentMap component_map_from_json(const std::string& text) {
 /// Density grid of a point set.
 inline baysor::DensityGrid density_grid_from_points(const std::vector<double>& x,
                                                     const std::vector<double>& y,
-                                                    const baysor::ComponentParams& params) {
+                                                    const baysor::SectionParams& params) {
     baysor::DensityGridBuilder builder(params.base_bin, params.max_bins);
     for (std::size_t k = 0; k < x.size(); ++k) builder.add(x[k], y[k]);
     return builder.finish();

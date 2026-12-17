@@ -709,8 +709,8 @@ RunOptions load_config(const std::string& path, const RunOptions& base) {
     // [components]
     {
         auto& sec = section("components");
-        opts.components.detect = toml_get_bool(sec, "detect", opts.components.detect);
-        opts.components.gap = toml_get_double(sec, "gap", opts.components.gap);
+        opts.sections.independent = toml_get_bool(sec, "detect", opts.sections.independent);
+        opts.sections.gap = toml_get_double(sec, "gap", opts.sections.gap);
     }
 
     // [chunks]
@@ -858,10 +858,10 @@ std::string params_toml_string(const RunOptions& opts, const std::string& cli_cm
 
     // The same for the tissue-piece detection, which does not change the
     // segmentation.
-    if (!component_options_are_default(opts.components)) {
+    if (!section_options_are_default(opts.sections)) {
         f << "\n[components]\n";
-        f << "detect = " << (opts.components.detect ? "true" : "false") << "\n";
-        f << "gap = " << opts.components.gap << "\n";
+        f << "detect = " << (opts.sections.independent ? "true" : "false") << "\n";
+        f << "gap = " << opts.sections.gap << "\n";
     }
     if (!chunk_options_are_default(opts.chunks)) {
         f << "\n[chunks]\n";
@@ -874,9 +874,9 @@ std::string params_toml_string(const RunOptions& opts, const std::string& cli_cm
     return f.str();
 }
 
-bool component_options_are_default(const ComponentOptions& opts) {
-    const ComponentOptions def;
-    return opts.detect == def.detect && opts.gap == def.gap;
+bool section_options_are_default(const SectionOptions& opts) {
+    const SectionOptions def;
+    return opts.independent == def.independent && opts.gap == def.gap;
 }
 
 void save_params_toml(const RunOptions& opts, const std::string& cli_cmd,

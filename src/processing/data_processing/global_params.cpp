@@ -56,7 +56,7 @@ MatrixT read_eigen_matrix(ScratchReader& in, const std::string& path, const char
 
 void write_trajectory(const std::string& path, const ProfileTrajectory& trajectory) {
     ScratchWriter out(path, std::size_t{1} << 20);
-    out.prefix(ScratchKind::PieceTrajectory);
+    out.prefix(ScratchKind::SectionTrajectory);
     out.put(static_cast<std::int64_t>(trajectory.steps.size()));
     for (const auto& m : trajectory.steps) write_eigen_matrix(out, m);
     out.commit();
@@ -65,7 +65,7 @@ void write_trajectory(const std::string& path, const ProfileTrajectory& trajecto
 ProfileTrajectory read_trajectory(const std::string& path,
                                   const std::vector<std::string>& gene_names) {
     ScratchReader in(path);
-    in.prefix(ScratchKind::PieceTrajectory);
+    in.prefix(ScratchKind::SectionTrajectory);
     const auto n_steps = in.get<std::int64_t>("trajectory file");
     if (n_steps < 0) throw std::runtime_error("global params: negative step count in '" + path + "'");
 
@@ -114,7 +114,7 @@ Eigen::VectorXf read_float_vector(ScratchReader& in, const std::string& path, co
 
 void write_ncv_model(const std::string& path, const NcvColorModel& model) {
     ScratchWriter out(path, std::size_t{1} << 20);
-    out.prefix(ScratchKind::PieceNcvModel);
+    out.prefix(ScratchKind::SectionNcvModel);
     out.put(model.version);
     out.put(model.spatial_k);
     out.put(model.n_components);
@@ -168,7 +168,7 @@ void write_ncv_model(const std::string& path, const NcvColorModel& model) {
 
 NcvColorModel read_ncv_model(const std::string& path) {
     ScratchReader in(path);
-    in.prefix(ScratchKind::PieceNcvModel);
+    in.prefix(ScratchKind::SectionNcvModel);
     NcvColorModel model;
     model.version = in.get<std::int32_t>("NCV model file");
     if (model.version != kNcvModelVersion) {

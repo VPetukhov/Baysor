@@ -62,7 +62,7 @@ struct ChunkReportTrace {
 /// convergence trace.
 struct ChunkReportSummary {
     std::int32_t chunk_id = 0;
-    std::int32_t component = 0;
+    std::int32_t section = 0;
     std::int32_t flags = 0;
     bool is_3d = false;
     std::int64_t n_core = 0;
@@ -128,7 +128,7 @@ bool report_sample_keeps(std::int64_t core_index, std::int64_t input_row, std::i
 /// time).
 void write_chunk_report_summary_from_files(const std::string& dir, const ChunkStoreMeta& meta,
                                            const ChunkStoreChunk& chunk,
-                                           const ChunkStoreComponent& component,
+                                           const ChunkStoreSection& section,
                                            std::int64_t sample_stride,
                                            const std::vector<std::int64_t>* extra_rows = nullptr);
 
@@ -136,7 +136,7 @@ void write_chunk_report_summary_from_files(const std::string& dir, const ChunkSt
 struct ChunkInsetMoleculeOptions {
     /// Maps a chunk's 1-based gene of `component` to the report's 1-based gene
     /// (0 when the report's table does not hold it); the store fallback.
-    std::function<int(int component, int gene)> gene_of;
+    std::function<int(int section, int gene)> gene_of;
     /// Maps a gene name of a piece's molecule table to the report's 1-based
     /// gene (0 when the report's table does not hold it).
     std::function<int(const std::string&)> gene_of_name;
@@ -149,7 +149,7 @@ struct ChunkInsetMoleculeOptions {
 
 /// One piece's molecule source for the insets.
 struct ChunkInsetMoleculeSource {
-    int component = 0;
+    int section = 0;
     /// The piece's merged output table (`molecules.parquet`). Empty, or not a
     /// parquet file, when the insets fall back to the piece's chunk store.
     std::string molecules;
@@ -173,8 +173,8 @@ std::size_t read_inset_molecules(const std::string& dir, const ChunkStoreMeta& m
                                  InsetMolecules* out);
 
 /// One piece's merged output files the report builder needs.
-struct ChunkReportComponentOutputs {
-    int component = 0;
+struct ChunkReportSectionOutputs {
+    int section = 0;
     std::int64_t cell_offset = 0;
     std::string molecules;    ///< the piece's merged molecule table (the inset source)
     QcFlagSummary qc;         ///< the piece's QC summary (exact)
@@ -183,8 +183,8 @@ struct ChunkReportComponentOutputs {
 struct ChunkedReportInputs {
     std::string scratch_dir;
     std::string output_dir;  ///< where components.png lives
-    std::vector<ChunkReportComponentOutputs> components;
-    std::vector<ChunkComponentFit> fits;  ///< noise model, NCV model, clustering trace
+    std::vector<ChunkReportSectionOutputs> sections;
+    std::vector<ChunkSectionFit> fits;  ///< noise model, NCV model, clustering trace
     std::string input_path;
     std::string command;
     /// The run's one molecule table (top-level; the same file for every piece)

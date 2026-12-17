@@ -100,23 +100,23 @@ PlanItem extract_item(const ChunkGrid& g, std::int64_t i0, std::int64_t j0, std:
 // Chunk grid and map
 // ============================================================================
 
-std::vector<std::int64_t> ChunkGrid::component_masses() const {
-    const std::int32_t n = component.empty() ? 0 : *std::max_element(component.begin(), component.end());
+std::vector<std::int64_t> ChunkGrid::section_masses() const {
+    const std::int32_t n = section.empty() ? 0 : *std::max_element(section.begin(), section.end());
     std::vector<std::int64_t> out(idx(std::max(n, 0)) + 1, 0);
     for (std::size_t b = 0; b < mass.size(); ++b) {
-        if (component[b] > 0) out[idx(component[b])] += mass[b];
+        if (section[b] > 0) out[idx(section[b])] += mass[b];
     }
     return out;
 }
 
-std::vector<ChunkGrid::Box> ChunkGrid::component_boxes() const {
-    const std::int32_t n = component.empty() ? 0 : *std::max_element(component.begin(), component.end());
+std::vector<ChunkGrid::Box> ChunkGrid::section_boxes() const {
+    const std::int32_t n = section.empty() ? 0 : *std::max_element(section.begin(), section.end());
     std::vector<Box> out(idx(std::max(n, 0)) + 1, Box{nx, ny, 0, 0});
     for (std::int64_t j = 0; j < ny; ++j) {
         for (std::int64_t i = 0; i < nx; ++i) {
             const std::size_t b = idx(j * nx + i);
-            if (component[b] <= 0 || mass[b] <= 0) continue;
-            Box& box = out[idx(component[b])];
+            if (section[b] <= 0 || mass[b] <= 0) continue;
+            Box& box = out[idx(section[b])];
             box.i0 = std::min(box.i0, i); box.i1 = std::max(box.i1, i + 1);
             box.j0 = std::min(box.j0, j); box.j1 = std::max(box.j1, j + 1);
         }
@@ -949,9 +949,9 @@ std::int64_t ChunkPlan::largest_chunk_molecules() const {
     return n;
 }
 
-std::size_t ChunkPlan::n_chunks_of_component(int component) const {
+std::size_t ChunkPlan::n_chunks_of_section(int section) const {
     return idx(std::count_if(chunks.begin(), chunks.end(),
-        [component](const ChunkInfo& c) { return c.component == component; }));
+        [section](const ChunkInfo& c) { return c.section == section; }));
 }
 
 namespace {
@@ -1168,7 +1168,7 @@ void build_halo(ChunkPlan& plan, const ChunkGrid& grid,
                             if (best * bin2 > h2 + 1e-9) continue;
                             const std::int64_t gi = ei0 + i, gj = ej0 + j;
                             const std::size_t gb = idx(gj * grid.nx + gi);
-                            if (grid.component[gb] != info.component) continue;
+                            if (grid.section[gb] != info.section) continue;
                             halos[k].push_back(static_cast<std::int32_t>(gb));
                         }
                     }
@@ -1190,7 +1190,7 @@ void build_halo(ChunkPlan& plan, const ChunkGrid& grid,
                         const double y1 = y0 + grid.bin_um;
                         for (std::int64_t i = ei0; i <= ei1; ++i) {
                             const std::size_t gb = idx(j * grid.nx + i);
-                            if (grid.component[gb] != info.component) continue;
+                            if (grid.section[gb] != info.section) continue;
                             if (plan.map.labels[gb] == static_cast<std::int32_t>(k)) continue;
                             const double x0 = static_cast<double>(grid.origin_x + i) * grid.bin_um;
                             const double x1 = x0 + grid.bin_um;
@@ -1227,23 +1227,23 @@ void build_halo(ChunkPlan& plan, const ChunkGrid& grid,
 /// the same map (empty bins are cleared and refilled, labels renumbered to
 /// 1..n in their previous order).
 void finalize_plan(ChunkPlan& plan, const ChunkGrid& grid, const ChunkParams& params,
-                   const std::vector<std::int64_t>& component_mass,
-                   const std::vector<ChunkGrid::Box>& component_box) {
+                   const std::vector<std::int64_t>& section_mass,
+                   const std::vector<ChunkGrid::Box>& section_box) {
     std::vector<std::int32_t>& labels = plan.map.labels;
     for (std::size_t b = 0; b < grid.mass.size(); ++b) {
         if (grid.mass[b] <= 0) labels[b] = 0;
     }
 
     // The components that were chunked (from the labels, not the stale infos).
-    std::set<int> chunked_components;
+    std::set<int> chunked_sections;
     for (std::size_t b = 0; b < labels.size(); ++b) {
-        if (labels[b] > 0 && grid.component[b] > 0) chunked_components.insert(grid.component[b]);
+        if (labels[b] > 0 && grid.section[b] > 0) chunked_sections.insert(grid.section[b]);
     }
 
     // The territory: every empty bin inside a chunked component's occupied
     // bounding box gets the chunk of the nearest occupied bin of the component.
-    for (int c : chunked_components) {
-        const auto [i0, j0, i1, j1] = component_box[idx(c)];
+    for (int c : chunked_sections) {
+        const auto [i0, j0, i1, j1] = section_box[idx(c)];
         if (i1 <= i0 || j1 <= j0) continue;
         const std::int64_t w = i1 - i0, h = j1 - j0;
         std::vector<std::uint8_t> source(idx(w * h), 0);
@@ -1252,7 +1252,7 @@ void finalize_plan(ChunkPlan& plan, const ChunkGrid& grid, const ChunkParams& pa
             for (std::int64_t i = 0; i < w; ++i) {
                 const std::size_t local = idx(j * w + i);
                 const std::size_t global = idx((j0 + j) * grid.nx + (i0 + i));
-                label[local] = grid.component[global] == c ? labels[global] : 0;
+                label[local] = grid.section[global] == c ? labels[global] : 0;
                 if (label[local] > 0) source[local] = 1;
             }
         }
@@ -1262,7 +1262,7 @@ void finalize_plan(ChunkPlan& plan, const ChunkGrid& grid, const ChunkParams& pa
                 const std::size_t local = idx(j * w + i);
                 if (label[local] > 0) continue;
                 const std::size_t global = idx((j0 + j) * grid.nx + (i0 + i));
-                if (grid.component[global] != c) continue;
+                if (grid.section[global] != c) continue;
                 const std::int32_t src = nearest[local];
                 if (src < 0) continue;
                 label[local] = label[idx(src)];
@@ -1296,7 +1296,7 @@ void finalize_plan(ChunkPlan& plan, const ChunkGrid& grid, const ChunkParams& pa
             const int id = labels[b];
             if (id <= 0) continue;
             auto& info = plan.chunks[idx(id - 1)];
-            if (info.component == 0) info.component = grid.component[b];
+            if (info.section == 0) info.section = grid.section[b];
             info.core_bins++;
             info.core_molecules += grid.mass[b];
             const double cx = (static_cast<double>(grid.origin_x + i) + 0.5) * grid.bin_um;
@@ -1318,12 +1318,12 @@ void finalize_plan(ChunkPlan& plan, const ChunkGrid& grid, const ChunkParams& pa
         }
     }
     // The chunk id is the plan's order; local ids count within a component.
-    std::vector<int> local(idx(grid.component.size() > 0
-        ? *std::max_element(grid.component.begin(), grid.component.end()) + 1 : 1), 0);
+    std::vector<int> local(idx(grid.section.size() > 0
+        ? *std::max_element(grid.section.begin(), grid.section.end()) + 1 : 1), 0);
     for (std::size_t k = 0; k < plan.chunks.size(); ++k) {
         auto& info = plan.chunks[k];
         info.id = static_cast<int>(k) + 1;
-        const std::size_t c = idx(std::max(info.component, 0));
+        const std::size_t c = idx(std::max(info.section, 0));
         if (c < local.size()) info.local_id = ++local[c];
     }
 
@@ -1335,7 +1335,7 @@ void finalize_plan(ChunkPlan& plan, const ChunkGrid& grid, const ChunkParams& pa
         if (info.core_molecules > params.molecule_budget) {
             plan.notes.push_back(
                 "chunk " + std::to_string(info.id) + " (component " +
-                std::to_string(info.component) + ") holds " +
+                std::to_string(info.section) + ") holds " +
                 std::to_string(info.core_molecules) + " molecules, above the budget " +
                 std::to_string(params.molecule_budget));
         }
@@ -1344,10 +1344,10 @@ void finalize_plan(ChunkPlan& plan, const ChunkGrid& grid, const ChunkParams& pa
     for (const auto& c : plan.chunks) core_sum += c.core_molecules;
     std::int64_t chunked_grid_mass = 0;
     for (std::size_t b = 0; b < grid.mass.size(); ++b) {
-        const std::int32_t c = grid.component[b];
-        if (c > 0 && (chunked_components.count(c) > 0 ||
-                      (idx(c) < component_mass.size() &&
-                       component_mass[idx(c)] > params.molecule_budget))) {
+        const std::int32_t c = grid.section[b];
+        if (c > 0 && (chunked_sections.count(c) > 0 ||
+                      (idx(c) < section_mass.size() &&
+                       section_mass[idx(c)] > params.molecule_budget))) {
             chunked_grid_mass += grid.mass[b];
         }
     }
@@ -1379,8 +1379,8 @@ void classify_prior_cells(const ChunkPriorInput& in, const ChunkParams& params, 
         ChunkPriorStatus why = ChunkPriorStatus::Snapped;
         if (cell.molecules <= 0) {
             why = ChunkPriorStatus::NoMolecules;
-        } else if (cell.crosses_pieces) {
-            why = ChunkPriorStatus::CrossingPieces;
+        } else if (cell.crosses_sections) {
+            why = ChunkPriorStatus::CrossingSections;
         } else if (cell.bin_overflow || cell.diagonal() > cap + 1e-9) {
             why = ChunkPriorStatus::TooLarge;
         } else if (cell.molecules > mass_cap) {
@@ -1426,7 +1426,7 @@ void apply_prior_cells(ChunkPlan& plan, const ChunkGrid& grid,
     for (std::size_t ci = 0; ci < in.cells.size(); ++ci) {
         const ChunkPriorCell& cell = in.cells[ci];
         ChunkPriorCellResult& r = (*results)[ci];
-        r.component = cell.component;
+        r.section = cell.section;
         r.prior_index = cell.prior_index;
         r.status = status[ci];
         if (!eligible[ci]) continue;
@@ -1437,7 +1437,7 @@ void apply_prior_cells(ChunkPlan& plan, const ChunkGrid& grid,
         if (bin >= 0) {
             const int label = plan.map.labels[idx(bin)];
             if (label > 0 && label <= n_chunks &&
-                plan.chunks[idx(label - 1)].component == cell.component) {
+                plan.chunks[idx(label - 1)].section == cell.section) {
                 chunk = label;
             }
         }
@@ -1449,8 +1449,8 @@ void apply_prior_cells(ChunkPlan& plan, const ChunkGrid& grid,
                 if (bindex < 0) continue;
                 const int label = plan.map.labels[idx(bindex)];
                 if (label <= 0 || label > n_chunks) continue;
-                if (plan.chunks[idx(label - 1)].component !=
-                    cell.component) continue;
+                if (plan.chunks[idx(label - 1)].section !=
+                    cell.section) continue;
                 const std::int64_t count = in.bin_counts[idx(b)];
                 std::size_t at = n;
                 for (std::size_t k = 0; k < n; ++k) {
@@ -1583,7 +1583,7 @@ void apply_prior_cells(ChunkPlan& plan, const ChunkGrid& grid,
             case ChunkPriorStatus::Snapped: ++stats.snapped; break;
             case ChunkPriorStatus::TooLarge: ++stats.left_too_large; break;
             case ChunkPriorStatus::TooManyMolecules: ++stats.left_too_many_molecules; break;
-            case ChunkPriorStatus::CrossingPieces: ++stats.left_crossing_pieces; break;
+            case ChunkPriorStatus::CrossingSections: ++stats.left_crossing_sections; break;
             case ChunkPriorStatus::NoMolecules: ++stats.left_no_molecules; break;
             case ChunkPriorStatus::NoChunk: ++stats.left_no_chunk; break;
             case ChunkPriorStatus::NotEvaluated: break;
@@ -1652,16 +1652,16 @@ static ChunkPlan plan_chunks_impl(const ChunkGrid& grid, const ChunkParams& para
     const std::int64_t target = params.target_molecules > 0 ? params.target_molecules
                                                             : params.molecule_budget;
     const CutOptions cut_opts{params.molecule_budget, target, plan.margin_bins};
-    const auto keep_single = [&params](int component) {
-        return std::find(params.single_chunk_components.begin(),
-                         params.single_chunk_components.end(), component) !=
-               params.single_chunk_components.end();
+    const auto keep_single = [&params](int section) {
+        return std::find(params.single_chunk_sections.begin(),
+                         params.single_chunk_sections.end(), section) !=
+               params.single_chunk_sections.end();
     };
 
 
-    const std::vector<std::int64_t> component_mass = grid.component_masses();
-    const std::vector<ChunkGrid::Box> component_box = grid.component_boxes();
-    const std::int32_t max_component = static_cast<std::int32_t>(component_mass.size()) - 1;
+    const std::vector<std::int64_t> section_mass = grid.section_masses();
+    const std::vector<ChunkGrid::Box> section_box = grid.section_boxes();
+    const std::int32_t max_section = static_cast<std::int32_t>(section_mass.size()) - 1;
 
     // The prior-cell geometry: classified once, then used by the snapping after
     // every plan (including the post-halo splits).
@@ -1682,12 +1682,12 @@ static ChunkPlan plan_chunks_impl(const ChunkGrid& grid, const ChunkParams& para
     plan.map.labels.assign(idx(grid.n_bins()), 0);
 
     std::int32_t next_label = 0;
-    for (std::int32_t c = 1; c <= max_component; ++c) {
-        if (component_mass[idx(c)] <= params.molecule_budget &&
-            !params.chunk_every_component) {
+    for (std::int32_t c = 1; c <= max_section; ++c) {
+        if (section_mass[idx(c)] <= params.molecule_budget &&
+            !params.chunk_every_section) {
             continue;
         }
-        const auto [i0, j0, i1, j1] = component_box[idx(c)];
+        const auto [i0, j0, i1, j1] = section_box[idx(c)];
         if (i1 <= i0 || j1 <= j0) {
             plan.notes.push_back("component " + std::to_string(c) +
                                  " is above the budget but has no occupied bin");
@@ -1699,7 +1699,7 @@ static ChunkPlan plan_chunks_impl(const ChunkGrid& grid, const ChunkParams& para
             for (std::int64_t i = 0; i < i1 - i0; ++i) {
                 const std::size_t local = idx(j * (i1 - i0) + i);
                 const std::size_t global = idx((j0 + j) * grid.nx + (i0 + i));
-                if (grid.component[global] != c) {
+                if (grid.section[global] != c) {
                     root.occupied[local] = 0;
                     root.mass[local] = 0;
                     root.signal[local] = 0;
@@ -1709,7 +1709,7 @@ static ChunkPlan plan_chunks_impl(const ChunkGrid& grid, const ChunkParams& para
         const bool keep = keep_single(c);
         const std::int64_t roots = keep ? 1 : std::max<std::int64_t>(1,
             static_cast<std::int64_t>(std::ceil(
-                   static_cast<double>(component_mass[idx(c)]) /
+                   static_cast<double>(section_mass[idx(c)]) /
                    static_cast<double>(target))));
         std::vector<std::string> cut_notes;
         emit_leaves(grid.nx, std::move(root), roots, cut_opts, keep,
@@ -1718,7 +1718,7 @@ static ChunkPlan plan_chunks_impl(const ChunkGrid& grid, const ChunkParams& para
             plan.notes.push_back("component " + std::to_string(c) + ": " + note);
         }
     }
-    finalize_plan(plan, grid, params, component_mass, component_box);
+    finalize_plan(plan, grid, params, section_mass, section_box);
     if (snap_cells) {
         apply_prior_cells(plan, grid, *prior_cells, prior_eligible, prior_status,
                           &prior_results);
@@ -1787,7 +1787,7 @@ static ChunkPlan plan_chunks_impl(const ChunkGrid& grid, const ChunkParams& para
                     }
                 }
                 if (bins.size() < 2 || i1 <= i0 || j1 <= j0) continue;
-                if (keep_single(plan.chunks[idx(id - 1)].component)) continue;
+                if (keep_single(plan.chunks[idx(id - 1)].section)) continue;
                 const std::int64_t core = plan.chunks[idx(id - 1)].core_molecules;
                 std::int64_t children = std::max<std::int64_t>(
                     2, static_cast<std::int64_t>(std::ceil(
@@ -1831,7 +1831,7 @@ static ChunkPlan plan_chunks_impl(const ChunkGrid& grid, const ChunkParams& para
             }
             plan.split_rounds = round;
             plan.split_chunks += split;
-            finalize_plan(plan, grid, params, component_mass, component_box);
+            finalize_plan(plan, grid, params, section_mass, section_box);
             if (snap_cells) {
                 apply_prior_cells(plan, grid, *prior_cells, prior_eligible, prior_status,
                                   &prior_results);
@@ -1930,7 +1930,7 @@ bool chunk_halo_contains(const ChunkPlan& plan, int chunk, double x, double y) {
 // ============================================================================
 
 ChunkGrid chunk_grid_from_detection(const DensityGrid& density16,
-                                    const ComponentDetection& detection) {
+                                    const SectionDetection& detection) {
     ChunkGrid g;
     g.bin_um = density16.bin_size();
     g.origin_x = density16.origin_x;
@@ -1940,12 +1940,12 @@ ChunkGrid chunk_grid_from_detection(const DensityGrid& density16,
     g.mass.assign(density16.counts.begin(), density16.counts.end());
     const DensityGrid& signal = detection.masked ? *detection.masked : density16;
     g.signal.assign(signal.counts.begin(), signal.counts.end());
-    g.component.assign(idx(g.n_bins()), 0);
+    g.section.assign(idx(g.n_bins()), 0);
     for (std::int64_t j = 0; j < g.ny; ++j) {
         for (std::int64_t i = 0; i < g.nx; ++i) {
             const double x = (static_cast<double>(g.origin_x + i) + 0.5) * g.bin_um;
             const double y = (static_cast<double>(g.origin_y + j) + 0.5) * g.bin_um;
-            g.component[idx(j * g.nx + i)] = detection.map.component_of(x, y);
+            g.section[idx(j * g.nx + i)] = detection.map.section_of(x, y);
         }
     }
     return g;
@@ -2013,7 +2013,7 @@ double chunk_stage_fixed_bytes(const ChunkStageModel& stage, std::int64_t n_gene
 
 const ChunkStageModel& chunk_stage_model(const std::string& stage) {
     const ChunkStageModel* model = find_stage(kChunkStageModels, stage);
-    if (model == nullptr) model = find_stage(kPieceWideStageModels, stage);
+    if (model == nullptr) model = find_stage(kSectionWideStageModels, stage);
     if (model == nullptr) {
         throw std::invalid_argument("chunk memory model: no stage '" + stage + "'");
     }
@@ -2021,7 +2021,7 @@ const ChunkStageModel& chunk_stage_model(const std::string& stage) {
 }
 
 bool chunk_stage_gate_open(const ChunkStageModel& stage, const ChunkModelInputs& inputs,
-                           bool multi_chunk_piece, bool multi_piece) {
+                           bool multi_chunk_section, bool multi_section) {
     switch (stage.gate) {
     case ChunkStageGate::Always: return true;
     case ChunkStageGate::NcvAny: return inputs.ncv_colors;
@@ -2031,8 +2031,8 @@ bool chunk_stage_gate_open(const ChunkStageModel& stage, const ChunkModelInputs&
     case ChunkStageGate::GraphClustering: return inputs.graph_clustering;
     case ChunkStageGate::MrfClustering:
         return inputs.mrf_clustering && !inputs.graph_clustering;
-    case ChunkStageGate::MultiChunk: return multi_chunk_piece;
-    case ChunkStageGate::MultiPiece: return multi_piece;
+    case ChunkStageGate::MultiChunk: return multi_chunk_section;
+    case ChunkStageGate::MultiSection: return multi_section;
     }
     return true;
 }
@@ -2161,7 +2161,7 @@ constexpr std::int64_t kEmNoisePosteriorBytesPerRow = 2;
 
 }  // namespace
 
-ChunkEmResidencyPlan chunk_em_residency_plan(const ChunkPlan& plan, int component,
+ChunkEmResidencyPlan chunk_em_residency_plan(const ChunkPlan& plan, int section,
                                              int n_clusters, std::int64_t memory_limit_bytes) {
     ChunkEmResidencyPlan out;
     if (n_clusters < 1) n_clusters = 1;
@@ -2176,7 +2176,7 @@ ChunkEmResidencyPlan chunk_em_residency_plan(const ChunkPlan& plan, int componen
                                 &noise_stream})
         reserve->reserve(chunks);
     for (const auto& chunk : plan.chunks) {
-        if (component != 0 && chunk.component != component) continue;
+        if (section != 0 && chunk.section != section) continue;
         const std::int64_t rows = chunk.core_molecules + chunk.halo_molecules;
         out.largest_rows = std::max(out.largest_rows, rows);
         out.total_rows += rows;
@@ -2237,21 +2237,21 @@ std::vector<std::string> format_chunk_em_residency(const ChunkPlan& plan, int n_
                                                    std::int64_t memory_limit_bytes) {
     std::vector<std::string> lines;
     if (memory_limit_bytes <= 0 || plan.chunks.empty()) return lines;
-    std::vector<int> components;
+    std::vector<int> sections;
     for (const auto& chunk : plan.chunks) {
-        if (std::find(components.begin(), components.end(), chunk.component) == components.end())
-            components.push_back(chunk.component);
+        if (std::find(sections.begin(), sections.end(), chunk.section) == sections.end())
+            sections.push_back(chunk.section);
     }
-    std::sort(components.begin(), components.end());
+    std::sort(sections.begin(), sections.end());
     lines.push_back(
         "EM residency (the limit - 0.5 GiB - one streamed chunk budget fills, in order: MRF "
         "probabilities, MRF graphs and inputs, noise posteriors, `.nzg` caches):");
-    for (int component : components) {
+    for (int section : sections) {
         const ChunkEmResidencyPlan residency =
-            chunk_em_residency_plan(plan, component, n_clusters, memory_limit_bytes);
+            chunk_em_residency_plan(plan, section, n_clusters, memory_limit_bytes);
         if (!residency.mrf.planned) continue;
-        const std::string prefix = components.size() > 1
-            ? "piece " + std::to_string(component) + ", "
+        const std::string prefix = sections.size() > 1
+            ? "piece " + std::to_string(section) + ", "
             : std::string();
         lines.push_back("  " + prefix +
                         describe_em_residency("MRF fit", "EM streamed chunk (MRF)",
@@ -2399,14 +2399,14 @@ namespace {
 /// here so a piece-wide report prediction knows its sample size.
 std::int64_t report_sample_rows_for(double memory_limit_bytes, std::int64_t core,
                                     std::int64_t cells, std::int64_t n_genes,
-                                    bool one_piece_one_chunk) {
+                                    bool one_section_one_chunk) {
     constexpr std::int64_t kCap = 6'000'000;
     constexpr std::int64_t kFloor = 500'000;
     const std::int64_t budget = memory_limit_bytes > 0
         ? report_sample_row_budget(memory_limit_bytes, cells, n_genes) : kCap;
     const std::int64_t model_rows = budget > 0 ? budget : 0;
     const std::int64_t cap = std::max<std::int64_t>(
-        kFloor, one_piece_one_chunk ? model_rows : std::min(kCap, model_rows));
+        kFloor, one_section_one_chunk ? model_rows : std::min(kCap, model_rows));
     if (core <= cap) return core;
     const std::int64_t stride = (core + cap - 1) / cap;
     return (core + stride - 1) / stride;
@@ -2426,18 +2426,18 @@ struct PeakScope {
     std::int64_t chunks = 1;
     std::int64_t sample_rows = 0;
     std::int64_t prior_labels = -1;
-    bool one_piece_one_chunk = true;
+    bool one_section_one_chunk = true;
 };
 
 /// The largest applicable piece-wide stage for one scope. When `only_fits` is
 /// true the global output stages are skipped (the whole run evaluates them at
 /// the dataset totals); otherwise every applicable stage is included.
-ChunkPeakInfo piece_wide_peak(const ChunkModelInputs& inputs, const PeakScope& scope,
-                              bool multi_chunk_piece, bool multi_piece, bool only_fits) {
+ChunkPeakInfo section_wide_peak(const ChunkModelInputs& inputs, const PeakScope& scope,
+                              bool multi_chunk_section, bool multi_section, bool only_fits) {
     ChunkPeakInfo best;
-    for (const auto& stage : kPieceWideStageModels) {
+    for (const auto& stage : kSectionWideStageModels) {
         if (!stage_applies(stage, inputs.dims)) continue;
-        if (!chunk_stage_gate_open(stage, inputs, multi_chunk_piece, multi_piece)) continue;
+        if (!chunk_stage_gate_open(stage, inputs, multi_chunk_section, multi_section)) continue;
         const std::string name = stage.stage;
         if (only_fits && stage_is_global_output(name)) continue;
         const std::int64_t rows = name == "report" ? scope.sample_rows : scope.rows;
@@ -2456,9 +2456,9 @@ ChunkPeakInfo piece_wide_peak(const ChunkModelInputs& inputs, const PeakScope& s
 
 }  // namespace
 
-const ChunkPeakInfo* ChunkPlanPrediction::piece(int component) const {
-    for (const auto& entry : pieces) {
-        if (entry.first == component) return &entry.second;
+const ChunkPeakInfo* ChunkPlanPrediction::section(int section) const {
+    for (const auto& entry : sections) {
+        if (entry.first == section) return &entry.second;
     }
     return nullptr;
 }
@@ -2495,79 +2495,79 @@ ChunkPlanPrediction predict_chunk_peaks(ChunkPlan& plan, const ChunkModelInputs&
             prediction.largest_chunk.stage = binding->stage;
         }
     }
-    std::vector<int> components;
+    std::vector<int> sections;
     for (const auto& chunk : plan.chunks) {
-        if (std::find(components.begin(), components.end(), chunk.component) == components.end())
-            components.push_back(chunk.component);
+        if (std::find(sections.begin(), sections.end(), chunk.section) == sections.end())
+            sections.push_back(chunk.section);
     }
-    std::sort(components.begin(), components.end());
-    const bool multi_piece = components.size() > 1;
+    std::sort(sections.begin(), sections.end());
+    const bool multi_section = sections.size() > 1;
     std::int64_t total_core = 0, total_cells = 0;
     for (const auto& chunk : plan.chunks) {
         total_core += chunk.core_molecules;
         total_cells += chunk.predicted_cells_init;
     }
     const std::int64_t prior_labels = plan.prior_stats.cells;
-    for (int component : components) {
-        std::int64_t piece_core = 0, piece_cells = 0, piece_chunks = 0;
-        std::int64_t piece_halo = 0, largest_chunk_rows = 0;
+    for (int section : sections) {
+        std::int64_t section_core = 0, section_cells = 0, section_chunks = 0;
+        std::int64_t section_halo = 0, largest_chunk_rows = 0;
         for (const auto& chunk : plan.chunks) {
-            if (chunk.component != component) continue;
-            piece_core += chunk.core_molecules;
-            piece_cells += chunk.predicted_cells_init;
-            piece_halo += chunk.halo_molecules;
+            if (chunk.section != section) continue;
+            section_core += chunk.core_molecules;
+            section_cells += chunk.predicted_cells_init;
+            section_halo += chunk.halo_molecules;
             largest_chunk_rows = std::max(largest_chunk_rows,
                                           chunk.core_molecules + chunk.halo_molecules);
-            ++piece_chunks;
+            ++section_chunks;
         }
-        const bool multi_chunk = piece_chunks > 1;
+        const bool multi_chunk = section_chunks > 1;
         PeakScope scope;
-        scope.rows = piece_core;
-        scope.cells = piece_cells;
+        scope.rows = section_core;
+        scope.cells = section_cells;
         scope.largest_chunk_rows = largest_chunk_rows;
-        scope.halo_rows = piece_halo;
-        scope.chunks = piece_chunks;
-        scope.sample_rows = report_sample_rows_for(memory_limit_bytes, piece_core, piece_cells,
+        scope.halo_rows = section_halo;
+        scope.chunks = section_chunks;
+        scope.sample_rows = report_sample_rows_for(memory_limit_bytes, section_core, section_cells,
                                                    inputs.n_genes, !multi_chunk);
         scope.prior_labels = prior_labels;
-        scope.one_piece_one_chunk = !multi_chunk && !multi_piece;
+        scope.one_section_one_chunk = !multi_chunk && !multi_section;
         ChunkPeakInfo peak;
         for (const auto& chunk : plan.chunks) {
-            if (chunk.component == component && chunk.predicted_peak_bytes > peak.bytes) {
+            if (chunk.section == section && chunk.predicted_peak_bytes > peak.bytes) {
                 peak.bytes = chunk.predicted_peak_bytes;
                 peak.stage = chunk.predicted_binding_stage
                     ? chunk.predicted_binding_stage : "";
             }
         }
-        const ChunkPeakInfo wide = piece_wide_peak(inputs, scope, multi_chunk, false, false);
+        const ChunkPeakInfo wide = section_wide_peak(inputs, scope, multi_chunk, false, false);
         if (wide.bytes > peak.bytes) peak = wide;
-        prediction.pieces.emplace_back(component, peak);
+        prediction.sections.emplace_back(section, peak);
     }
     // Whole run: its largest chunk, every piece's fit/stitch stages, and the
     // global output stages at the run's totals.
     ChunkPeakInfo whole = prediction.largest_chunk;
-    for (int component : components) {
-        std::int64_t piece_core = 0, piece_cells = 0, piece_chunks = 0;
-        std::int64_t piece_halo = 0, largest_chunk_rows = 0;
+    for (int section : sections) {
+        std::int64_t section_core = 0, section_cells = 0, section_chunks = 0;
+        std::int64_t section_halo = 0, largest_chunk_rows = 0;
         for (const auto& chunk : plan.chunks) {
-            if (chunk.component != component) continue;
-            piece_core += chunk.core_molecules;
-            piece_cells += chunk.predicted_cells_init;
-            piece_halo += chunk.halo_molecules;
+            if (chunk.section != section) continue;
+            section_core += chunk.core_molecules;
+            section_cells += chunk.predicted_cells_init;
+            section_halo += chunk.halo_molecules;
             largest_chunk_rows = std::max(largest_chunk_rows,
                                           chunk.core_molecules + chunk.halo_molecules);
-            ++piece_chunks;
+            ++section_chunks;
         }
         PeakScope scope;
-        scope.rows = piece_core;
-        scope.cells = piece_cells;
+        scope.rows = section_core;
+        scope.cells = section_cells;
         scope.largest_chunk_rows = largest_chunk_rows;
-        scope.halo_rows = piece_halo;
-        scope.chunks = piece_chunks;
-        scope.sample_rows = report_sample_rows_for(memory_limit_bytes, piece_core, piece_cells,
-                                                   inputs.n_genes, piece_chunks == 1);
+        scope.halo_rows = section_halo;
+        scope.chunks = section_chunks;
+        scope.sample_rows = report_sample_rows_for(memory_limit_bytes, section_core, section_cells,
+                                                   inputs.n_genes, section_chunks == 1);
         scope.prior_labels = prior_labels;
-        const ChunkPeakInfo fits = piece_wide_peak(inputs, scope, piece_chunks > 1, false, true);
+        const ChunkPeakInfo fits = section_wide_peak(inputs, scope, section_chunks > 1, false, true);
         if (fits.bytes > whole.bytes) whole = fits;
     }
     PeakScope total;
@@ -2584,15 +2584,15 @@ ChunkPlanPrediction predict_chunk_peaks(ChunkPlan& plan, const ChunkModelInputs&
     total.chunks = static_cast<std::int64_t>(plan.chunks.size());
     total.sample_rows = report_sample_rows_for(
         memory_limit_bytes, total_core, total_cells, inputs.n_genes,
-        components.size() == 1 && plan.chunks.size() == 1);
+        sections.size() == 1 && plan.chunks.size() == 1);
     total.prior_labels = prior_labels;
-    total.one_piece_one_chunk = components.size() == 1 && plan.chunks.size() == 1;
+    total.one_section_one_chunk = sections.size() == 1 && plan.chunks.size() == 1;
     // Compute the global output stages only; the fit stages per piece were
     // already evaluated above.
     ChunkPeakInfo global_outputs;
-    for (const auto& stage : kPieceWideStageModels) {
+    for (const auto& stage : kSectionWideStageModels) {
         if (!stage_applies(stage, inputs.dims)) continue;
-        if (!chunk_stage_gate_open(stage, inputs, false, multi_piece)) continue;
+        if (!chunk_stage_gate_open(stage, inputs, false, multi_section)) continue;
         const std::string name = stage.stage;
         if (!stage_is_global_output(name)) continue;
         const std::int64_t rows = name == "report" ? total.sample_rows : total.rows;
@@ -2611,7 +2611,7 @@ ChunkPlanPrediction predict_chunk_peaks(ChunkPlan& plan, const ChunkModelInputs&
     return prediction;
 }
 
-ChunkMinMemoryLimit chunk_min_memory_limit_for_piece(
+ChunkMinMemoryLimit chunk_min_memory_limit_for_section(
     std::int64_t rows, double cells_per_row, int dims, std::int64_t n_genes,
     std::int64_t prior_labels, const ChunkModelInputs& inputs) {
     if (!(cells_per_row >= 0) || !std::isfinite(cells_per_row)) cells_per_row = 0.0;
@@ -2620,7 +2620,7 @@ ChunkMinMemoryLimit chunk_min_memory_limit_for_piece(
     ChunkPlan probe;
     ChunkInfo chunk;
     chunk.id = 1;
-    chunk.component = 1;
+    chunk.section = 1;
     chunk.core_molecules = rows;
     probe.chunks.push_back(chunk);
     probe.prior_stats.cells = std::max<std::int64_t>(0, prior_labels);
@@ -2702,7 +2702,7 @@ struct PriorLabel {
     LabelSum sum;               ///< geometry and scale sums of its stored rows
 };
 
-struct ComponentAcc {
+struct SectionAcc {
     std::vector<std::int64_t> genes;  ///< by table gene index (kept genes only)
     /// The labels of the piece (see PriorLabel); a label the tables keep has an
     /// entry, the unassigned one has none.
@@ -2740,28 +2740,28 @@ ScanColumns prior_scan_columns(const ChunkScanSpec& spec) {
 /// The gene tables of the pieces: the monolith loader's gene filter over the
 /// piece's own counts (excluded genes were never counted).
 void finish_gene_tables(const ChunkScanSpec& spec, const MoleculeTable& input,
-                        const std::vector<ComponentAcc>& acc, int max_component,
+                        const std::vector<SectionAcc>& acc, int max_section,
                         bool any_prior, bool labels_are_values, ChunkTableResult& result) {
-    for (int c = 1; c <= max_component; ++c) {
-        ChunkComponentTable table;
-        table.component = c;
+    for (int c = 1; c <= max_section; ++c) {
+        ChunkSectionTable table;
+        table.section = c;
         KeptGenes genes = keep_genes(acc[idx(c)].genes, input.gene_names(),
                                      spec.molecules.min_molecules_per_gene);
         table.gene_names = std::move(genes.names);
         table.gene_counts = std::move(genes.molecules);
         table.has_prior_column = any_prior;
         table.labels_are_values = labels_are_values;
-        result.components.push_back(std::move(table));
+        result.sections.push_back(std::move(table));
     }
 }
 
 /// The prior tables: the labels of every piece sorted by name, their ids and,
 /// when the scan asked for them, the geometry of the prior cells and the scale
 /// estimated from the cells' centroids.
-void finish_prior_tables(const ChunkScanSpec& spec, const std::vector<ComponentAcc>& acc,
+void finish_prior_tables(const ChunkScanSpec& spec, const std::vector<SectionAcc>& acc,
                          bool need_prior_cells, bool want_scale, ChunkTableResult& result) {
-    for (auto& table : result.components) {
-        const ComponentAcc& a = acc[idx(table.component)];
+    for (auto& table : result.sections) {
+        const SectionAcc& a = acc[idx(table.section)];
         table.prior_names.clear();
         table.prior_keys.clear();
         table.prior_counts.clear();
@@ -2912,7 +2912,7 @@ std::vector<std::vector<int>> image_window_batches(
         ? memory_limit_bytes / 4 : (std::int64_t{512} << 20);
     std::vector<std::vector<int>> batches;
     std::int64_t used = 0;
-    for (const auto& [component, window] : windows) {
+    for (const auto& [section, window] : windows) {
         const std::int64_t pixels = static_cast<std::int64_t>(window.width()) *
                                     static_cast<std::int64_t>(window.height());
         const std::int64_t bytes = pixels * 5;
@@ -2921,7 +2921,7 @@ std::vector<std::vector<int>> image_window_batches(
             used = 0;
         }
         if (batches.empty()) batches.emplace_back();
-        batches.back().push_back(component);
+        batches.back().push_back(section);
         used += bytes;
     }
     return batches;
@@ -2929,17 +2929,17 @@ std::vector<std::vector<int>> image_window_batches(
 
 struct ImageLabelerBatch {
     std::vector<std::unique_ptr<ImagePriorLabeler>> labelers;
-    std::vector<ImagePriorLabeler*> by_component;
+    std::vector<ImagePriorLabeler*> by_section;
 
     ImageLabelerBatch(const std::string& path, const std::vector<int>& batch,
-                      const std::vector<PriorImageWindow>& windows, int max_component,
+                      const std::vector<PriorImageWindow>& windows, int max_section,
                       bool log = true)
-        : by_component(static_cast<std::size_t>(max_component) + 1, nullptr) {
+        : by_section(static_cast<std::size_t>(max_section) + 1, nullptr) {
         labelers.reserve(batch.size());
         for (int c : batch) {
             labelers.push_back(std::make_unique<ImagePriorLabeler>(path));
             labelers.back()->prepare(windows[idx(c)], log);
-            by_component[idx(c)] = labelers.back().get();
+            by_section[idx(c)] = labelers.back().get();
         }
     }
 };
@@ -2956,11 +2956,11 @@ PriorBounds union_prior_bounds(const std::vector<PriorBounds>& bounds) {
 }
 
 /// The union of the pieces' plan-grid boxes (a superset of the molecule bounds).
-PriorBounds grid_prior_bounds(const ChunkGrid* grid, int max_component) {
+PriorBounds grid_prior_bounds(const ChunkGrid* grid, int max_section) {
     PriorBounds out;
     if (grid == nullptr) return out;
-    const auto boxes = grid->component_boxes();
-    for (int c = 1; c <= max_component && static_cast<std::size_t>(c) < boxes.size(); ++c) {
+    const auto boxes = grid->section_boxes();
+    for (int c = 1; c <= max_section && static_cast<std::size_t>(c) < boxes.size(); ++c) {
         const ChunkGrid::Box& b = boxes[static_cast<std::size_t>(c)];
         if (b.i1 <= b.i0 || b.j1 <= b.j0) continue;
         const double x0 = static_cast<double>(grid->origin_x + b.i0) * grid->bin_um;
@@ -2978,8 +2978,8 @@ PriorBounds grid_prior_bounds(const ChunkGrid* grid, int max_component) {
 
 ChunkTableResult scan_chunk_tables(const ChunkScanSpec& spec) {
     ChunkTableResult result;
-    const int max_component = spec.components.n_components;
-    std::vector<ComponentAcc> acc(idx(max_component) + 1);
+    const int max_section = spec.sections.n_sections;
+    std::vector<SectionAcc> acc(idx(max_section) + 1);
     const auto excluded = gene_exclusion_predicate(spec.molecules.exclude_genes);
     MoleculeTable input(spec.input, spec.molecules);
     const bool prior_column = spec.prior.type == PriorInputType::Column && !spec.prior.column_name.empty();
@@ -3028,7 +3028,7 @@ ChunkTableResult scan_chunk_tables(const ChunkScanSpec& spec) {
     /// (-1: no label, or the unassigned one). The label's text is interned once
     /// per distinct label, the unassigned test runs once per distinct label, and
     /// an Atera label is keyed by its number: no string per row.
-    auto label_index = [&](ComponentAcc& a, const TableRow& row) -> int {
+    auto label_index = [&](SectionAcc& a, const TableRow& row) -> int {
         if (row.has_prior_id) {
             if (row.prior_id == std::numeric_limits<std::uint64_t>::max()) return -1;
             a.labels_are_ids = true;
@@ -3059,7 +3059,7 @@ ChunkTableResult scan_chunk_tables(const ChunkScanSpec& spec) {
         }
         return a.label_of_name[idx(id)];
     };
-    auto label_index_value = [&](ComponentAcc& a, int value) -> int {
+    auto label_index_value = [&](SectionAcc& a, int value) -> int {
         a.labels_are_values = true;
         const auto it = a.label_of_value.find(value);
         if (it != a.label_of_value.end()) return it->second;
@@ -3075,7 +3075,7 @@ ChunkTableResult scan_chunk_tables(const ChunkScanSpec& spec) {
     // estimate's centroids and, with `need_prior_cells`, the geometry), with the
     // unassigned rows counted for the prior-cell geometry. Rows of excluded
     // genes are not stored and are only counted until the rescan.
-    auto accumulate_prior = [&](ComponentAcc& a, const TableRow& row, bool count, bool centroid) {
+    auto accumulate_prior = [&](SectionAcc& a, const TableRow& row, bool count, bool centroid) {
         const int index = label_index(a, row);
         if (index < 0) {
             if (need_prior_cells && (row.has_prior || row.has_prior_id)) {
@@ -3097,18 +3097,18 @@ ChunkTableResult scan_chunk_tables(const ChunkScanSpec& spec) {
     const std::int64_t min_genes = std::max<std::int64_t>(1, spec.molecules.min_molecules_per_gene);
     const PriorImageWindow image_meta = image_prior ? image_prior_window(spec.prior.path)
                                                     : PriorImageWindow{};
-    std::vector<PriorBounds> prior_bounds(static_cast<std::size_t>(max_component) + 1);
+    std::vector<PriorBounds> prior_bounds(static_cast<std::size_t>(max_section) + 1);
     std::vector<std::vector<ImageGeneWindow>> gene_windows;
-    if (image_prior) gene_windows.resize(static_cast<std::size_t>(max_component) + 1);
+    if (image_prior) gene_windows.resize(static_cast<std::size_t>(max_section) + 1);
     std::vector<std::vector<std::vector<PendingPriorRow>>> pending;
     std::unique_ptr<BoundaryPriorLabeler> boundary_scan_labeler;
     if (boundary_prior) {
-        const PriorBounds bounds = grid_prior_bounds(spec.plan_grid, max_component);
+        const PriorBounds bounds = grid_prior_bounds(spec.plan_grid, max_section);
         boundary_scan_labeler = std::make_unique<BoundaryPriorLabeler>(
             spec.prior.path, bounds.valid ? &bounds : nullptr, /*log=*/false);
-        pending.resize(static_cast<std::size_t>(max_component) + 1);
+        pending.resize(static_cast<std::size_t>(max_section) + 1);
     }
-    auto accumulate_file_prior = [&](ComponentAcc& a, int label, double x, double y, double z,
+    auto accumulate_file_prior = [&](SectionAcc& a, int label, double x, double y, double z,
                                      std::int32_t bin, std::size_t area) {
         if (label <= 0) {
             if (need_prior_cells) ++a.unassigned_prior_rows;
@@ -3137,9 +3137,9 @@ ChunkTableResult scan_chunk_tables(const ChunkScanSpec& spec) {
     result.n_rows = 0;
     result.passes = 1;
     input.for_each_row(scan_cols, [&](const TableRow& row) {
-        const int c = spec.components.component_of(row.x, row.y);
-        if (c <= 0 || c > max_component) return;
-        ComponentAcc& a = acc[idx(c)];
+        const int c = spec.sections.section_of(row.x, row.y);
+        if (c <= 0 || c > max_section) return;
+        SectionAcc& a = acc[idx(c)];
         const bool keep_gene = !is_excluded(row.gene);
         if (keep_gene) {
             const auto g = idx(row.gene);
@@ -3193,7 +3193,7 @@ ChunkTableResult scan_chunk_tables(const ChunkScanSpec& spec) {
     result.n_rows = input.n_rows();
 
     // The gene tables decide which rows the store keeps.
-    finish_gene_tables(spec, input, acc, max_component, any_prior, file_prior, result);
+    finish_gene_tables(spec, input, acc, max_section, any_prior, file_prior, result);
 
     // A second pass is needed only when --min-molecules-per-gene drops rows:
     // the kept-gene prior rule then counts only the stored rows, and the scale
@@ -3201,8 +3201,8 @@ ChunkTableResult scan_chunk_tables(const ChunkScanSpec& spec) {
     // Without a drop the first pass already saw exactly the stored rows, so the
     // tables are complete.
     bool genes_dropped = false;
-    for (int c = 1; c <= max_component && !genes_dropped; ++c) {
-        const ComponentAcc& a = acc[idx(c)];
+    for (int c = 1; c <= max_section && !genes_dropped; ++c) {
+        const SectionAcc& a = acc[idx(c)];
         for (const std::int64_t count : a.genes) {
             if (count > 0 && count < min_genes) {
                 genes_dropped = true;
@@ -3213,11 +3213,11 @@ ChunkTableResult scan_chunk_tables(const ChunkScanSpec& spec) {
     if (file_prior) {
         if (image_prior) {
             const std::int64_t n_table_genes = static_cast<std::int64_t>(input.gene_names().size());
-            std::vector<std::vector<char>> kept_genes(idx(max_component) + 1);
-            std::vector<PriorImageWindow> windows(static_cast<std::size_t>(max_component) + 1);
+            std::vector<std::vector<char>> kept_genes(idx(max_section) + 1);
+            std::vector<PriorImageWindow> windows(static_cast<std::size_t>(max_section) + 1);
             std::vector<std::pair<int, PriorImageWindow>> batch_windows;
-            for (int c = 1; c <= max_component; ++c) {
-                const ComponentAcc& a = acc[idx(c)];
+            for (int c = 1; c <= max_section; ++c) {
+                const SectionAcc& a = acc[idx(c)];
                 auto& kept = kept_genes[idx(c)];
                 kept.assign(idx(n_table_genes), 0);
                 for (std::size_t g = 0; g < a.genes.size() && g < kept.size(); ++g) {
@@ -3251,16 +3251,16 @@ ChunkTableResult scan_chunk_tables(const ChunkScanSpec& spec) {
             const auto batches = image_window_batches(batch_windows, spec.memory_limit_bytes);
             ScanColumns prior_cols = scan_cols;
             prior_cols.transcript_id = prior_cols.confidence = prior_cols.cluster = false;
-            for (const auto& components : batches) {
-                ImageLabelerBatch batch(spec.prior.path, components, windows, max_component);
+            for (const auto& sections : batches) {
+                ImageLabelerBatch batch(spec.prior.path, sections, windows, max_section);
                 if (!batch.labelers.empty()) {
                     result.image_multi_label =
                         result.image_multi_label || batch.labelers.front()->multi_label();
                 }
                 input.for_each_row(prior_cols, [&](const TableRow& row) {
-                    const int c = spec.components.component_of(row.x, row.y);
-                    if (c <= 0 || c > max_component) return;
-                    ImagePriorLabeler* labeler = batch.by_component[idx(c)];
+                    const int c = spec.sections.section_of(row.x, row.y);
+                    if (c <= 0 || c > max_section) return;
+                    ImagePriorLabeler* labeler = batch.by_section[idx(c)];
                     if (labeler == nullptr) return;
                     const auto& kept = kept_genes[idx(c)];
                     const auto g = idx(row.gene);
@@ -3277,7 +3277,7 @@ ChunkTableResult scan_chunk_tables(const ChunkScanSpec& spec) {
                 ++result.passes;
             }
         } else {
-            for (int c = 1; c <= max_component; ++c) {
+            for (int c = 1; c <= max_section; ++c) {
                 acc[idx(c)].prior_bounds = prior_bounds[idx(c)];
             }
         }
@@ -3295,9 +3295,9 @@ ChunkTableResult scan_chunk_tables(const ChunkScanSpec& spec) {
         // The genes each piece keeps, by table gene index: those its table
         // lists (counted and above --min-molecules-per-gene).
         const std::int64_t n_table_genes = static_cast<std::int64_t>(input.gene_names().size());
-        std::vector<std::vector<char>> kept_genes(idx(max_component) + 1);
-        for (int c = 1; c <= max_component; ++c) {
-            const ComponentAcc& a = acc[idx(c)];
+        std::vector<std::vector<char>> kept_genes(idx(max_section) + 1);
+        for (int c = 1; c <= max_section; ++c) {
+            const SectionAcc& a = acc[idx(c)];
             auto& kept = kept_genes[idx(c)];
             kept.assign(idx(n_table_genes), 0);
             for (std::size_t g = 0; g < a.genes.size(); ++g) kept[g] = a.genes[g] >= min_genes ? 1 : 0;
@@ -3305,8 +3305,8 @@ ChunkTableResult scan_chunk_tables(const ChunkScanSpec& spec) {
         // The optional columns were decided by the first pass.
         scan_cols.transcript_id = scan_cols.confidence = scan_cols.cluster = false;
         input.for_each_row(scan_cols, [&](const TableRow& row) {
-            const int c = spec.components.component_of(row.x, row.y);
-            if (c <= 0 || c > max_component) return;
+            const int c = spec.sections.section_of(row.x, row.y);
+            if (c <= 0 || c > max_section) return;
             const auto& kept = kept_genes[idx(c)];
             const auto g = idx(row.gene);
             if (g >= kept.size() || !kept[g]) return;
@@ -3329,7 +3329,7 @@ ChunkTableResult scan_chunk_tables(const ChunkScanSpec& spec) {
 /// `prior_index` of every cell is its index in the component table's
 /// `prior_names`, which is how the store finds the snapped chunk of a row.
 /// Every vector of `prior_geometry` is parallel to `prior_names`.
-ChunkPriorInput collect_chunk_prior_cells(std::vector<ChunkComponentTable>& tables,
+ChunkPriorInput collect_chunk_prior_cells(std::vector<ChunkSectionTable>& tables,
                                           std::int64_t unassigned_rows) {
     struct Ref {
         std::size_t table = 0;
@@ -3339,15 +3339,15 @@ ChunkPriorInput collect_chunk_prior_cells(std::vector<ChunkComponentTable>& tabl
     // or the prior column's values), so the names identify the labels.
     std::unordered_map<std::string_view, Ref> first;
     for (std::size_t ti = 0; ti < tables.size(); ++ti) {
-        ChunkComponentTable& table = tables[ti];
-        table.prior_crosses_pieces.assign(table.prior_names.size(), 0);
+        ChunkSectionTable& table = tables[ti];
+        table.prior_crosses_sections.assign(table.prior_names.size(), 0);
         for (std::size_t i = 0; i < table.prior_names.size(); ++i) {
             const auto [it, inserted] = first.emplace(table.prior_names[i], Ref{ti, i});
             if (inserted) continue;
-            ChunkComponentTable& other = tables[it->second.table];
-            if (other.component == table.component) continue;
-            other.prior_crosses_pieces[it->second.index] = 1;
-            table.prior_crosses_pieces[i] = 1;
+            ChunkSectionTable& other = tables[it->second.table];
+            if (other.section == table.section) continue;
+            other.prior_crosses_sections[it->second.index] = 1;
+            table.prior_crosses_sections[i] = 1;
         }
     }
     ChunkPriorInput out;
@@ -3357,7 +3357,7 @@ ChunkPriorInput collect_chunk_prior_cells(std::vector<ChunkComponentTable>& tabl
         const ChunkPriorGeometry& g = table.prior_geometry;
         for (std::size_t i = 0; i < table.prior_names.size(); ++i) {
             ChunkPriorCell cell;
-            cell.component = table.component;
+            cell.section = table.section;
             cell.prior_index = static_cast<int>(i);
             cell.molecules = g.molecules[i];
             cell.cx = g.cx[i];
@@ -3366,7 +3366,7 @@ ChunkPriorInput collect_chunk_prior_cells(std::vector<ChunkComponentTable>& tabl
             cell.x_max = g.x_max[i];
             cell.y_min = g.y_min[i];
             cell.y_max = g.y_max[i];
-            cell.crosses_pieces = table.prior_crosses_pieces[i] != 0;
+            cell.crosses_sections = table.prior_crosses_sections[i] != 0;
             cell.bin_overflow = g.bin_overflow[i] != 0;
             cell.bin_begin = static_cast<std::int64_t>(out.bins.size());
             for (std::int64_t b = g.bin_offsets[i]; b < g.bin_offsets[i + 1]; ++b) {
@@ -3632,9 +3632,9 @@ std::string store_fingerprint(const ChunkPlan& plan, const ChunkScanSpec& spec,
     const std::int64_t ints[] = {m.force_2d, m.min_molecules_per_gene, m.ignore_input_errors,
                                  static_cast<std::int64_t>(spec.prior.type),
                                  spec.min_molecules_per_segment,
-                                 plan.params.chunk_every_component};
+                                 plan.params.chunk_every_section};
     h.update(ints, sizeof(ints));
-    h.update_string(spec.components.to_json());
+    h.update_string(spec.sections.to_json());
     h.update_string(chunk_block_json(plan, nullptr).dump());
     h.update_vector(plan.grid.mass);
     h.update_vector(plan.near_other_chunk);
@@ -3645,14 +3645,14 @@ std::string store_fingerprint(const ChunkPlan& plan, const ChunkScanSpec& spec,
         hash_doubles(h, {box.box.x_min, box.box.x_max, box.box.y_min, box.box.y_max});
     }
     for (const ChunkPriorCellResult& r : plan.prior_results) {
-        const std::int64_t cell[] = {r.component, r.prior_index, r.chunk};
+        const std::int64_t cell[] = {r.section, r.prior_index, r.chunk};
         h.update(cell, sizeof(cell));
     }
     const std::int64_t columns[] = {tables.input_has_z, tables.input_has_transcript_id,
                                     tables.input_has_confidence, tables.input_has_cluster};
     h.update(columns, sizeof(columns));
-    for (const ChunkComponentTable& t : tables.components) {
-        h.update(&t.component, sizeof(t.component));
+    for (const ChunkSectionTable& t : tables.sections) {
+        h.update(&t.section, sizeof(t.section));
         for (const auto* names : {&t.gene_names, &t.prior_names}) {
             for (const std::string& name : *names) h.update_string(name);
         }
@@ -3703,7 +3703,7 @@ std::optional<ChunkStoreMeta> reuse_chunk_store(const ChunkPlan& plan, const Chu
 ChunkStoreMeta write_chunk_store(const ChunkPlan& plan, const ChunkScanSpec& spec,
                                  const ChunkTableResult& table_info, const std::string& dir,
                                  std::int64_t buffer_rows, std::int64_t max_buffered_rows) {
-    const std::vector<ChunkComponentTable>& tables = table_info.components;
+    const std::vector<ChunkSectionTable>& tables = table_info.sections;
     if (plan.chunks.empty()) throw std::invalid_argument("chunk store: the plan has no chunks");
     std::error_code ec;
     fs::create_directories(dir, ec);
@@ -3734,7 +3734,7 @@ ChunkStoreMeta write_chunk_store(const ChunkPlan& plan, const ChunkScanSpec& spe
         /// The piece's gene id of every table gene index (-1: not looked up).
         std::vector<int> gene_of_table;
         /// The piece's table, for the prior id of a label index.
-        const ChunkComponentTable* table = nullptr;
+        const ChunkSectionTable* table = nullptr;
         /// The label index of every prior label, by Atera id or by a string_view
         /// of the table's name (the name lives in the table, which outlives the
         /// pass), so one lookup per row and no string per row.
@@ -3766,28 +3766,28 @@ ChunkStoreMeta write_chunk_store(const ChunkPlan& plan, const ChunkScanSpec& spe
             else l.prior_index_by_name.emplace(t.prior_names[i], static_cast<int>(i));
         }
         for (const auto& r : plan.prior_results) {
-            if (r.component != t.component || r.chunk <= 0) continue;
+            if (r.section != t.section || r.chunk <= 0) continue;
             l.prior_chunk[idx(r.prior_index)] = r.chunk;
         }
-        lookups.emplace(t.component, std::move(l));
+        lookups.emplace(t.section, std::move(l));
     }
 
-    const std::vector<std::int64_t> component_mass = plan.grid.component_masses();
+    const std::vector<std::int64_t> section_mass = plan.grid.section_masses();
     const int n_chunks = static_cast<int>(plan.chunks.size());
     ensure_open_file_capacity(n_chunks);
     std::vector<OutChunk> out(idx(n_chunks) + 1);
-    meta.components.reserve(tables.size());
+    meta.sections.reserve(tables.size());
     for (const auto& t : tables) {
-        ChunkStoreComponent c;
-        c.id = t.component;
-        c.n_molecules = idx(t.component) < component_mass.size()
-            ? component_mass[idx(t.component)] : 0;
+        ChunkStoreSection c;
+        c.id = t.section;
+        c.n_molecules = idx(t.section) < section_mass.size()
+            ? section_mass[idx(t.section)] : 0;
         c.gene_names = t.gene_names;
         c.gene_counts = t.gene_counts;
         c.scale = t.scale;
         c.scale_std = t.scale_std;
         c.has_prior = t.has_prior_column;
-        meta.components.push_back(std::move(c));
+        meta.sections.push_back(std::move(c));
     }
     for (int k = 1; k <= n_chunks; ++k) {
         const ChunkInfo& info = plan.chunks[idx(k - 1)];
@@ -3796,7 +3796,7 @@ ChunkStoreMeta write_chunk_store(const ChunkPlan& plan, const ChunkScanSpec& spe
         o.buffer.reserve(idx(buffer_rows * meta.record_bytes));
         ChunkStoreChunk sc;
         sc.id = k;
-        sc.component = info.component;
+        sc.section = info.section;
         sc.local_id = info.local_id;
         sc.box = BBox{info.x_min, info.y_min, info.x_max, info.y_max};
         meta.chunks.push_back(sc);
@@ -3804,7 +3804,7 @@ ChunkStoreMeta write_chunk_store(const ChunkPlan& plan, const ChunkScanSpec& spe
 
     // z variation per component, to reproduce the loader's z collapse.
     struct ZState { bool saw = false; double first = 0; bool varies = false; };
-    std::vector<ZState> kept_z(component_mass.size());
+    std::vector<ZState> kept_z(section_mass.size());
     auto note_z = [](ZState& s, double z) {
         if (!s.saw) { s.saw = true; s.first = z; }
         else if (z != s.first) s.varies = true;
@@ -3824,7 +3824,7 @@ ChunkStoreMeta write_chunk_store(const ChunkPlan& plan, const ChunkScanSpec& spe
         for (int k = 1; k <= n_chunks; ++k) flush(k);
     };
 
-    const int max_component = static_cast<int>(kept_z.size()) - 1;
+    const int max_section = static_cast<int>(kept_z.size()) - 1;
     ScanColumns scan_cols = prior_scan_columns(spec);
     scan_cols.transcript_id = table_info.input_has_transcript_id;
     scan_cols.confidence = table_info.input_has_confidence;
@@ -3833,7 +3833,7 @@ ChunkStoreMeta write_chunk_store(const ChunkPlan& plan, const ChunkScanSpec& spe
     MoleculeTable input(spec.input, spec.molecules);
     std::int64_t unique_molecules = 0;
     const bool track_bounds = spec.prior.type != PriorInputType::None;
-    meta.component_bounds.assign(static_cast<std::size_t>(max_component) + 1, MoleculeBox{});
+    meta.section_bounds.assign(static_cast<std::size_t>(max_section) + 1, MoleculeBox{});
     auto add_box = [](MoleculeBox& b, double x, double y, double z) {
         if (!b.valid) {
             b.valid = true;
@@ -3853,17 +3853,17 @@ ChunkStoreMeta write_chunk_store(const ChunkPlan& plan, const ChunkScanSpec& spe
     std::vector<int> halo_candidates;
     const bool file_prior = spec.prior.type == PriorInputType::Image ||
                             spec.prior.type == PriorInputType::Boundary;
-    std::vector<char> has_chunk(static_cast<std::size_t>(max_component) + 1, 0);
+    std::vector<char> has_chunk(static_cast<std::size_t>(max_section) + 1, 0);
     for (const auto& chunk : plan.chunks) {
-        if (chunk.component >= 1 && chunk.component <= max_component) {
-            has_chunk[idx(chunk.component)] = 1;
+        if (chunk.section >= 1 && chunk.section <= max_section) {
+            has_chunk[idx(chunk.section)] = 1;
         }
     }
     auto process_row = [&](const TableRow& row,
                            const std::vector<ImagePriorLabeler*>* image_labelers,
                            BoundaryPriorLabeler* boundary_labeler) {
-        const int c = spec.components.component_of(row.x, row.y);
-        if (c <= 0 || c > max_component) return;
+        const int c = spec.sections.section_of(row.x, row.y);
+        if (c <= 0 || c > max_section) return;
         if (file_prior && !has_chunk[idx(c)]) return;
         if (image_labelers != nullptr && (*image_labelers)[idx(c)] == nullptr) return;
         Lookup* lookup = nullptr;
@@ -3922,7 +3922,7 @@ ChunkStoreMeta write_chunk_store(const ChunkPlan& plan, const ChunkScanSpec& spe
         }
         note_z(kept_z[idx(c)], row.z);
         if (track_bounds) {
-            add_box(meta.component_bounds[idx(c)], row.x, row.y, row.z);
+            add_box(meta.section_bounds[idx(c)], row.x, row.y, row.z);
             add_box(meta.molecule_bounds, row.x, row.y, row.z);
         }
         unique_molecules++;
@@ -3958,34 +3958,34 @@ ChunkStoreMeta write_chunk_store(const ChunkPlan& plan, const ChunkScanSpec& spe
         halo_probe.chunks_near(row.x, row.y, halo_candidates);
         for (int halo_chunk : halo_candidates) {
             if (halo_chunk != core &&
-                meta.chunks[idx(halo_chunk - 1)].component == c) {
+                meta.chunks[idx(halo_chunk - 1)].section == c) {
                 write_row(halo_chunk, true);
             }
         }
     };
     if (file_prior) {
         if (spec.prior.type == PriorInputType::Image) {
-            std::vector<PriorImageWindow> windows(static_cast<std::size_t>(max_component) + 1);
+            std::vector<PriorImageWindow> windows(static_cast<std::size_t>(max_section) + 1);
             std::vector<std::pair<int, PriorImageWindow>> batch_windows;
             for (const auto& table : tables) {
-                if (table.component < 1 || table.component > max_component ||
-                    !has_chunk[idx(table.component)]) continue;
-                windows[idx(table.component)] = table.image_window;
-                batch_windows.emplace_back(table.component, table.image_window);
+                if (table.section < 1 || table.section > max_section ||
+                    !has_chunk[idx(table.section)]) continue;
+                windows[idx(table.section)] = table.image_window;
+                batch_windows.emplace_back(table.section, table.image_window);
             }
             const auto batches = image_window_batches(batch_windows, spec.memory_limit_bytes);
-            for (const auto& components : batches) {
-                ImageLabelerBatch batch(spec.prior.path, components, windows, max_component, /*log=*/false);
+            for (const auto& sections : batches) {
+                ImageLabelerBatch batch(spec.prior.path, sections, windows, max_section, /*log=*/false);
                 input.for_each_row(scan_cols, [&](const TableRow& row) {
-                    process_row(row, &batch.by_component, nullptr);
+                    process_row(row, &batch.by_section, nullptr);
                 });
                 flush_all();
             }
         } else {
-            std::vector<PriorBounds> bounds(static_cast<std::size_t>(max_component) + 1);
+            std::vector<PriorBounds> bounds(static_cast<std::size_t>(max_section) + 1);
             for (const auto& table : tables) {
-                if (table.component >= 1 && table.component <= max_component) {
-                    bounds[idx(table.component)] = table.prior_bounds;
+                if (table.section >= 1 && table.section <= max_section) {
+                    bounds[idx(table.section)] = table.prior_bounds;
                 }
             }
             const PriorBounds ub = union_prior_bounds(bounds);
@@ -4008,11 +4008,11 @@ ChunkStoreMeta write_chunk_store(const ChunkPlan& plan, const ChunkScanSpec& spe
 
     // Per-component z collapse over the stored rows (the loader's rule) and
     // per-chunk headers.
-    for (auto& component : meta.components) {
-        const std::size_t c = idx(component.id);
+    for (auto& section : meta.sections) {
+        const std::size_t c = idx(section.id);
         const ZState& z = kept_z[c];
-        component.is_3d = z.saw && z.varies;
-        meta.is_3d = meta.is_3d || component.is_3d;
+        section.is_3d = z.saw && z.varies;
+        meta.is_3d = meta.is_3d || section.is_3d;
     }
     std::int64_t scratch = 0;
     for (int k = 1; k <= n_chunks; ++k) {
@@ -4057,7 +4057,7 @@ nlohmann::ordered_json prior_stats_json(const ChunkPriorStats& s) {
         {"snapped", s.snapped},
         {"left_too_large", s.left_too_large},
         {"left_too_many_molecules", s.left_too_many_molecules},
-        {"left_crossing_pieces", s.left_crossing_pieces},
+        {"left_crossing_pieces", s.left_crossing_sections},
         {"left_no_molecules", s.left_no_molecules},
         {"left_no_chunk", s.left_no_chunk},
         {"unassigned_molecules", s.unassigned_molecules},
@@ -4065,9 +4065,9 @@ nlohmann::ordered_json prior_stats_json(const ChunkPriorStats& s) {
 }
 
 nlohmann::ordered_json store_json(const ChunkStoreMeta& m) {
-    nlohmann::ordered_json components = nlohmann::ordered_json::array();
-    for (const auto& c : m.components) {
-        components.push_back({
+    nlohmann::ordered_json sections = nlohmann::ordered_json::array();
+    for (const auto& c : m.sections) {
+        sections.push_back({
             {"id", c.id}, {"n_molecules", c.n_molecules},
             {"scale", c.scale},
             {"scale_std", c.scale_std}, {"has_prior", c.has_prior}, {"is_3d", c.is_3d},
@@ -4077,7 +4077,7 @@ nlohmann::ordered_json store_json(const ChunkStoreMeta& m) {
     nlohmann::ordered_json chunks = nlohmann::ordered_json::array();
     for (const auto& c : m.chunks) {
         chunks.push_back({
-            {"id", c.id}, {"component", c.component}, {"local_id", c.local_id},
+            {"id", c.id}, {"component", c.section}, {"local_id", c.local_id},
             {"core_rows", c.core_rows}, {"halo_rows", c.halo_rows},
             {"scratch_bytes", c.scratch_bytes},
             {"box", {c.box.x_min, c.box.y_min, c.box.x_max, c.box.y_max}},
@@ -4094,7 +4094,7 @@ nlohmann::ordered_json store_json(const ChunkStoreMeta& m) {
         {"n_input_rows", m.n_input_rows},
         {"scratch_bytes", m.scratch_bytes},
         {"map", nlohmann::json::parse(m.map.to_json())},
-        {"components", components},
+        {"components", sections},
         {"chunks", chunks},
     };
 }
@@ -4117,23 +4117,23 @@ ChunkStoreMeta read_store_json(const nlohmann::json& j) {
     m.scratch_bytes = j.value("scratch_bytes", std::int64_t{0});
     m.map = ChunkMap::from_json(j.at("map").dump());
     for (const auto& c : j.at("components")) {
-        ChunkStoreComponent component;
-        component.id = c.at("id").get<int>();
-        component.n_molecules = c.value("n_molecules", std::int64_t{0});
-        component.scale = c.value("scale", -1.0);
-        component.scale_std = c.value("scale_std", -1.0);
-        component.has_prior = c.value("has_prior", false);
-        component.is_3d = c.value("is_3d", false);
-        component.gene_names = c.at("gene_names").get<std::vector<std::string>>();
+        ChunkStoreSection section;
+        section.id = c.at("id").get<int>();
+        section.n_molecules = c.value("n_molecules", std::int64_t{0});
+        section.scale = c.value("scale", -1.0);
+        section.scale_std = c.value("scale_std", -1.0);
+        section.has_prior = c.value("has_prior", false);
+        section.is_3d = c.value("is_3d", false);
+        section.gene_names = c.at("gene_names").get<std::vector<std::string>>();
         if (c.contains("gene_counts")) {
-            component.gene_counts = c.at("gene_counts").get<std::vector<std::int64_t>>();
+            section.gene_counts = c.at("gene_counts").get<std::vector<std::int64_t>>();
         }
-        m.components.push_back(std::move(component));
+        m.sections.push_back(std::move(section));
     }
     for (const auto& c : j.at("chunks")) {
         ChunkStoreChunk chunk;
         chunk.id = c.at("id").get<int>();
-        chunk.component = c.at("component").get<int>();
+        chunk.section = c.at("component").get<int>();
         chunk.local_id = c.value("local_id", 0);
         chunk.core_rows = c.value("core_rows", std::int64_t{0});
         chunk.halo_rows = c.value("halo_rows", std::int64_t{0});
@@ -4164,19 +4164,19 @@ MoleculeData ChunkStore::load_chunk(int chunk_id, std::vector<std::uint8_t>* cor
     if (it == meta_.chunks.end()) {
         throw std::runtime_error("chunk store: no chunk " + std::to_string(chunk_id));
     }
-    const ChunkStoreComponent* component = nullptr;
-    for (const auto& c : meta_.components) if (c.id == it->component) component = &c;
-    if (!component) throw std::runtime_error("chunk store: no component of chunk " +
+    const ChunkStoreSection* section = nullptr;
+    for (const auto& c : meta_.sections) if (c.id == it->section) section = &c;
+    if (!section) throw std::runtime_error("chunk store: no component of chunk " +
                                              std::to_string(chunk_id));
     ChunkRowStream rows(*this, chunk_id);
     MoleculeData data;
     const std::size_t n = idx(rows.rows());
-    data.gene_names = component->gene_names;
+    data.gene_names = section->gene_names;
     data.x.resize(n);
     data.y.resize(n);
     data.gene.resize(n);
     data.input_row.resize(n);
-    if ((meta_.flags & kChunkHasZ) && component->is_3d) data.z.resize(n);
+    if ((meta_.flags & kChunkHasZ) && section->is_3d) data.z.resize(n);
     if (meta_.flags & kChunkHasPrior) data.prior_segmentation.resize(n);
     if (meta_.flags & kChunkHasTranscriptId) data.source_transcript_id.resize(n);
     if (meta_.flags & kChunkHasConfidence) data.confidence.resize(n);
@@ -4256,8 +4256,8 @@ bool ChunkRowStream::next() {
 
 void compute_chunk_store_bounds(const std::string& dir, ChunkStoreMeta* meta) {
     meta->molecule_bounds = MoleculeBox{};
-    meta->component_bounds.assign(meta->components.size() > 0
-                                      ? static_cast<std::size_t>(meta->components.back().id) + 1
+    meta->section_bounds.assign(meta->sections.size() > 0
+                                      ? static_cast<std::size_t>(meta->sections.back().id) + 1
                                       : 1,
                                   MoleculeBox{});
     auto add_box = [](MoleculeBox& b, double x, double y, double z) {
@@ -4277,8 +4277,8 @@ void compute_chunk_store_bounds(const std::string& dir, ChunkStoreMeta* meta) {
         while (rows.next()) {
             if (!rows.row().core) continue;
             const ChunkStoreRow& r = rows.row();
-            if (static_cast<std::size_t>(chunk.component) < meta->component_bounds.size()) {
-                add_box(meta->component_bounds[static_cast<std::size_t>(chunk.component)],
+            if (static_cast<std::size_t>(chunk.section) < meta->section_bounds.size()) {
+                add_box(meta->section_bounds[static_cast<std::size_t>(chunk.section)],
                         r.x, r.y, r.z);
             }
             add_box(meta->molecule_bounds, r.x, r.y, r.z);
@@ -4301,7 +4301,7 @@ std::string chunk_prior_cells_summary(const ChunkPlan& plan) {
         << format_count(s.left_too_large + s.left_too_many_molecules) << " too large ("
         << format_count(s.left_too_large) << " box, "
         << format_count(s.left_too_many_molecules) << " molecules), "
-        << format_count(s.left_crossing_pieces) << " crossing pieces, "
+        << format_count(s.left_crossing_sections) << " crossing pieces, "
         << format_count(s.left_no_molecules) << " no stored molecules, "
         << format_count(s.left_no_chunk) << " no chunk; "
         << format_count(s.unassigned_molecules) << " unassigned molecule"
@@ -4319,12 +4319,12 @@ std::string chunk_summary(const ChunkPlan& plan) {
         core += c.core_molecules;
         halo += c.halo_molecules;
     }
-    std::set<int> components;
-    for (const auto& c : plan.chunks) components.insert(c.component);
+    std::set<int> sections;
+    for (const auto& c : plan.chunks) sections.insert(c.section);
     std::ostringstream out;
     out << plan.chunks.size() << " chunk" << (plan.chunks.size() == 1 ? "" : "s") << " for "
-        << format_count(plan.chunked_molecules()) << " molecules in " << components.size()
-        << " tissue piece" << (components.size() == 1 ? "" : "s") << " (core "
+        << format_count(plan.chunked_molecules()) << " molecules in " << sections.size()
+        << " tissue piece" << (sections.size() == 1 ? "" : "s") << " (core "
         << format_count(min_core) << "-" << format_count(max_core) << " molecules, halo "
         << (core > 0 ? std::llround(1000.0 * static_cast<double>(halo) / static_cast<double>(core)) / 10.0
                      : 0.0)
@@ -4340,7 +4340,7 @@ std::vector<std::string> format_chunk_table(const ChunkPlan& plan) {
         "binding stage");
     for (const auto& c : plan.chunks) {
         std::ostringstream line;
-        line << " " << c.id << "  " << c.component << "  " << format_count(c.core_molecules)
+        line << " " << c.id << "  " << c.section << "  " << format_count(c.core_molecules)
              << "  " << format_count(c.halo_molecules) << "  "
              << format_count(c.predicted_cells_init) << "  "
              << format_bytes(static_cast<double>(c.predicted_peak_bytes)) << "  "
@@ -4350,20 +4350,20 @@ std::vector<std::string> format_chunk_table(const ChunkPlan& plan) {
     return lines;
 }
 
-std::string chunk_piece_wide_summary(std::int64_t core_molecules, std::int64_t cells,
+std::string chunk_section_wide_summary(std::int64_t core_molecules, std::int64_t cells,
                                      std::int64_t sample_rows,
                                      const ChunkModelInputs& inputs,
                                      std::int64_t prior_labels,
-                                     bool multi_chunk_piece, bool multi_piece,
+                                     bool multi_chunk_section, bool multi_section,
                                      std::int64_t largest_chunk_rows,
                                      std::int64_t halo_rows,
                                      std::int64_t chunks) {
     std::ostringstream out;
     std::int64_t largest = 0;
     std::string binding;
-    for (const auto& stage : kPieceWideStageModels) {
+    for (const auto& stage : kSectionWideStageModels) {
         if (!stage_applies(stage, inputs.dims)) continue;
-        if (!chunk_stage_gate_open(stage, inputs, multi_chunk_piece, multi_piece)) continue;
+        if (!chunk_stage_gate_open(stage, inputs, multi_chunk_section, multi_section)) continue;
         const std::string name = stage.stage;
         const std::int64_t rows = name == "report" ? sample_rows : core_molecules;
         // The store's tables are per prior label (STORE-15); the other stages
@@ -4386,17 +4386,17 @@ std::string chunk_piece_wide_summary(std::int64_t core_molecules, std::int64_t c
 namespace {
 
 nlohmann::ordered_json chunk_block_json(const ChunkPlan& plan, const ChunkStoreMeta* store) {
-    nlohmann::ordered_json components = nlohmann::ordered_json::array();
-    std::vector<int> component_ids;
+    nlohmann::ordered_json sections = nlohmann::ordered_json::array();
+    std::vector<int> section_ids;
     for (const auto& c : plan.chunks) {
-        if (std::find(component_ids.begin(), component_ids.end(), c.component) == component_ids.end()) {
-            component_ids.push_back(c.component);
+        if (std::find(section_ids.begin(), section_ids.end(), c.section) == section_ids.end()) {
+            section_ids.push_back(c.section);
         }
     }
-    for (int cid : component_ids) {
+    for (int cid : section_ids) {
         nlohmann::ordered_json chunks = nlohmann::ordered_json::array();
         for (const auto& c : plan.chunks) {
-            if (c.component != cid) continue;
+            if (c.section != cid) continue;
             nlohmann::ordered_json chunk = {
                 {"id", c.id}, {"local_id", c.local_id},
                 {"core_molecules", c.core_molecules}, {"core_bins", c.core_bins},
@@ -4418,7 +4418,7 @@ nlohmann::ordered_json chunk_block_json(const ChunkPlan& plan, const ChunkStoreM
             }
             chunks.push_back(std::move(chunk));
         }
-        components.push_back({{"id", cid}, {"chunks", chunks}});
+        sections.push_back({{"id", cid}, {"chunks", chunks}});
     }
     nlohmann::ordered_json block = {
         {"enabled", true},
@@ -4434,7 +4434,7 @@ nlohmann::ordered_json chunk_block_json(const ChunkPlan& plan, const ChunkStoreM
         {"n_chunks", plan.chunks.size()},
         {"largest_chunk_molecules", plan.largest_chunk_molecules()},
         {"map", nlohmann::json::parse(plan.map.to_json())},
-        {"components", components},
+        {"components", sections},
         {"notes", plan.notes},
     };
     if (store) {
@@ -4457,8 +4457,8 @@ std::string chunks_run_info_json(const ChunkPlan& plan, const ChunkStoreMeta* st
     return chunk_block_json(plan, store).dump(1);
 }
 
-std::vector<std::uint8_t> chunks_png(const ComponentDetection& det, const ChunkPlan& plan) {
-    return components_png(det, &plan.map);
+std::vector<std::uint8_t> chunks_png(const SectionDetection& det, const ChunkPlan& plan) {
+    return sections_png(det, &plan.map);
 }
 
 } // namespace baysor

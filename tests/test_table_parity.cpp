@@ -20,7 +20,7 @@
 #include <zlib.h>
 
 #include "baysor/chunked/chunks.h"
-#include "baysor/data_loading/components.h"
+#include "baysor/data_loading/sections.h"
 #include "baysor/data_loading/crop.h"
 #include "baysor/data_loading/data.h"
 #include "baysor/utils/options.h"
@@ -164,10 +164,10 @@ PriorInputOptions column_prior(const std::string& column, const std::string& una
 MoleculeData store_molecules(const TempDir& dir, const std::string& path, const MoleculeInputOptions& mol,
                              const PriorInputOptions& prior, DatasetSummary& summary) {
     FineGrid fine;
-    const ComponentParams cparams;
+    const SectionParams cparams;
     const DensityGrid density = scan_density_grid(path, mol, cparams, &summary, &fine);
-    const ComponentDetection det = detect_components(density, &fine, cparams);
-    EXPECT_EQ(det.map.n_components, 1);
+    const SectionDetection det = detect_sections(density, &fine, cparams);
+    EXPECT_EQ(det.map.n_sections, 1);
     const ChunkGrid grid = chunk_grid_from_detection(density, det);
     ChunkParams params;
     params.molecule_budget = std::max<std::int64_t>(1, summary.n_molecules / 3);
@@ -176,7 +176,7 @@ MoleculeData store_molecules(const TempDir& dir, const std::string& path, const 
     spec.input = path;
     spec.molecules = mol;
     spec.prior = prior;
-    spec.components = det.map;
+    spec.sections = det.map;
     spec.min_molecules_per_segment = prior.min_molecules_per_segment;
     spec.min_molecules_per_cell = 1;
     spec.need_prior_counts = true;
@@ -325,7 +325,7 @@ TEST_P(TableParity, FivePercentBadRowsStopBothPaths) {
     MoleculeInputOptions mol;
     EXPECT_THROW_MSG(load_molecules(path, mol), InputValidationError, "300 of 6000 rows are invalid");
     DatasetSummary summary;
-    EXPECT_THROW_MSG(scan_density_grid(path, mol, ComponentParams{}, &summary), InputValidationError,
+    EXPECT_THROW_MSG(scan_density_grid(path, mol, SectionParams{}, &summary), InputValidationError,
                      "300 of 6000 rows are invalid");
     EXPECT_THROW_MSG(summarize_dataset(path, mol), InputValidationError, "300 of 6000 rows are invalid");
     mol.ignore_input_errors = true;

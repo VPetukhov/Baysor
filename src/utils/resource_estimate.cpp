@@ -183,8 +183,8 @@ bool MemoryStage::enabled() {
     return on;
 }
 
-MemoryStage::MemoryStage(std::string name, int piece, int chunk, std::int64_t rows)
-    : name_(std::move(name)), piece_(piece), chunk_(chunk), rows_(rows) {
+MemoryStage::MemoryStage(std::string name, int section, int chunk, std::int64_t rows)
+    : name_(std::move(name)), section_(section), chunk_(chunk), rows_(rows) {
     if (!enabled()) return;
     open_ = true;
     // The peak since the previous stage ended (or since the start): the gaps
@@ -205,7 +205,7 @@ void MemoryStage::end() {
     const std::int64_t peak = process_high_water_rss_bytes();
     process_peak_rss_bytes();  // fold it into the run's peak
     spdlog::info("Memory stage '{}' (piece {}, chunk {}, {} rows): peak RSS {} B ({}), "
-                 "start RSS {} B, peak before the stage {} B.", name_, piece_, chunk_, rows_, peak,
+                 "start RSS {} B, peak before the stage {} B.", name_, section_, chunk_, rows_, peak,
                  format_bytes(static_cast<double>(peak)), start_rss_, gap_peak_);
 }
 

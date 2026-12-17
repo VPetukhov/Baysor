@@ -15,7 +15,7 @@
 #include <vector>
 
 #include "baysor/chunked/chunks.h"
-#include "baysor/data_loading/components.h"
+#include "baysor/data_loading/sections.h"
 #include "baysor/data_loading/data.h"
 #include "baysor/utils/options.h"
 
@@ -145,22 +145,22 @@ inline StoreFixture build_store(const TempDir& dir, int n_side, double step, boo
     if (with_prior) prior = fixture_prior_options();
     DatasetSummary summary;
     FineGrid fine;
-    const ComponentParams cparams;
+    const SectionParams cparams;
     const DensityGrid density = scan_density_grid(fixture.csv, mol, cparams, &summary, &fine);
-    const ComponentDetection det = detect_components(density, &fine, cparams);
-    EXPECT_EQ(det.map.n_components, 1);
+    const SectionDetection det = detect_sections(density, &fine, cparams);
+    EXPECT_EQ(det.map.n_sections, 1);
     const ChunkGrid grid = chunk_grid_from_detection(density, det);
     ChunkParams params;
     const std::int64_t total_mass = std::accumulate(grid.mass.begin(), grid.mass.end(),
                                                     std::int64_t{0});
     params.molecule_budget = single_chunk ? total_mass : budget;
-    params.chunk_every_component = true;
+    params.chunk_every_section = true;
     params.halo_um = halo_um;
     ChunkScanSpec spec;
     spec.input = fixture.csv;
     spec.molecules = mol;
     spec.prior = prior;
-    spec.components = det.map;
+    spec.sections = det.map;
     spec.min_molecules_per_segment = prior.min_molecules_per_segment;
     spec.min_molecules_per_cell = 20;
     spec.need_prior_counts = true;

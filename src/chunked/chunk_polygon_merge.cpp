@@ -51,7 +51,7 @@ std::vector<std::string> union_columns(const std::vector<std::vector<std::string
 
 /// Where the `component` column goes: right before `is_noise`, which the
 /// molecule table keeps as its last column, otherwise last.
-std::size_t component_position(const std::vector<std::string>& cols) {
+std::size_t section_position(const std::vector<std::string>& cols) {
     return static_cast<std::size_t>(std::find(cols.begin(), cols.end(), "is_noise") - cols.begin());
 }
 
@@ -117,7 +117,7 @@ std::shared_ptr<arrow::Array> offset_cell_array(const std::shared_ptr<arrow::Arr
 
 } // namespace
 
-std::int64_t merge_parquet_tables(const std::vector<ComponentFile>& inputs, const std::string& out_path) {
+std::int64_t merge_parquet_tables(const std::vector<SectionFile>& inputs, const std::string& out_path) {
     std::vector<std::shared_ptr<arrow::Schema>> schemas;
     for (const auto& in : inputs) {
         auto reader = open_parquet(in.path);
@@ -147,8 +147,8 @@ std::int64_t merge_parquet_tables(const std::vector<ComponentFile>& inputs, cons
         }
         fields.push_back(field->WithNullable(true));
     }
-    const std::size_t component_at = component_position(cols);
-    fields.insert(fields.begin() + static_cast<std::ptrdiff_t>(component_at), arrow::field("component", arrow::int32()));
+    const std::size_t section_at = section_position(cols);
+    fields.insert(fields.begin() + static_cast<std::ptrdiff_t>(section_at), arrow::field("component", arrow::int32()));
     const auto metadata = schemas.front()->metadata();
     const auto schema = arrow::schema(fields, metadata);
 
@@ -168,7 +168,7 @@ std::int64_t merge_parquet_tables(const std::vector<ComponentFile>& inputs, cons
                 std::vector<std::shared_ptr<arrow::Array>> columns;
                 for (std::size_t c = 0; c < cols.size(); ++c) {
                     const int idx = batch->schema()->GetFieldIndex(cols[c]);
-                    const auto& field = fields[c < component_at ? c : c + 1];
+                    const auto& field = fields[c < section_at ? c : c + 1];
                     if (idx < 0) {
                         columns.push_back(arrow_unwrap(arrow::MakeArrayOfNull(field->type(), n), "null column"));
                     } else if (cols[c] == "cell") {
@@ -177,11 +177,11 @@ std::int64_t merge_parquet_tables(const std::vector<ComponentFile>& inputs, cons
                         columns.push_back(batch->column(idx));
                     }
                 }
-                arrow::Int32Builder component;
-                arrow_check(component.AppendValues(std::vector<std::int32_t>(static_cast<std::size_t>(n), in.component)),
+                arrow::Int32Builder section;
+                arrow_check(section.AppendValues(std::vector<std::int32_t>(static_cast<std::size_t>(n), in.section)),
                             "component column");
-                columns.insert(columns.begin() + static_cast<std::ptrdiff_t>(component_at),
-                               arrow_unwrap(component.Finish(), "component column"));
+                columns.insert(columns.begin() + static_cast<std::ptrdiff_t>(section_at),
+                               arrow_unwrap(section.Finish(), "component column"));
                 const auto out_batch = arrow::RecordBatch::Make(schema, n, columns);
                 arrow_check(file.writer->WriteRecordBatch(*out_batch), "write parquet batch");
                 n_rows += n;
@@ -280,7 +280,7 @@ void for_each_polygon(const std::string& path, bool stack,
 
 } // namespace
 
-void merge_geojson_polygons(const std::vector<ComponentFile>& inputs, const std::string& out_path,
+void merge_geojson_polygons(const std::vector<SectionFile>& inputs, const std::string& out_path,
                             PolygonFormat fmt, bool stack) {
     // The layout of save_polygons_geojson (nlohmann's sorted keys).
     const std::string head = geojson_head(fmt);

@@ -244,7 +244,7 @@ add_library(baysor_lib
     src/chunked/chunk_stitch.cpp
     src/chunked/chunk_outputs.cpp
     src/chunked/chunks.cpp
-    src/data_loading/components.cpp
+    src/data_loading/sections.cpp
     src/data_loading/crop.cpp
     src/data_loading/dataset_checks.cpp
     src/data_loading/data.cpp

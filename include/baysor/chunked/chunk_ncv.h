@@ -69,7 +69,7 @@ struct ChunkNcvFitResult {
 /// chunk is in memory at a time. `gene_names` is the piece's gene table, the
 /// order of the model's gene embedding. With `options.fast` the model also
 /// holds the calibrated number of averaging rounds.
-ChunkNcvFitResult fit_chunk_ncv_model(const std::string& dir, int component,
+ChunkNcvFitResult fit_chunk_ncv_model(const std::string& dir, int section,
                                       const std::vector<ChunkPhase1Info>& phase1,
                                       const std::vector<std::string>& gene_names,
                                       const ChunkNcvOptions& options,
@@ -77,7 +77,7 @@ ChunkNcvFitResult fit_chunk_ncv_model(const std::string& dir, int component,
 
 /// The fast colours' calibration of T, which fit_chunk_ncv_model() runs
 /// within its passes: checks that `model` has it and returns 0 seconds.
-double calibrate_chunk_ncv_fast(const std::string& dir, int component,
+double calibrate_chunk_ncv_fast(const std::string& dir, int section,
                                 const std::vector<ChunkPhase1Info>& phase1,
                                 const ChunkNcvOptions& options, NcvColorModel& model);
 
@@ -119,7 +119,7 @@ struct ChunkNcvColorsResult {
 /// hex colours into each chunk's `.seg` (idempotent; the `.seg` is replaced by
 /// an atomically renamed copy). `model` is the piece's fast NCV model. The stage
 /// is skipped when every `.seg` of the piece has the colours (`kSegHasNcv`).
-ChunkNcvColorsResult apply_chunk_ncv_colors(const std::string& dir, int component,
+ChunkNcvColorsResult apply_chunk_ncv_colors(const std::string& dir, int section,
                                               const NcvColorModel& model, bool log);
 
 }  // namespace baysor

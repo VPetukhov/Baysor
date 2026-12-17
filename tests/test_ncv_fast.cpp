@@ -819,7 +819,7 @@ TEST(NcvFastCli, ResumeMayChangeTheMethod) {
 // A chunked piece's default (fast) colours: the log and the dry run say fast,
 // every chunk's symbols come from one piece-wide Lab map, and a resume of the
 // colour stage gives the same colours.
-TEST(NcvFastCli, ChunkedPiecesUseTheFastColours) {
+TEST(NcvFastCli, ChunkedSectionsUseTheFastColours) {
     baysor_test::TempDir tmp("ncv_fast_cli_chunked");
     const std::string csv = write_two_block_csv(tmp);
     const std::string note = "NCV colours: the chunked pieces use --ncv-method fast";

@@ -122,9 +122,9 @@ TEST(EstimateModel, StoreRowIsChargedPerPriorLabel) {
         return "store " + baysor::format_bytes(static_cast<double>(
                                 baysor::chunk_stage_peak_bytes(store, rows, labels)));
     };
-    const std::string few = baysor::chunk_piece_wide_summary(rows, cells, 1000, inputs, 579);
-    const std::string lots = baysor::chunk_piece_wide_summary(rows, cells, 1000, inputs, 80641);
-    const std::string zero = baysor::chunk_piece_wide_summary(rows, cells, 1000, inputs, 0);
+    const std::string few = baysor::chunk_section_wide_summary(rows, cells, 1000, inputs, 579);
+    const std::string lots = baysor::chunk_section_wide_summary(rows, cells, 1000, inputs, 80641);
+    const std::string zero = baysor::chunk_section_wide_summary(rows, cells, 1000, inputs, 0);
     EXPECT_NE(few.find(store_text(579)), std::string::npos) << few;
     EXPECT_NE(lots.find(store_text(80641)), std::string::npos) << lots;
     EXPECT_NE(zero.find(store_text(0)), std::string::npos) << zero;
