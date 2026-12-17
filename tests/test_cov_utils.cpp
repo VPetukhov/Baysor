@@ -738,6 +738,7 @@ TEST(ConfigValues, RemovedChunkAndComponentKeysAreRejected) {
         {"[chunks]\nscratch = \"/tmp/scratch\"\n", "scratch"},
         {"[chunks]\nenabled = false\n", "enabled"},
         {"[chunks]\ntarget = 0.8\n", "target"},
+        {"[chunks]\nprior_cells = false\n", "prior_cells"},
     };
     for (const auto& c : cases) {
         EXPECT_THROW_MSG(load_config_text(c.toml), std::runtime_error,
@@ -781,6 +782,14 @@ TEST(ConfigValues, ChunkTargetFlagIsRemoved) {
         tmp, "run '" + tmp.write("m.csv", "x,y,gene\n0,0,G1\n") + "' -s 5 -m 1 --chunk-target 1");
     EXPECT_NE(r.exit_code, 0);
     EXPECT_NE(r.all().find("--chunk-target"), std::string::npos) << r.all();
+}
+
+TEST(ConfigValues, NoChunkPriorCellsFlagIsRemoved) {
+    baysor_test::TempDir tmp("chunk_prior_cells_removed");
+    const auto r = baysor_test::cli::run_cli(
+        tmp, "run '" + tmp.write("m.csv", "x,y,gene\n0,0,G1\n") + "' -s 5 -m 1 --no-chunk-prior-cells");
+    EXPECT_NE(r.exit_code, 0);
+    EXPECT_NE(r.all().find("--no-chunk-prior-cells"), std::string::npos) << r.all();
 }
 
 TEST(ConfigValues, NonIntegralOutOfRangeAndMalformedValuesAreRejected) {

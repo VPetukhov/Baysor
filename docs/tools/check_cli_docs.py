@@ -90,7 +90,7 @@ KNOWN_IDENTIFIERS = {
     "halo_bins", "predicted_peak_bytes", "predicted_peak_bytes_whole", "largest_chunk_molecules",
     "molecule_budget", "target_molecules", "row_budget", "split_chunks",
     "split_rounds", "shared_parameters", "halo_um", "margin_bins", "n_chunks",
-    "labels_rle", "local_id", "core_rows", "halo_rows", "scratch_bytes",
+    "labels_rle", "local_id", "core_rows", "halo_rows", "scratch_bytes", "prior_cells",
     "record_bytes", "has_z_column", "is_3d", "gene_counts", "n_prior_labels",
     "n_input_rows", "stored_molecules", "input_rows",
     # vendor column, manifest and file names of the platform presets (platforms.md)

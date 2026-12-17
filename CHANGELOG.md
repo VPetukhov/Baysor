@@ -43,7 +43,7 @@ All notable changes to the C++ line of Baysor are documented here.
   [Tissue pieces](https://kharchenkolab.github.io/Baysor/latest/resources/#tissue-pieces).
 - **Chunks of a large tissue piece.** A piece larger than `--memory-limit`
   (default 6 GiB for one chunk) is cut into chunks whose seams follow the
-  ambient RNA and keep every eligible prior cell whole; the chunks share the
+  ambient RNA and always keep every eligible prior cell whole; the chunks share the
   piece's parameters, are segmented one at a time and their cells are stitched
   across the seams. The run writes the piece's usual outputs and one report;
   `[chunks] molecules`, `[chunks] halo`, `--chunk-scratch` and

@@ -261,7 +261,7 @@ ChunkPreparation prepare_chunks(
     const std::vector<int> active = all_active();
     const bool halo_from_scale = opts.chunks.halo <= 0;
     double scale = chunk_scale_from_options(opts);
-    const bool need_prior_cells = opts.chunks.prior_cells && prior_has_labels(opts.prior);
+    const bool need_prior_cells = prior_has_labels(opts.prior);
     if (need_tables) {
         std::error_code input_ec;
         const auto input_bytes = std::filesystem::file_size(coordinates, input_ec);
@@ -376,7 +376,6 @@ ChunkPreparation prepare_chunks(
     params.chunk_every_component = true;
     params.single_chunk_components = std::move(single_chunk_components);
     params.halo_um = opts.chunks.halo > 0 ? opts.chunks.halo : -1.0;
-    params.prior_cells = opts.chunks.prior_cells;
     {
         const std::int64_t cap_cells = static_cast<std::int64_t>(
             std::ceil(cells_per_row * static_cast<double>(row_cap)));
@@ -392,8 +391,8 @@ ChunkPreparation prepare_chunks(
             format_count(core_cap), static_cast<int>(std::llround(100.0 * kChunkHaloReserve)),
             ", soft target " + format_count(plan_target) + " molecules");
     }
-    // The prior cells of the chunked pieces: the snapping and the seam cost
-    // read them from the table geometry of the same pass.
+    // The prior cells of the chunked pieces: the snapping reads them from the
+    // table geometry of the same pass.
     ChunkPriorInput prior_input;
     if (need_prior_cells && out.has_tables) {
         prior_input = collect_chunk_prior_cells(out.tables.components,

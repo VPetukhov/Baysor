@@ -642,7 +642,7 @@ chunks.
   pieces and labels with no stored molecules keep the geometric rule. The log,
   `--dry-run` and `components.json` report the prior cells, how many the seams
   cross, how many are snapped whole and how many keep the geometric rule and
-  why. `--no-chunk-prior-cells` turns the snapping off.
+  why. The snapping is always on.
 - **Scale.** `h` needs the scale before the molecules are loaded. An explicit
   `--scale` is used as is; otherwise the scale is estimated from the prior with
   the monolith's rule: a column prior or a boundary table from the median half

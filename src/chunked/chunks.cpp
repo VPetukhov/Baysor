@@ -1665,8 +1665,7 @@ static ChunkPlan plan_chunks_impl(const ChunkGrid& grid, const ChunkParams& para
 
     // The prior-cell geometry: classified once, then used by the snapping after
     // every plan (including the post-halo splits).
-    const bool snap_cells = params.prior_cells && prior_cells != nullptr &&
-                            !prior_cells->cells.empty();
+    const bool snap_cells = prior_cells != nullptr && !prior_cells->cells.empty();
     std::vector<std::uint8_t> prior_eligible;
     std::vector<ChunkPriorStatus> prior_status;
     std::vector<ChunkPriorCellResult> prior_results;

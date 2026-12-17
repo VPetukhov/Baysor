@@ -573,9 +573,6 @@ void register_subcommands(CLI::App& app, CliArgs& args, RunOptions& opts, bool h
         "no config key");
     opts_run->add_flag("--keep-scratch", opts.chunks.keep_scratch,
         "Keep the chunk store after a run that no longer needs it");
-    add_flag_off(opts_run, "--no-chunk-prior-cells", opts.chunks.prior_cells,
-        "Do not snap whole prior cells into one chunk: a cell may be cut by the geometric "
-        "seams (the default keeps every eligible prior cell whole)");
     opts_run->add_flag("--dry-run", args.run_dry_run,
         "Predict peak memory and CPU/wall time for these inputs, then exit "
         "without segmenting");

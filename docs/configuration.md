@@ -174,14 +174,15 @@ cross a seam and writes the piece's merged outputs.
 | `molecules` | int | `0` | Molecules in a chunk core, the hard core cap; `0` derives it from `memory_limit`, an explicit value overrides it without lifting the cap on core + halo. Config key only: there is no CLI flag. |
 | `keep_scratch` | bool | `false` | Keep the store when it is no longer needed; `--keep-scratch`. |
 | `halo` | float | `-1` | Halo size in coordinate units; negative means `6 x scale`. Config key only: there is no CLI flag. |
-| `prior_cells` | bool | `true` | Snap every eligible prior cell whole into one chunk and prefer seams that cross few prior cells; `false` restores the geometric rule (`--no-chunk-prior-cells`). |
 
 Like `[components]`, the section is written to the params dump only when a key
 differs from its default. The scratch directory is the `--chunk-scratch` CLI
 flag only: it belongs to the machine and the run, not to the analysis settings,
 and `[chunks] scratch` is rejected as an unknown key. To run a piece without
 cutting it, use a `--memory-limit` above its peak (or `[chunks] molecules`
-above its molecule count).
+above its molecule count). With a column, image or boundary prior, every
+eligible prior cell is snapped whole into one chunk; a cell too large, with too
+many molecules or crossing tissue pieces keeps the geometric seams.
 
 ## Unknown sections and keys
 
