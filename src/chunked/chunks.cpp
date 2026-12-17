@@ -3573,7 +3573,7 @@ void ensure_open_file_capacity(int n_chunks) {
         "stitch passes need about " + std::to_string(static_cast<std::int64_t>(need)) + " open files, above "
         "the limit of this process; raise it with `ulimit -n " +
         std::to_string(static_cast<std::int64_t>(need)) + "` or plan fewer chunks (a larger "
-        "--memory-limit or --chunk-size)");
+        "--memory-limit or [chunks] molecules)");
 #else
     (void)n_chunks;
 #endif

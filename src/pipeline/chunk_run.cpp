@@ -163,7 +163,7 @@ std::vector<ChunkPlanWarning> chunk_plan_warnings(
         out.push_back({true,
             "Chunk plan: the run is predicted to peak at " + format_bytes(peak) + binding +
                 " against " + format_bytes(budget.available_bytes) +
-                " available; use a smaller --memory-limit or --chunk-size."});
+                " available; use a smaller --memory-limit or [chunks] molecules."});
     }
     if (peak > 0 && peak > static_cast<double>(opts.chunks.memory_limit)) {
         out.push_back({true,
@@ -350,7 +350,7 @@ ChunkPreparation prepare_chunks(
     if (no_cut) {
         single_chunk_components = active;
     } else {
-        // An explicit --chunk-size is the user's core budget; otherwise the
+        // An explicit [chunks] molecules is the user's core budget; otherwise the
         // limit's cap, with the per-cell term, is.
         if (opts.chunks.molecules <= 0) {
             core_cap = chunk_core_cap(static_cast<double>(opts.chunks.memory_limit),

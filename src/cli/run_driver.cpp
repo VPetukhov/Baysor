@@ -321,7 +321,7 @@ void fill_and_check_chunk_options(const RunOptions& opts) {
         throw std::invalid_argument("--chunk-target (config [chunks] target) must be in (0, 1].");
     }
     if (opts.chunks.molecules < 0) {
-        throw std::invalid_argument("--chunk-size (config [chunks] molecules) must be a positive number "
+        throw std::invalid_argument("[chunks] molecules must be a positive number "
                                     "or 0 to derive it from --memory-limit.");
     }
     if (opts.chunks.halo == 0) {

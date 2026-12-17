@@ -46,8 +46,8 @@ beginning.
 To get closer resume points, make the chunks smaller:
 
 - lower `--memory-limit` (for example `--memory-limit 2G`), or
-- set a smaller chunk size with `--chunk-size N` (config `[chunks]
-  molecules = N`).
+- set a smaller chunk size with `[chunks] molecules = N` in the config (a
+  config key only; there is no CLI flag).
 
 The piece is then cut into more chunks, and every finished chunk is kept, so a
 stopped run loses at most the chunk it was segmenting. The cost is more seams:

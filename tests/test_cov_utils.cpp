@@ -743,6 +743,18 @@ TEST(ConfigValues, RemovedChunkAndComponentKeysAreRejected) {
     }
 }
 
+TEST(ConfigValues, ChunkSizeIsAConfigKeyNotACliFlag) {
+    // The chunk size is [chunks] molecules only: the CLI flag is gone, and
+    // the config key still parses.
+    const auto opts = load_config_text("[chunks]\nmolecules = 1234\n");
+    EXPECT_EQ(opts.chunks.molecules, 1234);
+    baysor_test::TempDir tmp("chunk_size_flag");
+    const auto r = baysor_test::cli::run_cli(
+        tmp, "run '" + tmp.write("m.csv", "x,y,gene\n0,0,G1\n") + "' -s 5 -m 1 --chunk-size 1000");
+    EXPECT_NE(r.exit_code, 0);
+    EXPECT_NE(r.all().find("--chunk-size"), std::string::npos) << r.all();
+}
+
 TEST(ConfigValues, NonIntegralOutOfRangeAndMalformedValuesAreRejected) {
     const struct {
         std::string section, key, value;

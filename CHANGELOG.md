@@ -13,8 +13,8 @@ All notable changes to the C++ line of Baysor are documented here.
   **The resume unit is a chunk: there is no resume point inside a chunk's
   segmentation loop.** With the default 6 GiB limit a tissue piece of up to
   about 16 million molecules is one chunk, whose loop can run for hours; to get
-  closer resume points, lower `--memory-limit` or use a smaller `--chunk-size`
-  (config `[chunks] molecules`), which cuts the piece into more chunks at the
+  closer resume points, lower `--memory-limit` or set a smaller `[chunks]
+  molecules` in the config, which cuts the piece into more chunks at the
   cost of seams. A scratch with no earlier run gets a plain warning and the
   run starts from the beginning. The scratch is about 220-300 B per molecule
   (measured: 38 MB for 130 k molecules, 589 MB for 2 M with `--plot`), its free
@@ -46,8 +46,8 @@ All notable changes to the C++ line of Baysor are documented here.
   ambient RNA and keep every eligible prior cell whole; the chunks share the
   piece's parameters, are segmented one at a time and their cells are stitched
   across the seams. The run writes the piece's usual outputs and one report;
-  `--chunk-size`, `--chunk-target`, `--chunk-halo`, `--chunk-scratch`,
-  `--keep-scratch` and `--no-chunks` (config `[chunks]`) tune it. See
+  `[chunks] molecules`, `--chunk-target`, `--chunk-halo`, `--chunk-scratch`,
+  `--keep-scratch` and `--no-chunks` tune it. See
   [Chunks of a large tissue piece](https://kharchenkolab.github.io/Baysor/latest/resources/#chunks).
 - **Platform flags `--xenium`, `--cosmx`, `--merscope` and `--atera`** for
   `run`, `preview` and `segfree` read a vendor bundle with its columns, units,

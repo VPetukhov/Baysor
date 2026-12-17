@@ -921,8 +921,9 @@ TEST(NcvFastCli, SeveralChunksShareOneFastPalette) {
         }
     }
     const std::string path = tmp.write("field.csv", csv);
+    const std::string cfg = tmp.write("molecules2500.toml", "[chunks]\nmolecules = 2500\n");
     const std::string opts =
-        " -m 10 -s 4 --iters 10 -t 2 --chunk-size 2500";
+        " -m 10 -s 4 --iters 10 -t 2 -c '" + cfg + "'";
     const fs::path fast = tmp.path / "fast";
     auto r = baysor_test::cli::run_cli(tmp, "run '" + path + "'" + opts + " -o '" +
                                               fast.string() + "'");

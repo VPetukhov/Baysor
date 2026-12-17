@@ -235,8 +235,9 @@ TEST(ChunkReport, TheReportSampleForcesTheNcvManifoldRows) {
 TEST(ChunkReport, StoreInsetsReadTheChunkBoxesFromDisk) {
     TempDir tmp("chunk_report_store_insets");
     const std::string f = write_field(tmp, "field.csv", 10, 8, 11, 200);
+    const std::string cfg = tmp.write("molecules1200.toml", "[chunks]\nmolecules = 1200\n");
     const std::string opts =
-        " -m 5 -s 6 --iters 10 -t 1 --n-clusters 2 --chunk-size 1200 --skip-ncv-color";
+        " -m 5 -s 6 --iters 10 -t 1 --n-clusters 2 -c '" + cfg + "' --skip-ncv-color";
     const std::string out = tmp.file("out");
     const std::string scratch = tmp.file("scratch");
     auto r = run_cli(tmp, "run '" + f + "'" + opts + " --chunk-scratch '" + scratch +
@@ -348,8 +349,9 @@ TEST(ChunkReportCli, SeveralChunksWriteOneReportWithTheSchematic) {
     const std::string f = write_field(tmp, "field.csv", 10, 8, 11, 200);
     // --ncv-method full: the NCV manifold and its per-gene sums are the full
     // colours' (the fast colours draw no NCV manifold, as in a monolith run).
+    const std::string cfg = tmp.write("molecules1200.toml", "[chunks]\nmolecules = 1200\n");
     const std::string opts =
-        " -m 5 -s 4 --iters 10 -t 1 --n-clusters 2 --chunk-size 1200 -p --ncv-method full";
+        " -m 5 -s 4 --iters 10 -t 1 --n-clusters 2 -c '" + cfg + "' -p --ncv-method full";
     const std::string out = tmp.file("out");
     const std::string scratch = tmp.file("scratch");
     auto r = run_cli(tmp, "run '" + f + "'" + opts + " --chunk-scratch '" + scratch +
@@ -417,9 +419,9 @@ TEST(ChunkReportCli, SeveralChunksWriteOneReportWithTheSchematic) {
 TEST(ChunkReportCli, TwoPiecesWriteOneReportForTheWholeRun) {
     TempDir tmp("chunk_report_two_pieces");
     const std::string f = write_two_blobs(tmp, "two.csv");
-    const std::string cfg = tmp.write("gap50.toml", "[components]\ngap = 50\n");
+    const std::string cfg = tmp.write("cfg600.toml", "[components]\ngap = 50\n[chunks]\nmolecules = 600\n");
     const std::string opts =
-        " -m 5 -s 4 --iters 8 -t 1 --n-clusters 2 --chunk-size 600 -c '" + cfg + "' -p"
+        " -m 5 -s 4 --iters 8 -t 1 --n-clusters 2 -c '" + cfg + "' -p"
         " --ncv-method full";
     const std::string out = tmp.file("out");
     const std::string scratch = tmp.file("scratch");
@@ -483,9 +485,9 @@ TEST(ChunkReportCli, ResumeKeepsTheChunksOfTheFinishedPieces) {
     // segmented the finished piece again.
     TempDir tmp("chunk_two_pieces_resume");
     const std::string f = write_two_blobs(tmp, "two.csv");
-    const std::string cfg = tmp.write("gap50.toml", "[components]\ngap = 50\n");
+    const std::string cfg = tmp.write("cfg600.toml", "[components]\ngap = 50\n[chunks]\nmolecules = 600\n");
     const std::string opts =
-        " -m 5 -s 4 --iters 12 -t 1 --n-clusters 2 --chunk-size 600 -c '" + cfg + "'"
+        " -m 5 -s 4 --iters 12 -t 1 --n-clusters 2 -c '" + cfg + "'"
         " --ncv-method no";
     const std::string out = tmp.file("out");
     const std::string scratch = tmp.file("scratch");
@@ -520,8 +522,9 @@ TEST(ChunkReportCli, AFailedReportKeepsTheScratchAndResumeWritesIt) {
     TempDir tmp("chunk_failed_report");
     const std::string f = write_two_blobs(tmp, "two.csv");
     const std::string out = tmp.file("out");
+    const std::string cfg = tmp.write("molecules600.toml", "[chunks]\nmolecules = 600\n");
     const std::string run = "run '" + f + "' -m 5 -s 4 --iters 12 -t 1 --n-clusters 2 "
-                            "--chunk-size 600 --ncv-method no -p -o '" + out + "'";
+                            "-c '" + cfg + "' --ncv-method no -p -o '" + out + "'";
     fs::create_directories(fs::path(out) / "report.html");  // report.html cannot be written
     const auto first = run_cli(tmp, run);
     ASSERT_EQ(first.exit_code, 3) << first.out << first.err;
@@ -543,9 +546,9 @@ TEST(ChunkReportCli, AnInterruptionDuringTheLastChunkStopsTheRun) {
     TempDir tmp("chunk_last_interrupt");
     const std::string f = write_two_blobs(tmp, "two.csv");
     const std::string out = tmp.file("out");
-    const std::string cfg = tmp.write("gap50.toml", "[components]\ngap = 50\n");
+    const std::string cfg = tmp.write("cfg600.toml", "[components]\ngap = 50\n[chunks]\nmolecules = 600\n");
     const std::string run = "run '" + f + "' -m 5 -s 4 --iters 12 -t 1 --n-clusters 2 "
-                            "--chunk-size 600 -c '" + cfg + "' --ncv-method no -o '" + out + "'";
+                            "-c '" + cfg + "' --ncv-method no -o '" + out + "'";
     const auto first = run_cli(tmp, run, "BAYSOR_TEST=interrupt_at=chunk:4");
     ASSERT_EQ(first.exit_code, 143) << first.out << first.err;
     EXPECT_FALSE(fs::exists(fs::path(out) / "segmentation.csv"));
@@ -602,9 +605,9 @@ TEST(ChunkReportCli, TheGeneManifoldColoursAreInTheReportsGeneOrder) {
     // columns while the points are numbered in the union of the pieces' genes: a gene that only
     // the second piece has shifted every later gene by one.
     TempDir tmp("chunk_report_manifold_genes");
-    const std::string cfg = tmp.write("gap50.toml", "[components]\ngap = 50\n");
+    const std::string cfg = tmp.write("cfg600.toml", "[components]\ngap = 50\n[chunks]\nmolecules = 600\n");
     const std::string opts =
-        " -m 5 -s 4 --iters 8 -t 1 --n-clusters 2 --chunk-size 600 -c '" + cfg + "' -p"
+        " -m 5 -s 4 --iters 8 -t 1 --n-clusters 2 -c '" + cfg + "' -p"
         " --ncv-method full";
     std::map<std::string, std::map<std::string, int>> cluster_of_gene;  // run -> gene -> k
     for (const bool extra : {false, true}) {

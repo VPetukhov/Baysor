@@ -144,9 +144,9 @@ struct ChunkOptions {
     /// 16 GB machine with headroom.
     std::int64_t memory_limit = std::int64_t{6} * 1024 * 1024 * 1024;
     /// Molecules in a chunk core, the hard core cap; 0 = derived from
-    /// `memory_limit` (`chunk_core_cap()`). An explicit `--chunk-size`
-    /// overrides the derived core cap, but never the memory limit's cap on
-    /// core + halo.
+    /// `memory_limit` (`chunk_core_cap()`). `[chunks] molecules` is a config
+    /// key only (no CLI flag); an explicit value overrides the derived core
+    /// cap, but never the memory limit's cap on core + halo.
     std::int64_t molecules = 0;
     /// The soft target size of a chunk core as a fraction of the core cap
     /// (`--chunk-target`, `[chunks] target`): the plan aims below the cap so

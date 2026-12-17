@@ -203,7 +203,7 @@ not fit the machine:
 
 ```
 [warn] Chunk plan: --memory-limit is 6.00 GiB but the machine has 1.90 GiB available; a chunk that reaches the limit may not fit.
-[warn] Chunk plan: the run is predicted to peak at 2.62 GiB (NCV fit) against 1.90 GiB available; use a smaller --memory-limit or --chunk-size.
+[warn] Chunk plan: the run is predicted to peak at 2.62 GiB (NCV fit) against 1.90 GiB available; use a smaller --memory-limit or [chunks] molecules.
 [warn] Chunk plan: the run is predicted to peak at 2.62 GiB (NCV fit) above the memory limit of 2.00 GiB; this run may exceed the limit.
 ```
 
@@ -219,7 +219,7 @@ Remedies, in the order that usually helps most:
   representative window, then run the full dataset with the chosen parameters
   and without `--crop`; cropping is not a substitute for checking every region;
 - lower `--memory-limit` to cut a piece into smaller chunks (more seams) or
-  raise it to fit fewer, larger chunks; `--chunk-size` sets the core cap;
+  raise it to fit fewer, larger chunks; `[chunks] molecules` (config only) sets the core cap;
 - `--ncv-method no` skips NCV colours; it saves memory on small crops and on
   large pieces (the NCV fit is a piece-wide stage);
 - drop `-p` / `--plot` for very large runs (the report stage is piece-wide);
@@ -551,7 +551,7 @@ and the chunk cap is the smallest of the stages' linear caps. The floor, the
 gene-panel block and the base are paid on top of the rows, so the cap
 subtracts them from the limit first: a limit that cannot hold even a one-row
 chunk is refused, with the smallest workable limit and the stage that sets it.
-`--chunk-size` overrides the core cap, never the limit's cap on core + halo.
+`[chunks] molecules` (config only) overrides the core cap, never the limit's cap on core + halo.
 The default limit is a fixed number so that two machines produce the same plan,
 and it leaves a 16 GB laptop about 9 GiB for the rest of the system; the run
 warns when the machine has less memory available than the limit.
@@ -711,7 +711,7 @@ Piece-wide stages (chunk peak aside): store 126 MiB; report 1.10 GiB; stitch
   221 MiB; cell stats 321 MiB; ... (binding: report or NCV fit).
 ```
 
-(with `--memory-limit 2G --chunk-size 300000` on the 2 M-molecule Xenium breast
+(with `--memory-limit 2G` and `[chunks] molecules = 300000` in the config on the 2 M-molecule Xenium breast
 crop; the predicted run peak is the largest of the chunk table and the
 piece-wide stages, and the run measured 294.5 MiB).
 
