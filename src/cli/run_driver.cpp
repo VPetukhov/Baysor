@@ -395,6 +395,7 @@ int cmd_run(
         components = report_tissue_components(coordinates, opts, args.output, opts.plotting.ncv_method, args.plot,
                                               n_threads);
     }
+    const bool composition_k_auto = opts.plotting.gene_composition_neighborhood <= 0;
     if (components) {
         // Resolve the plotting options and their checks before the chunk plan
         // and the store (the params dump records the resolved values), with the
@@ -412,6 +413,7 @@ int cmd_run(
         // runs as before.
         set_stage("planning the chunks");
         chunk_work = prepare_chunks(*components, coordinates, opts, /*need_tables=*/true);
+        if (chunk_work) chunk_work->auto_composition_neighborhood = composition_k_auto;
     }
     if (chunk_work && chunk_work->needed &&
         (opts.segmentation.cluster_method == ClusterMethod::Louvain ||

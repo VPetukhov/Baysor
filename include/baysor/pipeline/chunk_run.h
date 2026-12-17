@@ -32,6 +32,11 @@ struct ChunkPreparation {
     /// Set instead of `needed` when a piece is above the cap but the chunk line cannot
     /// serve the run (an image or boundary prior): why, for the fall-back to the monolith.
     std::string monolith_reason;
+    /// The run did not configure `[plotting] gene_composition_neighborhood`:
+    /// the parameter dump records the resolved value (the monolith's rule on
+    /// the whole dataset), while each piece's fit keeps the per-piece default
+    /// (its own gene panel), so a multi-piece run's data stays as before.
+    bool auto_composition_neighborhood = false;
 };
 
 /// Plan the chunks of the pieces routed to the chunk line (above the core cap

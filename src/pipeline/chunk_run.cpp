@@ -861,7 +861,9 @@ struct ChunkedRun {
         fit_opts.n_clusters = opts.segmentation.n_clusters;
         fit_opts.cluster_resolution = opts.segmentation.cluster_resolution;
         fit_opts.cluster_graph_k = opts.segmentation.cluster_graph_k;
-        fit_opts.cluster_spatial_k = opts.plotting.gene_composition_neighborhood;
+        const int spatial_k = chunk_work.auto_composition_neighborhood
+            ? 0 : opts.plotting.gene_composition_neighborhood;
+        fit_opts.cluster_spatial_k = spatial_k;
         fit_opts.cluster_n_dims = opts.segmentation.cluster_n_dims;
         fit_opts.cluster_basis_sample_size = opts.segmentation.cluster_basis_sample_size;
         fit_opts.dense_whitening_max_genes = ica_dense_whitening_max_genes;
@@ -869,7 +871,7 @@ struct ChunkedRun {
         // fitted once, then projected by every chunk.
         fit_opts.ncv = opts.plotting.ncv_method != "no";
         fit_opts.ncv_fast = opts.plotting.ncv_method == "fast";
-        fit_opts.ncv_spatial_k = opts.plotting.gene_composition_neighborhood;
+        fit_opts.ncv_spatial_k = spatial_k;
         fit_opts.ncv_graph_k = opts.segmentation.cluster_graph_k;
         fit_opts.memory_limit_bytes = opts.chunks.memory_limit;
         // The run's fits log the monolith's user-facing lines (the confidence,
