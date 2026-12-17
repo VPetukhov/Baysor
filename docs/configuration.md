@@ -170,7 +170,6 @@ cross a seam and writes the piece's merged outputs.
 
 | Key | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `enabled` | bool | `true` | Plan chunks and write the store; `--no-chunks` sets `false` (do not cut: every piece runs as one chunk through the store). |
 | `memory_limit` | string | `"6G"` | Memory limit of one chunk; a plain number is GiB, `B`/`K`/`M`/`G`/`T` suffixes are accepted; `--memory-limit`. |
 | `molecules` | int | `0` | Molecules in a chunk core, the hard core cap; `0` derives it from `memory_limit`, an explicit value overrides it without lifting the cap on core + halo. Config key only: there is no CLI flag. |
 | `target` | float | `0.9` | Target core as a fraction of the derived core cap; the seams may move mass up to the cap; `1` targets the cap (`--chunk-target`). |
@@ -181,7 +180,9 @@ cross a seam and writes the piece's merged outputs.
 Like `[components]`, the section is written to the params dump only when a key
 differs from its default. The scratch directory is the `--chunk-scratch` CLI
 flag only: it belongs to the machine and the run, not to the analysis settings,
-and `[chunks] scratch` is rejected as an unknown key.
+and `[chunks] scratch` is rejected as an unknown key. To run a piece without
+cutting it, use a `--memory-limit` above its peak (or `[chunks] molecules`
+above its molecule count).
 
 ## Unknown sections and keys
 

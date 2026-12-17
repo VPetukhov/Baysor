@@ -961,10 +961,10 @@ namespace {
 ///
 /// `leaves` is the number of chunks the parent planned for this region; the
 /// strips keep the shape plan's own leaf counts (a chunk may take more than its
-/// fair share, up to the cap `opts.budget`). With `single_chunk` no region is
+/// fair share, up to the cap `opts.budget`). With `keep_whole` no region is
 /// cut. The cut step's diagnostics go to `cut_notes`, the leaves' to `notes`.
 void emit_leaves(std::int64_t grid_nx, PlanItem root, std::int64_t leaves,
-                 const CutOptions& opts, bool single_chunk, std::int32_t* next_label,
+                 const CutOptions& opts, bool keep_whole, std::int32_t* next_label,
                  std::vector<std::int32_t>* labels, std::vector<std::string>* notes,
                  std::vector<std::string>* cut_notes) {
     struct Frame {
@@ -992,7 +992,7 @@ void emit_leaves(std::int64_t grid_nx, PlanItem root, std::int64_t leaves,
                 1, (total + opts.target - 1) / opts.target));
         }
         RegionCuts cuts;
-        if (here > 1 && !single_chunk) cuts = plan_region_cuts(it, here, opts, cut_notes);
+        if (here > 1 && !keep_whole) cuts = plan_region_cuts(it, here, opts, cut_notes);
         // Every occupied bin's strip: the number of boundaries at or before it
         // (the boundaries of one region increase in every row).
         const std::size_t n_strips = cuts.boundaries.size() + 1;
@@ -1332,7 +1332,7 @@ void finalize_plan(ChunkPlan& plan, const ChunkGrid& grid, const ChunkParams& pa
 
     // Run-time checks of the geometry.
     for (const auto& info : plan.chunks) {
-        if (!params.single_chunk && info.core_molecules > params.molecule_budget) {
+        if (info.core_molecules > params.molecule_budget) {
             plan.notes.push_back(
                 "chunk " + std::to_string(info.id) + " (component " +
                 std::to_string(info.component) + ") holds " +
@@ -1713,7 +1713,7 @@ static ChunkPlan plan_chunks_impl(const ChunkGrid& grid, const ChunkParams& para
                    static_cast<double>(component_mass[idx(c)]) /
                    static_cast<double>(target))));
         std::vector<std::string> cut_notes;
-        emit_leaves(grid.nx, std::move(root), roots, cut_opts, params.single_chunk || keep,
+        emit_leaves(grid.nx, std::move(root), roots, cut_opts, keep,
                     &next_label, &plan.map.labels, &plan.notes, &cut_notes);
         for (const auto& note : cut_notes) {
             plan.notes.push_back("component " + std::to_string(c) + ": " + note);
@@ -1788,8 +1788,7 @@ static ChunkPlan plan_chunks_impl(const ChunkGrid& grid, const ChunkParams& para
                     }
                 }
                 if (bins.size() < 2 || i1 <= i0 || j1 <= j0) continue;
-                if (!params.single_chunk &&
-                    keep_single(plan.chunks[idx(id - 1)].component)) continue;
+                if (keep_single(plan.chunks[idx(id - 1)].component)) continue;
                 const std::int64_t core = plan.chunks[idx(id - 1)].core_molecules;
                 std::int64_t children = std::max<std::int64_t>(
                     2, static_cast<std::int64_t>(std::ceil(
@@ -1814,7 +1813,7 @@ static ChunkPlan plan_chunks_impl(const ChunkGrid& grid, const ChunkParams& para
                     }
                 }
                 const std::int32_t before = next_label;
-                emit_leaves(grid.nx, std::move(item), children, cut_opts, params.single_chunk,
+                emit_leaves(grid.nx, std::move(item), children, cut_opts, false,
                             &next_label, &plan.map.labels, &plan.notes, &cut_notes);
                 // A region that admits no cut is re-emitted as one leaf with a
                 // new label: one label, not a split.

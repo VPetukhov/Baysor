@@ -299,7 +299,6 @@ void fill_and_check_component_options(const RunOptions& opts) {
 }
 
 void fill_and_check_chunk_options(const RunOptions& opts) {
-    if (!opts.chunks.enabled) return;
     const ChunkModelInputs model_inputs = chunk_model_inputs(opts, 0, 0, false);
     const ChunkMinMemoryLimit minimum = chunk_min_memory_limit(1, 0.0, 0, 0, &model_inputs);
     if (minimum.stage != nullptr && opts.chunks.memory_limit < minimum.bytes) {
@@ -311,7 +310,7 @@ void fill_and_check_chunk_options(const RunOptions& opts) {
             "stage needs {} before the first row plus {} B per row, so even a {}-row "
             "chunk does not fit (a dataset with many genes needs more). Use "
             "--memory-limit {}M or more (a larger limit gives larger and fewer "
-            "chunks), or --no-chunks.",
+            "chunks).",
             format_bytes(static_cast<double>(opts.chunks.memory_limit)),
             format_count(minimum.bytes), minimum.stage->stage,
             format_bytes(minimum.fixed_bytes),

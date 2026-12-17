@@ -428,9 +428,6 @@ struct ChunkParams {
     /// diagonal is above the halo h is not moved whole (it is reported as too
     /// large).
     bool prior_cells = true;
-    /// --no-chunks: no region is cut, every piece is one chunk whatever its
-    /// mass.
-    bool single_chunk = false;
     /// Components kept as one chunk even when the soft target would ask for
     /// several: pieces at or below the core cap and cut pieces that run whole
     /// for graph clustering. Empty leaves every component to the budget.

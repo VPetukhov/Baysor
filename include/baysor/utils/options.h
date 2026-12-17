@@ -137,7 +137,6 @@ bool component_options_are_default(const ComponentOptions& opts);
 /// Chunks of a tissue piece that is larger than the molecule budget
 /// (`[chunks]` in the config; see data_loading/chunks.h).
 struct ChunkOptions {
-    bool enabled = true;              ///< `--no-chunks` / `enabled = false`
     /// The primary control: the memory limit of one chunk in bytes
     /// (`--memory-limit`, `[chunks] memory_limit`). The chunk row cap and the
     /// core cap are derived from it; 6 GiB by default, a fixed plan that fits a

@@ -717,7 +717,6 @@ RunOptions load_config(const std::string& path, const RunOptions& base) {
     // [chunks]
     {
         auto& sec = section("chunks");
-        opts.chunks.enabled = toml_get_bool(sec, "enabled", opts.chunks.enabled);
         const std::string memory_limit_raw = toml_get(sec, "memory_limit", "");
         if (!memory_limit_raw.empty()) {
             try {
@@ -753,7 +752,7 @@ namespace {
 /// params dump writes the section only otherwise.
 bool chunk_options_are_default(const ChunkOptions& opts) {
     const ChunkOptions def;
-    return opts.enabled == def.enabled && opts.memory_limit == def.memory_limit &&
+    return opts.memory_limit == def.memory_limit &&
            opts.molecules == def.molecules && opts.target == def.target &&
            opts.keep_scratch == def.keep_scratch &&
            opts.halo == def.halo && opts.prior_cells == def.prior_cells;
@@ -870,7 +869,6 @@ std::string params_toml_string(const RunOptions& opts, const std::string& cli_cm
     }
     if (!chunk_options_are_default(opts.chunks)) {
         f << "\n[chunks]\n";
-        f << "enabled = " << (opts.chunks.enabled ? "true" : "false") << "\n";
         f << "memory_limit = \"" << format_memory_size(opts.chunks.memory_limit)
           << "\"\n";
         f << "molecules = " << opts.chunks.molecules << "\n";

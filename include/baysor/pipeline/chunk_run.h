@@ -31,8 +31,8 @@ struct ChunkPreparation {
 };
 
 /// Plan the chunks of every piece of the dataset: a piece at or below the core
-/// cap is one chunk without halo, a larger piece is cut unless `--no-chunks`
-/// (no cut: every piece one chunk). For a store (`need_tables`) the gene and
+/// cap is one chunk without halo, a larger piece is cut into chunks. For a
+/// store (`need_tables`) the gene and
 /// prior tables and, when the halo needs it, the scale are computed in
 /// streaming passes over the input. For --dry-run the tables are read only
 /// when the scale cannot be resolved from the options. Throws when the halo

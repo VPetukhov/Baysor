@@ -532,7 +532,7 @@ a chunk scratch under `<output>/chunks` (or `--chunk-scratch`) and removes it
 at the end unless `--keep-scratch` is given. Separate pieces stay independent,
 and the plan is a pure function of the piece's 16-unit grids and the options:
 the input row order, the thread count and the machine do not change it.
-`--no-chunks` means "do not cut": every piece is one chunk. `--no-components`
+A `--memory-limit` above a piece's peak (or `[chunks] molecules` above its molecule count) makes the piece one chunk. `--no-components`
 turns the piece detection off: the whole dataset is one piece, planned by
 `--memory-limit` like any other. With `louvain`/`leiden` clustering a piece
 that would be cut runs whole as one chunk (the whole piece in memory) with a
@@ -762,8 +762,6 @@ are computed per piece and cannot be compared across pieces.
   and removes it at the end unless `--keep-scratch` is given. There is no
   resume point inside a chunk's segmentation loop: the resume unit is a chunk
   (see [Resume and scratch](resume.md)).
-  `--no-chunks` with several pieces still uses the store with one chunk per
-  piece (nothing is cut), so its scratch cost stays.
 - **One input pass.** The detection, tables and store passes read the input a
   fixed number of times whatever the number of pieces, instead of once more
   per piece.

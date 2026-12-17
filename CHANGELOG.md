@@ -46,8 +46,8 @@ All notable changes to the C++ line of Baysor are documented here.
   ambient RNA and keep every eligible prior cell whole; the chunks share the
   piece's parameters, are segmented one at a time and their cells are stitched
   across the seams. The run writes the piece's usual outputs and one report;
-  `[chunks] molecules`, `[chunks] halo`, `--chunk-target`, `--chunk-scratch`,
-  `--keep-scratch` and `--no-chunks` tune it. See
+  `[chunks] molecules`, `[chunks] halo`, `--chunk-target`, `--chunk-scratch`
+  and `--keep-scratch` tune it. See
   [Chunks of a large tissue piece](https://kharchenkolab.github.io/Baysor/latest/resources/#chunks).
 - **Platform flags `--xenium`, `--cosmx`, `--merscope` and `--atera`** for
   `run`, `preview` and `segfree` read a vendor bundle with its columns, units,
@@ -166,10 +166,10 @@ All notable changes to the C++ line of Baysor are documented here.
     loop (the resume unit is a chunk);
   - `--plot` writes one report for the run, sampled when the run exceeds the
     report memory cap, instead of one report per piece;
-  - `--no-chunks` means "do not cut": every piece runs as one chunk through
-    the store; `--no-components` means no piece detection: the whole dataset is
-    one piece planned by `--memory-limit` like any other, with no
-    `components.png` / `components.json`;
+  - `--no-components` means no piece detection: the whole dataset is one
+    piece planned by `--memory-limit` like any other, with no
+    `components.png` / `components.json`; a large `--memory-limit` runs every
+    piece as one chunk;
   - `--resume` keeps completed chunk results, accepts another thread count and
     named result-affecting errors, and redoes output steps when output-only
     options change (a changed `--ncv-method` or neighbourhood size segments
@@ -202,8 +202,7 @@ All notable changes to the C++ line of Baysor are documented here.
   - `run_info.json` always carries the `chunks` block and `peak_rss_bytes`;
   - `--no-components` means no piece detection: the whole dataset is one piece
     planned by `--memory-limit` like any other, with no `components.png` /
-    `components.json`; `--no-chunks` means "do not cut": every piece is one
-    chunk;
+    `components.json`; a large `--memory-limit` runs every piece as one chunk;
   - a piece that would be cut with `louvain`/`leiden` runs whole as one chunk
     with a warning stating its estimated peak, for a single piece and a
     multi-piece run alike, and stops only if that estimate exceeds the host's

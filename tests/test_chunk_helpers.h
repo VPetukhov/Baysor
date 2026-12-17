@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <fstream>
+#include <numeric>
 #include <random>
 #include <string>
 #include <vector>
@@ -128,8 +129,8 @@ inline PriorInputOptions fixture_prior_options() {
 }
 
 /// Plan and write a chunk store for the one piece of the CSV. `single_chunk`
-/// uses a planner that never cuts (the piece stays one chunk). `halo_um`
-/// larger than the piece makes every halo cover the whole piece.
+/// uses a budget above the piece's mass so the piece stays one chunk.
+/// `halo_um` larger than the piece makes every halo cover the whole piece.
 inline StoreFixture build_store(const TempDir& dir, int n_side, double step, bool single_chunk,
                                 double halo_um, std::int64_t budget,
                                 int min_molecules_per_gene = 1, int n_gene_names = 7,
@@ -150,8 +151,9 @@ inline StoreFixture build_store(const TempDir& dir, int n_side, double step, boo
     EXPECT_EQ(det.map.n_components, 1);
     const ChunkGrid grid = chunk_grid_from_detection(density, det);
     ChunkParams params;
-    params.molecule_budget = single_chunk ? 1 : budget;
-    params.single_chunk = single_chunk;
+    const std::int64_t total_mass = std::accumulate(grid.mass.begin(), grid.mass.end(),
+                                                    std::int64_t{0});
+    params.molecule_budget = single_chunk ? total_mass : budget;
     params.halo_um = halo_um;
     ChunkScanSpec spec;
     spec.input = fixture.csv;

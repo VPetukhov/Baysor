@@ -96,7 +96,6 @@ also apply to `preview` and `segfree`.
 | `--chunk-target` | `0.9` | Target chunk core as a fraction of the derived core cap. The plan aims below the cap so the seams can move mass up to it; `1` targets the cap itself, which gives the fewest chunks the cap allows. `run` only. |
 | `--chunk-scratch` | `<output>/chunks` | Scratch directory of the chunk store (CLI flag only; there is no config key). `run` only. |
 | `--no-chunk-prior-cells` | off | Do not snap whole prior cells into one chunk: with a prior, every eligible cell is normally kept whole (all its molecules are core in one chunk) and the seams prefer not to cross cells; this flag restores the pure geometric rule. `run` only. |
-| `--no-chunks` | off | Do not cut tissue pieces into chunks: every piece runs as one chunk through the chunk store (one whole piece in memory, without halo), each needing its whole memory. `run` only. |
 | `--keep-scratch` | off | Keep the chunk store when a run no longer needs it. `run` only. |
 
 See [Large datasets and resources](resources.md), including [how automatic crop selection works](resources.md#choosing-a-crop-automatically-crop-auto).

@@ -54,9 +54,9 @@ stopped run loses at most the chunk it was segmenting. The cost is more seams:
 each chunk segments its core plus a halo, cells across a seam are stitched
 from neighbouring chunks, and the cells along the seams are the remaining
 difference from a one-chunk run (see [Approximation at the
-seams](resources.md#chunks)). `--no-chunks` (config `[chunks] enabled =
-false`) removes every cut, so a piece then has no resume point inside its
-segmentation at all.
+seams](resources.md#chunks)). A `--memory-limit` above the piece's peak (or
+`[chunks] molecules` above its molecule count) makes every piece one chunk, so
+a piece then has no resume point inside its segmentation at all.
 
 ## Where the scratch lives and how large it is
 
