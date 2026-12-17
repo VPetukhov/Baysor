@@ -632,7 +632,7 @@ chunks.
   (its territory bins and, with a prior, the bounding box of every prior
   cell snapped into it): a molecule within `h` of a core molecule is never
   missed, whole bins beyond `h` are not copied, and a chunk's halo stays inside
-  its own tissue piece. `--chunk-halo` sets `h` explicitly.
+  its own tissue piece. `[chunks] halo` (config only) sets `h` explicitly.
 - **Prior cells.** With a column, image or boundary prior, an eligible prior cell is never cut by
   a chunk seam: all its molecules are the core of one chunk and of no other.
   The cell goes to the chunk of its centroid's bin (or, when that bin has none,

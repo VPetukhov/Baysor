@@ -581,8 +581,6 @@ void register_subcommands(CLI::App& app, CliArgs& args, RunOptions& opts, bool h
         "no config key");
     opts_run->add_flag("--keep-scratch", opts.chunks.keep_scratch,
         "Keep the chunk store after a run that no longer needs it");
-    opts_run->add_option("--chunk-halo", opts.chunks.halo,
-        "Halo of a chunk in coordinate units (default: 6 x scale)");
     add_flag_off(opts_run, "--no-chunk-prior-cells", opts.chunks.prior_cells,
         "Do not snap whole prior cells into one chunk: a cell may be cut by the geometric "
         "seams (the default keeps every eligible prior cell whole)");

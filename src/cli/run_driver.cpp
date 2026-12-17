@@ -325,7 +325,7 @@ void fill_and_check_chunk_options(const RunOptions& opts) {
                                     "or 0 to derive it from --memory-limit.");
     }
     if (opts.chunks.halo == 0) {
-        throw std::invalid_argument("--chunk-halo (config [chunks] halo) must be positive, or unset for "
+        throw std::invalid_argument("[chunks] halo must be positive, or unset for "
                                     "6 x scale.");
     }
 }

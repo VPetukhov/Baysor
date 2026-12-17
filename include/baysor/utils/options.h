@@ -157,7 +157,7 @@ struct ChunkOptions {
     /// config key); empty = <output>/chunks.
     std::string scratch;
     bool keep_scratch = false;        ///< `--keep-scratch`
-    /// Halo size h in coordinate units; <= 0 = 6 x scale.
+    /// Halo size h in coordinate units; <= 0 = 6 x scale. `[chunks] halo`, config only.
     double halo = -1.0;
     /// Snap every eligible prior cell whole into one chunk (`--no-chunk-prior-cells`
     /// sets false). On by default; without a column prior nothing changes.

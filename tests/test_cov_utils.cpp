@@ -755,6 +755,16 @@ TEST(ConfigValues, ChunkSizeIsAConfigKeyNotACliFlag) {
     EXPECT_NE(r.all().find("--chunk-size"), std::string::npos) << r.all();
 }
 
+TEST(ConfigValues, ChunkHaloIsAConfigKeyNotACliFlag) {
+    const auto opts = load_config_text("[chunks]\nhalo = 25.5\n");
+    EXPECT_DOUBLE_EQ(opts.chunks.halo, 25.5);
+    baysor_test::TempDir tmp("chunk_halo_flag");
+    const auto r = baysor_test::cli::run_cli(
+        tmp, "run '" + tmp.write("m.csv", "x,y,gene\n0,0,G1\n") + "' -s 5 -m 1 --chunk-halo 25");
+    EXPECT_NE(r.exit_code, 0);
+    EXPECT_NE(r.all().find("--chunk-halo"), std::string::npos) << r.all();
+}
+
 TEST(ConfigValues, NonIntegralOutOfRangeAndMalformedValuesAreRejected) {
     const struct {
         std::string section, key, value;

@@ -46,7 +46,7 @@ All notable changes to the C++ line of Baysor are documented here.
   ambient RNA and keep every eligible prior cell whole; the chunks share the
   piece's parameters, are segmented one at a time and their cells are stitched
   across the seams. The run writes the piece's usual outputs and one report;
-  `[chunks] molecules`, `--chunk-target`, `--chunk-halo`, `--chunk-scratch`,
+  `[chunks] molecules`, `[chunks] halo`, `--chunk-target`, `--chunk-scratch`,
   `--keep-scratch` and `--no-chunks` tune it. See
   [Chunks of a large tissue piece](https://kharchenkolab.github.io/Baysor/latest/resources/#chunks).
 - **Platform flags `--xenium`, `--cosmx`, `--merscope` and `--atera`** for
