@@ -6,9 +6,10 @@ of molecules, threads and genes. For what the segmentations look like, see
 
 *All numbers were measured on an old server CPU (Intel Xeon E5-2670, Sandy
 Bridge generation, 2011–2012); current hardware is expected to be noticeably
-faster. `baysor run --dry-run` predicts these numbers for your own data from
-the model fitted to the tables below; see
-[Large datasets and resources](../resources.md).*
+faster. `baysor run --dry-run` predicts peak memory for your own data from
+the model fitted to the tables below; CPU and wall-time predictions were
+removed with the monolith model, so use these measured tables for CPU and wall
+time; see [Large datasets and resources](../resources.md).*
 
 ??? info "Measurement setup"
 

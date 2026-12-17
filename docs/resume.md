@@ -196,7 +196,7 @@ for example on a per-sample scratch directory, and pass the same option with
 
 | Code | Meaning |
 | ---: | --- |
-| `0` | Success. `run --dry-run` also exits with `0` after printing the estimate. |
+| `0` | Success. `run --dry-run` also exits with `0` after printing the chunk plan and the predicted peak (a plan that cannot be built prints its warning and also exits with `0`). |
 | `1` | Error. The log names the step and the file or the cause, including out of memory. If the scratch was started, the log gives the resume command; errors of the input are printed on stderr (`Error: …`) and found before the store, so they leave no scratch: too many invalid input rows (the message suggests `--ignore-input-errors`), a prior that covers almost no molecules, and a segmentation that ends with 0 cells; see [input validation](inputs.md#validation-and-error-handling). Invalid option values are parse errors and exit with `105`, before the output directory is created (`--cluster-method`, `--output-style`, `--memory-limit`, `--crop`; the other enum-like values are checked by the parser too). |
 | `3` | Completed with errors: the molecule table, cell statistics and count matrix (with the expected counts) are written, but NCV colors, polygons or an HTML report failed. The scratch is kept, so `--resume` redoes the failed steps from the kept chunk results; for example a failed report is written again with `--resume`, and the images may be changed for it. |
 | `130`, `143` | Interrupted by SIGINT or SIGTERM. The log and the console give the scratch directory and the command to resume. |

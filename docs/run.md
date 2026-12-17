@@ -246,9 +246,9 @@ going from 500 to 1,500 iterations changed simulated accuracy by -0.013 ...
 +0.013 (mean -0.0003). The stability line reports this normal drift, not an
 error. The vote window stays fixed at 50.
 
-The [resource estimate](resources.md#predict-resources-before-a-run-dry-run)
-assumes the full 500-iteration default cap, not a typical early stop. It retains
-the 500-iteration calibration even for other `--iters` values.
+The [peak-memory estimate](resources.md#predict-resources-before-a-run-dry-run)
+does not depend on the iteration count (the vote window is fixed at 50
+iterations); CPU and wall-time estimates are not part of the model.
 
 ### `--iters auto` {#iters-auto}
 
@@ -345,13 +345,13 @@ a large run, ask Baysor to predict it with the same arguments:
 baysor run -m 50 -s 4.3 --dry-run molecules.parquet :prior
 ```
 
-This prints the predicted peak memory, CPU time and wall time with an
-uncertainty band and the [chunk plan](resources.md#chunks) of the run that will
-execute (the chunks, their predicted peaks, the piece-wide stages and the
-scratch estimate), without segmenting anything. Every run logs its chunk plan
-and warns about the largest chunk when it is above the available memory; the
-detection pass logs the tissue pieces and their predicted peaks (see
-[chunks](resources.md#chunks) and [split runs](resources.md#split-runs)).
+This prints the predicted peak memory and the [chunk plan](resources.md#chunks)
+of the run that will execute (the chunks, their predicted peaks, the
+once-per-piece stages and the scratch estimate), without segmenting anything.
+Every run logs its chunk plan and warns when the run's predicted peak is above
+the available memory or the memory limit; the detection pass logs the tissue
+pieces and their predicted peaks (see [chunks](resources.md#chunks) and
+[split runs](resources.md#split-runs)).
 
 To compare scale, minimum-molecule, prior-confidence or clustering settings
 before a full run, segment a representative crop:

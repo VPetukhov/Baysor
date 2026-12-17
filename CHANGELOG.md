@@ -22,10 +22,10 @@ All notable changes to the C++ line of Baysor are documented here.
   `--keep-scratch` is given. Ctrl-C or SIGTERM during a chunk stops the run at
   the next safe point and exits with 130 or 143; the log gives the command to
   resume. See [Resume and scratch](https://kharchenkolab.github.io/Baysor/latest/resume/).
-- **`run --dry-run`** predicts peak memory, CPU and wall time for the same
-  arguments without segmenting and writes nothing. A run logs the estimate
-  after loading (a chunked run logs its chunk plan) and warns when the
-  available memory or the cgroup limit does not fit. See
+- **`run --dry-run`** predicts peak memory from the chunk plan's one model for
+  the same arguments without segmenting and writes nothing. A run logs its
+  chunk plan and warns when the predicted peak or --memory-limit does not fit
+  the available memory or the cgroup limit. See
   [Large datasets and resources](https://kharchenkolab.github.io/Baysor/latest/resources/).
 - **`--crop auto` / `--crop auto:N`** for `run` and `preview` picks a
   representative 2D or 3D window; a run records its bounds in the parameter
@@ -106,6 +106,25 @@ All notable changes to the C++ line of Baysor are documented here.
   end-of-run stability information shows molecule reassignment and drift.
 
 ### Changed
+
+- **One memory model: the monolith estimate is gone.** `--dry-run`, the early
+  warnings, the whole-piece `louvain`/`leiden` warning, `components.json`
+  (`predicted_peak_bytes_whole` and per-component `predicted_peak_bytes`) and
+  `run_info.json` all use the chunk plan's peak now. The old `Resource
+  estimate` / `Resource check` log lines, the monolith `Model:` line and
+  verdict, CPU-time and wall-time estimates, and the E-1 `monolith estimate
+  above --memory-limit` routing are removed. `--dry-run` prints the plan's
+  chunk table, the once-per-piece stage peaks, the scratch estimate and one
+  `Predicted peak RSS` with its binding stage and `Chunk verdict`; the early
+  warning compares the run's predicted peak with --memory-limit and the
+  available memory. The stage rows were refitted to the current code and are
+  in `include/baysor/chunked/chunks.h`; the row cap and smallest workable
+  limit use the enabled per-chunk stages (about 114 MiB with the default fast
+  colours on the 130 k crop, set by the `.seg` write stage). A piece cut into
+  many chunks is charged its halo rows in the piece-wide fits, and a one-chunk
+  piece is predicted at its piece rows; every one-chunk and chunked row of the
+  E3 ladder is within predicted/measured 0.90-1.25. See
+  [Large datasets and resources](https://kharchenkolab.github.io/Baysor/latest/resources/).
 
 - **A single one-chunk piece run through the chunk line looks like the
   monolith to the user.** Its prior diagnostics (the retained-label counts and
@@ -204,21 +223,16 @@ All notable changes to the C++ line of Baysor are documented here.
   image window is held in memory during the tables and store passes (windows
   are batched within a quarter of `--memory-limit`, and a boundary table's
   polygons are loaded once).
-- **The resource estimate is refitted to the current code.** `--dry-run` and
-  the after-load estimate predict peak memory, CPU and wall time from the
-  measurements of this build: 88 MiB + 219 B per molecule (in 3D 13 MiB more and 61 B per molecule less, since the 3D graph is smaller), the
-  NCV colour block (44 MiB + 12 B per molecule and 21.8 or 0.53 B per gene²,
-  dense or sparse; `--ncv-method no` drops it, `full` adds no memory over
-  `fast`), 305 MiB for `louvain`/`leiden` clustering and a 1.02 factor for
-  `--plot`; CPU 4.1 s + 60 x per-molecule terms with a 0.20 gene exponent,
-  39 s per million in 3D, 9 s + 1.5 s per 1,000 genes for `fast` colours and
-  20.4 s + 57.8 s per million for `full`. The chunk stage rows and the piece-wide
-  rows (including the store, now 99.4 MiB + 2.42 B per core row + 2.24 kB per
-  prior label instead of a fixed 2.4 GiB floor) are refitted to
-  `BAYSOR_CHUNK_MEM_TRACE` runs of 130 k to 31.4 M molecules; the "use fewer threads" advice is gone from the verdicts
-  (the peak does not depend on the thread count). The model constants are in
-  `include/baysor/utils/resource_estimate.h` again so that the tests use them
-  instead of restating numbers. See
+- **The resource estimate was refitted to the current code and then folded
+  into the chunk plan's one model** (wave C C8, wave E E3): the constants now
+  live in `include/baysor/chunked/chunks.h` and serve every prediction. The
+  earlier monolith memory, CPU and wall-time model was removed in wave E; the
+  CPU/wall-time terms and the 36 B per molecule expected-count term are no
+  longer predicted (peak memory only). The chunk model's per-chunk and
+  once-per-piece stages were refitted to `BAYSOR_CHUNK_MEM_TRACE` runs of the
+  current code (2D and 3D, 130 k to 4.4 M molecules, chunked and one-chunk),
+  including the dense gene-panel terms and the halo/prior rows of the
+  piece-wide fits. See
   [Large datasets and resources](https://kharchenkolab.github.io/Baysor/latest/resources/).
 - **Results no longer depend on the thread count or hash-map history.** The
   E-step uses the same per-chunk random-number streams at 1 thread as at more
