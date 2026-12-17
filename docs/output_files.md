@@ -388,8 +388,7 @@ When a piece is cut into more than one [chunk](resources.md#chunks), the run's
 output files are written once for all pieces (see
 [multi-piece runs](resources.md#split-runs)) and `components.json` gets a
 top-level `chunks` block before `map`. A single one-chunk piece (every piece
-holds one chunk) has no `chunks` block and no plan notes: its `components.json`
-is the monolith's.
+holds one chunk) has no `chunks` block and no plan notes.
 
 ```json
 "chunks": {"enabled":true, "molecule_budget":16000000, "target_molecules":14400000,
@@ -440,12 +439,10 @@ pieces), and its `run_info.json` gets the block below.
 
 ### `run_info.json` chunks block {#run-info-chunks}
 
-Every run through the chunk line records a `chunks` block in `run_info.json`
-(a one-chunk single piece included; the monolith still writes no `chunks`
-block until every run goes through the chunk line): the budget, the halo and,
-per piece, its chunks with the measured core and halo rows and the predicted
-peak (the same content as the `chunks` block of `components.json`, with the
-store's measured rows):
+Every run records a `chunks` block in `run_info.json` (a one-chunk single
+piece included): the budget, the halo and, per piece, its chunks with the
+measured core and halo rows and the predicted peak (the same content as the
+`chunks` block of `components.json`, with the store's measured rows):
 
 ```json
 "chunks": {"enabled":true, "molecule_budget":16000000, "bin_um":16.0,

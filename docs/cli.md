@@ -89,9 +89,9 @@ also apply to `preview` and `segfree`.
 | Option | Default | Meaning |
 | --- | --- | --- |
 | `--crop` | off | `auto` or `auto:N` (approximate target, default `150000`): choose a window for `run` or `preview`; `run` records the bounds in the params dump. See [crop selection and limits](resources.md#choosing-a-crop-automatically-crop-auto). |
-| `--dry-run` | off | Predict peak memory, CPU and wall time for these inputs and exit without segmenting; for a dataset with several tissue pieces, the peak of the largest one. When a piece is above the chunk cap, also print the [chunk plan](resources.md#chunks) with each chunk's predicted initial cells, its predicted peak and the stage that binds it, the piece-wide stages' predicted peaks (the report and the merges) and the scratch space (nothing is written). `run` only. |
+| `--dry-run` | off | Predict peak memory, CPU and wall time for these inputs and print the [chunk plan](resources.md#chunks) of the run that will execute: each chunk's predicted initial cells, its predicted peak and the stage that binds it, the piece-wide stages' predicted peaks (the report and the merges) and the scratch space, then exit without segmenting (nothing is written). `run` only. |
 | `--component-gap` | `150` | Tissue pieces whose tissue comes closer than this (coordinate units) are one [component](resources.md#tissue-pieces). `run` only. |
-| `--no-components` | off | Do not look for [disconnected tissue pieces](resources.md#tissue-pieces): segment the whole dataset in one monolith run (no multi-piece run), no `components.png` / `components.json`. `run` only. |
+| `--no-components` | off | Do not look for [disconnected tissue pieces](resources.md#tissue-pieces): the whole dataset is one tissue piece planned by `--memory-limit` like any other (cut into chunks if above the cap), with no `components.png` / `components.json`; `run_info.json` is the one-piece record. `run` only. |
 | `--no-component-mask` | off | Keep the mask off: the sparse molecules of an ambient-RNA cloud are not removed from the tissue map before the pieces are linked, so a cloud on the glass may join separate pieces (see [tissue pieces](resources.md#tissue-pieces)). `run` only. |
 | `--memory-limit` | `6G` | Memory limit of one [chunk](resources.md#chunks): a chunk's core + halo is predicted to run within it in every per-chunk stage (`max(floor, base + bytes per row + bytes per initial cell x the chunk's initial cells)`), and the chunk row cap, the core cap and the report sample are derived from it. A plain number is GiB; suffixes `B`, `K`, `M`, `G`, `T` (optionally `iB`) are accepted. A limit below the largest stage's linear base plus one row (about 512 MiB, the NCV colour fit) cannot hold a chunk and stops the run or dry run with an error naming the smallest workable limit. The run warns when the machine has less memory available than the limit, and when a stage's fixed floor (2.45 GiB at the measured worst case) is above it. With a limit the automatic in-memory/file choice of the fits is deterministic: it follows the limit and the model, so the same plan behaves the same on every machine. `run` only. |
 | `--chunk-size` | from `--memory-limit` | Molecules in a chunk core, the hard core cap: a [tissue piece](resources.md#chunks) above it is cut into chunks, whose core and halo rows are written to a scratch store, and their shared parameters are fitted from all chunks together. An explicit value overrides the derived core cap but not the memory limit's cap on core + halo. `run` only. |
@@ -99,7 +99,7 @@ also apply to `preview` and `segfree`.
 | `--chunk-scratch` | `<output>/chunks` | Scratch directory of the chunk store. `run` only. |
 | `--chunk-halo` | `6 x scale` | Halo of a chunk in coordinate units; by default six times the scale (estimated from the prior when it is not given). `run` only. |
 | `--no-chunk-prior-cells` | off | Do not snap whole prior cells into one chunk: with a prior, every eligible cell is normally kept whole (all its molecules are core in one chunk) and the seams prefer not to cross cells; this flag restores the pure geometric rule. `run` only. |
-| `--no-chunks` | off | Do not cut tissue pieces into chunks: one piece runs as one monolith run; several pieces still go through the chunk store with one chunk per piece, each needing its whole memory. `run` only. |
+| `--no-chunks` | off | Do not cut tissue pieces into chunks: every piece runs as one chunk through the chunk store (one whole piece in memory, without halo), each needing its whole memory. `run` only. |
 | `--keep-scratch` | off | Keep the chunk store when a run no longer needs it. `run` only. |
 
 See [Large datasets and resources](resources.md), including [how automatic crop selection works](resources.md#choosing-a-crop-automatically-crop-auto).
@@ -143,10 +143,10 @@ See [Checkpoints and resume](checkpoints.md).
 | Option | Default | Meaning |
 | --- | --- | --- |
 | `--resume` | off | Continue an interrupted run from its checkpoint; start from the beginning if there is none. |
-| `--checkpoint-interval` | `30m` | Time between checkpoints during the segmentation iterations (`90s`, `30m`, `1h30m`; a bare number means minutes); `0` keeps only the checkpoints after clustering and after the segmentation. |
-| `--checkpoint-dir` | `<output>/checkpoint` | Checkpoint directory. |
-| `--keep-checkpoints` | off | Keep the checkpoint after a successful run. |
-| `--no-checkpoints` | off | Write no checkpoints; incompatible with `--resume`. |
+| `--checkpoint-interval` | `30m` | Accepted for now and has no effect on a run; its value is still validated. |
+| `--checkpoint-dir` | `<output>/checkpoint` | Accepted for now and has no effect on a run. |
+| `--keep-checkpoints` | off | Accepted for now and has no effect on a run (`--keep-scratch` keeps the chunk scratch). |
+| `--no-checkpoints` | off | Accepted for now and has no effect on a run; incompatible with `--resume`. |
 
 `run` exits with `0` on success, `1` on errors (including invalid input and a
 segmentation with 0 cells), `3` when the core outputs are written but NCV

@@ -22,8 +22,8 @@ baysor run -m 30 -s 8 --output-style parquet -o out molecules.csv
 | Log | `segmentation_log.log` | `run.log` |
 | [Tissue pieces](resources.md#tissue-pieces): map and table | `components.png`, `components.json` | `components.png`, `components.json` |
 
-While a run is in progress, the directory also holds the run's checkpoint in
-`checkpoint/` (removed after a successful run, see
+While a run is in progress, the directory also holds the run's chunk scratch
+in `chunks/` (removed after a successful run unless `--keep-scratch`, see
 [Checkpoints and resume](checkpoints.md)), and files being written carry a
 `.tmp` suffix until they are complete. Of the molecule table, cell statistics
 and count matrix, the count matrix is written last.
@@ -92,11 +92,10 @@ Turn it off with `--no-expected-counts` or `[segmentation] expected_counts = fal
 It needs 36 bytes of memory per molecule during segmentation.
 
 A run resumed with `--resume` writes the same expected counts as an
-uninterrupted run: the checkpoint after the segmentation stores the matrix,
-and a run resumed from a checkpoint during the iterations sums the posterior
-again (checkpoints are never written inside the window). The option is part of
-the [resume check](checkpoints.md#resume): a checkpoint written with
-`--no-expected-counts` is resumed only with it, and the reverse.
+uninterrupted run: the chunk scratch stores the segmentation result and the
+expected-count entries, and a resumed run reuses the finished chunks. The
+option is part of the [resume check](checkpoints.md#resume): a scratch written
+with `--no-expected-counts` is resumed only with it, and the reverse.
 
 Scanpy, from the Loom file (`h5py` + AnnData; `sc.read_loom` also works
 when `loompy` is installed and puts the layer into `adata.layers`):

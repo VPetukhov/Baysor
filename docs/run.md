@@ -123,11 +123,11 @@ cell segmentation. The default is `mrf` with `4` clusters. Alternatives are
 For very large, high-gene-panel runs, try `--cluster-method louvain
 --n-clusters 10`. For graph methods, the cluster count is a target after
 merging communities; for `mrf` it is the fitted count. A chunked run accepts
-all four methods for a piece that fits one chunk. A single piece cut into
-several chunks uses `mrf`/`none` and falls back to the monolith for `louvain`
-and `leiden` with a warning; in a multi-piece run a cut piece runs as one
-chunk with a warning stating its estimated peak and stops only if that
-estimate exceeds available memory. See the [CLI reference](cli.md#clustering) for advanced controls.
+all four methods for a piece that fits one chunk. A piece that would be cut
+into several chunks with `louvain`/`leiden` runs whole as one chunk with a
+warning stating its estimated peak and stops only if that estimate exceeds
+available memory, whether the run has one piece or several. See the
+[CLI reference](cli.md#clustering) for advanced controls.
 
 The MRF EM stops after 21 consecutive iterations in which at most 0.1 % of the
 molecules change their confidence-weighted cluster probabilities by 0.01 or
@@ -141,14 +141,17 @@ neighbour sums, normalisation and accumulators use double.
 
 ## Long runs: checkpoints and resume
 
-Runs save checkpoints by default: after molecule clustering, every 30 minutes
-during the segmentation iterations and after the segmentation. If a run fails,
-is killed or reaches a time limit, rerun the same command with `--resume`; the
-log of the stopped run prints this command. The resumed run gives the same
-results as an uninterrupted one. Ctrl-C or SIGTERM during the iterations
-saves a checkpoint before exiting. A successful run removes its checkpoint.
-See [Checkpoints and resume](checkpoints.md) for the options, the checks
-`--resume` makes, exit codes and use with SLURM or workflow managers.
+Every run keeps its resume state in the chunk scratch: if a run is interrupted
+or fails, rerun the same command with `--resume`; the log of the stopped run
+prints this command. The resumed run keeps finished chunks, the stitch and the
+finalisation fragments and gives the same results as an uninterrupted one.
+Ctrl-C or SIGTERM during a chunk stops the run at the next safe point; no
+checkpoint is written inside a piece's segmentation loop. A successful run
+removes the whole chunk scratch unless `--keep-scratch` is given. The
+checkpoint options (`--checkpoint-interval`, `--checkpoint-dir`,
+`--keep-checkpoints`) and `--no-checkpoints` are currently accepted and have
+no effect on a run. See [Checkpoints and resume](checkpoints.md) for
+`--resume`, exit codes and use with SLURM or workflow managers.
 
 ## Progress and logging
 
@@ -275,10 +278,9 @@ Plateau reached at iteration 267 (--iters auto): running the 50-iteration vote w
 --iters auto: plateau reached at iteration 267; stopped after the 50-iteration vote window at iteration 317 of at most 500.
 ```
 
-and the report's Summary and Convergence sections repeat it. Checkpoints work as
-in a fixed run: the vote window has none, and the iteration at which the rule
-fires takes the place of the checkpoint before the window, so `--resume` gives
-the result of the uninterrupted run.
+and the report's Summary and Convergence sections repeat it. Resuming a run
+that stopped at a chunk boundary keeps the finished chunks, so `--resume`
+gives the result of the uninterrupted run.
 
 What to expect, from 23 simulated datasets and 5 real crops with 5 input row
 orders each, and the 70 crops of the benchmark suite's quick tier:
@@ -342,15 +344,11 @@ baysor run -m 50 -s 4.3 --dry-run molecules.parquet :prior
 ```
 
 This prints the predicted peak memory, CPU time and wall time with an
-uncertainty band and compares the peak with the available memory, without
-segmenting anything. A monolith run logs the same estimate after loading and
-warns (with remedies) when the prediction does not fit into the available
-memory or the cgroup limit; a chunked run logs the chunk plan instead, with
-every chunk's predicted peak and a warning about the largest one. A piece
-below the chunk cap whose monolith estimate is above `--memory-limit` runs as
-one chunk through the chunk line and the dry run names that routing; a single
-piece outside that window runs as before, and every multi-piece run (or
-multi-piece `--no-chunks` run, one chunk per piece) prints its chunk plan (see
+uncertainty band and the [chunk plan](resources.md#chunks) of the run that will
+execute (the chunks, their predicted peaks, the piece-wide stages and the
+scratch estimate), without segmenting anything. Every run logs its chunk plan
+and warns about the largest chunk when it is above the available memory; the
+detection pass logs the tissue pieces and their predicted peaks (see
 [chunks](resources.md#chunks) and [split runs](resources.md#split-runs)).
 
 To compare scale, minimum-molecule, prior-confidence or clustering settings
