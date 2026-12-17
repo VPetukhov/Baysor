@@ -248,29 +248,42 @@ TEST(ChunkCli, OneChunkPieceOf3dDataWithCopiedMoleculesRunsAndWritesTheMonoliths
     }
 }
 
-// PLAN-2: a limit that holds a stage's fixed part and only a few rows has a row
-// cap, but the halo (6 x scale) of a chunk that small is larger than the chunk
-// itself. The plan used to cut the piece into 10^2-10^5 chunks above the cap and
-// go on (144 chunks, halo 1164 % at 875 MiB on the Xenium sample); it now stops
-// and names the limit that holds the plan (a dry run says so in a warning).
-// The limit is the model's own one-row minimum, not a restated number (C8).
-TEST(ChunkCli, ALimitWhoseRowCapIsBelowTheHaloScaleIsRefused) {
+// E3 follow-up boundary: the minimum workable limit of a piece is the larger of
+// the per-chunk minimum and the piece-wide stages' peaks (the piece-wide
+// quantiles stage for this --skip-ncv-color field, 131.0 MiB). One MiB below it
+// is refused with the existing message; at the exact minimum the dry run plans.
+TEST(ChunkCli, ABelowPieceMinimumLimitIsRefusedAndTheMinimumPlans) {
     TempDir tmp("chunk_small_limit");
     const std::string f = write_field(tmp, "field.csv", 20, 15, 14, 400);
-    const ChunkMinMemoryLimit need = chunk_min_memory_limit(1, 0.4, 2, 4);
-    // The model's exact one-row minimum in bytes (rounding up to a whole MiB
-    // already gives a row cap above the small field's 12,400 rows).
-    const std::string limit = std::to_string(need.bytes) + "B";
+    ChunkModelInputs inputs;
+    inputs.n_genes = 4;
+    inputs.dims = 2;
+    inputs.ncv_colors = false;
+    const ChunkMinMemoryLimit need =
+        chunk_min_memory_limit_for_piece(12400, 0.4, 2, 4, 0, inputs);
+    ASSERT_NE(need.stage, nullptr);
+    const std::string below = std::to_string(need.bytes - (1LL << 20)) + "B";
     for (const char* mode : {" --dry-run", ""}) {
         const std::string out = tmp.file(std::string("out") + (mode[0] ? "_dry" : "_run"));
         const auto r = run_cli(tmp, "run '" + f + "' -m 5 -s 6 --iters 5 -t 1 --skip-ncv-color "
-                                    "--memory-limit " + limit + mode + " -o '" + out + "'");
+                                    "--memory-limit " + below + mode + " -o '" + out + "'");
         // A dry run reports that the chunk plan is not available and exits 0;
         // the run itself stops.
-        if (mode[0] == '\0') EXPECT_NE(r.exit_code, 0) << limit << "\n" << r.out << r.err;
-        EXPECT_NE((r.out + r.err).find("too small for this dataset"), std::string::npos)
-            << limit << mode << "\n" << r.out << r.err;
+        if (mode[0] == '\0') EXPECT_NE(r.exit_code, 0) << below << "\n" << r.out << r.err;
+        EXPECT_NE((r.out + r.err).find("below the smallest workable limit"), std::string::npos)
+            << below << mode << "\n" << r.out << r.err;
+        EXPECT_NE((r.out + r.err).find(need.stage->stage), std::string::npos)
+            << below << mode << "\n" << r.out << r.err;
     }
+    const std::string at = std::to_string(need.bytes) + "B";
+    const std::string out = tmp.file("out_at_min");
+    const auto ok = run_cli(tmp, "run '" + f + "' -m 5 -s 6 --iters 5 -t 1 --skip-ncv-color "
+                                 "--memory-limit " + at + " --dry-run -o '" + out + "'");
+    ASSERT_EQ(ok.exit_code, 0) << at << "\n" << ok.out << ok.err;
+    EXPECT_NE(ok.all().find("Chunk plan (dry run"), std::string::npos)
+        << at << "\n" << ok.all();
+    EXPECT_EQ(ok.all().find("smallest workable limit"), std::string::npos)
+        << at << "\n" << ok.all();
 }
 
 // FITSB-2: the scratch of an earlier run (`--keep-scratch`, or an interrupted

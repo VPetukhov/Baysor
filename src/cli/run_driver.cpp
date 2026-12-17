@@ -495,7 +495,9 @@ int dry_run(
                                                   chunks.plan.prior_stats.cells,
                                                   multi_chunk_piece,
                                                   components.components.size() > 1,
-                                                  largest_chunk_rows, halo_rows)
+                                                  largest_chunk_rows, halo_rows,
+                                                  static_cast<std::int64_t>(
+                                                      chunks.plan.chunks.size()))
                       << "\n";
         }
         // Every scratch file a chunked run writes: the same estimate

@@ -135,6 +135,9 @@ struct ChunkStageModel {
     /// The piece-wide stage's cost of one halo row the store writes (the
     /// tracked fits walk the core and halo rows of every chunk).
     double bytes_per_halo_row = 0.0;
+    /// A piece-wide output stage's fixed cost per chunk stream (the molecule
+    /// table opens every chunk's row, seg and fin streams at once).
+    double bytes_per_chunk = 0.0;
 };
 inline constexpr double kChunkModelMiB = 1024.0 * 1024.0;
 inline constexpr double kChunkModelGiB = 1024.0 * kChunkModelMiB;
@@ -160,12 +163,12 @@ inline constexpr std::array<ChunkStageModel, 7> kChunkStageModels = {{
     {"finalisation", 100.6818 * kChunkModelMiB, 0.0, 169.912, 139.4368, 0.0000, 0.0000, 0, 0.0, ChunkStageGate::Always, 0, false, 0.000, 0.0000 * kChunkModelMiB, 0.000},
 }};
 inline constexpr std::array<ChunkStageModel, 18> kPieceWideStageModels = {{
-    {"store", 0.0971 * kChunkModelMiB, 0.0, 2.420, 2242.0000, 0.0000, 0.0000, 0, 0.0, ChunkStageGate::Always, 0, false, 0.000, 0.0000 * kChunkModelMiB, 0.000},
+    {"store", 0.0971 * kChunkModelGiB, 0.0, 2.420, 2242.0000, 0.0000, 0.0000, 0, 0.0, ChunkStageGate::Always, 0, false, 0.000, 0.0000 * kChunkModelMiB, 0.000},
     {"report", 153.3056 * kChunkModelMiB, 0.0, 237.592, 101.0000, 0.0000, 0.0000, 0, 0.0, ChunkStageGate::Plot, 0, false, 0.000, 0.0000 * kChunkModelMiB, 0.000},
     {"stitch", 91.0481 * kChunkModelMiB, 0.0, 61.937, 0.0000, 0.0000, 0.0000, 0, 0.0, ChunkStageGate::Always, 0, false, 0.000, 0.0000 * kChunkModelMiB, 0.000},
     {"cell stats", 119.8480 * kChunkModelMiB, 0.0, 17.193, 422.4802, 0.0000, 0.0000, 0, 0.0, ChunkStageGate::Always, 0, false, 0.000, 0.0000 * kChunkModelMiB, 0.000},
     {"count matrices", 120.5855 * kChunkModelMiB, 0.0, 13.377, 724.1242, 0.0000, 0.0000, 0, 0.0, ChunkStageGate::Always, 0, false, 0.000, 0.0000 * kChunkModelMiB, 0.000},
-    {"molecule table", 120.0485 * kChunkModelMiB, 0.0, 10.119, 487.9642, 0.0000, 0.0000, 0, 0.0, ChunkStageGate::Always, 0, false, 0.000, 0.0000 * kChunkModelMiB, 0.000},
+    {"molecule table", 100.0000 * kChunkModelMiB, 0.0, 24.000, 0.0000, 0.0000, 0.0000, 0, 0.0, ChunkStageGate::Always, 0, false, 0.000, 0.0000 * kChunkModelMiB, 0.000, 3.4000 * kChunkModelMiB},
     {"polygons", 119.8480 * kChunkModelMiB, 0.0, 17.195, 422.4652, 0.0000, 0.0000, 0, 0.0, ChunkStageGate::Always, 0, false, 0.000, 0.0000 * kChunkModelMiB, 0.000},
     {"merge: pieces", 120.0000 * kChunkModelMiB, 0.0, 0.000, 390.0000, 0.0000, 0.0000, 0, 0.0, ChunkStageGate::MultiPiece, 0, false, 0.000, 0.0000 * kChunkModelMiB, 0.000},
     {"far distances", 97.5515 * kChunkModelMiB, 0.0, 0.000, 0.0000, 0.0000, 0.0000, 0, 0.0, ChunkStageGate::MultiChunk, 0, false, 72.600, 0.0000 * kChunkModelMiB, 0.000},
@@ -204,7 +207,8 @@ std::int64_t chunk_stage_peak_bytes(const ChunkStageModel& stage, std::int64_t r
                                     std::int64_t n_genes = 0,
                                     std::int64_t chunk_rows = -1,
                                     bool has_prior = false,
-                                    std::int64_t halo_rows = 0);
+                                    std::int64_t halo_rows = 0,
+                                    std::int64_t chunks = 0);
 /// The fixed part of one stage's peak: its floor, the gene panel block, its
 /// base and its raster block (what it holds before the first row).
 double chunk_stage_fixed_bytes(const ChunkStageModel& stage, std::int64_t n_genes = 0,
@@ -382,12 +386,20 @@ struct ChunkMinMemoryLimit {
     std::int64_t rows = 0;
     double cells_per_row = 0.0;
     double fixed_bytes = 0.0;  ///< the binding stage's fixed part
+    double row_bytes = 0.0;    ///< the binding stage's cost per row (incl. cells)
     const ChunkStageModel* stage = nullptr;
 };
 ChunkMinMemoryLimit chunk_min_memory_limit(std::int64_t min_rows = 1,
                                            double cells_per_row = 0.0, int dims = 0,
                                            std::int64_t n_genes = 0,
                                            const ChunkModelInputs* inputs = nullptr);
+/// The smallest workable limit of one piece of `rows` molecules: the larger of
+/// the per-chunk minimum for a one-row chunk and the piece-wide stages' peaks
+/// of a whole-piece one-chunk plan (the same numbers `predict_chunk_peaks`
+/// predicts). `prior_labels` is the piece's plan's active prior label count.
+ChunkMinMemoryLimit chunk_min_memory_limit_for_piece(
+    std::int64_t rows, double cells_per_row, int dims, std::int64_t n_genes,
+    std::int64_t prior_labels, const ChunkModelInputs& inputs);
 
 /// The budgets and geometry of the chunk plan.
 struct ChunkParams {
@@ -989,7 +1001,8 @@ std::string chunk_piece_wide_summary(std::int64_t core_molecules, std::int64_t c
                                      bool multi_chunk_piece = false,
                                      bool multi_piece = false,
                                      std::int64_t largest_chunk_rows = -1,
-                                     std::int64_t halo_rows = 0);
+                                     std::int64_t halo_rows = 0,
+                                     std::int64_t chunks = 1);
 /// The dry run's residency plan of one chunked piece: the same fill rule, with
 /// the EM files' bytes per row from the model because the files do not exist
 /// yet. `component` selects a tissue piece (0: every chunk of the plan).

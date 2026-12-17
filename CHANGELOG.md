@@ -118,9 +118,13 @@ All notable changes to the C++ line of Baysor are documented here.
   `Predicted peak RSS` with its binding stage and `Chunk verdict`; the early
   warning compares the run's predicted peak with --memory-limit and the
   available memory. The stage rows were refitted to the current code and are
-  in `include/baysor/chunked/chunks.h`; the row cap and smallest workable
-  limit use the enabled per-chunk stages (about 114 MiB with the default fast
-  colours on the 130 k crop, set by the `.seg` write stage). A piece cut into
+  in `include/baysor/chunked/chunks.h`; the row cap uses the enabled per-chunk
+  stages and the smallest workable limit is the larger of the per-chunk
+  one-row floor (about 114 MiB with the default fast colours, set by the
+  `.seg` write stage) and the piece-wide stages' peaks of the piece (about
+  200 MiB on the 130 k crop, set by the NCV fit stage); a limit below it is
+  refused. The molecule table output stage is charged 3.4 MiB per chunk
+  stream. A piece cut into
   many chunks is charged its halo rows in the piece-wide fits, and a one-chunk
   piece is predicted at its piece rows; every one-chunk and chunked row of the
   E3 ladder is within predicted/measured 0.90-1.25. See

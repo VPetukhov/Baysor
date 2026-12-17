@@ -42,7 +42,7 @@ Chunk plan (dry run, written nowhere): 1 chunk for 129,786 molecules in 1 tissue
 Prior cells: 579; geometric seams cross 0; snapped whole 579; left with the geometric rule: 0 too large (0 box, 0 molecules), 0 crossing pieces, 0 no stored molecules, 0 no chunk; 61,181 unassigned molecules keep the geometric rule.
 chunk  component  core molecules  halo molecules  initial cells  predicted peak  binding stage
  1  1  129,786  0  3,748  131 MiB  seg write
-Piece-wide stages (chunk peak aside): store 101 MiB; stitch 99.6 MiB; cell stats 123 MiB; count matrices 125 MiB; molecule table 123 MiB; polygons 123 MiB; quantiles 140 MiB; noise fit 111 MiB; confidence 95.5 MiB; MRF fit 118 MiB; NCV fit 200 MiB; NCV calibration 111 MiB; NCV colours 124 MiB (binding: NCV fit).
+Piece-wide stages (chunk peak aside): store 101 MiB; stitch 98.7 MiB; cell stats 123 MiB; count matrices 125 MiB; molecule table 106 MiB; polygons 123 MiB; quantiles 140 MiB; noise fit 111 MiB; confidence 95.5 MiB; MRF fit 118 MiB; NCV fit 200 MiB; NCV calibration 111 MiB; NCV colours 124 MiB (binding: NCV fit).
 Chunk scratch: about 36.3 MiB for 1 chunk file(s): ...
 Predicted peak RSS   200 MiB   (binding stage: NCV fit)
 Chunk verdict        fits: the run is predicted to peak at 200 MiB, within the available memory (46.8 GiB).
@@ -134,7 +134,7 @@ and the piece's halo rows are used where the stage streams the chunks):
 | stitch | 91.0 MiB | 62 B | – | – | – | – | always |
 | cell stats / polygons | 119.8 MiB | 17 B | – | – | 422 B | – | always |
 | count matrices | 120.6 MiB | 13 B | – | – | 724 B | – | always |
-| molecule table | 120.0 MiB | 10 B | – | – | 488 B | – | always |
+| molecule table | 100.0 MiB | 24 B | – | – | – | – | always (+3.4 MiB per chunk stream) |
 | merge: pieces | 120.0 MiB | – | – | – | 390 B | – | multi-piece |
 | far distances | 97.6 MiB | – | 73 B | – | – | – | >1 chunk |
 | quantiles | 130.0 MiB | – | 81 B | – | – | – | always |
@@ -157,16 +157,20 @@ graph-clustering stage is fitted to the two measured whole-piece Louvain runs
 that size, and `louvain`/`leiden` on a very large one-chunk piece should be
 measured before relying on the number.
 
-The thresholds for `--memory-limit` are derived from the per-chunk stage rows
-only: the row-cap helper in `include/baysor/chunked/chunks.h` finds
-the largest number of core + halo rows every enabled per-chunk stage holds
-within the limit, and the minimum-limit helper names the smallest workable
-limit and its binding stage. With the default fast
+The row cap for `--memory-limit` uses the per-chunk stage rows:
+the row-cap helper in `include/baysor/chunked/chunks.h` finds the largest
+number of core + halo rows every enabled per-chunk stage holds within the
+limit. The **minimum workable limit** is the larger of that per-chunk
+minimum (a one-row chunk) and the piece-wide stages' peaks of the piece — a
+whole-piece one-chunk plan, the same numbers the chunk-plan prediction gives:
+the stage floors, cell, prior and largest-chunk-row terms are paid before any
+chunking can help, so a limit below them cannot run the piece at any chunk
+size. A limit below it stops the run (and a dry run says so) with the
+smallest workable limit and the stage that sets it. With the default fast
 colours on the 130 k Xenium crop the smallest workable limit is about
-**114 MiB** (the `.seg` write stage); a plan exists from about 116 MiB (below
-that the halo of a one-chunk-row plan is larger than the row cap). A limit
-below it stops the run or dry run with the smallest workable limit and the
-stage that sets it.
+**200 MiB** (the piece-wide NCV fit stage: 209,255,341 B in the example above,
+209,929,627 B with the identity prior command; the one-row `.seg` write floor
+alone is 113.6 MiB). The old monolith/row-only floor was about 241 MiB.
 
 ### How accurate is it?
 
@@ -175,8 +179,8 @@ On the E3 ladder of the current binary, predicted/measured peak RSS
 
 | group | points | predicted / measured |
 | --- | ---: | --- |
-| one-chunk 2D (130 k to 2 M, 262-17,533 genes, NCV fast/full/no, `--plot`, `-m 2000`, Louvain) | 18 | 0.92-1.18 |
-| one-chunk 3D (130 k to 4.4 M, `-m 2000` included) | 10 | 0.97-1.18 |
+| one-chunk 2D (130 k to 2 M, 262-17,533 genes, NCV fast/full/no, `--plot`, `-m 2000`, Louvain, min-limit runs) | 20 | 0.92-1.22 |
+| one-chunk 3D (130 k to 4.4 M, `-m 2000` included, min-limit run) | 11 | 0.97-1.20 |
 | chunked 2D and 3D (2-25 chunks, 2 G limit, explicit chunk sizes) | 15 | 0.92-1.18 |
 | held out from the stage trace fits (`xq-t1`, `sc-600M-m100`, `mf-one-m2000-410M`) | 3 | 1.05-1.18 |
 
@@ -552,14 +556,19 @@ The default limit is a fixed number so that two machines produce the same plan,
 and it leaves a 16 GB laptop about 9 GiB for the rest of the system; the run
 warns when the machine has less memory available than the limit.
 
-The per-chunk rows, the piece-wide stages and their gene, cell, halo and
-prior terms are the one model described above ([The model](#the-model)); the
+The per-chunk rows, the piece-wide stages and their gene, cell, halo, chunk
+stream and prior terms are the one model described above ([The model](#the-model)); the
 constants are in `include/baysor/chunked/chunks.h` and were refitted in wave E
 (E3) to the traced ladder of the current code. The per-chunk stages set the
-row cap and the smallest workable limit (the `.seg` write stage is the binding
-one with the default fast colours, about 114 MiB); the once-per-piece stages
-are evaluated at the piece's rows (or its largest chunk's rows and halo rows
-where they stream chunks) and do not change the chunk plan.
+row cap; the smallest workable limit is the larger of the per-chunk minimum
+and the piece-wide stages' peaks of the piece (the piece-wide NCV fit is the
+binding stage on the 130 k crop, about 200 MiB with the default fast colours;
+the one-row `.seg` write floor is 113.6 MiB). The once-per-piece stages are
+evaluated at the piece's rows (or its largest chunk's rows and halo rows where
+they stream chunks); the molecule table opens every chunk's row, `.seg` and
+`.fin` readers at once and is charged 3.4 MiB per chunk stream (the 116M
+58-chunk trace peaks at 301.5 MiB in that stage; the corrected row predicts
+300 MiB, ratio 1.00). The once-per-piece stages do not change the chunk plan.
 
 The store's tables are per prior label: 99.4 MiB + 2.42 B per core row +
 2.24 kB per prior label (the dry run charges it with the plan's prior-label

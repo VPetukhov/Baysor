@@ -85,10 +85,12 @@ static ChunkScanSpec chunk_scan_spec(const TissueComponents& tissue,
 /// share by row count, so the largest piece ratio bounds every chunk's.
 static double chunk_cells_per_row(const std::vector<std::int64_t>& masses,
                                   const std::vector<int>& above, const ChunkTableResult& tables,
-                                  const RunOptions& opts) {
+                                  const RunOptions& opts,
+                                  std::vector<std::int64_t>* active_labels = nullptr) {
     std::int64_t above_mass = 0;
     for (int c : above) above_mass += masses[static_cast<std::size_t>(c)];
     double cells_per_row = 0.0;
+    std::vector<std::int64_t> labels(masses.size(), 0);
     for (int c : above) {
         const std::int64_t mass = masses[static_cast<std::size_t>(c)];
         if (mass <= 0) continue;
@@ -119,12 +121,14 @@ static double chunk_cells_per_row(const std::vector<std::int64_t>& masses,
         const std::int64_t active = has_counts ? static_cast<std::int64_t>(std::count_if(
             prior_counts.begin() + 1, prior_counts.end(), [](std::int64_t n) { return n > 0; }))
             : 0;
+        if (static_cast<std::size_t>(c) < labels.size()) labels[static_cast<std::size_t>(c)] = active;
         spdlog::info("Chunk plan: piece {} has {} molecules and {} initial cells ({:.4f} per "
                      "molecule{}).", c, format_count(mass), format_count(cells), ratio,
                      has_counts ? ", " + format_count(active) + " prior label(s), " +
                                       format_count(prior_counts[0]) + " unassigned molecules"
                                 : ", the CLI default without a prior column");
     }
+    if (active_labels != nullptr) *active_labels = std::move(labels);
     return cells_per_row;
 }
 
@@ -289,24 +293,56 @@ ChunkPreparation prepare_chunks(
             "--scale or a column prior (the scale is then "
             "estimated from the prior segments).");
     }
-    const double cells_per_row = chunk_cells_per_row(masses, active, out.tables, opts);
+    std::vector<std::int64_t> piece_prior_labels;
+    const double cells_per_row = chunk_cells_per_row(masses, active, out.tables, opts,
+                                                     &piece_prior_labels);
     std::int64_t core_cap = option_core_cap;
     const std::int64_t row_cap = chunk_row_cap(static_cast<double>(opts.chunks.memory_limit),
                                                cells_per_row, tissue.n_dims, tissue.n_genes,
                                                &model_inputs);
+    if (!no_cut) {
+        // The smallest workable limit is the largest of the per-chunk minimum
+        // and the piece-wide stages' peaks of the piece: the whole-piece one
+        // chunk the one model predicts. A lower limit cannot run the piece at
+        // any chunking: the piece-wide stages would exceed it.
+        ChunkMinMemoryLimit need = chunk_min_memory_limit(
+            1, cells_per_row, tissue.n_dims, tissue.n_genes, &model_inputs);
+        for (int c : active) {
+            const std::int64_t mass = masses[static_cast<std::size_t>(c)];
+            if (mass <= 0) continue;
+            const std::int64_t labels =
+                static_cast<std::size_t>(c) < piece_prior_labels.size()
+                    ? piece_prior_labels[static_cast<std::size_t>(c)] : 0;
+            const ChunkMinMemoryLimit piece_need = chunk_min_memory_limit_for_piece(
+                mass, cells_per_row, tissue.n_dims, tissue.n_genes, labels, model_inputs);
+            if (piece_need.stage != nullptr && piece_need.bytes > need.bytes) need = piece_need;
+        }
+        if (need.stage != nullptr &&
+            opts.chunks.memory_limit < static_cast<double>(need.bytes)) {
+            const std::int64_t mib = 1LL << 20;
+            throw std::runtime_error(
+                "--memory-limit " + format_bytes(static_cast<double>(opts.chunks.memory_limit)) +
+                " is below the smallest workable limit " + format_count(need.bytes) +
+                " B for this dataset (" + format_count(tissue.n_genes) + " genes, " +
+                std::to_string(tissue.n_dims) + "D): the " + need.stage->stage +
+                " stage needs " + format_bytes(need.fixed_bytes) +
+                " before the first row, then " +
+                format_count(static_cast<std::int64_t>(std::llround(need.row_bytes))) +
+                " B per row. Use --memory-limit " + std::to_string((need.bytes + mib - 1) / mib) +
+                "M or more, or --no-chunks.");
+        }
+    }
     if (!no_cut && row_cap < 1) {
-        // The limit does not cover a stage's fixed part and one row: every
-        // chunk would be one molecule and the run would exceed the limit.
+        const std::int64_t mib = 1LL << 20;
         const ChunkMinMemoryLimit need = chunk_min_memory_limit(
             1, cells_per_row, tissue.n_dims, tissue.n_genes, &model_inputs);
-        const std::int64_t mib = 1LL << 20;
         throw std::runtime_error(
             "--memory-limit " + format_bytes(static_cast<double>(opts.chunks.memory_limit)) +
             " is below the smallest workable limit " + format_count(need.bytes) +
             " B for this dataset (" + format_count(tissue.n_genes) + " genes, " +
             std::to_string(tissue.n_dims) + "D): the " + need.stage->stage + " stage needs " +
             format_bytes(need.fixed_bytes) + " before the first row, then " +
-            format_count(static_cast<std::int64_t>(need.stage->bytes_per_row)) +
+            format_count(static_cast<std::int64_t>(std::llround(need.row_bytes))) +
             " B per row. Use --memory-limit " + std::to_string((need.bytes + mib - 1) / mib) +
             "M or more, or --no-chunks.");
     }

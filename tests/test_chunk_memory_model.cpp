@@ -186,6 +186,47 @@ TEST(ChunkMemoryModel, MinimumMemoryLimitIsTheBindingStagesFixedPartPlusItsRows)
     }
 }
 
+// The minimum workable limit of a piece is the larger of the one-row per-chunk
+// minimum and the piece-wide stages' peaks of a whole-piece one-chunk plan (the
+// same numbers predict_chunk_peaks gives). For the 130 k Xenium prior crop the
+// piece-wide NCV fit sets it, above the per-chunk phase-1/seg-write minimum.
+TEST(ChunkMemoryModel, PieceMinimumCoversThePieceWideStages) {
+    constexpr double kGiB = 1024.0 * 1024.0 * 1024.0;
+    constexpr double kMiB = 1024.0 * 1024.0;
+    const double cpr = 3752.0 / 130055.0;
+    ChunkModelInputs inputs;
+    inputs.n_genes = 315;
+    inputs.dims = 2;
+    inputs.prior = true;
+    const ChunkMinMemoryLimit per_chunk =
+        chunk_min_memory_limit(1, cpr, 2, 315, &inputs);
+    const ChunkMinMemoryLimit piece = chunk_min_memory_limit_for_piece(
+        130055, cpr, 2, 315, 578, inputs);
+    ASSERT_NE(piece.stage, nullptr);
+    EXPECT_GT(piece.bytes, per_chunk.bytes);
+    EXPECT_STREQ(piece.stage->stage, "NCV fit");
+    ChunkPlan plan;
+    ChunkInfo chunk;
+    chunk.id = 1;
+    chunk.component = 1;
+    chunk.core_molecules = 130055;
+    plan.chunks.push_back(chunk);
+    plan.prior_stats.cells = 578;
+    const ChunkPlanPrediction predicted = predict_chunk_peaks(
+        plan, inputs, cpr, static_cast<std::int64_t>(6 * kGiB));
+    EXPECT_EQ(piece.bytes, predicted.whole.bytes);
+    EXPECT_STREQ(piece.stage->stage, predicted.whole.stage.c_str());
+    // The molecule table charges one stream buffer per chunk: 58 chunks add
+    // 57 x 3.4 MiB to the one-chunk peak (the 116M trace's binding stage).
+    const ChunkStageModel& molecule = chunk_stage_model("molecule table");
+    const std::int64_t one = chunk_stage_peak_bytes(
+        molecule, 130055, 3752, 2, 315, 130055, true, 0, 1);
+    const std::int64_t many = chunk_stage_peak_bytes(
+        molecule, 130055, 3752, 2, 315, 130055, true, 0, 58);
+    EXPECT_NEAR(static_cast<double>(many - one),
+                static_cast<double>(std::llround(3.4 * kMiB)) * 57.0, 64.0);
+}
+
 // A limit below the model's smallest workable limit has no row cap (the
 // threshold is the model's own minimum, not a restated number); a limit above
 // it holds its chunks: the stage peak at the cap is within the limit, for
