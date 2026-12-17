@@ -434,7 +434,7 @@ ChunkNcvFitResult fit_chunk_ncv_model(const std::string& dir, int component,
         sampler.add(make_ncv_anchor_candidate(
             row.input_row, row.x, row.y, component_is_3d ? row.z : 0.0, row.gene));
     });
-    const std::vector<NcvAnchorCandidate> anchors = sampler.finish();
+    std::vector<NcvAnchorCandidate> anchors = sampler.finish();
 
     result.n_anchors = static_cast<int>(anchors.size());
     result.anchors_seconds = seconds_since(t_anchor) - calibration_seconds;
@@ -461,9 +461,18 @@ ChunkNcvFitResult fit_chunk_ncv_model(const std::string& dir, int component,
         anchor_index.emplace(ncv_anchor_identity(anchors[i]), i);
     }
 
-    std::vector<std::vector<int>> column_genes(anchors.size());
-    std::vector<std::vector<float>> column_values(anchors.size());
+    // A one-chunk piece builds its anchor matrix directly in anchor order:
+    // the general path's per-anchor column lists and the rebuilt matrix would
+    // otherwise hold two extra copies of it.
+    std::vector<std::vector<int>> column_genes;
+    std::vector<std::vector<float>> column_values;
+    if (!one_chunk) {
+        column_genes.resize(anchors.size());
+        column_values.resize(anchors.size());
+    }
     std::vector<double> anchor_confidence(anchors.size(), 0.0);
+    std::vector<std::int64_t> one_chunk_anchor_rows(one_chunk ? anchors.size() : 0, -1);
+    Eigen::SparseMatrix<float> one_chunk_anchor_cm;
 
     for (std::size_t ci = 0; ci < phase1.size(); ++ci) {
         const auto& info = phase1[ci];
@@ -486,9 +495,24 @@ ChunkNcvFitResult fit_chunk_ncv_model(const std::string& dir, int component,
             local_ids.push_back(i);
             global_ids.push_back(it->second);
             anchor_confidence[it->second] = rows.confidence[k];
+            if (one_chunk) one_chunk_anchor_rows[it->second] = i;
         }
         if (local_ids.empty()) continue;
 
+        if (one_chunk &&
+            std::none_of(one_chunk_anchor_rows.begin(), one_chunk_anchor_rows.end(),
+                         [](std::int64_t id) { return id < 0; })) {
+            one_chunk_anchor_cm = neighborhood_count_matrix_subset(
+                pos, rows.data.gene, one_chunk_anchor_rows, spatial_k, n_genes, distance_floor);
+            for (int col = 0; col < one_chunk_anchor_cm.outerSize(); ++col) {
+                for (Eigen::SparseMatrix<float>::InnerIterator it(one_chunk_anchor_cm, col); it; ++it) {
+                    it.valueRef() = ncv_log_transform(it.value());
+                }
+            }
+            continue;
+        }
+        column_genes.resize(anchors.size());
+        column_values.resize(anchors.size());
         Eigen::SparseMatrix<float> anchor_cm = neighborhood_count_matrix_subset(
             pos, rows.data.gene, local_ids, spatial_k, n_genes, distance_floor
         );
@@ -502,25 +526,50 @@ ChunkNcvFitResult fit_chunk_ncv_model(const std::string& dir, int component,
     }
 
     std::int64_t nnz = 0;
-    for (const auto& column : column_genes) nnz += static_cast<std::int64_t>(column.size());
-    if (nnz <= 0) {
-        spdlog::warn("Chunk NCV: the anchor vectors of piece {} are empty; no colour model is "
-                     "fitted.", component);
-        return result;
-    }
-    Eigen::SparseMatrix<float> anchor_cm(n_genes, static_cast<Eigen::Index>(anchors.size()));
-    anchor_cm.reserve(nnz);
-    for (std::size_t col = 0; col < anchors.size(); ++col) {
-        const int c = static_cast<int>(col);
-        anchor_cm.startVec(c);
-        for (std::size_t j = 0; j < column_genes[col].size(); ++j) {
-            anchor_cm.insertBack(column_genes[col][j], c) = column_values[col][j];
+    if (one_chunk && one_chunk_anchor_cm.cols() == static_cast<Eigen::Index>(anchors.size())) {
+        nnz = one_chunk_anchor_cm.nonZeros();
+        if (nnz <= 0) {
+            spdlog::warn("Chunk NCV: the anchor vectors of piece {} are empty; no colour model is "
+                         "fitted.", component);
+            return result;
+        }
+    } else {
+        for (const auto& column : column_genes) nnz += static_cast<std::int64_t>(column.size());
+        if (nnz <= 0) {
+            spdlog::warn("Chunk NCV: the anchor vectors of piece {} are empty; no colour model is "
+                         "fitted.", component);
+            return result;
         }
     }
-    anchor_cm.finalize();
+    Eigen::SparseMatrix<float> anchor_cm;
+    if (one_chunk && one_chunk_anchor_cm.cols() == static_cast<Eigen::Index>(anchors.size())) {
+        anchor_cm = std::move(one_chunk_anchor_cm);
+    } else {
+        anchor_cm.resize(n_genes, static_cast<Eigen::Index>(anchors.size()));
+        anchor_cm.reserve(nnz);
+        for (std::size_t col = 0; col < anchors.size(); ++col) {
+            const int c = static_cast<int>(col);
+            anchor_cm.startVec(c);
+            for (std::size_t j = 0; j < column_genes[col].size(); ++j) {
+                anchor_cm.insertBack(column_genes[col][j], c) = column_values[col][j];
+            }
+        }
+        anchor_cm.finalize();
+    }
     column_genes = {};
     column_values = {};
 
+    if (options.fast) {
+        // The fast colours need only the anchor matrix from here: release the
+        // candidate list, identity map and anchor rows before the dense
+        // projection so a one-chunk piece does not peak above the full piece.
+        std::vector<NcvAnchorCandidate>().swap(anchors);
+        anchor_index.clear();
+        anchor_index.rehash(0);
+        std::vector<double>().swap(anchor_confidence);
+        std::vector<std::int64_t>().swap(one_chunk_anchor_rows);
+        release_free_heap();
+    }
     Eigen::MatrixXf gene_emb_t =
         estimate_gene_vectors(anchor_cm, options.n_components, /*per_molecule=*/false);
     result.basis_seconds = seconds_since(t_basis);
