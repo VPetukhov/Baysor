@@ -10,6 +10,7 @@
 
 #include <cstdint>
 #include <string>
+#include <vector>
 
 namespace baysor {
 
@@ -24,6 +25,27 @@ struct PriorFigures {
     /// that holds no molecule): there is then nothing to diagnose or refuse.
     bool labels_read = true;
 };
+
+/// Counts the active prior labels of a chunk table (or any per-label count
+/// list): a label counts when it has at least `min_molecules_per_segment`
+/// stored molecules; index 0 is a label, not an unassigned slot. `total` is
+/// the number of molecules the run has. One implementation for the
+/// single-piece and the per-piece prior checks.
+PriorFigures count_active_prior_labels(const std::vector<std::int64_t>& per_label,
+                                       int min_molecules_per_segment,
+                                       std::int64_t total);
+
+/// The box of a set of molecules (any coordinates), for the prior diagnostics.
+struct MoleculeBox {
+    bool valid = false;
+    double x_min = 0, x_max = 0;
+    double y_min = 0, y_max = 0;
+    double z_min = 0, z_max = 0;
+};
+
+/// The text of the `molecule bbox ...` part of a `Prior diagnostics:` line,
+/// the same wording as the monolith's.
+std::string format_molecule_bbox(const MoleculeBox& box, bool include_z);
 
 /// The `Prior diagnostics:` line: the prior's type, its segments, the share of
 /// the molecules inside it and `extent` — the text after the percentage, e.g.

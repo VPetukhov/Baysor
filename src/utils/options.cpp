@@ -757,8 +757,7 @@ bool chunk_options_are_default(const ChunkOptions& opts) {
     return opts.enabled == def.enabled && opts.memory_limit == def.memory_limit &&
            opts.molecules == def.molecules && opts.target == def.target &&
            opts.scratch == def.scratch && opts.keep_scratch == def.keep_scratch &&
-           opts.halo == def.halo && opts.prior_cells == def.prior_cells &&
-           opts.force_single == def.force_single;
+           opts.halo == def.halo && opts.prior_cells == def.prior_cells;
 }
 
 std::string format_bound(double value) {

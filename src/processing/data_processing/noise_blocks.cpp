@@ -267,7 +267,7 @@ BlockNoiseFitResult fit_noise_probabilities_blocks(
         if (options.log) {
             const double iter_seconds = std::chrono::duration<double>(
                 std::chrono::steady_clock::now() - iter_t0).count();
-            spdlog::info("Noise iteration {}: max_rel_change={:.4g}, {:.1f} s, {:.1f} MB read.",
+            spdlog::debug("Noise iteration {}: max_rel_change={:.4g}, {:.1f} s, {:.1f} MB read.",
                          iter + 1, param_diff, iter_seconds,
                          static_cast<double>(iter_read_bytes) / 1e6);
         }

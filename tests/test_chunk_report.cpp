@@ -332,8 +332,20 @@ TEST(ChunkReportCli, OneChunkReportMatchesTheMonoliths) {
     ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
     r = run_cli(tmp, "run '" + f + "'" + opts + " --chunks-force -o '" + chunk + "'");
     ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
-    const std::string a = report_body(read_text_file(fs::path(mono) / "report.html"));
-    const std::string b = report_body(read_text_file(fs::path(chunk) / "report.html"));
+    const std::string mono_html = read_text_file(fs::path(mono) / "report.html");
+    const std::string chunk_html = read_text_file(fs::path(chunk) / "report.html");
+    // R1: a single one-chunk piece has no Split section or nav link, and its
+    // report equals the monolith's apart from the recorded command line.
+    EXPECT_EQ(chunk_html.find("id=\"split\""), std::string::npos);
+    EXPECT_EQ(chunk_html.find("<a href=\"#split\">Split run</a>"), std::string::npos);
+    const auto mask_command = [](std::string html) {
+        return std::regex_replace(html,
+                                  std::regex("<td>Command</td><td>.*?</td></tr>"),
+                                  "<td>Command</td><td>CMD</td></tr>");
+    };
+    EXPECT_EQ(mask_command(mono_html), mask_command(chunk_html));
+    const std::string a = report_body(mono_html);
+    const std::string b = report_body(chunk_html);
     EXPECT_EQ(a, b);
     // The chunk's per-gene NCV sums are the monolith's pass: one point per
     // gene, the same positions, colours, molecule counts and cluster view.
@@ -525,7 +537,8 @@ TEST(ChunkReportCli, AFailedReportKeepsTheScratchAndResumeWritesIt) {
     const auto first = run_cli(tmp, run);
     ASSERT_EQ(first.exit_code, 3) << first.out << first.err;
     const std::string log = first.out + first.err;
-    EXPECT_NE(log.find("The HTML reports are not written"), std::string::npos);
+    EXPECT_NE(log.find("Error during the HTML report: Could not write"), std::string::npos);
+    EXPECT_NE(log.find("report.html is not written."), std::string::npos);
     EXPECT_NE(log.find("--resume"), std::string::npos) << log;
     EXPECT_TRUE(fs::exists(fs::path(out) / "chunks"));
     fs::remove_all(fs::path(out) / "report.html");
@@ -549,6 +562,48 @@ TEST(ChunkReportCli, AnInterruptionDuringTheLastChunkStopsTheRun) {
     const auto resumed = run_cli(tmp, run + " --resume");
     ASSERT_EQ(resumed.exit_code, 0) << resumed.out << resumed.err;
     EXPECT_TRUE(fs::exists(fs::path(out) / "segmentation.csv"));
+}
+
+// R1: more than one piece gets the Split section even when every piece is one
+// chunk (the condition is >1 piece or >1 chunk).
+TEST(ChunkReportCli, TwoPiecesOneChunkEachHasTheSplitSection) {
+    TempDir tmp("chunk_report_two_pieces_one_chunk");
+    const std::string f = write_two_blobs(tmp, "two.csv");
+    const std::string out = tmp.file("out");
+    auto r = run_cli(tmp, "run '" + f + "' -m 5 -s 4 --iters 8 -t 1 --n-clusters 2"
+                               " --component-gap 50 --chunks-force --ncv-method no -p"
+                               " -o '" + out + "'");
+    ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
+    const std::string html = read_text_file(fs::path(out) / "report.html");
+    EXPECT_NE(html.find("id=\"split\""), std::string::npos);
+    EXPECT_NE(html.find("<a href=\"#split\">Split run</a>"), std::string::npos);
+    EXPECT_NE(html.find("Tissue pieces and chunks"), std::string::npos);
+}
+
+// R8/O11: the report failure of a one-chunk piece uses the monolith's optional
+// stage wording, exits with code 3, keeps the scratch and resumes.
+TEST(ChunkReportCli, AFailedReportOfAOneChunkPieceEndsWithExitCode3) {
+    TempDir tmp("chunk_report_one_fail");
+    const std::string f = write_field(tmp, "field.csv", 8, 6, 15, 80);
+    const std::string out = tmp.file("out");
+    const std::string run = "run '" + f + "' -m 5 -s 4 --iters 8 -t 1 --chunks-force"
+                            " --ncv-method no -p -o '" + out + "'";
+    const auto first = run_cli(tmp, run, "BAYSOR_TEST=fail_at=report");
+    ASSERT_EQ(first.exit_code, 3) << first.out << first.err;
+    const std::string log = first.out + first.err;
+    EXPECT_NE(log.find("Error during the HTML report: simulated failure"), std::string::npos)
+        << log;
+    EXPECT_NE(log.find("report.html is not written."), std::string::npos) << log;
+    EXPECT_TRUE(fs::exists(fs::path(out) / "chunks"));
+    EXPECT_FALSE(fs::exists(fs::path(out) / "report.html"));
+    for (const char* core : {"segmentation.csv", "segmentation_cell_stats.csv",
+                             "segmentation_counts.loom"}) {
+        EXPECT_TRUE(fs::exists(fs::path(out) / core)) << core;
+    }
+    const auto resumed = run_cli(tmp, run + " --resume");
+    ASSERT_EQ(resumed.exit_code, 0) << resumed.out << resumed.err;
+    EXPECT_TRUE(fs::is_regular_file(fs::path(out) / "report.html"));
+    EXPECT_FALSE(fs::exists(fs::path(out) / "chunks"));
 }
 
 TEST(ChunkReportCli, TheGeneManifoldColoursAreInTheReportsGeneOrder) {

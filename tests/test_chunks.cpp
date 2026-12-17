@@ -1330,4 +1330,22 @@ TEST(ChunksEmResidency, TheDryRunPrintsThePlan) {
                   .mrf.chunk_resident.size(), plan.chunks.size() - 1);
 }
 
+// P7: the active-label count used by the single-piece and the per-piece prior
+// checks counts index 0 as a label, ignores labels below min_molecules_per_segment,
+// and the coverage check fires strictly below 1 %.
+TEST(ChunkPriorChecks, ActiveCountAtTheOnePercentBoundary) {
+    // 10 labelled molecules of 1,000 = exactly 1 %: the check passes; the label
+    // at index 0 counts even when its count is the one that makes 1 %.
+    const PriorFigures at_boundary = count_active_prior_labels({10, 4}, 5, 1000);
+    EXPECT_EQ(at_boundary.labelled, 10);
+    EXPECT_EQ(at_boundary.segments, 1);
+    EXPECT_EQ(at_boundary.total, 1000);
+    EXPECT_FALSE(check_prior_coverage(at_boundary, 5.0, false));
+    // 9 of 1,000 is below 1 %: the same figures stop the run.
+    const PriorFigures below = count_active_prior_labels({9, 4}, 5, 1000);
+    EXPECT_EQ(below.labelled, 9);
+    EXPECT_THROW(check_prior_coverage(below, 5.0, false), InputValidationError);
+    EXPECT_TRUE(check_prior_coverage(below, 5.0, /*ignore_input_errors=*/true));
+}
+
 } // namespace

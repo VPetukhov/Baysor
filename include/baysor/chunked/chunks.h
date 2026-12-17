@@ -61,6 +61,7 @@
 
 #include "baysor/data_loading/components.h"
 #include "baysor/data_loading/data.h"
+#include "baysor/data_loading/dataset_checks.h"
 #include "baysor/data_loading/prior_segmentation.h"
 #include "baysor/utils/options.h"
 #include "baysor/utils/scratch_file.h"
@@ -709,6 +710,9 @@ struct ChunkTableResult {
     /// (the kept-gene prior counts and the prior-cell geometry are then the
     /// stored rows' only).
     int passes = 0;
+    /// An image prior is a multi-label mask (its loader logs the overlap of
+    /// the molecules with the prior).
+    bool image_multi_label = false;
 };
 
 /// The options of a streaming pass over the input for the chunk tables/store.
@@ -806,6 +810,11 @@ struct ChunkStoreMeta {
     ChunkMap map;
     std::vector<ChunkStoreComponent> components;
     std::vector<ChunkStoreChunk> chunks;
+    /// The box of the stored core molecules (all pieces and per piece); not
+    /// written to chunks.json, filled by the store pass or by
+    /// compute_chunk_store_bounds() when a store is reused.
+    MoleculeBox molecule_bounds;
+    std::vector<MoleculeBox> component_bounds;
 };
 
 /// Write the store of `plan` into `dir` (one `chunk-<id>.mol` per chunk with
@@ -817,6 +826,11 @@ ChunkStoreMeta write_chunk_store(const ChunkPlan& plan, const ChunkScanSpec& spe
                                  const ChunkTableResult& tables, const std::string& dir,
                                  std::int64_t buffer_rows = 4096,
                                  std::int64_t max_buffered_rows = 1'000'000);
+
+/// Fill the molecule boxes of `meta` from the stored core rows of `dir` (a
+/// reused store carries no boxes): the exact bounding boxes of the monolith's
+/// loaded molecules.
+void compute_chunk_store_bounds(const std::string& dir, ChunkStoreMeta* meta);
 
 /// The store of an earlier attempt in `dir` when it was written for the same
 /// input, options, plan and tables (`chunks.fingerprint` matches) and every

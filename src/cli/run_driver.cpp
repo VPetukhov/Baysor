@@ -395,6 +395,15 @@ int cmd_run(
         components = report_tissue_components(coordinates, opts, args.output, opts.plotting.ncv_method, args.plot,
                                               n_threads);
     }
+    if (components) {
+        // Resolve the plotting options and their checks before the chunk plan
+        // and the store (the params dump records the resolved values), with the
+        // monolith's error wording for an invalid value.
+        set_stage("loading data");
+        fill_and_check_plotting_options(opts.plotting, opts.molecules.min_molecules_per_cell,
+                                        components->n_genes);
+        save_params_toml(opts, cli_cmd, out_paths.params_dump);
+    }
     std::optional<ChunkPreparation> chunk_work;
     if (components &&
         (opts.chunks.enabled || components->det.components.size() >= 2)) {
@@ -459,6 +468,8 @@ int dry_run(
     TissueDetection tissue = detect_tissue(coordinates, opts, opts.plotting.ncv_method, args.plot,
                                            n_threads);
     const DatasetSummary& summary = tissue.summary;
+    fill_and_check_plotting_options(opts.plotting, opts.molecules.min_molecules_per_cell,
+                                    summary.n_genes);
     const std::optional<ComponentDetection>& components = tissue.det;
     const int n_dims = summary.has_z ? 3 : 2;
     const ResourceEstimate estimate = estimate_for_run(

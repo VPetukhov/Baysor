@@ -114,6 +114,8 @@ ChunkNcvFitResult fit_chunk_ncv_model(const std::string& dir, int component,
     for (const auto& c : store.meta().components) {
         if (c.id == component) component_is_3d = c.is_3d;
     }
+    const bool monolith_log = options.log && phase1.size() == 1;
+    if (monolith_log) spdlog::info("Computing neighborhood composition colors...");
     if (n_core <= 1) {
         spdlog::warn("Chunk NCV: piece {} has {} core molecule(s); no colour model is fitted.",
                      component, n_core);
@@ -122,6 +124,13 @@ ChunkNcvFitResult fit_chunk_ncv_model(const std::string& dir, int component,
     std::int64_t basis_sample_size = options.basis_sample_size;
     if (options.fast) {
         basis_sample_size = fast_ncv_basis_anchors(n_core, spatial_k);
+        if (monolith_log && !shared_fast) {
+            const int gene_k = std::max(spatial_k, 1);
+            const int anchors = fast_ncv_basis_anchors(n_core, gene_k);
+            spdlog::info("NCV colours (fast): gene vectors from k_g={} neighbours (NCV k={}); "
+                         "{} basis anchors x {} = {:.3g}M pairs.", gene_k, spatial_k, anchors,
+                         gene_k, static_cast<double>(anchors) * gene_k / 1e6);
+        }
     }
 
     auto finish_full = [&](std::vector<std::int64_t> anchor_ids,
@@ -268,8 +277,12 @@ ChunkNcvFitResult fit_chunk_ncv_model(const std::string& dir, int component,
         }
         if (calibrate && !ids.empty()) {
             const auto t_cal = clock_type::now();
+            if (monolith_log)
+                spdlog::info("NCV colours (fast): building the molecule graph...");
             const MoleculeGraph graph =
                 chunk_filtered_graph(dir, info.chunk_id, rows.data.n_molecules(), options.graph);
+            if (monolith_log)
+                spdlog::info("NCV colours (fast): calibrating the number of averaging rounds...");
             // A one-chunk piece's calibration sample is the whole curve, so its
             // target spread is known before the rounds and they stop at it
             // (the monolith's stop); a cut piece adds the chunks' per-round
@@ -302,8 +315,15 @@ ChunkNcvFitResult fit_chunk_ncv_model(const std::string& dir, int component,
 
     auto finish_fast = [&](Eigen::MatrixXf gene_emb_t, const FastNcvCalibration& cal) {
         const auto t_coords = clock_type::now();
+        if (monolith_log)
+            spdlog::info("NCV colours (fast): embedding the gene vectors into 3-D...");
         FastNcvGeneCoordinates gene_coords =
             fast_ncv_gene_coordinates(gene_emb_t, gene_counts, 42);
+        if (monolith_log) {
+            spdlog::info("NCV colours (fast): {} gene coordinates from {} ({} genes without a "
+                         "vector).", gene_coords.n_used,
+                         gene_coords.pca ? "PCA" : "UMAP", n_genes - gene_coords.n_used);
+        }
         if (gene_coords.n_used == 0) {
             spdlog::warn("Chunk NCV: the gene vectors of piece {} are empty; no fast colour "
                          "model is fitted.", component);
@@ -344,12 +364,20 @@ ChunkNcvFitResult fit_chunk_ncv_model(const std::string& dir, int component,
                          "{:.3f}); {:.1f} s.", component, cal.rounds, cal.sample_size,
                          calibration_chunks, cal.graph_spread, cal.target_spread, ratio,
                          calibration_seconds);
+            if (monolith_log) {
+                spdlog::info("NCV colours (fast): T={} averaging rounds; mean squared spread "
+                             "{:.4g} (averaging) vs {:.4g} (k={} neighbourhood), ratio {:.3f}, "
+                             "over {} molecules.", cal.rounds, cal.graph_spread,
+                             cal.target_spread, spatial_k, ratio, cal.sample_size);
+            }
         }
     };
 
     if (options.fast && shared_fast) {
         // The graph clustering's gene vectors and distance floor: the
         // monolith's `fast_ncv_colors()` with its shared NCV basis.
+        if (monolith_log)
+            spdlog::info("NCV colours (fast): using the gene vectors of the molecule clustering.");
         static const std::vector<std::int64_t> kNoIds;
         for (const auto& info : phase1) {
             if (one_chunk) break;
@@ -419,6 +447,10 @@ ChunkNcvFitResult fit_chunk_ncv_model(const std::string& dir, int component,
         spdlog::info("Chunk NCV: piece {}: {} candidate(s) at confidence >= {:.2f}, {} anchor(s), "
                      "spatial k={}, distance floor {:.6g}.", component, n_candidates, threshold,
                      anchors.size(), spatial_k, distance_floor);
+    }
+    if (monolith_log) {
+        spdlog::info("NCV basis anchors: selected {} molecules for basis learning.",
+                     anchors.size());
     }
 
     // ------------------------------------------------- anchor vectors (pass 2)
@@ -651,6 +683,10 @@ ChunkNcvColorsResult apply_chunk_ncv_colors(const std::string& dir, int componen
                      component, n_sample, result.core_rows, map.angle_degrees,
                      map.light_sign, map.scale, 100.0 * outside_share,
                      100.0 * kFastNcvGamutOutsideShare, result.fit_seconds);
+        spdlog::info("NCV colours (fast): Lab map rotated by {} deg, L sign {:+d}, shared scale "
+                     "{:.6g}; {:.1f}% of the molecules outside sRGB before clipping (target <= "
+                     "{:g}%).", map.angle_degrees, map.light_sign, map.scale,
+                     100.0 * outside_share, 100.0 * kFastNcvGamutOutsideShare);
     }
 
     // The hex colours into every chunk's .seg.

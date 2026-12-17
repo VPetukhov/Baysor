@@ -301,8 +301,12 @@ keeps it) and named the same in both output styles:
 }
 ```
 
-`prior` is present only for image and boundary priors. This is the file to
-quote when reporting a problem; it records which Baysor produced the run.
+`prior` is present only for image and boundary priors. Every run also records
+`"peak_rss_bytes"` (the true process peak, report and merges included) and a
+`chunks` block (the chunk plan and the store's measured rows; see
+[`chunks`](#run-info-chunks), a one-chunk single piece included). This is the
+file to quote when reporting a problem; it records which Baysor produced the
+run.
 
 ### `segmentation_log.log`
 
@@ -380,10 +384,12 @@ then the unmasked one.
 of bin `i = (floor(x / base_bin) >> level) - origin[0]`,
 `j = (floor(y / base_bin) >> level) - origin[1]`, both clamped to the grid.
 
-When a [tissue piece is chunked](resources.md#chunks), the run's output files
-are written once for all pieces (see
+When a piece is cut into more than one [chunk](resources.md#chunks), the run's
+output files are written once for all pieces (see
 [multi-piece runs](resources.md#split-runs)) and `components.json` gets a
-top-level `chunks` block before `map`:
+top-level `chunks` block before `map`. A single one-chunk piece (every piece
+holds one chunk) has no `chunks` block and no plan notes: its `components.json`
+is the monolith's.
 
 ```json
 "chunks": {"enabled":true, "molecule_budget":16000000, "target_molecules":14400000,
@@ -434,10 +440,12 @@ pieces), and its `run_info.json` gets the block below.
 
 ### `run_info.json` chunks block {#run-info-chunks}
 
-A chunked run adds a `chunks` block to `run_info.json`: the budget, the halo
-and, per piece, its chunks with the measured core and halo rows and the
-predicted peak (the same content as the `chunks` block of `components.json`,
-with the store's measured rows):
+Every run through the chunk line records a `chunks` block in `run_info.json`
+(a one-chunk single piece included; the monolith still writes no `chunks`
+block until every run goes through the chunk line): the budget, the halo and,
+per piece, its chunks with the measured core and halo rows and the predicted
+peak (the same content as the `chunks` block of `components.json`, with the
+store's measured rows):
 
 ```json
 "chunks": {"enabled":true, "molecule_budget":16000000, "bin_um":16.0,
@@ -449,8 +457,9 @@ with the store's measured rows):
 
 Map of the tissue pieces: the molecule density of each 16-unit bin in the
 colour of its component (debris in the colour of the component it joined);
-when a piece is [chunked](resources.md#chunks) the chunk borders are drawn dark
-and every chunk id is printed at the chunk's centre,
+when a piece is cut into more than one [chunk](resources.md#chunks) the chunk
+borders are drawn dark and every chunk id is printed at the chunk's centre
+(a one-chunk piece has no border or chunk id),
 molecules below the tissue density in grey, the component ids at their
 `label_position` and a scale bar.
 
@@ -482,7 +491,7 @@ numeric `components/<id>/` directories removes them.
 | `segmentation_polygons_3d.json` | The union of the components' layers; a layer holds the polygons of the components that have it (the z-bins of each component come from its own z range). |
 | `run_info.json` | A `components` block (below). |
 | `segmentation_params.dump.toml` / `run_params.toml` | The run's parameters as given (one top-level dump). |
-| `report.html` (`--plot`) | One report for the whole run, with a *Split run* section showing the pieces and chunks (see [Split runs](reports.md#chunked-runs)). |
+| `report.html` (`--plot`) | One report for the whole run; a *Split run* section showing the pieces and chunks is present only when the run has more than one piece or a piece has more than one chunk (see [Split runs](reports.md#chunked-runs)). |
 
 `cluster`, `max_cluster_frac` and `ncv_color` are computed per component:
 their values cannot be compared across components.

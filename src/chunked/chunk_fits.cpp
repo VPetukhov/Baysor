@@ -19,6 +19,7 @@
 #include "baysor/utils/xoshiro.h"
 #include "baysor/utils/options.h"
 #include "baysor/utils/resource_estimate.h"
+#include "baysor/utils/run_control.h"
 #include "baysor/utils/thread_pool.h"
 
 #include <nlohmann/json.hpp>
@@ -1859,6 +1860,7 @@ ProfileFitResult fit_profile_chunks(const std::string& dir,
                                     const ChunkQuantiles& quantiles,
                                     const std::vector<std::string>& gene_names,
                                     const ChunkFitOptions& options) {
+    const auto profile_t0 = clock_type::now();
     ProfileFitResult result;
     const int n_clusters = options.n_clusters;
     const int n_genes = static_cast<int>(gene_names.size());
@@ -2148,15 +2150,15 @@ ProfileFitResult fit_profile_chunks(const std::string& dir,
         above_tol_counts.push_back(total.above_tol_counted);
         if (options.log) {
             const double iter_seconds = seconds_since(iter_t0);
-            spdlog::info("Profile iteration {}: max_diff={:.4f}, share_above_tol={:.2e}, "
-                         "change_frac={:.4f}, {:.1f} s, {:.3f} GB read{}.",
-                         iter + 1, total.max_diff, above_tol_frac,
-                         static_cast<double>(total.changed) / static_cast<double>(n_core),
-                         iter_seconds, static_cast<double>(iter_read_bytes) / 1e9,
-                         residency.resident_chunks == static_cast<int>(chunks.size()) &&
-                                 in_memory
-                             ? " (graphs, inputs and probabilities resident)"
-                             : "");
+            spdlog::debug("Profile iteration {}: max_diff={:.4f}, share_above_tol={:.2e}, "
+                          "change_frac={:.4f}, {:.1f} s, {:.3f} GB read{}.",
+                          iter + 1, total.max_diff, above_tol_frac,
+                          static_cast<double>(total.changed) / static_cast<double>(n_core),
+                          iter_seconds, static_cast<double>(iter_read_bytes) / 1e9,
+                          residency.resident_chunks == static_cast<int>(chunks.size()) &&
+                                  in_memory
+                              ? " (graphs, inputs and probabilities resident)"
+                              : "");
         }
         if (detail::mrf_quantile_stop_reached(above_tol_counts, n_core, stop_window)) {
             converged = true;
@@ -2174,6 +2176,26 @@ ProfileFitResult fit_profile_chunks(const std::string& dir,
                      "{:.2e}.", result.iterations, options.cluster_tolerance,
                      above_tol_counts.empty() ? 0.0 :
                      static_cast<double>(above_tol_counts.back()) / static_cast<double>(n_core));
+    const bool monolith_log = options.log && chunks.size() == 1 && options.verbose;
+    if (monolith_log && !result.max_diffs.empty()) {
+        if (converged) {
+            spdlog::info("Clustering converged after {} iterations. Max diff: {:.4f}. "
+                         "Share changed by >= {}: {:.2e}",
+                         result.iterations, result.max_diffs.back(),
+                         options.cluster_tolerance, result.above_tol_fracs.back());
+        }
+        const int total_iters = converged ? result.iterations + stop_window : max_iters;
+        spdlog::info("Molecule clustering finished: {}/{} iterations in {}; "
+                     "max_diff={:.4f} share_above_tol={:.2e} change_frac={:.4f}",
+                     result.iterations, total_iters,
+                     format_clock_duration(seconds_since(profile_t0)),
+                     result.max_diffs.back(), result.above_tol_fracs.back(),
+                     result.change_fracs.back());
+        spdlog::info("Clustering stopped after {} iterations. Max diff: {:.4f}. "
+                     "Share changed by >= {}: {:.2e}. Converged: {}",
+                     result.iterations, result.max_diffs.back(), options.cluster_tolerance,
+                     result.above_tol_fracs.back(), converged ? "true" : "false");
+    }
     // The final profiles without the pseudocount, exactly as the monolith.
     exprs = sums;
     detail::mrf_normalise_profiles(&exprs, /*pseudocount=*/false);
@@ -3724,6 +3746,12 @@ ChunkComponentFit fit_chunk_component(const std::string& dir, int component,
     // ------------------------------------------------------------- phase 1
     const auto t1 = clock_type::now();
     const bool one_chunk = ids.size() == 1;
+    const bool monolith_log = opts.log && opts.verbose && one_chunk;
+    if (monolith_log) {
+        if (opts.scale > 0)
+            spdlog::info("Using scale={:.2f}, scale_std={}", opts.scale, opts.scale_std);
+        spdlog::info("Estimating confidence...");
+    }
     Phase1Memory p1mem;
     std::vector<ChunkPhase1Info> phase1 =
         one_chunk ? write_chunk_phase1_impl(dir, ids, opts.nn_id, &p1mem)
@@ -3731,6 +3759,24 @@ ChunkComponentFit fit_chunk_component(const std::string& dir, int component,
     const bool p1mem_ok = one_chunk;
     if (p1mem_ok && !inputs.has_prior) std::vector<std::int32_t>().swap(p1mem.prior);
     out.phase1_seconds = seconds_since(t1);
+    if (monolith_log) {
+        BBox bounds = phase1.front().box;
+        std::int64_t n_mols = 0;
+        for (const auto& info : phase1) {
+            bounds.add(info.box);
+            n_mols += info.core_rows;
+        }
+        const MoleculeOrderGrid order_grid = molecule_order_grid(bounds, n_mols);
+        if (order_grid.cell > 0.0) {
+            spdlog::info("Processing molecules in spatial (Morton) order: cells of {:.4g} "
+                         "coordinate units, about {} molecules per cell.",
+                         order_grid.cell,
+                         static_cast<std::int64_t>(kMoleculesPerMortonCell));
+        } else {
+            spdlog::info("Processing molecules in input order (fewer than 2 molecules, or all "
+                         "at one point).");
+        }
+    }
     if (opts.log) {
         for (const auto& info : phase1) {
             spdlog::info("Chunk {} of piece {} ({} of {}): {} molecules ({} core, {} halo), "
@@ -3769,6 +3815,20 @@ ChunkComponentFit fit_chunk_component(const std::string& dir, int component,
         ? opts.n_cells_init
         : piece_n_cells_init(n_core, prior_counts, opts.min_molecules_per_cell);
     out.n_cells_init = piece_cells;
+    if (monolith_log && opts.n_cells_init <= 0 && prior_counts.size() > 1) {
+        int active = 0;
+        for (std::size_t label = 1; label < prior_counts.size(); ++label) {
+            if (prior_counts[label] > 0) ++active;
+        }
+        if (active > 0) {
+            const std::int64_t unassigned = prior_counts[0];
+            const int plain = default_param_value("n_cells_init", opts.min_molecules_per_cell,
+                                                  n_core);
+            spdlog::info("Using prior-aware n_cells_init={} (active prior segments={}, "
+                         "unassigned molecules={}, default without prior would be {}).",
+                         piece_cells, active, unassigned, plain);
+        }
+    }
 
     // The piece-wide stages walk the chunks one at a time: the memory trace
     // labels them with the largest chunk.
@@ -3928,6 +3988,11 @@ ChunkComponentFit fit_chunk_component(const std::string& dir, int component,
     out.noise_bytes_read = fit.bytes_read;
     out.fit_seconds = seconds_since(t3);
     stage.reset();
+    if (monolith_log) {
+        spdlog::info("Noise estimation: signal mu={:.4g}, sigma={:.4g}; noise mu={:.4g}, "
+                     "sigma={:.4g}", fit.params.signal_mu, fit.params.signal_sigma,
+                     fit.params.noise_mu, fit.params.noise_sigma);
+    }
     if (p1mem_ok) {
         noise_memory_graph = MoleculeGraph();
         std::vector<double>().swap(noise_memory_floor);
@@ -3980,6 +4045,16 @@ ChunkComponentFit fit_chunk_component(const std::string& dir, int component,
     }
     const bool graph_clustering = opts.cluster_method == ClusterMethod::Louvain ||
                                   opts.cluster_method == ClusterMethod::Leiden;
+    if (monolith_log) {
+        spdlog::info("Building molecule graph...");
+        if (graph_clustering) {
+            spdlog::info("Clustering molecules with {} on NCV kNN graph (k={})...",
+                         opts.cluster_method == ClusterMethod::Leiden ? "Leiden" : "Louvain",
+                         opts.cluster_graph_k);
+        } else if (opts.cluster_method == ClusterMethod::Mrf && opts.n_clusters > 1) {
+            spdlog::info("Clustering molecules into {} types (ICA init)...", opts.n_clusters);
+        }
+    }
     if (graph_clustering) {
         if (phase1.size() != 1) {
             throw std::runtime_error(
@@ -4024,6 +4099,9 @@ ChunkComponentFit fit_chunk_component(const std::string& dir, int component,
         clustering_projected = std::move(result.ncv_projected_model);
         out.profile_seconds = seconds_since(tp);
         out.profile_iterations = 0;
+        if (monolith_log && !result.assignment.empty()) {
+            spdlog::info("Molecule clustering complete.");
+        }
     } else if (opts.cluster_method == ClusterMethod::Mrf && opts.n_clusters > 1) {
         const auto tp = clock_type::now();
         const MemoryStage mrf_stage("mrf fit", component, 0, largest_rows);
@@ -4050,48 +4128,71 @@ ChunkComponentFit fit_chunk_component(const std::string& dir, int component,
         out.profile_stopped_at_max_iters = profile.stopped_at_max_iters;
         out.profile_final = std::move(profile.final_exprs);
         for (auto& chunk : out.chunks) chunk.profile_iterations = profile.iterations;
+        if (monolith_log && profile.iterations > 0) {
+            spdlog::info("Molecule clustering complete.");
+        }
     }
     if (opts.ncv) {
-        ChunkNcvOptions ncv_opts;
-        ncv_opts.fast = opts.ncv_fast;
-        ncv_opts.spatial_k = opts.ncv_spatial_k;
-        ncv_opts.min_molecules_per_cell = opts.min_molecules_per_cell;
-        ncv_opts.basis_sample_size = opts.ncv_basis_sample_size;
-        ncv_opts.sample_size = opts.ncv_sample_size;
-        ncv_opts.graph_k = opts.ncv_graph_k;
-        ncv_opts.n_components = opts.ncv_n_components;
-        ncv_opts.graph = out.params.graph ? &*out.params.graph : nullptr;
-        ncv_opts.log = opts.log;
-        ChunkNcvFitResult ncv;
-        {
-            // The stage ends before the calibration starts: a nested stage
-            // would reset the peak this one reports.
-            const MemoryStage ncv_stage("ncv fit", component, 0, largest_rows);
-            ncv = fit_chunk_ncv_model(
-                dir, component, phase1, inputs.gene_names, ncv_opts,
-                clustering_projected ? &clustering_projected->basis : nullptr);
-        }
-        out.ncv_seconds = ncv.seconds;
-        out.ncv_anchor_seconds = ncv.anchors_seconds;
-        out.ncv_basis_seconds = ncv.basis_seconds;
-        out.ncv_colour_seconds = ncv.colour_seconds;
-        out.ncv_anchors = ncv.n_anchors;
-        out.ncv_candidates = ncv.n_candidates;
-        if (ncv.usable && ncv.model.fast) {
-            // The fast colours' calibration over the chunks' graphs: its own
-            // stage, because it holds the rows and the graph of one chunk at
-            // a time on top of the fit's blocks.
+        // The NCV stage is optional, as in the monolith: a failure is logged
+        // with the monolith's wording and the run goes on without the colours
+        // (exit code 3).
+        run_control::set_stage("neighborhood composition colors");
+        try {
+            ChunkNcvOptions ncv_opts;
+            ncv_opts.fast = opts.ncv_fast;
+            ncv_opts.spatial_k = opts.ncv_spatial_k;
+            ncv_opts.min_molecules_per_cell = opts.min_molecules_per_cell;
+            ncv_opts.basis_sample_size = opts.ncv_basis_sample_size;
+            ncv_opts.sample_size = opts.ncv_sample_size;
+            ncv_opts.graph_k = opts.ncv_graph_k;
+            ncv_opts.n_components = opts.ncv_n_components;
+            ncv_opts.graph = out.params.graph ? &*out.params.graph : nullptr;
+            ncv_opts.log = opts.log;
+            ChunkNcvFitResult ncv;
             {
-                const MemoryStage cal_stage("ncv calibration", component, 0, largest_rows);
-                ncv.calibration_seconds =
-                    calibrate_chunk_ncv_fast(dir, component, phase1, ncv_opts, ncv.model);
+                // The stage ends before the calibration starts: a nested stage
+                // would reset the peak this one reports.
+                const MemoryStage ncv_stage("ncv fit", component, 0, largest_rows);
+                ncv = fit_chunk_ncv_model(
+                    dir, component, phase1, inputs.gene_names, ncv_opts,
+                    clustering_projected ? &clustering_projected->basis : nullptr);
             }
-            ncv.seconds += ncv.calibration_seconds;
-            out.ncv_seconds += ncv.calibration_seconds;
-            ncv.usable = ncv.model.usable();
+            if (ncv.usable && ncv.model.fast) {
+                // The fast colours' calibration over the chunks' graphs: its own
+                // stage, because it holds the rows and the graph of one chunk at
+                // a time on top of the fit's blocks.
+                {
+                    const MemoryStage cal_stage("ncv calibration", component, 0, largest_rows);
+                    ncv.calibration_seconds =
+                        calibrate_chunk_ncv_fast(dir, component, phase1, ncv_opts, ncv.model);
+                }
+                ncv.seconds += ncv.calibration_seconds;
+                ncv.usable = ncv.model.usable();
+            }
+            run_control::test_fail_point("ncv");
+            out.ncv_seconds += ncv.seconds;
+            out.ncv_anchor_seconds = ncv.anchors_seconds;
+            out.ncv_basis_seconds = ncv.basis_seconds;
+            out.ncv_colour_seconds = ncv.colour_seconds;
+            out.ncv_anchors = ncv.n_anchors;
+            out.ncv_candidates = ncv.n_candidates;
+            out.ncv_fitted = ncv.usable;
+            if (ncv.usable) out.params.ncv = std::move(ncv.model);
+        } catch (const std::bad_alloc&) {
+            spdlog::error("Out of memory during neighborhood composition colors. The molecule "
+                          "table is written without the ncv_color column; --ncv-method no skips "
+                          "this step.");
+            out.ncv_failed = true;
+            out.ncv_fitted = false;
+            out.params.ncv.reset();
+        } catch (const std::exception& e) {
+            spdlog::error("Error during neighborhood composition colors: {}. The molecule table "
+                          "is written without the ncv_color column; --ncv-method no skips this "
+                          "step.", e.what());
+            out.ncv_failed = true;
+            out.ncv_fitted = false;
+            out.params.ncv.reset();
         }
-        out.ncv_fitted = ncv.usable;
-        if (ncv.usable) out.params.ncv = std::move(ncv.model);
     }
     out.params_path = chunk_component_params_path(dir, component);
     write_global_params(out.params_path, out.params);

@@ -12,6 +12,7 @@
 #include "baysor/processing/bmm_algorithm/checkpoint.h"
 #include "baysor/chunked/chunk_report.h"
 #include "baysor/reporting/qc_flags.h"
+#include "baysor/reporting/output_stage.h"
 #include "baysor/reporting/report_image.h"
 #include "baysor/reporting/reports.h"
 #include "baysor/utils/checkpoint_io.h"
@@ -298,8 +299,23 @@ ChunkPreparation prepare_chunks(
     const bool halo_from_scale = opts.chunks.halo <= 0;
     double scale = chunk_scale_from_options(opts);
     const bool need_prior_cells = opts.chunks.prior_cells && prior_has_labels(opts.prior);
+    if (need_tables) {
+        std::error_code input_ec;
+        const auto input_bytes = std::filesystem::file_size(coordinates, input_ec);
+        spdlog::info("Loading data from '{}' ({} bytes)...", coordinates,
+                     input_ec ? "unknown" : std::to_string(input_bytes));
+    }
     read_chunk_tables(tissue, coordinates, opts, routed.size(), need_tables, need_prior_cells,
                       halo_from_scale, scale, out);
+    if (need_tables && out.has_tables) {
+        std::int64_t n_molecules = 0;
+        std::set<std::string> genes;
+        for (const auto& table : out.tables.components) {
+            for (const std::int64_t count : table.gene_counts) n_molecules += count;
+            genes.insert(table.gene_names.begin(), table.gene_names.end());
+        }
+        spdlog::info("Loaded {} transcripts, {} genes.", n_molecules, genes.size());
+    }
     if (halo_from_scale && scale <= 0) {
         throw std::runtime_error(
             "the chunk halo is h = 6 x scale, but the scale is not known before loading: pass "
@@ -496,6 +512,17 @@ ChunkPreparation prepare_chunks(
     return out;
 }
 
+/// True when some piece of the plan holds more than one chunk: only then do
+/// components.json / .png describe the chunk layer and the plan notes.
+static bool plan_has_multi_chunk_piece(const ChunkPlan& plan) {
+    std::map<int, int> chunks_per_piece;
+    for (const auto& chunk : plan.chunks) ++chunks_per_piece[chunk.component];
+    for (const auto& [component, n_chunks] : chunks_per_piece) {
+        if (n_chunks > 1) return true;
+    }
+    return false;
+}
+
 /// Write the store of a prepared plan (with `reuse`, a resumed run, keep the
 /// store of the earlier attempt when it was written for the same input, options
 /// and plan) and refresh components.json / .png with the chunk layout. Returns
@@ -519,8 +546,9 @@ ChunkStoreMeta store_chunks(
         spdlog::info("Chunk store: writing the core and halo rows of {} chunk(s) into '{}'...",
                      chunks.plan.chunks.size(), dir);
     }
-    const ChunkStoreMeta meta =
+    ChunkStoreMeta meta =
         reused ? *reused : write_chunk_store(chunks.plan, spec, chunks.tables, dir);
+    if (reused && prior_has_labels(opts.prior)) compute_chunk_store_bounds(dir, &meta);
     run_control::test_interrupt_point("store");
     const double seconds = std::chrono::duration<double>(
         std::chrono::steady_clock::now() - t0).count();
@@ -532,39 +560,104 @@ ChunkStoreMeta store_chunks(
                  format_count(std::accumulate(meta.chunks.begin(), meta.chunks.end(), std::int64_t{0},
                      [](std::int64_t s, const ChunkStoreChunk& c) { return s + c.halo_rows; })),
                  format_bytes(static_cast<double>(meta.scratch_bytes)), seconds);
+    if (reused && opts.prior.type == PriorInputType::Boundary && !opts.prior.path.empty()) {
+        // The tables pass keeps the boundary loader quiet; a reused store skips
+        // the store pass, so its one summary line is logged here.
+        PriorBounds ub;
+        for (const auto& table : chunks.tables.components) {
+            const PriorBounds& b = table.prior_bounds;
+            if (!b.valid) continue;
+            if (!ub.valid) { ub = b; continue; }
+            ub.min_x = std::min(ub.min_x, b.min_x); ub.max_x = std::max(ub.max_x, b.max_x);
+            ub.min_y = std::min(ub.min_y, b.min_y); ub.max_y = std::max(ub.max_y, b.max_y);
+        }
+        BoundaryPriorLabeler labeler(opts.prior.path, ub.valid ? &ub : nullptr);
+    }
+    const bool chunked_layout = plan_has_multi_chunk_piece(chunks.plan);
     write_text_file_atomically((std::filesystem::path(output) / "components.json").string(),
-                               components_json(tissue.det, tissue.peaks, &chunks.plan));
-    const std::vector<std::uint8_t> png = chunks_png(tissue.det, chunks.plan);
+                               components_json(tissue.det, tissue.peaks,
+                                               chunked_layout ? &chunks.plan : nullptr));
+    const std::vector<std::uint8_t> png =
+        chunked_layout ? chunks_png(tissue.det, chunks.plan) : components_png(tissue.det);
     write_text_file_atomically((std::filesystem::path(output) / "components.png").string(),
                                std::string(png.begin(), png.end()));
     return meta;
 }
 
-/// The prior checks of docs/run.md for a chunked run: the diagnostics line and
-/// the coverage error, from the molecules of the tables pass (`store`: the
-/// stored molecules of the pieces) and of the store's component tables. The
-/// pieces above the cap are every piece of the dataset, so these are the run's
-/// numbers.
+/// The active prior labels of one component table: labels with at least
+/// `min_molecules_per_segment` stored molecules (index 0 is a label). One
+/// implementation for the single-piece and the per-piece checks.
+static PriorFigures chunk_prior_figures(const ChunkComponentTable& table,
+                                        const RunOptions& opts, std::int64_t total) {
+    return count_active_prior_labels(table.prior_counts,
+                                     opts.prior.min_molecules_per_segment, total);
+}
+
+/// The box of one component's stored molecules, for the prior diagnostics.
+static std::string chunk_prior_bbox(const ChunkStoreMeta& store, int component_id,
+                                    bool is_3d) {
+    const MoleculeBox* box = nullptr;
+    if (component_id >= 0 && static_cast<std::size_t>(component_id) <
+                                 store.component_bounds.size() &&
+        store.component_bounds[static_cast<std::size_t>(component_id)].valid) {
+        box = &store.component_bounds[static_cast<std::size_t>(component_id)];
+    } else if (store.molecule_bounds.valid) {
+        box = &store.molecule_bounds;
+    }
+    return box != nullptr ? format_molecule_bbox(*box, is_3d) : std::string();
+}
+
+/// The prior checks of docs/run.md for a single-piece chunked run: the load
+/// lines, the diagnostics line with the molecule box and the coverage error,
+/// from the molecules of the tables pass (`store`: the stored molecules) and
+/// the store's component tables. The pieces above the cap are every piece of
+/// the dataset, so these are the run's numbers.
 void check_chunked_prior(const ChunkStoreMeta& store, const ChunkPreparation& chunk_work,
                          const RunOptions& opts) {
     if (!prior_has_labels(opts.prior)) return;
-    PriorFigures figures;
-    figures.total = std::accumulate(store.components.begin(), store.components.end(),
-                                    std::int64_t{0},
-                                    [](std::int64_t n, const ChunkStoreComponent& c) {
-                                        return n + c.n_molecules;
-                                    });
-    // A label may cross pieces (it is then in two tables): count it once.
-    std::set<std::string> labels;
-    for (const auto& table : chunk_work.tables.components) {
-        for (std::size_t label = 1; label < table.prior_counts.size(); ++label) {
-            if (table.prior_counts[label] <= 0) continue;
-            figures.labelled += table.prior_counts[label];
-            if (label < table.prior_names.size()) labels.insert(table.prior_names[label]);
+    const std::int64_t total = std::accumulate(
+        store.components.begin(), store.components.end(), std::int64_t{0},
+        [](std::int64_t n, const ChunkStoreComponent& c) { return n + c.n_molecules; });
+    const ChunkComponentTable* table =
+        chunk_work.tables.components.empty() ? nullptr : &chunk_work.tables.components.front();
+    const PriorFigures figures = table != nullptr
+        ? chunk_prior_figures(*table, opts, total)
+        : PriorFigures{};
+    const bool is_3d = store.components.size() == 1 && store.components.front().is_3d;
+    const std::string extent = chunk_prior_bbox(store, 1, is_3d);
+    const MoleculeBox* box = !store.component_bounds.empty() &&
+                                     store.component_bounds.size() > 1 &&
+                                     store.component_bounds[1].valid
+                                 ? &store.component_bounds[1]
+                                 : &store.molecule_bounds;
+    if (opts.prior.type == PriorInputType::Column && table != nullptr) {
+        // The loader's lines: the labels present before the segment size filter
+        // and the molecules with no label at all.
+        std::int64_t labelled_rows = 0;
+        for (const std::int64_t count : table->prior_counts) labelled_rows += count;
+        const std::int64_t unassigned = total - labelled_rows;
+        if (unassigned == 0) {
+            spdlog::warn("No unassigned molecules found in the prior segmentation. Did you "
+                         "specify the unassigned label correctly ('{}')?",
+                         opts.prior.unassigned_label);
+        }
+        spdlog::info("Parsed {} prior segments ({} unassigned molecules)",
+                     table->prior_names.size(), unassigned);
+    } else if (opts.prior.type == PriorInputType::Image && table != nullptr) {
+        if (box != nullptr && box->valid && table->image_window.full_width > 0) {
+            spdlog::info("Prior image '{}': mask {}x{} px; molecules span "
+                         "x=[{:.4g}, {:.4g}], y=[{:.4g}, {:.4g}]",
+                         opts.prior.path, table->image_window.full_width,
+                         table->image_window.full_height, box->x_min, box->x_max,
+                         box->y_min, box->y_max);
+        }
+        if (chunk_work.tables.image_multi_label) {
+            std::int64_t assigned = 0;
+            for (const std::int64_t count : table->prior_counts) assigned += count;
+            spdlog::info("{}/{} molecules overlap a prior segment", assigned, total);
         }
     }
-    figures.segments = static_cast<std::int64_t>(labels.size());
-    log_prior_diagnostics(opts.prior.type, figures, /*extent=*/"");
+    log_prior_diagnostics(opts.prior.type, figures, extent);
     check_prior_coverage(figures, opts.segmentation.scale, opts.molecules.ignore_input_errors);
 }
 
@@ -577,21 +670,22 @@ std::map<int, std::string> check_chunked_prior_per_piece(
     if (!prior_has_labels(opts.prior)) return failures;
     const int n_components = static_cast<int>(store.components.size());
     for (const auto& table : chunk_work.tables.components) {
-        std::int64_t labelled = 0;
-        std::set<std::string> labels;
-        for (std::size_t i = 0; i < table.prior_counts.size(); ++i) {
-            if (table.prior_counts[i] <= 0) continue;
-            labelled += table.prior_counts[i];
-            if (i < table.prior_names.size()) labels.insert(table.prior_names[i]);
-        }
         std::int64_t total = 0;
+        bool is_3d = false;
         for (const auto& c : store.components) {
-            if (c.id == table.component) { total = c.n_molecules; break; }
+            if (c.id == table.component) {
+                total = c.n_molecules;
+                is_3d = c.is_3d;
+                break;
+            }
         }
-        if (total <= 0) total = labelled;
-        const PriorFigures figures{labelled, static_cast<std::int64_t>(labels.size()), total,
-                                   /*labels_read=*/true};
-        log_prior_diagnostics(opts.prior.type, figures, "");
+        if (total <= 0) {
+            total = 0;
+            for (const std::int64_t count : table.prior_counts) total += count;
+        }
+        const PriorFigures figures = chunk_prior_figures(table, opts, total);
+        log_prior_diagnostics(opts.prior.type, figures,
+                              chunk_prior_bbox(store, table.component, is_3d));
         try {
             check_prior_coverage(figures, opts.segmentation.scale, opts.molecules.ignore_input_errors);
         } catch (const InputValidationError& e) {
@@ -732,6 +826,7 @@ struct ChunkedRun {
     std::int64_t report_sample_stride = 1;
     std::int64_t total_core_molecules = 0;
     std::int64_t total_cells = 0;
+    int fit_optional_failures = 0;  ///< failed optional stage(s) of the fits (NCV)
     bool split = false;
     bool resume = false;
     bool reuse_chunks = false;  ///< --resume and the chunk results are usable
@@ -777,11 +872,16 @@ struct ChunkedRun {
         fit_opts.ncv_spatial_k = opts.plotting.gene_composition_neighborhood;
         fit_opts.ncv_graph_k = opts.segmentation.cluster_graph_k;
         fit_opts.memory_limit_bytes = opts.chunks.memory_limit;
+        // The run's fits log the monolith's user-facing lines (the confidence,
+        // noise, clustering and NCV stage summaries).
+        fit_opts.verbose = true;
         for (const auto& table : chunk_work.tables.components) {
             if (table.component != component) continue;
             if (fit_opts.scale <= 0 && table.scale > 0) {
                 fit_opts.scale = table.scale;
-                if (table.scale_std > 0) fit_opts.scale_std = std::to_string(table.scale_std);
+                // The monolith rule: an estimated prior scale sets scale_std
+                // also when its std is 0 (and overwrites a user --scale-std).
+                fit_opts.scale_std = std::to_string(table.scale_std);
             }
         }
         return fit_opts;
@@ -815,8 +915,10 @@ struct ChunkedRun {
                          components.end());
         fits.clear();
         fits.reserve(components.size());
+        fit_optional_failures = 0;
         for (int component : components) {
             fits.push_back(fit_chunk_component(scratch_dir, component, fit_options_for(component)));
+            if (fits.back().ncv_failed) ++fit_optional_failures;
             run_control::test_interrupt_point("fit:" + std::to_string(component));
             release_free_heap();
         }
@@ -976,7 +1078,7 @@ struct ChunkedRun {
             seg_opts.iters = opts.segmentation.iters;
             seg_opts.iters_auto = opts.segmentation.iters_auto;
             seg_opts.expected_counts = opts.segmentation.expected_counts;
-            seg_opts.ncv = opts.plotting.ncv_method != "no";
+            seg_opts.ncv = opts.plotting.ncv_method != "no" && !(fit && fit->ncv_failed);
             seg_opts.resume = reuse_chunks;
             seg_opts.plot = args.plot;
             seg_opts.component = c;
@@ -1015,6 +1117,7 @@ struct ChunkedRun {
             return;
         }
         run_control::test_interrupt_point("stitch:" + std::to_string(c));
+        if (!split) spdlog::info("Segmentation complete: {} cells.", stitch.n_cells);
         run.summary.n_genes = static_cast<int>(piece.gene_names.size());
         run.summary.n_dims = piece.is_3d ? 3 : 2;
         run.summary.scale = piece_scale;
@@ -1102,55 +1205,61 @@ struct ChunkedRun {
         // finalisation's freed pages are returned first, so the stage does not
         // inherit its peak.
         release_free_heap();
+        bool ok = false;
         ChunkedReportOutputs reports;
-        try {
-            ChunkedReportInputs ri;
-            ri.scratch_dir = scratch_dir;
-            ri.output_dir = args.output;
-            ri.fits = fits;
-            ri.input_path = coordinates;
-            ri.command = cli_cmd;
-            ri.stains = stain_specs;
-            // The report states one scale: the run's (--scale), else the first piece's.
-            ri.scale = opts.segmentation.scale;
-            ri.scale_std = !fits.empty() && !fits.front().params.scale_std.empty()
-                ? fits.front().params.scale_std : opts.segmentation.scale_std;
-            ri.min_molecules_per_cell = opts.molecules.min_molecules_per_cell;
-            ri.confidence_nn_id = opts.molecules.confidence_nn_id;
-            ri.memory_limit = opts.chunks.memory_limit;
-            ri.peak_rss_bytes = process_peak_rss_bytes();
-            ri.notes = chunk_work.plan.notes;
-            ri.molecules = out_paths.segmented_df;
-            for (const auto& run : runs) {
-                if (!run.failure.empty()) continue;
-                ChunkReportComponentOutputs c;
-                c.component = run.id;
-                c.cell_offset = run.cell_offset;
-                c.qc = run.qc;
-                ri.components.push_back(std::move(c));
-            }
-            {
-                const MemoryStage report_stage("report", 0, 0, total_core_molecules);
-                reports = generate_chunked_reports(ri);
-            }
-            const std::string peak_token = "<!--run-peak-->";
-            const std::string peak = format_bytes(static_cast<double>(process_peak_rss_bytes()));
-            for (std::size_t at = reports.html.find(peak_token); at != std::string::npos;
-                 at = reports.html.find(peak_token, at + peak.size())) {
-                reports.html.replace(at, peak_token.size(), peak);
-            }
-            write_report_file(out_paths.report, reports.html, "report");
-            spdlog::info("HTML reports generated in {:.1f} s ({} of {} molecules in the report "
-                         "sample).", reports.seconds, format_count(static_cast<std::int64_t>(
-                             reports.sample_rows)), format_count(reports.total_molecules));
-            spdlog::info("Report stage peak RSS {} (run peak so far {}).",
-                         format_bytes(static_cast<double>(process_high_water_rss_bytes())),
-                         format_bytes(static_cast<double>(process_peak_rss_bytes())));
-            return true;
-        } catch (const std::exception& e) {
-            spdlog::error("The HTML reports are not written: {}", e.what());
-            return false;
+        spdlog::info("Generating HTML run report...");
+        ok = run_optional_output_stage(
+            "report", "the HTML report", "report.html is not written.", [&]() {
+                ChunkedReportInputs ri;
+                ri.scratch_dir = scratch_dir;
+                ri.output_dir = args.output;
+                ri.fits = fits;
+                ri.input_path = coordinates;
+                ri.command = cli_cmd;
+                ri.stains = stain_specs;
+                // The report states one scale: the run's (--scale), else the first piece's.
+                ri.scale = opts.segmentation.scale;
+                ri.scale_std = !fits.empty() && !fits.front().params.scale_std.empty()
+                    ? fits.front().params.scale_std : opts.segmentation.scale_std;
+                ri.min_molecules_per_cell = opts.molecules.min_molecules_per_cell;
+                ri.confidence_nn_id = opts.molecules.confidence_nn_id;
+                ri.memory_limit = opts.chunks.memory_limit;
+                ri.peak_rss_bytes = process_peak_rss_bytes();
+                ri.notes = chunk_work.plan.notes;
+                ri.molecules = out_paths.segmented_df;
+                for (const auto& run : runs) {
+                    if (!run.failure.empty()) continue;
+                    ChunkReportComponentOutputs c;
+                    c.component = run.id;
+                    c.cell_offset = run.cell_offset;
+                    c.qc = run.qc;
+                    ri.components.push_back(std::move(c));
+                }
+                {
+                    const MemoryStage report_stage("report", 0, 0, total_core_molecules);
+                    reports = generate_chunked_reports(ri);
+                }
+                const std::string peak_token = "<!--run-peak-->";
+                const std::string peak = format_bytes(static_cast<double>(process_peak_rss_bytes()));
+                for (std::size_t at = reports.html.find(peak_token); at != std::string::npos;
+                     at = reports.html.find(peak_token, at + peak.size())) {
+                    reports.html.replace(at, peak_token.size(), peak);
+                }
+            });
+        if (ok) {
+            ok = run_optional_output_stage(
+                "report:write", "the HTML report", "report.html is not written.", [&]() {
+                    write_report_file(out_paths.report, reports.html, "HTML report");
+                });
         }
+        if (!ok) return false;
+        spdlog::info("HTML reports generated in {:.1f} s ({} of {} molecules in the report "
+                     "sample).", reports.seconds, format_count(static_cast<std::int64_t>(
+                         reports.sample_rows)), format_count(reports.total_molecules));
+        spdlog::info("Report stage peak RSS {} (run peak so far {}).",
+                     format_bytes(static_cast<double>(process_high_water_rss_bytes())),
+                     format_bytes(static_cast<double>(process_peak_rss_bytes())));
+        return true;
     }
 
     /// The run's provenance record: the chunks block and, for several pieces,
@@ -1164,8 +1273,8 @@ struct ChunkedRun {
             write_run_info(out_paths.run_info, cli_cmd, n_threads, coordinates, opts.prior,
                            {{"chunks", chunks},
                             {"peak_rss_bytes", process_peak_rss_bytes()}});
-            spdlog::info("Results of the piece saved to '{}' in {} style ({} cells).", args.output,
-                         to_string(args.output_style), format_count(total_cells));
+            spdlog::info("Results saved to '{}' in {} style", args.output,
+                         to_string(args.output_style));
             return runs.front().exit_code;
         }
         nlohmann::json list = nlohmann::json::array();
@@ -1336,7 +1445,8 @@ struct ChunkedRun {
 
         const bool report_failed = args.plot && !write_reports();
         const int finish_rc = finish_run();
-        const int rc = finalize_rc != 0 ? finalize_rc : finish_rc;
+        int rc = finalize_rc != 0 ? finalize_rc : finish_rc;
+        if (rc == 0 && fit_optional_failures > 0) rc = kExitCompletedWithErrors;
         // The true peak of the whole process: every stage was measured with the
         // trace's VmHWM resets, which forget the earlier peaks, so this line (and
         // run_info.json) is the run's own answer, not a stage's.
