@@ -13,11 +13,14 @@ embedded once. Thumbnails and different-resolution views are distinct images.
 
 A run with [several tissue pieces](resources.md#split-runs) writes one
 `report.html` for the whole run, with the same tabs and sections as a
-monolith's plus a *Split run* section (pieces, chunks and shared parameters).
-There are no per-piece reports or `components/<id>/` directories. A
-multi-piece run may keep a sample of the molecules in the report when the run
-exceeds the report memory cap; the dataset insets then read the run's one
-merged molecule table to draw every molecule in their windows.
+monolith's plus a *Split run* section (pieces, chunks and shared parameters)
+when the run has more than one piece or a piece has more than one chunk. A
+single one-chunk piece has no *Split run* section or nav link and its report
+equals the monolith's apart from the recorded command line. There are no
+per-piece reports or `components/<id>/` directories. A multi-piece run may
+keep a sample of the molecules in the report when the run exceeds the report
+memory cap; the dataset insets then read the run's one merged molecule table
+to draw every molecule in their windows.
 
 ### Layout
 
@@ -66,8 +69,10 @@ the run keeps at most about 6 million molecules in the report sample (one in
 `ceil(molecules / cap)`, where `cap` is 6 M or the smaller value derived from
 `--memory-limit`), and the maps and displayed molecule counts are weighted to
 the full run. When the whole run fits the cap every molecule is kept, and a
-one-chunk piece's report is then the monolith's apart from the *Split run*
-section and the command. The dataset insets are the exception: once the windows are
+single one-chunk piece's report is then the monolith's apart from the recorded
+command line (on a default 6 GiB limit a one-chunk 2D report is first sampled
+above 6,000,000 molecules, the model's cap; never below 500,000). The dataset
+insets are the exception: once the windows are
 chosen from the sample, the report streams the chunks that meet them again and
 keeps every molecule inside (at most 400 000 per window; a denser window says
 "N of M molecules drawn" in its caption), so an inset never shows a sparse
@@ -75,10 +80,12 @@ stand-in for a dense window. The extra rows are bounded per window and do not
 grow with the run. The sample is a reporting device only: the outputs, the
 cell statistics, the QC maps over cells and every count are exact.
 
-The *Split run* section at the end of the Dataset Report tab shows the
-schematic of the tissue pieces and chunks (also `components.png`, with the
-piece and chunk ids), a table of the pieces and chunks, the shared parameters,
-the memory limit and the report sample, and the chunk planner's notes.
+The *Split run* section (present for a run with more than one piece or more
+than one chunk) at the end of the Dataset Report tab shows the schematic of
+the tissue pieces and chunks (also `components.png`, with the piece and chunk
+ids when a piece has more than one chunk), a table of the pieces and chunks,
+the shared parameters, the memory limit and the report sample, and the chunk
+planner's notes.
 
 The **Number of cells** convergence chart shows one trace per chunk: it plots
 the sum of the chunks' cell counts at each iteration. The per-iteration

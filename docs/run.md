@@ -74,9 +74,16 @@ formats, unassigned labels and the confidence-1 guarantee.
 
 Every run with a prior logs a `Prior diagnostics:` line: the prior type, the
 number of retained segments, the share of molecules inside the prior and the
-molecule bounding box (next to the mask size for image priors). A prior that
-covers less than 1 % of the molecules stops the run with a unit/origin hint
-instead of being ignored silently.
+molecule bounding box (next to the mask size for image priors), on the chunk
+line as in the monolith, together with the loader's `Parsed`, `Estimated scale
+from prior segmentation` and `Using prior-aware n_cells_init` lines. A prior
+that covers less than 1 % of the molecules stops the run with a unit/origin
+hint instead of being ignored silently. A single one-chunk piece logs the
+monolith's user-facing lines (loaded transcripts, scale and `scale_std`, Morton
+order, convergence/stop/stability/expected counts, NCV calibration and
+averaging variance, per-flag QC lines and one `Saving …` line per output); the
+chunk plan, store, fit and stage-timing lines are additions, and per-iteration
+EM lines are at debug like the monolith's.
 
 ## Use a config
 
@@ -88,7 +95,10 @@ baysor run -c config.toml -o out --threads 8 molecules.csv
 
 The config must provide `min_molecules_per_cell` and a scale or prior. Protocol
 [presets](configuration.md#protocol-presets) provide starting points; they
-are downloaded separately from the binary.
+are downloaded separately from the binary. The parameter dump records the
+resolved plotting defaults (for example `gene_composition_neighborhood`);
+invalid `polygon_style`, `max_z_slices` or `ncv_method` values stop the run
+before loading or planning with exit code 1.
 
 ## Inspect the results
 
@@ -151,7 +161,8 @@ values oscillate with period 3). The bar is redrawn a few times per second at
 most and is cleared and redrawn around log messages so it is never garbled.
 
 Redirected output (`baysor run … > out.log`, `nohup`, SLURM) and the log file
-(`segmentation_log.log` / `run.log`) contain no per-iteration lines; they keep
+(`segmentation_log.log` / `run.log`) contain no per-iteration lines, on the
+chunk line as in the monolith; they keep
 the stage start and end lines, the end-of-run stability line and the save
 messages.
 Two environment variables control the behaviour:

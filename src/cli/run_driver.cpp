@@ -395,6 +395,16 @@ int cmd_run(
         components = report_tissue_components(coordinates, opts, args.output, opts.plotting.ncv_method, args.plot,
                                               n_threads);
     }
+    const bool composition_k_auto = opts.plotting.gene_composition_neighborhood <= 0;
+    if (components) {
+        // Resolve the plotting options and their checks before the chunk plan
+        // and the store (the params dump records the resolved values), with the
+        // monolith's error wording for an invalid value.
+        set_stage("loading data");
+        fill_and_check_plotting_options(opts.plotting, opts.molecules.min_molecules_per_cell,
+                                        components->n_genes);
+        save_params_toml(opts, cli_cmd, out_paths.params_dump);
+    }
     std::optional<ChunkPreparation> chunk_work;
     if (components &&
         (opts.chunks.enabled || components->det.components.size() >= 2)) {
@@ -403,6 +413,7 @@ int cmd_run(
         // runs as before.
         set_stage("planning the chunks");
         chunk_work = prepare_chunks(*components, coordinates, opts, /*need_tables=*/true);
+        if (chunk_work) chunk_work->auto_composition_neighborhood = composition_k_auto;
     }
     if (chunk_work && chunk_work->needed &&
         (opts.segmentation.cluster_method == ClusterMethod::Louvain ||
@@ -459,6 +470,8 @@ int dry_run(
     TissueDetection tissue = detect_tissue(coordinates, opts, opts.plotting.ncv_method, args.plot,
                                            n_threads);
     const DatasetSummary& summary = tissue.summary;
+    fill_and_check_plotting_options(opts.plotting, opts.molecules.min_molecules_per_cell,
+                                    summary.n_genes);
     const std::optional<ComponentDetection>& components = tissue.det;
     const int n_dims = summary.has_z ? 3 : 2;
     const ResourceEstimate estimate = estimate_for_run(

@@ -4,11 +4,38 @@
 #include "baysor/utils/general.h"
 
 #include <spdlog/spdlog.h>
+#include <fmt/format.h>
 
 #include <cstdio>
+#include <sstream>
 #include <string>
 
 namespace baysor {
+
+PriorFigures count_active_prior_labels(const std::vector<std::int64_t>& per_label,
+                                       int min_molecules_per_segment,
+                                       std::int64_t total) {
+    PriorFigures figures;
+    figures.total = total;
+    figures.labels_read = true;
+    for (const std::int64_t count : per_label) {
+        if (count <= 0) continue;
+        if (min_molecules_per_segment > 0 && count < min_molecules_per_segment) continue;
+        figures.labelled += count;
+        ++figures.segments;
+    }
+    return figures;
+}
+
+std::string format_molecule_bbox(const MoleculeBox& box, bool include_z) {
+    if (!box.valid) return {};
+    std::ostringstream bbox;
+    bbox << ", molecule bbox x=[" << fmt::format("{:.4g}", box.x_min) << ", "
+         << fmt::format("{:.4g}", box.x_max) << "], y=[" << fmt::format("{:.4g}", box.y_min)
+         << ", " << fmt::format("{:.4g}", box.y_max) << "]";
+    if (include_z) bbox << ", z=[" << box.z_min << ", " << box.z_max << "]";
+    return bbox.str();
+}
 
 void log_prior_diagnostics(PriorInputType type, const PriorFigures& figures,
                            const std::string& extent) {

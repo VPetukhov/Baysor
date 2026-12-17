@@ -53,7 +53,8 @@ PriorBounds compute_molecule_bounds(
 /// Drops the polygons whose box does not overlap the molecules' box.
 void filter_boundary_polygons_to_molecule_bounds(
     std::vector<BoundaryPolygon>& polygons,
-    const PriorBounds& bounds)
+    const PriorBounds& bounds,
+    bool log = true)
 {
     if (!bounds.valid || polygons.empty()) return;
     const std::size_t before = polygons.size();
@@ -65,9 +66,11 @@ void filter_boundary_polygons_to_molecule_bounds(
                        poly.max_y < bounds.min_y || poly.min_y > bounds.max_y;
             }),
         polygons.end());
-    spdlog::info("{} of {} boundary polygons overlap the molecules' bounds "
-                 "[x=({:.2f}, {:.2f}), y=({:.2f}, {:.2f})]",
-                 polygons.size(), before, bounds.min_x, bounds.max_x, bounds.min_y, bounds.max_y);
+    if (log) {
+        spdlog::info("{} of {} boundary polygons overlap the molecules' bounds "
+                     "[x=({:.2f}, {:.2f}), y=({:.2f}, {:.2f})]",
+                     polygons.size(), before, bounds.min_x, bounds.max_x, bounds.min_y, bounds.max_y);
+    }
 }
 
 bool point_in_polygon(const BoundaryPolygon& poly, double x, double y) {
@@ -118,7 +121,7 @@ std::vector<int> number_label_ids(const std::vector<std::string>& text) {
     return labels;
 }
 
-std::vector<BoundaryPolygon> load_boundary_polygons(const std::string& path) {
+std::vector<BoundaryPolygon> load_boundary_polygons(const std::string& path, bool log = true) {
     /// `label_id` when the table has it, else the `cell_id` text.
     const auto columns = peek_table_columns(path);
     const bool has_label_id = std::any_of(columns.begin(), columns.end(),
@@ -129,7 +132,7 @@ std::vector<BoundaryPolygon> load_boundary_polygons(const std::string& path) {
     const std::vector<double> vy = column_numbers(arrays[1], "vertex_y");
     const std::vector<int> labels = has_label_id
         ? number_label_ids(column_text(arrays[2]))
-        : encode_prior_labels(column_text(arrays[2]), "");
+        : encode_prior_labels(column_text(arrays[2]), "", 0, log);
 
     if (vx.size() != vy.size() || vx.size() != labels.size()) {
         throw std::runtime_error("Boundary file columns have inconsistent lengths: " + path); // GCOVR_EXCL_LINE: unreachable
@@ -249,18 +252,19 @@ std::vector<int> assign_molecules_to_boundaries(
 
 struct BoundaryPriorLabeler::Impl {
     BoundaryQuery query;
-    explicit Impl(const std::string& path, const PriorBounds* bounds)
+    explicit Impl(const std::string& path, const PriorBounds* bounds, bool log)
         : query([&]() {
-              auto polygons = load_boundary_polygons(path);
+              auto polygons = load_boundary_polygons(path, log);
               if (bounds != nullptr && bounds->valid) {
-                  filter_boundary_polygons_to_molecule_bounds(polygons, *bounds);
+                  filter_boundary_polygons_to_molecule_bounds(polygons, *bounds, log);
               }
               return polygons;
           }()) {}
 };
 
-BoundaryPriorLabeler::BoundaryPriorLabeler(const std::string& path, const PriorBounds* bounds)
-    : impl_(std::make_unique<Impl>(path, bounds)) {}
+BoundaryPriorLabeler::BoundaryPriorLabeler(const std::string& path, const PriorBounds* bounds,
+                                           bool log)
+    : impl_(std::make_unique<Impl>(path, bounds, log)) {}
 BoundaryPriorLabeler::~BoundaryPriorLabeler() = default;
 int BoundaryPriorLabeler::label(double x, double y) const { return impl_->query.label_at(x, y); }
 
@@ -333,7 +337,8 @@ void filter_segmentation_labels(std::vector<int>& labels, int min_molecules_per_
 std::vector<int> encode_prior_labels(
     const std::vector<std::string>& raw_values,
     const std::string& unassigned_label,
-    int min_molecules_per_segment
+    int min_molecules_per_segment,
+    bool log
 ) {
     const std::int64_t n = static_cast<std::int64_t>(raw_values.size());
 
@@ -367,14 +372,16 @@ std::vector<int> encode_prior_labels(
         }
     }
 
-    if (n_unassigned == 0) {
+    if (log && n_unassigned == 0) {
         spdlog::warn("No unassigned molecules found in the prior segmentation. "
                       "Did you specify the unassigned label correctly ('{}')?",
                       unassigned_label);
     }
 
-    spdlog::info("Parsed {} prior segments ({} unassigned molecules)", // GCOVR_EXCL_LINE: gcov artifact
-                 sorted_labels.size(), n_unassigned);
+    if (log) {
+        spdlog::info("Parsed {} prior segments ({} unassigned molecules)", // GCOVR_EXCL_LINE: gcov artifact
+                     sorted_labels.size(), n_unassigned);
+    }
 
     // Filter small segments
     filter_segmentation_labels(result, min_molecules_per_segment);
@@ -555,15 +562,16 @@ static std::vector<uint8_t> read_tiff_mask_uint8_window(
     const std::string& path,
     const TiffWindow& window,
     uint16_t& out_bps,
-    bool& has_multiple_nonzero_values)
+    bool& has_multiple_nonzero_values,
+    bool log = true)
 {
     auto [tif, full_w, full_h, bps] = open_tiff_with_metadata(path);
     out_bps = bps;
     has_multiple_nonzero_values = false;
 
-    if (window.is_full_image()) {
+    if (log && window.is_full_image()) {
         spdlog::info("Loading TIFF mask: {}x{}, {} bits/sample", full_w, full_h, bps);
-    } else {
+    } else if (log) {
         spdlog::info( // GCOVR_EXCL_LINE: gcov artifact
             "Loading TIFF mask window: {}x{} from full {}x{} (rows {}:{}, cols {}:{}), {} bits/sample",
             window.width(), window.height(), full_w, full_h,
@@ -647,7 +655,7 @@ struct ImagePriorLabeler::Impl {
         bps = bits;
     }
 
-    void prepare(const PriorImageWindow& w) {
+    void prepare(const PriorImageWindow& w, bool log) {
         window = w;
         prepared = true;
         empty_ = true;
@@ -665,19 +673,19 @@ struct ImagePriorLabeler::Impl {
         tw.col1 = w.col1;
         std::uint16_t read_bps = bps;
         bool has_multiple = false;
-        auto mask = read_tiff_mask_uint8_window(path, tw, read_bps, has_multiple);
+        auto mask = read_tiff_mask_uint8_window(path, tw, read_bps, has_multiple, log);
         bps = read_bps;
         if (has_multiple) {
             multi = true;
-            load_multi_label_window(tw);
+            load_multi_label_window(tw, log);
         } else {
-            build_binary_components(mask);
+            build_binary_components(mask, log);
         }
         empty_ = false;
     }
 
-    void build_binary_components(const std::vector<std::uint8_t>& mask) {
-        spdlog::info("Binary TIFF mask detected; running connected-component labelling...");
+    void build_binary_components(const std::vector<std::uint8_t>& mask, bool log) {
+        if (log) spdlog::info("Binary TIFF mask detected; running connected-component labelling...");
         const std::size_t total = static_cast<std::size_t>(width) * height;
         cc.assign(total, 0);
         cc_area.assign(1, 0);
@@ -712,11 +720,11 @@ struct ImagePriorLabeler::Impl {
         cc_label.assign(static_cast<std::size_t>(next_cc) + 1, 0);
         label_area.assign(1, 0);
         next_label = 0;
-        spdlog::info("Connected-component labelling: {} nuclei found", next_cc);
+        if (log) spdlog::info("Connected-component labelling: {} nuclei found", next_cc);
     }
 
-    void load_multi_label_window(const TiffWindow& tw) {
-        spdlog::info("Multi-label TIFF mask detected; preserving label values...");
+    void load_multi_label_window(const TiffWindow& tw, bool log) {
+        if (log) spdlog::info("Multi-label TIFF mask detected; preserving label values...");
         auto [tif, tiff_width, tiff_height, tiff_bps] = open_tiff_with_metadata(path);
         if (tiff_width != full_width || tiff_height != full_height) {
             TIFFClose(tif); // GCOVR_EXCL_LINE: unreachable
@@ -802,7 +810,7 @@ ImagePriorLabeler::ImagePriorLabeler(const std::string& path)
 ImagePriorLabeler::~ImagePriorLabeler() = default;
 std::uint32_t ImagePriorLabeler::full_width() const { return impl_->full_width; }
 std::uint32_t ImagePriorLabeler::full_height() const { return impl_->full_height; }
-void ImagePriorLabeler::prepare(const PriorImageWindow& window) { impl_->prepare(window); }
+void ImagePriorLabeler::prepare(const PriorImageWindow& window, bool log) { impl_->prepare(window, log); }
 int ImagePriorLabeler::label(double x, double y) { return impl_->label_at(x, y); }
 std::size_t ImagePriorLabeler::area(int label) const {
     if (!impl_->prepared || impl_->empty_) return 0;

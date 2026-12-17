@@ -2531,6 +2531,9 @@ void finish_prior_tables(const ChunkScanSpec& spec, const std::vector<ComponentA
             }
             try {
                 std::tie(table.scale, table.scale_std) = estimate_scale_from_image_areas(areas);
+                if (table.scale > 0)
+                    spdlog::info("Estimated scale from prior segmentation: {:.2f} (std: {:.2f})",
+                                 table.scale, table.scale_std);
             } catch (const std::exception& e) {
                 spdlog::warn("Could not estimate scale from prior: {}", e.what());
                 table.scale = -1.0;
@@ -2560,6 +2563,9 @@ void finish_prior_tables(const ChunkScanSpec& spec, const std::vector<ComponentA
             mat(2, static_cast<Eigen::Index>(i)) = sum.gz / n_cell;
         }
         std::tie(table.scale, table.scale_std) = scale_from_centres(mat);
+        if (table.scale > 0 && table.scale_std >= 0)
+            spdlog::info("Estimated scale from prior segmentation: {:.2f} (std: {:.2f})",
+                         table.scale, table.scale_std);
     }
 }
 
@@ -2605,12 +2611,13 @@ struct ImageLabelerBatch {
     std::vector<ImagePriorLabeler*> by_component;
 
     ImageLabelerBatch(const std::string& path, const std::vector<int>& batch,
-                      const std::vector<PriorImageWindow>& windows, int max_component)
+                      const std::vector<PriorImageWindow>& windows, int max_component,
+                      bool log = true)
         : by_component(static_cast<std::size_t>(max_component) + 1, nullptr) {
         labelers.reserve(batch.size());
         for (int c : batch) {
             labelers.push_back(std::make_unique<ImagePriorLabeler>(path));
-            labelers.back()->prepare(windows[idx(c)]);
+            labelers.back()->prepare(windows[idx(c)], log);
             by_component[idx(c)] = labelers.back().get();
         }
     }
@@ -2777,7 +2784,7 @@ ChunkTableResult scan_chunk_tables(const ChunkScanSpec& spec) {
     if (boundary_prior) {
         const PriorBounds bounds = grid_prior_bounds(spec.plan_grid, max_component);
         boundary_scan_labeler = std::make_unique<BoundaryPriorLabeler>(
-            spec.prior.path, bounds.valid ? &bounds : nullptr);
+            spec.prior.path, bounds.valid ? &bounds : nullptr, /*log=*/false);
         pending.resize(static_cast<std::size_t>(max_component) + 1);
     }
     auto accumulate_file_prior = [&](ComponentAcc& a, int label, double x, double y, double z,
@@ -2925,6 +2932,10 @@ ChunkTableResult scan_chunk_tables(const ChunkScanSpec& spec) {
             prior_cols.transcript_id = prior_cols.confidence = prior_cols.cluster = false;
             for (const auto& components : batches) {
                 ImageLabelerBatch batch(spec.prior.path, components, windows, max_component);
+                if (!batch.labelers.empty()) {
+                    result.image_multi_label =
+                        result.image_multi_label || batch.labelers.front()->multi_label();
+                }
                 input.for_each_row(prior_cols, [&](const TableRow& row) {
                     const int c = spec.components.component_of(row.x, row.y);
                     if (c <= 0 || c > max_component) return;
@@ -3486,6 +3497,20 @@ ChunkStoreMeta write_chunk_store(const ChunkPlan& plan, const ChunkScanSpec& spe
 
     MoleculeTable input(spec.input, spec.molecules);
     std::int64_t unique_molecules = 0;
+    const bool track_bounds = spec.prior.type != PriorInputType::None;
+    meta.component_bounds.assign(static_cast<std::size_t>(max_component) + 1, MoleculeBox{});
+    auto add_box = [](MoleculeBox& b, double x, double y, double z) {
+        if (!b.valid) {
+            b.valid = true;
+            b.x_min = b.x_max = x;
+            b.y_min = b.y_max = y;
+            b.z_min = b.z_max = z;
+            return;
+        }
+        b.x_min = std::min(b.x_min, x); b.x_max = std::max(b.x_max, x);
+        b.y_min = std::min(b.y_min, y); b.y_max = std::max(b.y_max, y);
+        b.z_min = std::min(b.z_min, z); b.z_max = std::max(b.z_max, z);
+    };
     // The exact halo: a chunk is written only when the molecule itself is
     // within halo_um of the chunk's territory or of one of its snapped cells'
     // own boxes.
@@ -3561,6 +3586,10 @@ ChunkStoreMeta write_chunk_store(const ChunkPlan& plan, const ChunkScanSpec& spe
                                      std::to_string(row.y) + ") is in no chunk");
         }
         note_z(kept_z[idx(c)], row.z);
+        if (track_bounds) {
+            add_box(meta.component_bounds[idx(c)], row.x, row.y, row.z);
+            add_box(meta.molecule_bounds, row.x, row.y, row.z);
+        }
         unique_molecules++;
         ChunkStoreRow record;
         record.x = row.x;
@@ -3611,7 +3640,7 @@ ChunkStoreMeta write_chunk_store(const ChunkPlan& plan, const ChunkScanSpec& spe
             }
             const auto batches = image_window_batches(batch_windows, spec.memory_limit_bytes);
             for (const auto& components : batches) {
-                ImageLabelerBatch batch(spec.prior.path, components, windows, max_component);
+                ImageLabelerBatch batch(spec.prior.path, components, windows, max_component, /*log=*/false);
                 input.for_each_row(scan_cols, [&](const TableRow& row) {
                     process_row(row, &batch.by_component, nullptr);
                 });
@@ -3678,6 +3707,7 @@ ChunkStoreMeta write_chunk_store(const ChunkPlan& plan, const ChunkScanSpec& spe
                                store_json(meta).dump(1) + "\n");
     return meta;
 }
+
 
 // ============================================================================
 // Reading a store
@@ -3887,6 +3917,38 @@ bool ChunkRowStream::next() {
     layout_.decode(block_.data() + block_pos_ * layout_.bytes, row_);
     ++block_pos_;
     return true;
+}
+
+void compute_chunk_store_bounds(const std::string& dir, ChunkStoreMeta* meta) {
+    meta->molecule_bounds = MoleculeBox{};
+    meta->component_bounds.assign(meta->components.size() > 0
+                                      ? static_cast<std::size_t>(meta->components.back().id) + 1
+                                      : 1,
+                                  MoleculeBox{});
+    auto add_box = [](MoleculeBox& b, double x, double y, double z) {
+        if (!b.valid) {
+            b.valid = true;
+            b.x_min = b.x_max = x;
+            b.y_min = b.y_max = y;
+            b.z_min = b.z_max = z;
+            return;
+        }
+        b.x_min = std::min(b.x_min, x); b.x_max = std::max(b.x_max, x);
+        b.y_min = std::min(b.y_min, y); b.y_max = std::max(b.y_max, y);
+        b.z_min = std::min(b.z_min, z); b.z_max = std::max(b.z_max, z);
+    };
+    for (const auto& chunk : meta->chunks) {
+        ChunkRowStream rows(ChunkStore(dir), chunk.id);
+        while (rows.next()) {
+            if (!rows.row().core) continue;
+            const ChunkStoreRow& r = rows.row();
+            if (static_cast<std::size_t>(chunk.component) < meta->component_bounds.size()) {
+                add_box(meta->component_bounds[static_cast<std::size_t>(chunk.component)],
+                        r.x, r.y, r.z);
+            }
+            add_box(meta->molecule_bounds, r.x, r.y, r.z);
+        }
+    }
 }
 
 // ============================================================================

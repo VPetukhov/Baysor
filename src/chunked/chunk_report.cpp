@@ -1282,10 +1282,16 @@ ChunkedReportOutputs generate_chunked_reports(const ChunkedReportInputs& inputs)
     ri.stains = inputs.stains;
     ri.molecule_weight = weight;
     ri.total_molecules = total_core;
-    ri.extra_sections_html = split_section_html(
-        meta, inputs, total_core, sample_rows, weight,
-        main_fit != nullptr ? main_fit->component : 0,
-        main_fit != nullptr ? main_fit->n_molecules : 0);
+    // The Split run section (schematic, piece/chunk table, plan notes) and its
+    // nav link appear only when the run has more than one piece or a piece
+    // with more than one chunk; a single one-chunk piece gets the monolith's
+    // report unchanged.
+    if (meta.components.size() > 1 || report_chunks.size() > 1) {
+        ri.extra_sections_html = split_section_html(
+            meta, inputs, total_core, sample_rows, weight,
+            main_fit != nullptr ? main_fit->component : 0,
+            main_fit != nullptr ? main_fit->n_molecules : 0);
+    }
 
     out.html = generate_report(ri);
     out.seconds = std::chrono::duration<double>(clock::now() - t0).count();

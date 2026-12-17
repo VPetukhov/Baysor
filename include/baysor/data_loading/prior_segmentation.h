@@ -31,7 +31,8 @@ bool is_unassigned_prior_value(const std::string& value, const std::string& unas
 std::vector<int> encode_prior_labels(
     const std::vector<std::string>& raw_values,
     const std::string& unassigned_label = "0",
-    int min_molecules_per_segment = 0
+    int min_molecules_per_segment = 0,
+    bool log = true
 );
 
 /// A prior loaded from a TIFF label mask.
@@ -112,7 +113,7 @@ public:
     std::uint32_t full_height() const;
     /// Load the mask window and prepare its labels. A window without valid
     /// pixels labels every molecule 0.
-    void prepare(const PriorImageWindow& window);
+    void prepare(const PriorImageWindow& window, bool log = true);
     /// The label of one molecule (0 outside the window or the mask).
     int label(double x, double y);
     /// The pixel area of a label (binary components: the assigned label;
@@ -132,7 +133,8 @@ private:
 /// ownership (smallest bounding box) and label numbering.
 class BoundaryPriorLabeler {
 public:
-    explicit BoundaryPriorLabeler(const std::string& path, const PriorBounds* bounds = nullptr);
+    explicit BoundaryPriorLabeler(const std::string& path, const PriorBounds* bounds = nullptr,
+                                  bool log = true);
     ~BoundaryPriorLabeler();
     BoundaryPriorLabeler(const BoundaryPriorLabeler&) = delete;
     BoundaryPriorLabeler& operator=(const BoundaryPriorLabeler&) = delete;

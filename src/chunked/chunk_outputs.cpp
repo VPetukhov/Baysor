@@ -543,13 +543,20 @@ FinalChunkStats finalize_one_chunk(const std::string& dir, const ChunkStoreChunk
     }
     const bool parquet = options.output_style == OutputStyle::Parquet;
     if (parquet || options.polygon_format != PolygonFormat::None || options.plot) {
+        if (options.log && n_chunks == 1 && !z_breaks.empty()) {
+            spdlog::warn("Too many z values (more than {}). Binning z-stack into {} layers "
+                         "for polygon estimation. Increase the [plotting] max_z_slices "
+                         "option to use more layers.",
+                         options.max_z_slices, options.max_z_slices);
+        }
         // An optional stage like the monolith's: a failure is logged and the piece's other
         // outputs are written; the marker then says so, and --resume traces the polygons of
         // the chunk again.
         const bool polygons_ok = run_optional_output_stage(
             "polygons", "cell polygons", "The polygon files are not written.", [&]() {
         PolygonStack stack = boundary_polygons_auto<NarrowMoleculeIndex>(
-            pos, poly_assign, /*estimate_per_z=*/is_3d, /*verbose=*/false,
+            pos, poly_assign, /*estimate_per_z=*/is_3d,
+            /*verbose=*/options.log && n_chunks == 1,
             options.max_z_slices, options.polygon_style,
             z_breaks.empty() ? nullptr : &z_breaks);
         const PolygonCollection& joined = stack.front().second;
@@ -1259,6 +1266,7 @@ ChunkFinalizeRunResult finalize_run_impl(const std::string& dir,
         std::optional<MemoryStage> stage;
         stage.emplace("molecule table", pieces.front().component, 0, total_molecules);
         run_control::set_stage("writing the molecule table");
+        if (options.log) spdlog::info("Saving segmented molecule table...");
         run_control::test_fail_point("molecule_table");
         MoleculeTableColumns columns = pieces.front().molecule_columns;
         for (const auto& p : pieces) {
@@ -1313,6 +1321,7 @@ ChunkFinalizeRunResult finalize_run_impl(const std::string& dir,
         std::optional<MemoryStage> stage;
         stage.emplace("cell stats", pieces.front().component, 0, total_molecules);
         run_control::set_stage("writing the cell stats");
+        if (options.log) spdlog::info("Saving cell stats...");
         run_control::test_fail_point("cell_stats");
         CellStatsColumns columns = pieces.front().cell_columns;
         for (const auto& p : pieces) {
@@ -1349,12 +1358,18 @@ ChunkFinalizeRunResult finalize_run_impl(const std::string& dir,
         for (const auto& p : pieces) {
             spdlog::info("QC flags: {}/{} cells flagged", p.result.qc_summary.n_flagged_cells,
                          p.result.n_cells);
+            for (const auto& [flag_name, flag_count] : p.result.qc_summary.per_flag) {
+                spdlog::info("  QC flag '{}': {} cell(s) ({:.1f}%)", flag_name, flag_count,
+                             100.0 * static_cast<double>(flag_count) /
+                                 static_cast<double>(std::max(1, p.result.n_cells)));
+            }
         }
     }
     {
         const bool parquet = options.output_style == OutputStyle::Parquet;
         const bool want_polygons = parquet || options.polygon_format != PolygonFormat::None;
         if (want_polygons) {
+            if (options.log) spdlog::info("Saving cell polygons...");
             std::optional<MemoryStage> stage;
             stage.emplace("polygons", pieces.front().component, 0, total_molecules);
             std::vector<ComponentFile> files_2d, files_3d;
@@ -1421,6 +1436,7 @@ ChunkFinalizeRunResult finalize_run_impl(const std::string& dir,
         std::optional<MemoryStage> stage;
         stage.emplace("count matrices", pieces.front().component, 0, total_molecules);
         run_control::set_stage("writing the count matrix");
+        if (options.log) spdlog::info("Saving count matrix...");
         run_control::test_fail_point("counts");
         const bool loom_flags =
             options.output_style != OutputStyle::Parquet && options.count_matrix_format != "tsv";

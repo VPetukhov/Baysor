@@ -343,6 +343,9 @@ struct ChunkComponentFit {
     int ncv_anchors = 0;
     std::int64_t ncv_candidates = 0;
     bool ncv_fitted = false;
+    /// The optional NCV stage failed (logged as the monolith's optional stage);
+    /// the piece is segmented without colours and the run exits with code 3.
+    bool ncv_failed = false;
     /// The MRF fit's I/O: bytes read and written in one pass over the chunks
     /// (the graph, the inputs and the probabilities), and the totals.
     std::int64_t profile_bytes_per_iteration = 0;

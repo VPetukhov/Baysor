@@ -98,6 +98,24 @@ All notable changes to the C++ line of Baysor are documented here.
 
 ### Changed
 
+- **A single one-chunk piece run through the chunk line looks like the
+  monolith to the user.** Its prior diagnostics (the retained-label counts and
+  the molecule bounding box), the loader's prior lines, `scale` and
+  `scale_std`, Morton-order, convergence, stability, expected-count, NCV
+  calibration/variance and per-flag QC log lines keep the monolith's wording
+  and values; the parameter dump records resolved plotting defaults and omits
+  `[chunks]` unless a chunk option differs from its default; `components.json`
+  and `components.png` have no chunk block, chunk id or plan notes; and the
+  report has no *Split run* section, nav link or image-id shift (that section
+  appears only for a run with more than one piece or a piece with more than
+  one chunk). A prior-estimated scale with standard deviation 0 now keeps
+  `scale_std = "0.000000"` as in the monolith (it was replaced by the default
+  25%, which changed the results of such prior runs). A failed NCV stage is an
+  optional stage with the monolith's message and exit code 3. Per-iteration
+  EM lines are at debug on the chunk line too. Every chunk-line run's
+  `run_info.json` now carries the `chunks` block and `peak_rss_bytes` (a
+  one-chunk single piece included); see
+  [Output file formats](https://kharchenkolab.github.io/Baysor/latest/output_files/).
 - **Every multi-piece run goes through the chunk store and writes the merged
   output files directly.** With two or more tissue pieces, a small piece is
   one chunk and a large piece is cut into chunks; the run writes one molecule
