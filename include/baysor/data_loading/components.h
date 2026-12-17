@@ -60,8 +60,6 @@ struct ComponentParams {
     // Grid-only tissue mask (REPORT-2 §3): the sparse molecules of an ambient
     // cloud are removed from the tissue map before the pieces are linked, so
     // that a cloud on the glass does not join separate pieces.
-    /// Apply the mask at all (`--no-component-mask` turns it off).
-    bool mask = true;
     /// Side of the fine count grid the mask is fitted on (coordinate units).
     double mask_bin = 2.0;
     /// The fine grid is coarsened by powers of two while its bounding box
@@ -234,7 +232,8 @@ struct ComponentDetection {
 /// Detect the components of a density grid, with the grid-only tissue mask
 /// when `fine` is given: `grid` holds all molecules (the size rule and every
 /// molecule count), `fine` the 2 µm cells the mask is fitted on and applied to.
-/// With `fine == nullptr` or `!params.mask` there is no mask.
+/// The run always passes `fine`; `fine == nullptr` is an internal test form
+/// that tests the partition without the mask.
 ComponentDetection detect_components(const DensityGrid& grid, const FineGrid* fine,
                                      const ComponentParams& params);
 

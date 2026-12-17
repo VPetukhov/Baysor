@@ -711,7 +711,6 @@ RunOptions load_config(const std::string& path, const RunOptions& base) {
         auto& sec = section("components");
         opts.components.detect = toml_get_bool(sec, "detect", opts.components.detect);
         opts.components.gap = toml_get_double(sec, "gap", opts.components.gap);
-        opts.components.mask = toml_get_bool(sec, "mask", opts.components.mask);
     }
 
     // [chunks]
@@ -863,7 +862,6 @@ std::string params_toml_string(const RunOptions& opts, const std::string& cli_cm
         f << "\n[components]\n";
         f << "detect = " << (opts.components.detect ? "true" : "false") << "\n";
         f << "gap = " << opts.components.gap << "\n";
-        f << "mask = " << (opts.components.mask ? "true" : "false") << "\n";
     }
     if (!chunk_options_are_default(opts.chunks)) {
         f << "\n[chunks]\n";
@@ -878,7 +876,7 @@ std::string params_toml_string(const RunOptions& opts, const std::string& cli_cm
 
 bool component_options_are_default(const ComponentOptions& opts) {
     const ComponentOptions def;
-    return opts.detect == def.detect && opts.gap == def.gap && opts.mask == def.mask;
+    return opts.detect == def.detect && opts.gap == def.gap;
 }
 
 void save_params_toml(const RunOptions& opts, const std::string& cli_cmd,

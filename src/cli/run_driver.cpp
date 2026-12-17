@@ -189,8 +189,8 @@ TissueDetection detect_tissue(const std::string& coordinates, const RunOptions& 
     const ComponentParams params = component_params(opts.components);
     FineGrid fine;
     const DensityGrid grid = scan_density_grid(coordinates, opts.molecules, params, &out.summary,
-                                              params.mask ? &fine : nullptr);
-    const ComponentDetection det = detect_components(grid, params.mask ? &fine : nullptr, params);
+                                              &fine);
+    const ComponentDetection det = detect_components(grid, &fine, params);
     out.plan_grid = chunk_grid_from_detection(det.grid, det);
     out.det = std::move(det);
     return out;

@@ -552,7 +552,6 @@ DensityGrid scan_density_grid(const std::string& path, const MoleculeInputOption
 ComponentParams component_params(const ComponentOptions& opts) {
     ComponentParams p;
     p.gap = opts.gap;
-    p.mask = opts.mask;
     return p;
 }
 
@@ -913,7 +912,7 @@ ComponentDetection detect_components(const DensityGrid& grid_all, const FineGrid
     // masked grid has the same bins, so the two are comparable.
     DensityGrid masked;
     const DensityGrid* signal = &grid_all;
-    if (fine != nullptr && params.mask && !fine->counts.empty()) {
+    if (fine != nullptr && !fine->counts.empty()) {
         const std::vector<std::uint32_t> local = local_count_sums(*fine, mask_window(params));
         det.mask = mask_cut_with(*fine, params, &local);
         det.mask.computed = true;

@@ -558,9 +558,6 @@ void register_subcommands(CLI::App& app, CliArgs& args, RunOptions& opts, bool h
     add_flag_off(opts_run, "--no-components", opts.components.detect,
         "Do not look for disconnected tissue pieces: segment the whole dataset in one run "
         "(no multi-piece run, no components.png / components.json)");
-    add_flag_off(opts_run, "--no-component-mask", opts.components.mask,
-        "Do not remove the sparse molecules of ambient RNA from the tissue map before the "
-        "pieces are linked (the mask is on by default)");
     opts_run->add_option("--memory-limit", args.run_memory_limit,
         "Memory limit of one chunk (default 6G, a fixed plan for a 16 GB machine): a chunk's "
         "core + halo is predicted to run within it in every per-chunk stage, and the chunk "

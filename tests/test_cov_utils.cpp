@@ -739,6 +739,7 @@ TEST(ConfigValues, RemovedChunkAndComponentKeysAreRejected) {
         {"[chunks]\nenabled = false\n", "enabled"},
         {"[chunks]\ntarget = 0.8\n", "target"},
         {"[chunks]\nprior_cells = false\n", "prior_cells"},
+        {"[components]\nmask = false\n", "mask"},
     };
     for (const auto& c : cases) {
         EXPECT_THROW_MSG(load_config_text(c.toml), std::runtime_error,

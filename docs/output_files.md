@@ -367,8 +367,8 @@ the components closer than twice the gap threshold. `reference_count` is the
 bin count of the median molecule; bins with at least `tissue_threshold`
 molecules (alone and on average over their 3 × 3 neighbourhood) are tissue.
 
-`mask` is the [ambient-RNA mask](resources.md#tissue-pieces) and is absent when
-the mask is off (`--no-component-mask`). `local_count_cut` keeps the 2 µm cells
+`mask` is the [ambient-RNA mask](resources.md#tissue-pieces); it is always
+fitted by a run. `local_count_cut` keeps the 2 µm cells
 whose local count (over `window` × `window` cells of `bin` units) reaches it,
 `rho_cut` is that count as molecules per square unit, `signal_mean_um` the mean
 equivalent neighbour distance of the fitted signal component (the cut is at

@@ -35,8 +35,8 @@ All notable changes to the C++ line of Baysor are documented here.
   and segmented one at a time, which bounds the memory of a multi-piece slide.
   A run writes `components.png` and `components.json` and merges the pieces'
   outputs with `component` columns and unique cell names; `--no-components`
-  segments everything in one run. The piece gap is the `[components] gap`
-  config key. A piece that fails a check of its input
+  segments everything in one run; the ambient-RNA mask is always on, and the
+  piece gap is the `[components] gap` config key. A piece that fails a check of its input
   (for example a prior that covers none of its molecules) is reported and left
   out of the merged files; the other pieces are merged and the run exits with
   code 3. See

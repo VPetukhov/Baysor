@@ -446,8 +446,7 @@ How the pieces are found:
   to the component whose tissue starts first in row-major order (smaller y,
   then smaller x).
 
-**The ambient-RNA mask** (`[components] mask`, on by default; `--no-component-mask`
-keeps it off) removes sparse molecules from the tissue map before the pieces are
+**The ambient-RNA mask** (always on) removes sparse molecules from the tissue map before the pieces are
 linked, so that a cloud of ambient RNA on the glass does not join pieces that are
 otherwise apart. It is fitted on a 2-unit count grid that the same streaming pass
 fills, and it uses nothing else:
