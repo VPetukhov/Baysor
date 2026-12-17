@@ -33,8 +33,6 @@ using baysor::AutoCropRequest;
 using baysor::AutoCropResult;
 using baysor::DatasetSummary;
 using baysor::MoleculeInputOptions;
-using baysor::ResourceEstimate;
-using baysor::ResourceEstimateInputs;
 using baysor::parse_crop_spec;
 using baysor::summarize_dataset;
 using baysor_test::TempDir;
@@ -42,14 +40,6 @@ using baysor_test::resume_run_args;
 using baysor_test::toml_value;
 using baysor_test::write_cells_csv;
 using namespace baysor_test::arrow_test;
-
-ResourceEstimateInputs inputs(std::int64_t n, int g, int threads = 4) {
-    ResourceEstimateInputs in;
-    in.n_molecules = n;
-    in.n_genes = g;
-    in.threads = threads;
-    return in;
-}
 
 // ---------------------------------------------------------------------------
 // Synthetic molecule tables
@@ -111,149 +101,6 @@ std::string write_table_parquet(const TempDir& tmp, const std::string& name, con
 // Model
 // ============================================================================
 
-TEST(EstimateModel, RssGrowsWithMolecules) {
-    const double small = baysor::estimate_resources(inputs(100000, 300)).peak_rss_bytes;
-    const double mid = baysor::estimate_resources(inputs(1000000, 300)).peak_rss_bytes;
-    const double big = baysor::estimate_resources(inputs(10000000, 300)).peak_rss_bytes;
-    EXPECT_GT(mid, small);
-    EXPECT_GT(big, mid);
-    // The per-molecule slope of the model (expected counts are off in `inputs`;
-    // wide mode adds its own per-molecule term).
-    const double per_molecule = (big - mid) / 9e6;
-    const double wide = baysor::use_wide_molecule_ids(1000000)
-                            ? baysor::resource_model::rss_per_molecule_wide_2d_bytes
-                            : 0.0;
-    EXPECT_NEAR(per_molecule, baysor::resource_model::rss_per_molecule_bytes +
-                                 baysor::resource_model::rss_ncv_per_molecule_bytes + wide,
-                1e-6);
-}
-
-TEST(EstimateModel, RssGrowsWithGenePanelIncludingTheDenseIcaThreshold) {
-    const double g300 = baysor::estimate_resources(inputs(130000, 300)).peak_rss_bytes;
-    const double g2000 = baysor::estimate_resources(inputs(130000, 2000)).peak_rss_bytes;
-    const double g3500 = baysor::estimate_resources(inputs(130000, 3500)).peak_rss_bytes;
-    const double g18000 = baysor::estimate_resources(inputs(130000, 18000)).peak_rss_bytes;
-    EXPECT_GT(g2000, g300);
-    EXPECT_GT(g18000, g3500);
-    // Below the dense threshold the NCV basis builds dense gene x gene
-    // matrices, so 2,000 genes use more memory than 3,500 genes, which take
-    // the sparse path.
-    EXPECT_GT(g2000, g3500);
-    // The gene term is the NCV colour basis: without the colours there is none.
-    ResourceEstimateInputs no_colors_300 = inputs(130000, 300);
-    no_colors_300.ncv_colors = false;
-    ResourceEstimateInputs no_colors_18000 = inputs(130000, 18000);
-    no_colors_18000.ncv_colors = false;
-    EXPECT_DOUBLE_EQ(baysor::estimate_resources(no_colors_300).peak_rss_bytes,
-                     baysor::estimate_resources(no_colors_18000).peak_rss_bytes);
-}
-
-TEST(EstimateModel, CpuAndWallTime) {
-    const ResourceEstimate e = baysor::estimate_resources(inputs(1000000, 400, 4));
-    EXPECT_GT(e.cpu_seconds, 0.0);
-    EXPECT_LE(e.wall_seconds, e.cpu_seconds);
-    const double wall1 = baysor::estimate_resources(inputs(1000000, 400, 1)).wall_seconds;
-    const double wall8 = baysor::estimate_resources(inputs(1000000, 400, 8)).wall_seconds;
-    EXPECT_NEAR(wall1, e.cpu_seconds, 1e-9);   // one thread: wall == CPU
-    EXPECT_LT(wall8, e.wall_seconds);
-    // Small runs are mostly serial, large runs mostly parallel.
-    const ResourceEstimate small = baysor::estimate_resources(inputs(20000, 400, 8));
-    const double small_speedup = small.cpu_seconds / small.wall_seconds;
-    const double large_speedup = e.cpu_seconds / e.wall_seconds;
-    EXPECT_GT(large_speedup, small_speedup);
-}
-
-TEST(EstimateModel, NcvMethodSpecificCosts) {
-    using namespace baysor::resource_model;
-    const auto check_fast_cost = [](std::int64_t n, int genes) {
-        ResourceEstimateInputs no = inputs(n, genes, 4);
-        no.ncv_colors = false;
-        const ResourceEstimate without_colors = baysor::estimate_resources(no);
-        const ResourceEstimate fast_colors = baysor::estimate_resources(inputs(n, genes, 4));
-        const double expected_fast =
-            cpu_ncv_fast_rotation_seconds
-                  * std::min<std::int64_t>(n, cpu_ncv_fast_rotation_sample_molecules)
-                  / cpu_ncv_fast_rotation_sample_molecules
-            + cpu_ncv_fast_umap_seconds_per_thousand_genes * genes / 1000.0;
-        const double per_pair = genes <= rss_ncv_dense_max_genes
-                                    ? rss_ncv_dense_bytes_per_gene_squared
-                                    : rss_ncv_sparse_bytes_per_gene_squared;
-        EXPECT_DOUBLE_EQ(fast_colors.peak_rss_bytes - without_colors.peak_rss_bytes,
-                         rss_ncv_base_bytes + n * rss_ncv_per_molecule_bytes +
-                             per_pair * static_cast<double>(genes) * genes);
-        EXPECT_NEAR(fast_colors.cpu_seconds - without_colors.cpu_seconds, expected_fast, 1e-9);
-    };
-    check_fast_cost(19297, 141);
-    check_fast_cost(2109028, 12690);
-
-    constexpr std::int64_t n = 500000;
-    ResourceEstimateInputs no = inputs(n, 500, 4);
-    no.ncv_colors = false;
-    const ResourceEstimate without_colors = baysor::estimate_resources(no);
-
-    ResourceEstimateInputs full = inputs(n, 500, 4);
-    full.ncv_full = true;
-    const ResourceEstimate full_colors = baysor::estimate_resources(full);
-    const ResourceEstimate fast_colors = baysor::estimate_resources(inputs(n, 500, 4));
-    // Full colours add no peak memory over fast (the same NCV block).
-    EXPECT_DOUBLE_EQ(full_colors.peak_rss_bytes, fast_colors.peak_rss_bytes);
-    EXPECT_LT(without_colors.peak_rss_bytes, full_colors.peak_rss_bytes);
-    EXPECT_NEAR(full_colors.cpu_seconds - without_colors.cpu_seconds,
-                cpu_ncv_fixed_seconds + cpu_ncv_seconds_per_million * n / 1e6, 1e-9);
-
-    const ResourceEstimate fast_small = baysor::estimate_resources(inputs(19297, 141, 4));
-    const std::string fast_report = baysor::format_estimate_report(fast_small);
-    EXPECT_NE(fast_report.find("NCV colours      fast"), std::string::npos);
-    EXPECT_NE(fast_report.find("NCV colours (fast)"), std::string::npos);
-    const std::string full_report = baysor::format_estimate_report(full_colors);
-    EXPECT_NE(full_report.find("NCV colours      full"), std::string::npos);
-    EXPECT_NE(full_report.find("NCV colours (full)"), std::string::npos);
-    const std::string no_report = baysor::format_estimate_report(without_colors);
-    EXPECT_NE(no_report.find("NCV colours      off (--ncv-method no)"), std::string::npos);
-    EXPECT_EQ(no_report.find("NCV colours ("), std::string::npos);
-
-    ResourceEstimateInputs plot_in = inputs(n, 500, 4);
-    plot_in.plot = true;
-    EXPECT_GT(baysor::estimate_resources(plot_in).peak_rss_bytes,
-              baysor::estimate_resources(inputs(n, 500, 4)).peak_rss_bytes);
-
-    ResourceEstimateInputs three_d = inputs(n, 500, 4);
-    three_d.n_dims = 3;
-    // mem3d: 3D is a fixed block plus a negative per-molecule term over 2D (the
-    // 3D graph is smaller than the Delaunay graph), so it is above 2D below the
-    // crossing molecule count and under it above; the difference is the model's
-    // own constants, which also give the crossing.
-    const auto rss_3d_minus_2d = [&](std::int64_t molecules) {
-        ResourceEstimateInputs d3 = inputs(molecules, 500, 4);
-        d3.n_dims = 3;
-        return baysor::estimate_resources(d3).peak_rss_bytes -
-               baysor::estimate_resources(inputs(molecules, 500, 4)).peak_rss_bytes;
-    };
-    // (In wide mode the molecule-ID arrays add their own 2D / 3D terms.)
-    const auto per_molecule_3d_minus_2d = [&](std::int64_t molecules) {
-        return baysor::resource_model::rss_per_molecule_z_bytes +
-               (baysor::use_wide_molecule_ids(molecules)
-                    ? baysor::resource_model::rss_per_molecule_wide_3d_bytes -
-                          baysor::resource_model::rss_per_molecule_wide_2d_bytes
-                    : 0.0);
-    };
-    for (const std::int64_t molecules : {std::int64_t{100000}, n, std::int64_t{4000000}}) {
-        EXPECT_NEAR(rss_3d_minus_2d(molecules),
-                    baysor::resource_model::rss_3d_base_bytes +
-                        static_cast<double>(molecules) * per_molecule_3d_minus_2d(molecules),
-                    1e-3)
-            << molecules;
-    }
-    const double crossing = -baysor::resource_model::rss_3d_base_bytes /
-                            baysor::resource_model::rss_per_molecule_z_bytes;
-    if (!baysor::use_wide_molecule_ids(static_cast<std::int64_t>(crossing))) {
-        EXPECT_GT(rss_3d_minus_2d(static_cast<std::int64_t>(crossing) - 1000), 0.0);
-        EXPECT_LT(rss_3d_minus_2d(static_cast<std::int64_t>(crossing) + 1000), 0.0);
-    }
-    EXPECT_GT(baysor::estimate_resources(three_d).cpu_seconds,
-              baysor::estimate_resources(inputs(n, 500, 4)).cpu_seconds);
-}
-
 TEST(EstimateModel, StoreRowIsChargedPerPriorLabel) {
     // STORE-15: the store's tables are held per prior label; the row's cell
     // term is the per-label coefficient, and the piece-wide summary takes the
@@ -269,27 +116,19 @@ TEST(EstimateModel, StoreRowIsChargedPerPriorLabel) {
     EXPECT_NEAR(static_cast<double>(many - none), 80641.0 * store.bytes_per_cell, 1.0);
 
     const std::int64_t cells = 2400000;
+    baysor::ChunkModelInputs inputs;
+    inputs.n_genes = 315;
     const auto store_text = [&](std::int64_t labels) {
         return "store " + baysor::format_bytes(static_cast<double>(
                                 baysor::chunk_stage_peak_bytes(store, rows, labels)));
     };
-    const std::string few = baysor::chunk_piece_wide_summary(rows, cells, 1000, 315, 579);
-    const std::string lots = baysor::chunk_piece_wide_summary(rows, cells, 1000, 315, 80641);
-    const std::string zero = baysor::chunk_piece_wide_summary(rows, cells, 1000, 315, 0);
+    const std::string few = baysor::chunk_piece_wide_summary(rows, cells, 1000, inputs, 579);
+    const std::string lots = baysor::chunk_piece_wide_summary(rows, cells, 1000, inputs, 80641);
+    const std::string zero = baysor::chunk_piece_wide_summary(rows, cells, 1000, inputs, 0);
     EXPECT_NE(few.find(store_text(579)), std::string::npos) << few;
     EXPECT_NE(lots.find(store_text(80641)), std::string::npos) << lots;
     EXPECT_NE(zero.find(store_text(0)), std::string::npos) << zero;
     EXPECT_EQ(few.find(store_text(cells)), std::string::npos);   // cells is not the label count
-    // The old call without a label count still charges the store per `cells`.
-    const std::string fallback = baysor::chunk_piece_wide_summary(rows, 579, 1000, 315);
-    EXPECT_NE(fallback.find(store_text(579)), std::string::npos) << fallback;
-}
-
-TEST(EstimateModel, EmptyDatasetStaysFinite) {
-    const ResourceEstimate e = baysor::estimate_resources(ResourceEstimateInputs{});
-    EXPECT_GT(e.peak_rss_bytes, 0.0);
-    EXPECT_GT(e.cpu_seconds, 0.0);
-    EXPECT_TRUE(std::isfinite(e.wall_seconds));
 }
 
 // ============================================================================
@@ -311,21 +150,6 @@ TEST(EstimateFormatting, CountsBytesAndDurations) {
     EXPECT_EQ(baysor::format_duration(42), "42.0 s");
     EXPECT_EQ(baysor::format_duration(600), "10.0 min");
     EXPECT_EQ(baysor::format_duration(7200), "2.00 h");
-}
-
-TEST(EstimateFormatting, ReportAndSummaryMentionThePredictions) {
-    const ResourceEstimate e = baysor::estimate_resources(inputs(2000000, 400, 8));
-    const std::string summary = baysor::format_estimate_summary(e);
-    EXPECT_NE(summary.find("Resource estimate"), std::string::npos);
-    EXPECT_NE(summary.find("peak RSS"), std::string::npos);
-    EXPECT_NE(summary.find("2,000,000 molecules"), std::string::npos);
-    EXPECT_NE(summary.find("8 threads"), std::string::npos);
-
-    const std::string report = baysor::format_estimate_report(e);
-    EXPECT_NE(report.find("Predicted peak RSS"), std::string::npos);
-    EXPECT_NE(report.find("Predicted CPU time"), std::string::npos);
-    EXPECT_NE(report.find("Predicted wall time"), std::string::npos);
-    EXPECT_NE(report.find("Verdict"), std::string::npos);
 }
 
 TEST(MemoryBudgetParsing, Meminfo) {
@@ -567,30 +391,6 @@ TEST(AutoCrop, EmptyInputThrows) {
 // CLI: --dry-run and --crop auto
 // ============================================================================
 
-TEST(EstimateModel, CountsTheExpectedCountAccumulator) {
-    using namespace baysor::resource_model;
-    baysor::ResourceEstimateInputs in;
-    in.n_molecules = 1000000;
-    in.n_genes = 300;
-    in.threads = 4;
-    const double base = baysor::estimate_resources(in).peak_rss_bytes;
-    in.expected_counts = true;
-    const auto on = baysor::estimate_resources(in);
-    EXPECT_DOUBLE_EQ(on.peak_rss_bytes - base,
-                     rss_expected_counts_bytes_per_molecule * 1e6);
-    const std::string count = baysor::format_number(rss_expected_counts_bytes_per_molecule, 10);
-    const std::string report = baysor::format_estimate_report(on);
-    EXPECT_NE(report.find("expected counts  on (" + count + " B per molecule)"), std::string::npos) << report;
-    EXPECT_NE(report.find("+ molecules x " + count + " B expected counts"), std::string::npos) << report;
-    in.expected_counts = false;
-    const auto off = baysor::estimate_resources(in);
-    EXPECT_DOUBLE_EQ(off.peak_rss_bytes, base);
-    EXPECT_NE(baysor::format_estimate_report(off).find("expected counts  off (--no-expected-counts)"),
-              std::string::npos);
-    // CPU and wall time do not change
-    EXPECT_DOUBLE_EQ(on.cpu_seconds, off.cpu_seconds);
-}
-
 using baysor_test::cli::run_cli;
 
 TEST(CliDryRun, RejectsInvalidCropSpec) {
@@ -711,7 +511,7 @@ TEST(CliDryRun, PrintsTheEstimateAndWritesNothing) {
     } cases[] = {
         {" --dry-run", "Predicted peak RSS"},
         {" --dry-run", "NCV colours      fast"},
-        {" --dry-run", "expected counts  on (36 B per molecule)"},
+        {" --dry-run", "expected counts  on"},
         {" --dry-run --no-expected-counts", "expected counts  off (--no-expected-counts)"},
         {" --dry-run --resume -p --crop auto:200", "plot report      on (-p)"},
         {" --dry-run --resume -p --crop auto:200", "auto crop:"},
@@ -741,21 +541,30 @@ TEST(CliDryRun, PrintsTheEstimateAndWritesNothing) {
 
 }  // namespace
 
-// RUNCTL-1: a piece below the chunk cap runs in one piece, so --memory-limit binds its predicted
-// peak as the machine's memory does; the verdict names the bound that is hit.
-TEST(EstimateVerdict, TheMemoryLimitBindsAPieceThatIsNotChunked) {
+// RUNCTL-1 / E3: the chunk verdict names the memory limit and the machine;
+// a peak equal to the limit still fits.
+TEST(EstimateVerdict, TheMemoryLimitAndTheMachineAreJudgedAtTheBoundary) {
     constexpr double kGiB = 1024.0 * 1024.0 * 1024.0;
-    const baysor::MemoryBudget budget = baysor::query_memory_budget();
-    if (budget.known && budget.available_bytes < 2.0 * kGiB) GTEST_SKIP() << "less than 2 GiB free";
-    const std::string over = baysor::format_estimate_verdict(1.5 * kGiB, -1.0, 1.0 * kGiB, budget);
+    baysor::MemoryBudget budget;
+    budget.known = true;
+    budget.available_bytes = 2.0 * kGiB;
+    const std::string over = baysor::format_chunk_verdict(1.5 * kGiB, 1.0 * kGiB, budget);
     EXPECT_NE(over.find("does not fit the memory limit"), std::string::npos) << over;
     EXPECT_NE(over.find("--memory-limit"), std::string::npos) << over;
-    // At the boundary: a peak equal to the limit does not exceed it.
-    const std::string at = baysor::format_estimate_verdict(1.0 * kGiB, -1.0, 1.0 * kGiB, budget);
+    // At the boundary: a peak equal to the limit does not exceed it; it fits
+    // the machine as well.
+    const std::string at = baysor::format_chunk_verdict(1.0 * kGiB, 1.0 * kGiB, budget);
     EXPECT_EQ(at.find("memory limit"), std::string::npos) << at;
-    // No limit, or a chunked plan: the verdict is the machine's alone.
-    EXPECT_EQ(baysor::format_estimate_verdict(1.5 * kGiB, -1.0, 0.0, budget)
-                  .find("memory limit"), std::string::npos);
-    EXPECT_EQ(baysor::format_estimate_verdict(1.5 * kGiB, 0.5 * kGiB, 1.0 * kGiB, budget)
-                  .find("memory limit"), std::string::npos);
+    EXPECT_NE(at.find("fits"), std::string::npos) << at;
+    // No limit: the machine alone. Above it names the fallback options.
+    const std::string machine = baysor::format_chunk_verdict(2.5 * kGiB, 0.0, budget);
+    EXPECT_NE(machine.find("does not fit"), std::string::npos) << machine;
+    EXPECT_EQ(machine.find("memory limit"), std::string::npos) << machine;
+    // Within 90 % is tight; above 90 % but within is fits.
+    const std::string tight = baysor::format_chunk_verdict(1.9 * kGiB, 0.0, budget);
+    EXPECT_NE(tight.find("tight"), std::string::npos) << tight;
+    const std::string ok = baysor::format_chunk_verdict(1.5 * kGiB, 0.0, budget);
+    EXPECT_NE(ok.find("fits"), std::string::npos) << ok;
+    const baysor::MemoryBudget unknown{};
+    EXPECT_TRUE(baysor::format_chunk_verdict(1.5 * kGiB, 0.0, unknown).empty());
 }

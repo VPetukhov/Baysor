@@ -197,8 +197,8 @@ TEST(ItersAutoCli, DefaultAndConfigPrecedence) {
 
     const auto dry = run_cli(tmp, base + " --dry-run -o '" + (tmp.path / "dry").string() + "'");
     ASSERT_EQ(dry.exit_code, 0) << dry.all();
-    EXPECT_NE(dry.all().find("500 iterations (the default auto cap), not the typical plateau stop"),
-              std::string::npos) << dry.all();
+    EXPECT_NE(dry.all().find("Dry run: estimating resources"), std::string::npos) << dry.all();
+    EXPECT_NE(dry.all().find("Predicted peak RSS"), std::string::npos) << dry.all();
     EXPECT_FALSE(fs::exists(tmp.path / "dry"));
 }
 

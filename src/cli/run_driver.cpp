@@ -175,52 +175,7 @@ void write_run_info(const std::string& path, const std::string& cli_cmd,
 }
 
 
-/// Warn when the predicted peak does not fit into the memory this process may
-/// still allocate. `stage` names the check for the log.
-void warn_if_estimate_exceeds_memory(
-    const ResourceEstimate& estimate,
-    const std::string& stage,
-    bool include_plot_advice
-) {
-    const MemoryBudget budget = query_memory_budget();
-    if (!budget.known) return;
-    if (estimate.peak_rss_bytes <= budget.available_bytes) return;
-
-    const std::string remedies = std::string("--crop auto, fewer threads (--threads), --ncv-method no") +
-                                 (include_plot_advice ? ", no -p/--plot" : "");
-    spdlog::warn(
-        "{}: the predicted peak memory ({}) exceeds the available memory ({}); "
-        "this run may be killed. Try {}.",
-        stage, format_bytes(estimate.peak_rss_bytes), format_bytes(budget.available_bytes),
-        remedies);
-}
-
-
-/// Predicted peak memory of each component run alone and of the whole dataset.
-/// A component's gene count is not known before loading; the dataset's is an
-/// upper bound.
-ComponentPeaks component_peaks(
-    const ComponentDetection& det,
-    const DatasetSummary& summary,
-    int n_threads,
-    const std::string& ncv_method,
-    bool plot,
-    const SegmentationOptions& seg_opts
-) {
-    ComponentPeaks peaks;
-    const int n_dims = summary.has_z ? 3 : 2;
-    for (const auto& c : det.components) {
-        peaks.per_component.push_back(estimate_for_run(
-            c.n_molecules, summary.n_genes, n_dims, n_threads, ncv_method, plot, seg_opts)
-            .peak_rss_bytes);
-    }
-    peaks.whole = estimate_for_run(summary.n_molecules, summary.n_genes, n_dims, n_threads,
-                                   ncv_method, plot, seg_opts).peak_rss_bytes;
-    return peaks;
-}
-
-TissueDetection detect_tissue(const std::string& coordinates, const RunOptions& opts,
-                             const std::string& ncv_method, bool plot, int n_threads) {
+TissueDetection detect_tissue(const std::string& coordinates, const RunOptions& opts) {
     TissueDetection out;
     if (!opts.components.detect) {
         // No piece detection: count the molecules on a density grid and build one
@@ -228,8 +183,6 @@ TissueDetection detect_tissue(const std::string& coordinates, const RunOptions& 
         const DensityGrid grid = scan_density_grid(coordinates, opts.molecules, ComponentParams{},
                                                    &out.summary, nullptr);
         out.det = single_piece_detection(grid);
-        out.peaks = component_peaks(*out.det, out.summary, n_threads, ncv_method, plot,
-                                    opts.segmentation);
         out.plan_grid = chunk_grid_from_detection(grid, *out.det);
         return out;
     }
@@ -238,45 +191,60 @@ TissueDetection detect_tissue(const std::string& coordinates, const RunOptions& 
     const DensityGrid grid = scan_density_grid(coordinates, opts.molecules, params, &out.summary,
                                               params.mask ? &fine : nullptr);
     const ComponentDetection det = detect_components(grid, params.mask ? &fine : nullptr, params);
-    out.peaks = component_peaks(det, out.summary, n_threads, ncv_method, plot, opts.segmentation);
     out.plan_grid = chunk_grid_from_detection(det.grid, det);
     out.det = std::move(det);
     return out;
 }
 
 /// `baysor run`: find the disconnected tissue pieces with one streaming pass
-/// over the input, log the table and write components.png / components.json
-/// into the output directory. With two or more pieces the run goes through
-/// the chunk store. A failure stops the run (`--no-components` runs without
-/// the detection): going on as one run would ignore --memory-limit.
+/// over the input. The table, its messages and components.png/json are logged
+/// and written after the chunk plan, when the plan's one model has their
+/// predicted peaks.
 TissueComponents report_tissue_components(
     const std::string& coordinates,
-    const RunOptions& opts,
-    const std::string& output,
-    const std::string& ncv_method,
-    bool plot,
-    int n_threads
+    const RunOptions& opts
 ) {
-    const auto t0 = std::chrono::steady_clock::now();
     spdlog::info("Finding the tissue pieces (one pass over the input)...");
-    TissueDetection tissue = detect_tissue(coordinates, opts, ncv_method, plot, n_threads);
-    const ComponentDetection& det = *tissue.det;
-    const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
-    for (const auto& line : format_component_table(det, tissue.peaks)) spdlog::info("{}", line);
+    TissueDetection tissue = detect_tissue(coordinates, opts);
+    return TissueComponents{std::move(*tissue.det), ComponentPeaks{}, std::move(tissue.plan_grid),
+                            tissue.summary.has_z ? 3 : 2, tissue.summary.n_genes};
+}
+
+/// The component table's predicted peaks from the chunk plan's one model.
+ComponentPeaks peaks_from_prediction(const ComponentDetection& det,
+                                     const ChunkPlanPrediction& prediction) {
+    ComponentPeaks peaks;
+    for (const auto& c : det.components) {
+        const ChunkPeakInfo* info = prediction.piece(c.id);
+        peaks.per_component.push_back(info != nullptr ? static_cast<double>(info->bytes) : 0.0);
+    }
+    peaks.whole = static_cast<double>(prediction.whole.bytes);
+    return peaks;
+}
+
+/// Log the piece table and messages and write components.json / components.png
+/// with the chunk plan's predicted peaks.
+void write_planned_components(TissueComponents& components,
+                              const ChunkPlanPrediction& prediction,
+                              const std::string& output) {
+    if (!components.det.components.empty()) {
+        components.peaks = peaks_from_prediction(components.det, prediction);
+    }
+    const ComponentDetection& det = components.det;
+    for (const auto& line : format_component_table(det, components.peaks))
+        spdlog::info("{}", line);
     const MemoryBudget budget = query_memory_budget();
-    for (const auto& m : component_messages(det, tissue.peaks,
+    for (const auto& m : component_messages(det, components.peaks,
                                             budget.known ? budget.available_bytes : -1.0)) {
         if (m.warning) spdlog::warn("{}", m.text); else spdlog::info("{}", m.text);
     }
     const std::filesystem::path dir(output);
     write_text_file_atomically((dir / "components.json").string(),
-                               components_json(det, tissue.peaks));
+                               components_json(det, components.peaks));
     const std::vector<std::uint8_t> png = components_png(det);
     write_text_file_atomically((dir / "components.png").string(),
                                std::string(png.begin(), png.end()));
-    spdlog::info("Tissue pieces: components.png and components.json written ({:.1f} s).", seconds);
-    return TissueComponents{det, tissue.peaks, std::move(tissue.plan_grid),
-                            tissue.summary.has_z ? 3 : 2, tissue.summary.n_genes};
+    spdlog::info("Tissue pieces: components.png and components.json written.");
 }
 
 /// Apply `--crop auto[:N]` to the molecule input options.
@@ -332,7 +300,8 @@ void fill_and_check_component_options(const RunOptions& opts) {
 
 void fill_and_check_chunk_options(const RunOptions& opts) {
     if (!opts.chunks.enabled) return;
-    const ChunkMinMemoryLimit minimum = chunk_min_memory_limit();
+    const ChunkModelInputs model_inputs = chunk_model_inputs(opts, 0, 0, false);
+    const ChunkMinMemoryLimit minimum = chunk_min_memory_limit(1, 0.0, 0, 0, &model_inputs);
     if (minimum.stage != nullptr && opts.chunks.memory_limit < minimum.bytes) {
         // The suggestion is rounded up to whole MiB so that it can be typed.
         const std::int64_t mib = 1LL << 20;
@@ -395,12 +364,10 @@ int cmd_run(
     TissueComponents components = [&]() {
         if (opts.components.detect) {
             set_stage("finding the tissue pieces");
-            return report_tissue_components(coordinates, opts, args.output,
-                                            opts.plotting.ncv_method, args.plot, n_threads);
+            return report_tissue_components(coordinates, opts);
         }
         set_stage("loading data");
-        return detect_tissue(coordinates, opts, opts.plotting.ncv_method, args.plot, n_threads)
-            .tissue();
+        return detect_tissue(coordinates, opts).tissue();
     }();
     const bool composition_k_auto = opts.plotting.gene_composition_neighborhood <= 0;
     // Resolve the plotting options and their checks before the chunk plan and
@@ -413,8 +380,11 @@ int cmd_run(
 
     set_stage("planning the chunks");
     ChunkPreparation chunk_work = prepare_chunks(components, coordinates, opts,
-                                                 /*need_tables=*/true);
+                                                 /*need_tables=*/true, args.plot);
     chunk_work.auto_composition_neighborhood = composition_k_auto;
+    if (opts.components.detect) {
+        write_planned_components(components, chunk_work.prediction, args.output);
+    }
 
     if (!resume) {
         // No run writes per-piece components/<id>/ directories any more; a
@@ -443,31 +413,57 @@ int dry_run(
         apply_auto_crop(coordinates, args.crop, opts);
     }
     // The tissue pieces and the dataset summary, in one pass over the input.
-    TissueDetection tissue = detect_tissue(coordinates, opts, opts.plotting.ncv_method, args.plot,
-                                           n_threads);
+    TissueDetection tissue = detect_tissue(coordinates, opts);
     const DatasetSummary& summary = tissue.summary;
     fill_and_check_plotting_options(opts.plotting, opts.molecules.min_molecules_per_cell,
                                     summary.n_genes);
-    const ComponentDetection& components = *tissue.det;
     const int n_dims = summary.has_z ? 3 : 2;
-    const ResourceEstimate estimate = estimate_for_run(
-        summary.n_molecules, summary.n_genes, n_dims, n_threads, opts.plotting.ncv_method, args.plot,
-        opts.segmentation);
-    std::cout << format_estimate_report(estimate, /*verdict=*/false);
     const MemoryBudget budget = query_memory_budget();
-    if (opts.components.detect) {
-        std::cout << "\n";
-        for (const auto& line : format_component_table(components, tissue.peaks)) std::cout << line << "\n";
-        for (const auto& m : component_messages(components, tissue.peaks,
-                                                budget.known ? budget.available_bytes : -1.0)) {
-            if (m.warning) spdlog::warn("{}", m.text); else std::cout << m.text << "\n";
+    std::cout << "Dry run: estimating resources, no segmentation is performed.\n\n";
+    std::cout << "  molecules        " << format_count(summary.n_molecules)
+              << "  (kept after --min-qv, coordinate bounds and gene filters)\n";
+    std::cout << "  genes            " << format_count(std::max(summary.n_genes, 0))
+              << "  (after --min-molecules-per-gene and --exclude-genes)\n";
+    std::cout << "  dimensions       " << (n_dims >= 3 ? "3D" : "2D") << "\n";
+    std::cout << "  threads          " << std::max(n_threads, 1) << "\n";
+    std::cout << "  NCV colours      ";
+    if (opts.plotting.ncv_method == "no") std::cout << "off (--ncv-method no)";
+    else std::cout << (opts.plotting.ncv_method == "full" ? "full" : "fast");
+    std::cout << "\n";
+    std::cout << "  plot report      " << (args.plot ? "on (-p)" : "off") << "\n";
+    std::cout << "  expected counts  "
+              << (opts.segmentation.expected_counts ? "on" : "off (--no-expected-counts)")
+              << "\n\n";
+    if (budget.known) {
+        std::cout << "Memory available     " << format_bytes(budget.available_bytes);
+        if (budget.mem_available_bytes >= 0)
+            std::cout << "   (MemAvailable " << format_bytes(budget.mem_available_bytes) << ")";
+        if (budget.cgroup_limit_bytes > 0) {
+            std::cout << "\n                     cgroup limit "
+                      << format_bytes(budget.cgroup_limit_bytes);
+            if (budget.cgroup_used_bytes >= 0)
+                std::cout << ", in use " << format_bytes(budget.cgroup_used_bytes);
         }
+        std::cout << "\n\n";
+    } else {
+        std::cout << "Memory available     unknown (no /proc/meminfo or cgroup limit).\n\n";
     }
+    const ComponentDetection& components = *tissue.det;
     try {
         const ChunkPreparation chunks = prepare_chunks(
-            tissue.tissue(), coordinates, opts, /*need_tables=*/false);
+            tissue.tissue(), coordinates, opts, /*need_tables=*/false, args.plot);
         const std::vector<std::string> plan_lines = chunk_plan_lines(chunks.plan);
-        std::cout << "\nChunk plan (dry run, written nowhere): "
+        if (opts.components.detect) {
+            const ComponentPeaks peaks = peaks_from_prediction(components, chunks.prediction);
+            for (const auto& line : format_component_table(components, peaks))
+                std::cout << line << "\n";
+            for (const auto& m : component_messages(components, peaks,
+                                                    budget.known ? budget.available_bytes : -1.0)) {
+                if (m.warning) spdlog::warn("{}", m.text); else std::cout << m.text << "\n";
+            }
+            std::cout << "\n";
+        }
+        std::cout << "Chunk plan (dry run, written nowhere): "
                   << (plan_lines.empty() ? std::string() : plan_lines.front()) << "\n";
         for (std::size_t i = 1; i < plan_lines.size(); ++i) std::cout << plan_lines[i] << "\n";
         for (const auto& line : format_chunk_em_residency(
@@ -483,9 +479,25 @@ int dry_run(
                 static_cast<double>(opts.chunks.memory_limit), core, piece_cells,
                 summary.n_genes, one_piece_one_chunk);
             const std::int64_t sample = (core + stride - 1) / stride;
-            std::cout << chunk_piece_wide_summary(core, piece_cells, sample,
-                                                  summary.n_genes,
-                                                  chunks.plan.prior_stats.cells)
+            bool multi_chunk_piece = false;
+            for (const auto& c : components.components) {
+                if (chunks.plan.n_chunks_of_component(c.id) > 1) multi_chunk_piece = true;
+            }
+            const ChunkModelInputs model_inputs =
+                chunk_model_inputs(opts, summary.n_genes, n_dims, args.plot);
+            std::int64_t largest_chunk_rows = 0, halo_rows = 0;
+            for (const auto& c : chunks.plan.chunks) {
+                largest_chunk_rows = std::max(largest_chunk_rows,
+                                              c.core_molecules + c.halo_molecules);
+                halo_rows += c.halo_molecules;
+            }
+            std::cout << chunk_piece_wide_summary(core, piece_cells, sample, model_inputs,
+                                                  chunks.plan.prior_stats.cells,
+                                                  multi_chunk_piece,
+                                                  components.components.size() > 1,
+                                                  largest_chunk_rows, halo_rows,
+                                                  static_cast<std::int64_t>(
+                                                      chunks.plan.chunks.size()))
                       << "\n";
         }
         // Every scratch file a chunked run writes: the same estimate
@@ -493,14 +505,15 @@ int dry_run(
         const std::int64_t scratch = estimated_scratch_bytes(
             chunks.plan, store_record_bytes(coordinates, opts, summary.has_z),
             opts.segmentation.expected_counts);
-        const double chunk_peak = static_cast<double>(largest_chunk_peak(chunks.plan));
+        const double plan_peak = static_cast<double>(chunks.prediction.whole.bytes);
         std::cout << "Chunk scratch: about " << format_bytes(static_cast<double>(scratch))
                   << " for " << chunks.plan.chunks.size() << " chunk file(s): the .mol "
                      "store with its gene side file, the phase-1 .nbr and the "
                      "fits' .nzg/.mrfg caches, the segmentation's .seg files and the "
                      "finalisation's cells and polygon streams; "
                      "the largest chunk is predicted to peak at "
-                  << format_bytes(chunk_peak) << ".\n"
+                  << format_bytes(static_cast<double>(
+                         chunks.prediction.largest_chunk.bytes)) << ".\n"
                   << "A run above the chunk cap writes the store under "
                      "--chunk-scratch, fits the shared parameters from all chunks, "
                      "segments every chunk with them, stitches the pieces into the "
@@ -515,12 +528,16 @@ int dry_run(
             std::cout << "NCV colours of the chunked pieces: full (one NCV model per "
                          "piece, projected by every chunk).\n";
         }
-        std::cout << format_estimate_verdict(estimate.peak_rss_bytes, chunk_peak, 0.0, budget);
+        std::cout << "Predicted peak RSS   " << format_bytes(plan_peak)
+                  << "   (binding stage: "
+                  << (chunks.prediction.whole.stage.empty()
+                          ? std::string("-") : chunks.prediction.whole.stage)
+                  << ")\n";
+        std::cout << format_chunk_verdict(plan_peak,
+                                          static_cast<double>(opts.chunks.memory_limit),
+                                          budget);
     } catch (const std::exception& e) {
         std::cerr << "warning: the chunk plan is not available: " << e.what() << "\n";
-        std::cout << format_estimate_verdict(
-            estimate.peak_rss_bytes, -1.0,
-            static_cast<double>(opts.chunks.memory_limit), budget);
     }
     return 0;
 }

@@ -71,19 +71,18 @@ struct TissueComponents {
 struct TissueDetection {
     DatasetSummary summary;
     std::optional<ComponentDetection> det;  ///< empty with --no-components
-    ComponentPeaks peaks;
     ChunkGrid plan_grid;                    ///< empty when chunking is off
 
-    /// The pieces as the chunk planner sees them.
+    /// The pieces as the chunk planner sees them (its peaks are filled from
+    /// the chunk plan after planning).
     TissueComponents tissue() const {
-        return {*det, peaks, plan_grid, summary.has_z ? 3 : 2, summary.n_genes};
+        return {*det, ComponentPeaks{}, plan_grid, summary.has_z ? 3 : 2, summary.n_genes};
     }
 };
 
 /// Find the tissue pieces of the input without logging or writing anything:
 /// `--dry-run` and report_tissue_components share this pass.
-TissueDetection detect_tissue(const std::string& coordinates, const RunOptions& opts,
-                              const std::string& ncv_method, bool plot, int n_threads);
+TissueDetection detect_tissue(const std::string& coordinates, const RunOptions& opts);
 
 /// Thread-pool size: --threads (or config `threads`), else OMP_NUM_THREADS
 /// (kept for existing scripts), else the physical cores.
@@ -115,24 +114,6 @@ void start_thread_pool(int n_threads, int requested_threads);
 /// default info. `debug` restores the per-iteration lines for development.
 spdlog::level::level_enum resolve_log_level();
 
-/// Warn when the predicted peak does not fit into the memory this process may
-/// still allocate. `stage` names the check for the log.
-void warn_if_estimate_exceeds_memory(
-    const ResourceEstimate& estimate,
-    const std::string& stage,
-    bool include_plot_advice);
-
-/// Predicted peak memory of each component run alone and of the whole dataset.
-/// A component's gene count is not known before loading; the dataset's is an
-/// upper bound.
-ComponentPeaks component_peaks(
-    const ComponentDetection& det,
-    const DatasetSummary& summary,
-    int n_threads,
-    const std::string& ncv_method,
-    bool plot,
-    const SegmentationOptions& seg_opts);
-
 /// `baysor run`: find the disconnected tissue pieces with one streaming pass
 /// over the input, log the table and write components.png / components.json
 /// into the output directory. With two or more pieces the run goes through
@@ -140,11 +121,7 @@ ComponentPeaks component_peaks(
 /// the detection): going on as one run would ignore --memory-limit.
 TissueComponents report_tissue_components(
     const std::string& coordinates,
-    const RunOptions& opts,
-    const std::string& output,
-    const std::string& ncv_method,
-    bool plot,
-    int n_threads);
+    const RunOptions& opts);
 
 /// Apply `--crop auto[:N]` to the molecule input options.
 ///

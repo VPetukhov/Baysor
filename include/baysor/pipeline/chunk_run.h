@@ -20,6 +20,7 @@ namespace baysor {
 /// Everything a chunked run needs before the store:
 struct ChunkPreparation {
     ChunkPlan plan;
+    ChunkPlanPrediction prediction;  ///< the plan's predicted peaks (one model)
     ChunkTableResult tables;  ///< the tables pass (empty when it did not run)
     bool has_tables = false;
     /// The run did not configure `[plotting] gene_composition_neighborhood`:
@@ -40,7 +41,8 @@ ChunkPreparation prepare_chunks(
     const TissueComponents& tissue,
     const std::string& coordinates,
     const RunOptions& opts,
-    bool need_tables);
+    bool need_tables,
+    bool plot = false);
 
 /// Write the store of a prepared plan (with `reuse`, a resumed run, keep the
 /// store of the earlier attempt when it was written for the same input, options
@@ -88,8 +90,20 @@ std::int64_t store_record_bytes(const std::string& input, const RunOptions& opts
 /// when there are any) and the chunk table.
 std::vector<std::string> chunk_plan_lines(const ChunkPlan& plan);
 
-/// The largest `predicted_peak_bytes` of the plan (0 for a plan of no chunk).
-std::int64_t largest_chunk_peak(const ChunkPlan& plan);
+
+/// A warning of the early check of a chunk plan.
+struct ChunkPlanWarning {
+    bool warning = true;
+    std::string text;
+};
+
+/// The early warnings of a plan against the host memory and --memory-limit:
+/// the plan's notes, a limit above the host, the run's predicted peak above
+/// the host and above the limit. `prediction` is the one model's prediction
+/// of the whole run.
+std::vector<ChunkPlanWarning> chunk_plan_warnings(
+    const ChunkPlan& plan, const RunOptions& opts, const ChunkPlanPrediction& prediction,
+    const MemoryBudget& budget);
 
 /// The report sample stride for a plan whose pieces hold `cells` initial cells:
 /// the report stage's model (its fixed block, its measured per-sample-row cost

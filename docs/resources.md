@@ -3,41 +3,54 @@
 Baysor keeps roughly 0.27 KB per molecule in memory (with the expected-count
 matrix and the default NCV colours), so a whole Xenium slide with 10 M
 transcripts needs about 2.6 GiB and about 45 CPU-minutes, roughly 10 minutes at
-8 threads (see [Profiling](performance/profiling.md)). This page shows how to predict that
-before starting, how to get an early warning when a run will not fit, and how to
-run on automatically chosen representative window of the data.
+8 threads (see [Profiling](performance/profiling.md)). This page shows how to
+predict peak memory before starting, how to get an early warning when a run
+will not fit, and how to run on an automatically chosen representative window
+of the data.
 
 ## Predict resources before a run: `--dry-run`
 
 `baysor run --dry-run` takes the same arguments as a real run, prints the
-predicted peak memory, CPU time and wall time, and exits without segmenting:
+peak-memory prediction and the [chunk plan](resources.md#chunks) of the run
+that will execute, and exits without segmenting:
 
 ```bash
 baysor run -m 50 -s 4.3 --dry-run molecules.parquet :prior
 ```
 
+The output starts with the post-filter counts and options and the memory the
+machine has available, then the tissue pieces, the chunk plan and the predicted
+peak RSS from the one memory model:
+
 ```
 Dry run: estimating resources, no segmentation is performed.
 
-  molecules        1,999,991  (kept after --min-qv, coordinate bounds and gene filters)
-  genes            377  (after --min-molecules-per-gene and --exclude-genes)
+  molecules        129,786  (kept after --min-qv, coordinate bounds and gene filters)
+  genes            262  (after --min-molecules-per-gene and --exclude-genes)
   dimensions       2D
   threads          12
   NCV colours      fast
   plot report      off
-  expected counts  on (36 B per molecule)
+  expected counts  on
 
-Time estimates assume 500 iterations (the default auto cap), not the typical plateau stop; they are not adjusted for --iters.
+Memory available     46.8 GiB   (MemAvailable 46.8 GiB)
 
-Predicted peak RSS   644 MiB   (band 387 MiB - 966 MiB)
-Predicted CPU time   7.63 min   (band 4.19 min - 13.7 min)
-Predicted wall time  67.5 s at 12 threads   (band 33.8 s - 2.25 min)
+Tissue pieces: one component (129,786 molecules; gap threshold 150, bins of 16).
+Tissue mask: 3x3 local count >= 6 (0.167 molecules/um^2, equivalent distance 6.56 um, signal mean 1.64 um, f = 4), 0.1% of the molecules dropped from the tissue map.
 
-  Model: RSS = 88.0 MiB + molecules x 219 B + NCV colours (fast): 44.0 MiB + molecules x 12 B + 21.8 B x genes^2 (dense below 3000 genes) or 0.53 B x genes^2 (sparse) + molecules x 36 B expected counts; CPU = 4.1 s + per-molecule terms + 9 s x min(molecules, 200000)/200000 + 1.5 s x genes/1000 (fast NCV colours). Fitted to measurements of the current code; see https://kharchenkolab.github.io/Baysor/latest/resources/
-
-Memory available     39.3 GiB   (MemAvailable 39.3 GiB)
-Verdict              fits.
+Chunk plan (dry run, written nowhere): 1 chunk for 129,786 molecules in 1 tissue piece (core 129,786-129,786 molecules, halo 0%, largest chunk 129,786 molecules)
+Prior cells: 579; geometric seams cross 0; snapped whole 579; left with the geometric rule: 0 too large (0 box, 0 molecules), 0 crossing pieces, 0 no stored molecules, 0 no chunk; 61,181 unassigned molecules keep the geometric rule.
+chunk  component  core molecules  halo molecules  initial cells  predicted peak  binding stage
+ 1  1  129,786  0  3,748  131 MiB  seg write
+Piece-wide stages (chunk peak aside): store 101 MiB; stitch 98.7 MiB; cell stats 123 MiB; count matrices 125 MiB; molecule table 106 MiB; polygons 123 MiB; quantiles 140 MiB; noise fit 111 MiB; confidence 95.5 MiB; MRF fit 118 MiB; NCV fit 200 MiB; NCV calibration 111 MiB; NCV colours 124 MiB (binding: NCV fit).
+Chunk scratch: about 36.3 MiB for 1 chunk file(s): ...
+Predicted peak RSS   200 MiB   (binding stage: NCV fit)
+Chunk verdict        fits: the run is predicted to peak at 200 MiB, within the available memory (46.8 GiB).
 ```
+
+(Elided: the EM-residency lines between the chunk table and the piece-wide
+stages, and the fixed text after the scratch estimate; the `--dry-run` output
+also lists the planned chunks of multi-chunk pieces.)
 
 The counts are the post-filter values the run will load: `-m` is not needed,
 but `--min-qv`, the coordinate bounds, `--min-molecules-per-gene` and
@@ -52,164 +65,166 @@ code 1 on an error, but it does not validate the input rows (null or `NaN`
 values are only detected when a run loads the data). It writes nothing: no
 output directory, log or parameter dump, also when `--resume` is given.
 
-What the estimate covers: loading, confidence estimation, molecule clustering,
-the segmentation iterations and the NCV colours (`--ncv-method no` removes
-them), and the output files. `-p` adds 5 % to the predicted memory; the CPU
-time of the HTML reports is not modelled because their size is bounded by
-fixed pixel budgets (about 2 s for 130,000 molecules). Stain images
-(`--image`) are not included.
+The prediction is **peak memory only**. It covers the chunk store, the shared
+fits (noise, MRF clustering and NCV colours), the per-chunk segmentation and
+the outputs and reports; `--ncv-method no` removes the colour stages,
+`--ncv-method full` swaps the fast colour calibration for the full projection,
+`-p`/`--plot` adds the report stage, `louvain`/`leiden` adds the whole-piece
+graph clustering stage and a prior adds its resident tables. The older
+CPU-time and wall-time estimates were removed with the monolith model; use the
+[profiling numbers](performance/profiling.md) for sizing CPU time.
 
-**Iteration assumption:** CPU and wall predictions retain the model calibrated
-at 500 iterations: the full default `--iters auto` cap, **not** the typical
-300-330-iteration stop. They are deliberately conservative for the new default.
-They are not adjusted for explicit `--iters N` or `--iters auto:N`; counts far
-from 500 can fall outside the measured error band. Peak memory is essentially
-unchanged by the automatic stop because the vote window remains 50 iterations.
-
-The dry run is a prediction, not a promise: it uses the model below, whose
-error on the measured datasets stays inside the printed band: -40 % to +50 %
-for memory and -45 % to +80 % for CPU time. Wall time additionally depends on
-the host load.
+The dry run is a prediction, not a promise: it uses the model below. On the
+E3 ladder of the current code (2D and 3D, 130 k to 4.4 M molecules, chunked
+and one-chunk runs, NCV `fast`/`full`/`no`, `--plot`, `-m 2000` and graph
+clustering) the predicted/measured peak ratio is 0.92-1.18 for every run and
+none is below 0.90.
 
 ## The model
 
-Both formulas were refitted (wave C, C8) to the measurements of the current code
-in the C8 ladder: 26 real datasets from 0.12 M to 2 M molecules (0.24 k to
-17.5 k genes, 2D and 3D, with and without a prior, `--ncv-method fast`, `full`
-and `no`, `--plot`, 1 to 24 threads, and the 31.4 M-molecule CosMx colon
-chunked at 4 GiB). The constants are in
-`include/baysor/utils/resource_estimate.h`.
+One memory model predicts every peak: the chunk plan's chunk peaks, the
+piece-wide stages, `--dry-run` and its chunk verdict, the early warnings, the
+A9 whole-piece graph-clustering warning, and the `predicted_peak_bytes` fields
+of `components.json` and `run_info.json`. The stage rows are in
+`include/baysor/chunked/chunks.h` and were refitted (wave E, E3) to
+`BAYSOR_CHUNK_MEM_TRACE` runs of the current code: the 2D ladder (130 k, 150 k,
+550 k and 2 M crops, 262-17,533 genes, priors including a 5 k-gene panel, NCV
+`fast`/`full`/`no`, `--plot`, `-m 2000`, Louvain), the 3D ladder (130 k to
+4.4 M molecules, `-m 2000` included) and cut pieces of both (5-25 chunks).
 
-**Peak memory** (bytes):
-
-```
-RSS = 88 MiB
-    + molecules x 219 B           (3D: +13 MiB and -61 B per molecule, a smaller
-                                   k-nearest-neighbour graph than the 2D Delaunay one)
-    + molecules x 36 B            (2D) or x 68 B (3D): only above 2^31
-                                   molecules or with BAYSOR_FORCE_WIDE_INDICES=1
-                                   (64-bit molecule-ID arrays; the cost follows
-                                   the edges per molecule)
-    + NCV colours (unless --ncv-method no):
-        44 MiB + molecules x 12 B
-        + 21.8 B x genes^2        (when genes <= 3000: dense ICA matrices)
-        + 0.53 B x genes^2        (when genes > 3000: sparse truncated solver)
-    + 305 MiB                     (--cluster-method louvain or leiden)
-    x 1.02                        (-p / --plot)
-    + molecules x 36 B            (expected counts, unless --no-expected-counts)
-```
-
-The expected-count term is the accumulator of the
-[expected-count matrix](outputs.md#expected-counts), added at its exact size.
-The NCV colour block (both `fast` and `full`) pays the basis state, the
-Lab-map sample (3 floats per molecule) and the gene x gene matrices of the
-colour basis; `--ncv-method no` drops the whole block, genes included (measured
-127.8 vs 173.2 MiB at 130 k molecules, 312 genes). The `genes^2` terms are why
-a big panel costs memory without being used densely: below 3,000 genes the
-colour basis builds dense gene-by-gene matrices, above it the sparse truncated
-solver is used. A 130k-molecule crop with 2,200 genes therefore needs more
-memory than the same crop with 4,600 genes (252 vs 200 MiB measured on the
-2,172-gene and 4,603-gene crops; the sparse solver pays only 0.53 B/gene²).
-Measured examples: 130k molecules with 315 genes use 170 MiB, 550k with 321
-genes 272 MiB, 2 M with 321 genes 662 MiB, 2 M with 4,840 genes 663 MiB, 2 M
-with 960 genes 688 MiB. `louvain`/`leiden` clustering keeps its anchor graph
-and cluster arrays on top of the MRF path: +192 to +359 MiB on four measured
-runs, modelled as a fixed 305 MiB. The peak does not depend on the thread count
-beyond about ±5 % (1 to 24 threads measured).
-
-**CPU time** (seconds, all threads together):
+A stage's predicted peak is
 
 ```
-CPU = 4.1 s + molecules/1e6 x 60 x ( 3.74 x (genes/1000)^0.20
-                                   + 0.44 x (molecules/1e6)^0.50 )
-      + molecules/1e6 x 39 s       (3D)
-      + 9 s x min(molecules, 200,000)/200,000
-      + 1.5 s x genes/1000         (fast NCV colours, default)
-      or 20.4 s + 57.8 s x molecules/1e6  (--ncv-method full)
+floor + gene[linear] + gene_squared(g) + prior + base + raster
+      + bytes per piece row        x piece rows
+      + bytes per largest-chunk row x the largest chunk's (core + halo) rows
+      + bytes per halo row          x the piece's halo rows
+      + bytes per cell               x initial cells
 ```
 
-The default `fast` colours add the capped rotation block (9 s, flat in
-molecules: 7.8 s at 130 k and 9.8 s at 2 M measured) and 1.5 s per 1,000 genes
-for the gene UMAP; they add no per-molecule cost and no RSS factor. `full` adds
-20.4 s plus 57.8 s per million and no extra peak memory over `fast` (607.9 vs
-662.1 MiB at 2 M, 207.2 vs 213.8 MiB at 150 k), while `--ncv-method no` adds
-neither term. The first per-molecule term is the gene-panel cost (neighbourhood
-kNN with `k = genes/10` and the ICA initialisation), the second is the
-super-linear part of the BMM loop and molecule clustering; the gene exponent is
-0.20 rather than 0.55 because a 17.5 k-gene panel costs almost the same CPU as
-a 2.7 k one (87.5 vs 82.8 s at 150 k molecules). CPU time is the total over all
-threads and grows about 10-20 % at 24 threads on a shared host.
+with non-negative terms per stage. There is one model, not a one-chunk branch:
+for a one-chunk piece the piece's rows and the largest chunk's rows are the
+same; for a cut piece the stages that stream one chunk at a time are charged on
+the largest chunk's rows, the stages that hold the piece's colour basis or
+output state on the piece's rows, and the cell term on the piece's predicted
+initial cells. The per-chunk stages are evaluated for each chunk separately
+and the run/plan peak is the largest of every chunk and every piece-wide stage
+that the options enable.
 
-**Wall time** converts CPU time with the serial share of the run, which falls
-with size (small crops are dominated by the serial NCV colour layout):
+**Per-chunk stages** (`rows` = the chunk's core + halo rows, `cells` = its
+predicted initial cells):
 
-```
-serial = 0.07 + 0.5 x exp(-molecules / 200,000)
-wall   = CPU x (serial + (1 - serial) / threads)
-```
+| stage | floor | per row | per cell | gate |
+|---|---:|---:|---:|---|
+| phase 1 (2D: k-d tree, neighbours, adjacency) | 91.3 MiB | 277 B | – | always |
+| phase 1 (3D) | 104.7 MiB | 199 B | – | 3D |
+| segmentation (load, BMM) | 102.1 MiB | 169 B | – | always |
+| NCV averaging (`--ncv-method fast`) | 102.2 MiB | 174 B | 785 B | fast colours |
+| NCV projection (`--ncv-method full`) | 157.3 MiB | 166 B | – | full colours |
+| `.seg` write | 113.6 MiB | 139 B | 66 B | always |
+| finalisation (cell stats, counts, polygons of one chunk) | 100.7 MiB | 170 B | 139 B | always |
 
-The printed bands are x[0.6, 1.5] for memory, x[0.55, 1.8] for CPU time and
-x[0.5, 2.0] for wall time.
+**Once-per-piece stages** (evaluated once per piece; the largest chunk's rows
+and the piece's halo rows are used where the stage streams the chunks):
+
+| stage | floor | piece row | largest-chunk row | halo row | cell | gene panel | gate |
+|---|---:|---:|---:|---:|---:|---|---|
+| store | 99.4 MiB | 2.4 B | – | – | 2.24 kB per prior label | – | always |
+| report | 153.3 MiB | 238 B per sample row | – | – | 101 B | – | `--plot` |
+| stitch | 91.0 MiB | 62 B | – | – | – | – | always |
+| cell stats / polygons | 119.8 MiB | 17 B | – | – | 422 B | – | always |
+| count matrices | 120.6 MiB | 13 B | – | – | 724 B | – | always |
+| molecule table | 100.0 MiB | 24 B | – | – | – | – | always (+3.4 MiB per chunk stream) |
+| merge: pieces | 120.0 MiB | – | – | – | 390 B | – | multi-piece |
+| far distances | 97.6 MiB | – | 73 B | – | – | – | >1 chunk |
+| quantiles | 130.0 MiB | – | 81 B | – | – | – | always |
+| noise fit | 96.3 MiB | – | 95 B | – | 855 B | – | always |
+| confidence | 81.8 MiB | – | 102 B | – | 270 B | – | always |
+| initial cells | 106.1 MiB | – | 73 B | – | – | – | >1 chunk |
+| MRF profile fit | 107.6 MiB | 65 B | – | – | 486 B | 16.2 B x min(genes, 3000)² (dense only) | MRF |
+| NCV colour fit | 140.0 MiB + 34.0 MiB with a prior | 3.0 B | 184 B | 72.6 B | 293 B | 20.4 B x min(genes, 2500)² | colours on |
+| NCV calibration | 110.1 MiB | – | 10.4 B | – | – | – | fast colours |
+| NCV colours | 115.6 MiB | 63 B | – | – | 251 B | – | fast colours |
+| graph clustering | – | 3.99 kB | – | – | – | 337 B x genes² (dense only, <= 3000 genes) | Louvain/Leiden |
+
+`store` stores its tables per prior label (STORE-15); `--dry-run` charges it
+with the plan's prior-label count. The large gene-panel terms apply only on
+the dense path (`genes <= 3000` for the MRF fit and graph clustering, and capped
+at 2,500 genes for the NCV fit), so a 17,533-gene panel does not grow
+quadratically; `-m 2000` is handled by the cell term and the same model. The
+graph-clustering stage is fitted to the two measured whole-piece Louvain runs
+(130 k and 150 k molecules); it is the least constrained extrapolation above
+that size, and `louvain`/`leiden` on a very large one-chunk piece should be
+measured before relying on the number.
+
+The row cap for `--memory-limit` uses the per-chunk stage rows:
+the row-cap helper in `include/baysor/chunked/chunks.h` finds the largest
+number of core + halo rows every enabled per-chunk stage holds within the
+limit. The **minimum workable limit** is the larger of that per-chunk
+minimum (a one-row chunk) and the piece-wide stages' peaks of the piece — a
+whole-piece one-chunk plan, the same numbers the chunk-plan prediction gives:
+the stage floors, cell, prior and largest-chunk-row terms are paid before any
+chunking can help, so a limit below them cannot run the piece at any chunk
+size. A limit below it stops the run (and a dry run says so) with the
+smallest workable limit and the stage that sets it. With the default fast
+colours on the 130 k Xenium crop the smallest workable limit is about
+**200 MiB** (the piece-wide NCV fit stage: 209,255,341 B in the example above,
+209,929,627 B with the identity prior command; the one-row `.seg` write floor
+alone is 113.6 MiB). The old monolith/row-only floor was about 241 MiB.
 
 ### How accurate is it?
 
-Model/measured ratio over the C8 ladder (6 threads unless noted, 500 fixed
-iterations for the CPU runs):
+On the E3 ladder of the current binary, predicted/measured peak RSS
+(`/usr/bin/time -v`, untraced) is:
 
-| group | points | memory | CPU |
-| --- | ---: | --- | --- |
-| monolith calibration runs (fit) | 19 | 0.89-1.16 | 0.64-1.24 |
-| monolith held-out runs (2,672- and 960-gene 2 M crops) | 2 | 0.95-0.95 | 0.58-0.96 |
-| `louvain` runs (the memory term fitted on three, one held out) | 4 | 0.69-1.10 | not modelled |
-| chunked runs, the run peak (largest chunk or piece-wide) | 7 | 0.83-1.50 | not modelled |
+| group | points | predicted / measured |
+| --- | ---: | --- |
+| one-chunk 2D (130 k to 2 M, 262-17,533 genes, NCV fast/full/no, `--plot`, `-m 2000`, Louvain, min-limit runs) | 20 | 0.92-1.22 |
+| one-chunk 3D (130 k to 4.4 M, `-m 2000` included, min-limit run) | 11 | 0.97-1.20 |
+| chunked 2D and 3D (2-25 chunks, 2 G limit, explicit chunk sizes) | 15 | 0.92-1.18 |
+| held out from the stage trace fits (`xq-t1`, `sc-600M-m100`, `mf-one-m2000-410M`) | 3 | 1.05-1.18 |
 
-The CPU ratios spread over 0.64-1.24 because two crops with almost the same
-molecule and gene counts differ by 40 % (59.5 and 82.8 s at 125 k molecules and
-2,200-2,700 genes); the memory ratios are within 16 % on the fit runs and 5 % on
-the held-out ones. Peak memory does not depend on the load. The chunked runs'
-CPU is higher than the monolith's by 1.5-1.9x (chunk overhead: 883 vs 448 s on
-the 2 M crop at 30 k chunks), which the CPU model does not include.
+Every ladder row is inside 0.90-1.25 and none is below 0.90; the largest
+over-prediction is 1.18 and the largest under-prediction is 0.92. Peak memory
+does not depend on the host load or the thread count (measured within ±5 %
+from 1 to 24 threads).
 
-What the model does not capture: the CPU time of `--cluster-method louvain` and
-`leiden` (measured 1.2-4.4x the MRF CPU: 225 vs 51 s at 150 k/960 genes and
-2907 vs 548 s at 2 M/960 genes, but 108 vs 88 s at 150 k/17,533 genes); the
-chunk overhead of a chunked run's CPU; the memory of a chunked run's
-once-per-piece fits when a large piece is cut into very small chunks (the fits
-hold the piece's data resident: 464 MiB on the 2 M crop forced into 30 k chunks
-against 297 MiB at 300 k chunks); hardware speed (the constants are for the
-measured host, a modern Xeon; a faster CPU uses the same memory),
-pathological datasets where segmentation iterates far more than usual, and GPU
-builds.
+What the model does not capture: CPU time and wall time (no prediction is
+printed any more), thread counts outside the memory independence above,
+pathological datasets whose fits or graph clustering differ strongly from the
+ladder, and datasets far beyond the measured sizes (the 3D ladder ends at
+4.4 M molecules, and the graph-clustering row at 150 k molecules).
 
 ## Early warning during a run
 
-After loading, every `run` logs the same estimate for the data it actually
-loaded, and warns when the prediction does not fit into the memory the process
-may still allocate:
+When the chunk plan is made (after loading the tables, before the store), the
+run logs the plan and warns when the plan's predicted peak or the limit does
+not fit the machine:
 
 ```
-[info] Resource estimate: peak RSS 2.62 GiB (1.57 GiB-3.93 GiB), CPU 46.2 min (25.4 min-1.39 h), wall 7.58 min at 8 threads for 10,605,483 molecules, 377 genes.
-[warn] Resource check: the predicted peak memory (2.62 GiB) exceeds the available memory (1.9 GiB); this run may be killed. Try --crop auto, --ncv-method no, no -p/--plot.
+[warn] Chunk plan: --memory-limit is 6.00 GiB but the machine has 1.90 GiB available; a chunk that reaches the limit may not fit.
+[warn] Chunk plan: the run is predicted to peak at 2.62 GiB (NCV fit) against 1.90 GiB available; use a smaller --memory-limit or --chunk-size.
+[warn] Chunk plan: the run is predicted to peak at 2.62 GiB (NCV fit) above the memory limit of 2.00 GiB; this run may exceed the limit.
 ```
 
-The budget is `/proc/meminfo` `MemAvailable`, or the remaining cgroup v2
-headroom (`memory.max - memory.current`) when the process runs in a limited
-cgroup, whichever is smaller. If an allocation fails anyway, Baysor catches the
-error and prints the same advice instead of a bare abort.
+The same comparison is printed by `--dry-run` as the `Chunk verdict` lines. The
+budget is `/proc/meminfo` `MemAvailable`, or the remaining cgroup v2 headroom
+(`memory.max - memory.current`) when the process runs in a limited cgroup,
+whichever is smaller. The old after-load `Resource estimate` / `Resource check`
+lines and their advice are gone.
 
 Remedies, in the order that usually helps most:
 
 - use [`--crop auto`](#choosing-a-crop-automatically-crop-auto) to tune parameters on a
   representative window, then run the full dataset with the chosen parameters
   and without `--crop`; cropping is not a substitute for checking every region;
-- `--ncv-method no` skips NCV colours; it saves roughly 9 % memory and, on
-  small crops, most CPU time only with `--ncv-method full`. With default
-  `fast`, skipping colours saves little.
+- lower `--memory-limit` to cut a piece into smaller chunks (more seams) or
+  raise it to fit fewer, larger chunks; `--chunk-size` sets the core cap;
+- `--ncv-method no` skips NCV colours; it saves memory on small crops and on
+  large pieces (the NCV fit is a piece-wide stage);
+- drop `-p` / `--plot` for very large runs (the report stage is piece-wide);
 - fewer threads do not lower peak memory (measured within ±5 % from 1 to 24
-  threads), so the estimate does not suggest them; more threads shorten the
-  wall time;
-- drop `-p` / `--plot` for very large runs (the HTML report keeps extra copies
-  of the molecule table).
+  threads); more threads shorten the wall time.
 
 ## Molecule and edge limits
 
@@ -484,10 +499,11 @@ Two files go into the output directory:
 - `components.json`: the table, the parameters and the partition itself (the
   bin grid and the component of every bin, run-length encoded), from which the
   component of any coordinate can be looked up; see
-  [Output file formats](output_files.md#componentsjson).
+  [Output file formats](output_files.md#componentsjson). The `peak alone` column
+  and the per-component and whole `predicted_peak_bytes` fields come from the
+  chunk plan's one model for each piece (after the plan is made).
 
-`--dry-run` prints the same table (and the same mask line) after the resource
-estimate; it computes the density map and the mask's fine grid in the pass that
+`--dry-run` prints the same table (and the same mask line) after the chunk plan; it computes the density map and the mask's fine grid in the pass that
 counts the molecules, so the dry run costs what the run's detection costs, and
 it writes no files, as always. In a run the detection is one
 extra pass over the input before loading, as long as reading the coordinate
@@ -540,58 +556,28 @@ The default limit is a fixed number so that two machines produce the same plan,
 and it leaves a 16 GB laptop about 9 GiB for the rest of the system; the run
 warns when the machine has less memory available than the limit.
 
-The rows were refitted (wave C, C8) to the stage peaks traced with
-`BAYSOR_CHUNK_MEM_TRACE` on the C8 ladder (the 130 k and 550 k crops, the 2 M
-crops at chunk size 30 k and 300 k, the 3D crops and the 31.4 M CosMx colon at
-4 GiB); `base` is zero in every row and the floor is what the process holds
-when the stage starts.
+The per-chunk rows, the piece-wide stages and their gene, cell, halo, chunk
+stream and prior terms are the one model described above ([The model](#the-model)); the
+constants are in `include/baysor/chunked/chunks.h` and were refitted in wave E
+(E3) to the traced ladder of the current code. The per-chunk stages set the
+row cap; the smallest workable limit is the larger of the per-chunk minimum
+and the piece-wide stages' peaks of the piece (the piece-wide NCV fit is the
+binding stage on the 130 k crop, about 200 MiB with the default fast colours;
+the one-row `.seg` write floor is 113.6 MiB). The once-per-piece stages are
+evaluated at the piece's rows (or its largest chunk's rows and halo rows where
+they stream chunks); the molecule table opens every chunk's row, `.seg` and
+`.fin` readers at once and is charged 3.4 MiB per chunk stream (the 116M
+58-chunk trace peaks at 301.5 MiB in that stage; the corrected row predicts
+300 MiB, ratio 1.00). The once-per-piece stages do not change the chunk plan.
 
-| stage | floor | per core + halo row | per initial cell |
-|---|---:|---:|---:|
-| phase 1 (2D: k-d tree, neighbours, adjacency) | 88 MiB | 328 B | 7.3 kB |
-| phase 1 (3D) | 111 MiB | 188 B | – |
-| exact far distances | 150 MiB | 150 B | – |
-| quantiles | 186 MiB | 150 B | – |
-| noise fit | 168 MiB | 150 B | – |
-| confidence | 168 MiB | 150 B | – |
-| initial cells | 169 MiB | 123 B | – |
-| MRF profile fit | 177 MiB | 150 B | – |
-| NCV colour fit | 240 MiB + 6.1 B/gene² | 39 B | – |
-| NCV calibration (`--ncv-method fast`) | 213 MiB | 150 B | – |
-| segmentation (load, NCV projection, BMM) | 91 MiB | 111 B | 9.3 kB |
-| NCV projection (`--ncv-method full`) | 91 MiB | 111 B | 9.3 kB |
-| NCV averaging (`--ncv-method fast`) | 130 MiB | 150 B | – |
-| NCV colours (piece-wide) | 177 MiB | 150 B | – |
-| `.seg` write | 109 MiB | 237 B | 5.6 kB |
-| finalisation (cell stats, counts, polygons of one chunk) | 94 MiB | 105 B | 9.1 kB |
-
-The phase-1 (3D) row is its own fit (mem3d): 111 MiB + 188 B per row and no
-cell term, from the traces of 3D pieces of 130 k to 1.65 M molecules cut into 1
-to 11 chunks (313 to 1,022 genes); the 2D row keeps the C8 fit. The memory of a
-run does not depend on `-m`: the neighbour searches of the colour fits and their
-calibration are streamed in blocks of about 32 MiB whatever the neighbour count.
-
-The floors are 88-240 MiB on the ladder's 130 k-470 k rows and ~340 MiB on the
-31 M colon (the resident set of the piece and the whole input pass the trace
-measures); the NCV fit's gene-panel block is 6.1 B per gene² (1.88 GiB on an
-18 k-gene panel) and grows with the square of the panel. The stages from far
-distances to the NCV colours run once per piece and hold the piece's data
-resident, so their traced peak grows with the piece, not with the chunk
-(422 MiB on a 550 k-row chunk of the 31.4 M colon, 112 MiB at 56 k rows); their
-per-row slope is capped at 150 B/row so that the cell-bearing per-chunk stages
-still set the row cap for dense inputs. The piece-wide stages — the store, the
-cell statistics, the count matrices, the molecule table, the polygons, the
-stitch, the report and the merge — walk one chunk at a time too and are
-evaluated once per piece (or over all pieces for the store and the merge):
-the store's tables are per prior label: 99.4 MiB + 2.42 B per core row +
+The store's tables are per prior label: 99.4 MiB + 2.42 B per core row +
 2.24 kB per prior label (the dry run charges it with the plan's prior-label
 count; traced on 579, 540, 0, 3,620, 9,785, 11,011 and 80,641 labels, 0.86-1.06
-predicted/measured); the stitch 161 MiB + 72 B per row + 456 B per cell;
-cell stats 172 MiB + 999 B per cell; count matrices 179 MiB + 1.05 kB per cell;
-molecule table 172 MiB + 973 B per cell; polygons 172 MiB + 998 B per cell;
-merge: pieces 120 MiB + 390 B per cell; the report keeps its own row (0.30 GiB
-base, 0.247 GiB raster, 467 B per sample row, 101 B per cell); and `--dry-run`
-prints their predicted peak next to the chunk's.
+predicted/measured). The report keeps its own row (153.3 MiB + 238 B per
+sample row + 101 B per cell, fitted to the 130 k and 2 M `--plot` traces); the
+output stages, stitch and merge rows are in the table above. `--dry-run`
+prints their predicted peak next to the chunk's and the run's single predicted
+peak with its binding stage.
 
 **What a chunked run does.** One pass over the input writes the store: per
 chunk its core rows and the halo, and per piece its gene and prior tables built
@@ -719,16 +705,15 @@ piece-wide stages' peaks and the estimated scratch space:
 
 ```
 chunk  component  core molecules  halo molecules  initial cells  predicted peak  binding stage
- 1  1  222,628  62,800  8,764  254 MiB  NCV calibration
- 2  1  300,202  97,548  12,212  298 MiB  phase 1 (2D)
+ 1  1  222,628  62,800  8,764  ...
  ...
-Piece-wide stages (chunk peak aside): store 125 MiB; report 1.42 GiB; stitch
-  333 MiB; cell stats 250 MiB; count matrices 261 MiB; molecule table 248 MiB;
-  polygons 250 MiB; merge: pieces 150 MiB (binding: report).
+Piece-wide stages (chunk peak aside): store 126 MiB; report 1.10 GiB; stitch
+  221 MiB; cell stats 321 MiB; ... (binding: report or NCV fit).
 ```
 
 (with `--memory-limit 2G --chunk-size 300000` on the 2 M-molecule Xenium breast
-crop; the run measured 312 MiB and 297 MiB of stage peak in the trace).
+crop; the predicted run peak is the largest of the chunk table and the
+piece-wide stages, and the run measured 294.5 MiB).
 
 ### Split runs {#split-runs}
 
@@ -819,11 +804,13 @@ both output styles, every polygon and count-matrix format and resume.
 
 ## Sizing a cluster job
 
-For a first estimate of the `memory` and `time` a pipeline step needs, run
-`baysor run --dry-run` with the intended arguments and take the upper end of the
-printed bands, then add 10-20 % for the cluster's memory accounting. For
-example, the whole Xenium lung slide (10.6 M molecules, 377 genes, 8 threads) is
-predicted at 5.8 GiB / 2.9 h CPU / 33 min wall; the measured run on a host at
-load 19 was 5.3 GiB, 167 CPU-min and 63 min of wall time, so use the CPU band
-for the wall time of a busy cluster. A 10^9-transcript slide does not fit this
-model's extrapolation well and should be tiled.
+For the `memory` a pipeline step needs, run `baysor run --dry-run` with the
+intended arguments and use the predicted peak RSS, adding headroom for the
+cluster's memory accounting; the ladder's predicted/measured range is
+0.92-1.18, so round up and keep at least 20 % headroom. For example, the whole
+Xenium lung slide (10.6 M molecules, 377 genes, 8 threads) measured 5.3 GiB on
+a host at load 19; the model predicts its peak from the same chunk plan.
+CPU and wall-time predictions were removed with the monolith model; use the
+[profiling tables](performance/profiling.md) for approximate CPU and wall
+times. A 10^9-transcript slide does not fit this model's extrapolation well and
+should be tiled.

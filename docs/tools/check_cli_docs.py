@@ -87,7 +87,7 @@ KNOWN_IDENTIFIERS = {
     "signal_count", "molecule_count", "scale_std", "n_cells_init",
     # chunk plan / store fields and functions (resources.md, output_files.md)
     "component_of", "chunk_of", "core_molecules", "halo_molecules", "core_bins",
-    "halo_bins", "predicted_peak_bytes", "largest_chunk_molecules",
+    "halo_bins", "predicted_peak_bytes", "predicted_peak_bytes_whole", "largest_chunk_molecules",
     "molecule_budget", "target_molecules", "row_budget", "split_chunks",
     "split_rounds", "shared_parameters", "halo_um", "margin_bins", "n_chunks",
     "labels_rle", "local_id", "core_rows", "halo_rows", "scratch_bytes",

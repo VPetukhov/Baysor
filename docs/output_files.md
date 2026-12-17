@@ -384,6 +384,13 @@ then the unmasked one.
 of bin `i = (floor(x / base_bin) >> level) - origin[0]`,
 `j = (floor(y / base_bin) >> level) - origin[1]`, both clamped to the grid.
 
+`predicted_peak_bytes_whole` is the chunk plan's predicted peak of the whole run
+(the largest enabled chunk stage and once-per-piece stage at the run's rows and
+cells), and each component's `predicted_peak_bytes` is the same one model's
+prediction for that piece alone (the plan's per-piece peak); both replace the
+old monolith estimate. With a prior, the whole-run peak includes the prior's
+resident cost.
+
 When a piece is cut into more than one [chunk](resources.md#chunks), the run's
 output files are written once for all pieces (see
 [multi-piece runs](resources.md#split-runs)) and `components.json` gets a
@@ -409,9 +416,11 @@ chunk's territory and its halo candidate bins (a molecule is only written when
 its own distance to the territory is within the halo width, so `halo_molecules`
 is an upper bound), `box` is
 `[x_min, y_min, x_max, y_max]` of the territory and `predicted_peak_bytes` the
-chunk model's peak of the chunk run alone (the largest of the per-chunk
-stage models of [chunks](resources.md#chunks), `base + bytes × core + halo
-rows`). `molecule_budget` is the hard core cap, `target_molecules` the soft
+per-chunk stage model's peak of that chunk alone (floor + gene/prior blocks +
+bytes per core + halo row x rows + bytes per initial cell x predicted initial
+cells; the piece-wide stages are not included here, they are in the piece's
+`predicted_peak_bytes` and the run's `predicted_peak_bytes_whole`).
+`molecule_budget` is the hard core cap, `target_molecules` the soft
 target the plan aimed at, `row_budget` the
 memory limit's cap on core + halo (0 when the check is off), and
 `split_chunks` / `split_rounds` count the chunks that were split again after
@@ -441,8 +450,11 @@ pieces), and its `run_info.json` gets the block below.
 
 Every run records a `chunks` block in `run_info.json` (a one-chunk single
 piece included): the budget, the halo and, per piece, its chunks with the
-measured core and halo rows and the predicted peak (the same content as the
-`chunks` block of `components.json`, with the store's measured rows):
+measured core and halo rows and the same per-chunk `predicted_peak_bytes` as
+`components.json` (the per-chunk stage model at the chunk's rows and predicted
+initial cells; the piece-wide stages and the run peak are predicted by the same
+model and printed by `--dry-run` and stored as `predicted_peak_bytes_whole` in
+`components.json`):
 
 ```json
 "chunks": {"enabled":true, "molecule_budget":16000000, "bin_um":16.0,
