@@ -154,6 +154,7 @@ inline StoreFixture build_store(const TempDir& dir, int n_side, double step, boo
     const std::int64_t total_mass = std::accumulate(grid.mass.begin(), grid.mass.end(),
                                                     std::int64_t{0});
     params.molecule_budget = single_chunk ? total_mass : budget;
+    params.chunk_every_component = true;
     params.halo_um = halo_um;
     ChunkScanSpec spec;
     spec.input = fixture.csv;
