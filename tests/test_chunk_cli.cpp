@@ -49,7 +49,7 @@ using baysor_test::h5_strings;
 namespace fs = std::filesystem;
 
 
-/// Two tissue blobs far enough apart for two pieces (`--component-gap 50`), 4,000
+/// Two tissue blobs far enough apart for two pieces (`[components] gap = 50`), 4,000
 /// molecules each.
 std::string write_two_blobs(const TempDir& tmp, const std::string& name) {
     std::mt19937 rng(7);
@@ -97,7 +97,7 @@ TEST(ChunkCli, OneChunkPieceWritesTheMonolithsOutputs) {
     const std::string opts = " -m 5 -s 6 --iters 20 -t 1 --skip-ncv-color";
     const std::string mono = tmp.file("mono");
     const std::string chunk = tmp.file("chunk");
-    auto r = run_cli(tmp, "run '" + f + "'" + opts + " --no-chunks -o '" + mono + "'");
+    auto r = run_cli(tmp, "run '" + f + "'" + opts + " -o '" + mono + "'");
     ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
     r = run_cli(tmp, "run '" + f + "'" + opts + " -o '" + chunk + "'");
     ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
@@ -153,7 +153,7 @@ TEST(ChunkCli, OneChunkPieceHasTheMonolithsOutputSchemas) {
         const std::string o = std::string(" --output-style ") + style;
         const std::string mono = tmp.file(std::string("mono_") + style);
         const std::string chunk = tmp.file(std::string("chunk_") + style);
-        auto r = run_cli(tmp, "run '" + f + "'" + opts + o + " --no-chunks -o '" + mono + "'");
+        auto r = run_cli(tmp, "run '" + f + "'" + opts + o + " -o '" + mono + "'");
         ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
         r = run_cli(tmp, "run '" + f + "'" + opts + o + " -o '" + chunk + "'");
         ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
@@ -189,7 +189,7 @@ TEST(ChunkCli, OneChunkPieceWithCoincidentMoleculesWritesTheMonolithsOutputs) {
     const std::string opts = " -m 5 -s 6 --iters 60 -t 2 --skip-ncv-color";
     const std::string mono = tmp.file("mono");
     const std::string chunk = tmp.file("chunk");
-    auto r = run_cli(tmp, "run '" + f + "'" + opts + " --no-chunks -o '" + mono + "'");
+    auto r = run_cli(tmp, "run '" + f + "'" + opts + " -o '" + mono + "'");
     ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
     r = run_cli(tmp, "run '" + f + "'" + opts + " -o '" + chunk + "'");
     ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
@@ -238,7 +238,7 @@ TEST(ChunkCli, OneChunkPieceOf3dDataWithCopiedMoleculesRunsAndWritesTheMonoliths
     const std::string opts = " -x x -y y -z z -g gene -m 5 -s 6 --iters 20 -t 1 --skip-ncv-color";
     const std::string mono = tmp.file("mono");
     const std::string chunk = tmp.file("chunk");
-    auto r = run_cli(tmp, "run '" + f + "'" + opts + " --no-chunks -o '" + mono + "'");
+    auto r = run_cli(tmp, "run '" + f + "'" + opts + " -o '" + mono + "'");
     ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
     r = run_cli(tmp, "run '" + f + "'" + opts + " -o '" + chunk + "'");
     ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
@@ -293,7 +293,8 @@ TEST(ChunkCli, ABelowPieceMinimumLimitIsRefusedAndTheMinimumPlans) {
 TEST(ChunkCli, FitFilesOfAnEarlierRunInTheSameScratchAreNotUsed) {
     TempDir tmp("chunk_stale_fits");
     const std::string f = write_field(tmp, "field.csv", 20, 15, 13, 400);
-    const std::string common = " -m 5 -s 4 --iters 20 -t 1 --skip-ncv-color --chunk-size 2000";
+    const std::string cfg = tmp.write("molecules2000.toml", "[chunks]\nmolecules = 2000\n");
+    const std::string common = " -m 5 -s 4 --iters 20 -t 1 --skip-ncv-color -c '" + cfg + "'";
     const std::string stale = tmp.file("stale");
     const std::string fresh = tmp.file("fresh");
     const std::string scratch = tmp.file("scratch");
@@ -321,10 +322,11 @@ TEST(ChunkCli, FitFilesOfAnEarlierRunInTheSameScratchAreNotUsed) {
 TEST(ChunkCli, ThePlanRaisesTheSoftLimitOfOpenFilesForTheStore) {
     TempDir tmp("chunk_open_files");
     const std::string f = write_field(tmp, "field.csv", 20, 15, 15, 400);
-    // About 80 chunks (--chunk-size 200 on the 12,400-row field): the store
-    // and the stitch keep up to three files open per chunk, and the plan
+    // About 80 chunks ([chunks] molecules = 200 on the 12,400-row field): the
+    // store and the stitch keep up to three files open per chunk, and the plan
     // raises the soft limit of 48 to what both passes need.
-    const std::string opts = " -m 5 -s 4 --iters 2 -t 1 --skip-ncv-color --chunk-size 200";
+    const std::string cfg = tmp.write("molecules200.toml", "[chunks]\nmolecules = 200\n");
+    const std::string opts = " -m 5 -s 4 --iters 2 -t 1 --skip-ncv-color -c '" + cfg + "'";
     auto r = run_cli(tmp, "run '" + f + "'" + opts + " -o '" + tmp.file("soft") + "'", "",
                      "ulimit -Sn 48");
     EXPECT_EQ(r.exit_code, 0) << r.out << r.err;
@@ -360,8 +362,9 @@ TEST(ChunkCli, ResumeInFinalisationGivesTheSamePolygons) {
     TempDir tmp("chunk_final_polygons");
     const std::string field = write_field(tmp, "field.csv", 10, 8, 12, 200);
     const std::string f = with_duplicate_rows(tmp, field, "field_dup.csv", 200);
+    const std::string cfg = tmp.write("molecules1000.toml", "[chunks]\nmolecules = 1000\n");
     const std::string opts =
-        " -m 5 -s 4 --iters 12 -t 1 --skip-ncv-color --n-clusters 2 --chunk-size 1000";
+        " -m 5 -s 4 --iters 12 -t 1 --skip-ncv-color --n-clusters 2 -c '" + cfg + "'";
     const std::string ref_out = tmp.file("ref_out");
     const std::string ref_scratch = tmp.file("ref_scratch");
     auto r = run_cli(tmp, "run '" + f + "'" + opts + " --chunk-scratch '" + ref_scratch +
@@ -386,8 +389,9 @@ TEST(ChunkCli, ResumeInFinalisationGivesTheSamePolygons) {
 TEST(ChunkCli, SeveralChunksWriteOneSetOfOutputsAndResume) {
     TempDir tmp("chunk_multi");
     const std::string f = write_field(tmp, "field.csv", 20, 15, 12, 400);
+    const std::string cfg = tmp.write("molecules2000.toml", "[chunks]\nmolecules = 2000\n");
     const std::string opts =
-        " -m 5 -s 4 --iters 20 -t 1 --skip-ncv-color --n-clusters 2 --chunk-size 2000";
+        " -m 5 -s 4 --iters 20 -t 1 --skip-ncv-color --n-clusters 2 -c '" + cfg + "'";
     const std::string out = tmp.file("out");
     const std::string scratch = tmp.file("scratch");
     auto r = run_cli(tmp, "run '" + f + "'" + opts + " --chunk-scratch '" + scratch +
@@ -520,8 +524,9 @@ TEST(ChunkCli, SeveralChunksCarryTheSharedNcvColours) {
     TempDir tmp("chunk_ncv");
     const std::string f = write_field(tmp, "field.csv", 20, 15, 13, 400);
     const std::string out = tmp.file("out");
+    const std::string cfg = tmp.write("molecules2000.toml", "[chunks]\nmolecules = 2000\n");
     auto r = run_cli(tmp, "run '" + f + "' -m 5 -s 4 --iters 20 -t 1 --n-clusters 2 "
-                          "--chunk-size 2000 -o '" + out + "'");
+                          "-c '" + cfg + "' -o '" + out + "'");
     ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
     const fs::path o(out);
     const auto info = nlohmann::json::parse(read_text_file(o / "run_info.json"));
@@ -553,8 +558,9 @@ TEST(ChunkCli, SeveralChunksCarryTheSharedNcvColours) {
 TEST(ChunkCli, SeveralChunksWriteTsvAndParquetCountMatrices) {
     TempDir tmp("chunk_formats");
     const std::string f = write_field(tmp, "field.csv", 20, 15, 14, 400);
+    const std::string cfg = tmp.write("molecules2000.toml", "[chunks]\nmolecules = 2000\n");
     const std::string opts = " -m 5 -s 4 --iters 20 -t 1 --skip-ncv-color --n-clusters 2 "
-                             "--chunk-size 2000";
+                             "-c '" + cfg + "'";
     const std::string tsv = tmp.file("tsv");
     auto r = run_cli(tmp, "run '" + f + "'" + opts + " --count-matrix-format tsv -o '" + tsv + "'");
     ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
@@ -612,8 +618,9 @@ TEST(ChunkCli, CountMatricesAreSizedByTheFinalisationMarkers) {
     const std::string f = write_field(tmp, "field.csv", 20, 15, 15, 400);
     const std::string out = tmp.file("out");
     const std::string scratch = tmp.file("scratch");
+    const std::string cfg = tmp.write("molecules2000.toml", "[chunks]\nmolecules = 2000\n");
     auto r = run_cli(tmp, "run '" + f + "' -m 5 -s 4 --iters 20 -t 1 --skip-ncv-color "
-                          "--n-clusters 2 --chunk-size 2000 --output-style parquet "
+                          "--n-clusters 2 -c '" + cfg + "' --output-style parquet "
                           "--chunk-scratch '" + scratch + "' --keep-scratch -o '" + out + "'");
     ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
     std::int64_t counts = 0, expected = 0, n_kept = 0;
@@ -660,8 +667,9 @@ TEST(ChunkCli, SplitChunkedParquetMergesThePolygons) {
     TempDir tmp("chunk_split_parquet");
     const std::string f = write_two_blobs(tmp, "two.csv");
     const std::string out = tmp.file("out");
+    const std::string cfg = tmp.write("cfg3000.toml", "[components]\ngap = 50\n[chunks]\nmolecules = 3000\n");
     const auto r = run_cli(tmp, "run '" + f + "' -m 5 -s 4 --iters 12 -t 1 --n-clusters 2 "
-                                "--chunk-size 3000 --component-gap 50 --ncv-method no "
+                                "-c '" + cfg + "' --ncv-method no "
                                 "--output-style parquet -o '" + out + "'");
     ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
     const fs::path o(out);
@@ -783,9 +791,10 @@ TEST(ChunkCli, ThreeDChunksShareTheZLayersOfTheMonolith) {
     const std::string opts = " -z z -m 5 -s 4 --iters 12 -t 1 --skip-ncv-color --n-clusters 2";
     const std::string mono = tmp.file("mono");
     const std::string chunked = tmp.file("chunked");
-    auto r = run_cli(tmp, "run '" + f + "'" + opts + " --no-chunks -o '" + mono + "'");
+    const std::string cfg = tmp.write("molecules8000.toml", "[chunks]\nmolecules = 8000\n");
+    auto r = run_cli(tmp, "run '" + f + "'" + opts + " -o '" + mono + "'");
     ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
-    r = run_cli(tmp, "run '" + f + "'" + opts + " --chunk-size 8000 -o '" + chunked + "'");
+    r = run_cli(tmp, "run '" + f + "'" + opts + " -c '" + cfg + "' -o '" + chunked + "'");
     ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
     const auto info = nlohmann::json::parse(read_text_file(fs::path(chunked) / "run_info.json"));
     ASSERT_GE(info["chunks"]["components"][0]["chunks"].size(), 2u);
@@ -807,8 +816,9 @@ TEST(ChunkCli, AFailedPolygonStageOfAChunkedPieceEndsWithExitCode3) {
     TempDir tmp("chunk_fail_polygons");
     const std::string f = write_field(tmp, "field.csv", 20, 15, 16, 400);
     const std::string out = tmp.file("out");
+    const std::string cfg = tmp.write("molecules2000.toml", "[chunks]\nmolecules = 2000\n");
     const auto r = run_cli(tmp, "run '" + f + "' -m 5 -s 4 --iters 12 -t 1 --skip-ncv-color "
-                                "--n-clusters 2 --chunk-size 2000 -o '" + out + "'",
+                                "--n-clusters 2 -c '" + cfg + "' -o '" + out + "'",
                            "BAYSOR_TEST=fail_at=polygons");
     ASSERT_EQ(r.exit_code, 3) << r.out << r.err;
     const fs::path o(out);
@@ -825,8 +835,9 @@ TEST(ChunkCli, TheCountMatrixIsTheLastOutputOfAChunkedPiece) {
     TempDir tmp("chunk_counts_last");
     const std::string f = write_field(tmp, "field.csv", 20, 15, 17, 400);
     const std::string out = tmp.file("out");
+    const std::string cfg = tmp.write("molecules2000.toml", "[chunks]\nmolecules = 2000\n");
     const auto r = run_cli(tmp, "run '" + f + "' -m 5 -s 4 --iters 12 -t 1 --skip-ncv-color "
-                                "--n-clusters 2 --chunk-size 2000 -o '" + out + "'",
+                                "--n-clusters 2 -c '" + cfg + "' -o '" + out + "'",
                            "BAYSOR_TEST=fail_at=counts");
     EXPECT_NE(r.exit_code, 0) << r.out << r.err;
     const fs::path o(out);
@@ -842,8 +853,9 @@ TEST(ChunkCli, AnErrorInAChunkedRunPrintsTheResumeHint) {
     TempDir tmp("chunk_error_hint");
     const std::string f = write_field(tmp, "field.csv", 20, 15, 18, 400);
     const std::string out = tmp.file("out");
+    const std::string cfg = tmp.write("molecules2000.toml", "[chunks]\nmolecules = 2000\n");
     const auto r = run_cli(tmp, "run '" + f + "' -m 5 -s 4 --iters 12 -t 1 --skip-ncv-color "
-                                "--n-clusters 2 --chunk-size 2000 -o '" + out + "'",
+                                "--n-clusters 2 -c '" + cfg + "' -o '" + out + "'",
                            "BAYSOR_TEST=fail_at=molecule_table");
     EXPECT_EQ(r.exit_code, 1) << r.out << r.err;
     const std::string log = r.out + r.err;
@@ -893,8 +905,9 @@ TEST(ChunkCli, EveryChunkedPieceHasItsOwnScaleFromItsPriorCells) {
     TempDir tmp("chunk_piece_scales");
     const std::string f = write_two_prior_blobs(tmp, "two.csv");
     const std::string out = tmp.file("out");
+    const std::string cfg = tmp.write("cfg3000.toml", "[components]\ngap = 50\n[chunks]\nmolecules = 3000\n");
     const auto r = run_cli(tmp, "run '" + f + "' :prior -m 5 --iters 8 -t 1 --n-clusters 2 "
-                                "--chunk-size 3000 --component-gap 50 --ncv-method no "
+                                "-c '" + cfg + "' --ncv-method no "
                                 "--unassigned-prior-label 0 -o '" + out + "'");
     ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
     const fs::path o(out);
@@ -951,8 +964,9 @@ TEST(ChunkCli, AResumeWithPlotFinalisesTheChunksThatHaveNoOutlines) {
     const std::string f = write_field(tmp, "field.csv", 20, 15, 20, 400);
     const std::string out = tmp.file("out");
     const std::string scratch = tmp.file("scratch");
+    const std::string cfg = tmp.write("molecules2000.toml", "[chunks]\nmolecules = 2000\n");
     const std::string run = "run '" + f + "' -m 5 -s 4 --iters 12 -t 1 --skip-ncv-color "
-                            "--n-clusters 2 --chunk-size 2000 --chunk-scratch '" + scratch +
+                            "--n-clusters 2 -c '" + cfg + "' --chunk-scratch '" + scratch +
                             "' --keep-scratch -o '" + out + "'";
     auto r = run_cli(tmp, run);
     ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
@@ -975,13 +989,14 @@ TEST(ChunkCli, SingleCutPieceWithGraphClusteringRunsAsOneChunk) {
     TempDir tmp("chunk_graph_one_chunk_single");
     const std::string f = write_field(tmp, "field.csv", 20, 15, 22, 400);
     const std::string ref = tmp.file("ref");
+    const std::string cfg = tmp.write("molecules2000.toml", "[chunks]\nmolecules = 2000\n");
     auto rr = run_cli(tmp, "run '" + f + "' -m 5 -s 4 --iters 6 -t 1 --skip-ncv-color "
                                "--cluster-method none -o '" + ref + "'");
     ASSERT_EQ(rr.exit_code, 0) << rr.out << rr.err;
     for (const char* method : {"leiden", "louvain"}) {
         const std::string out = tmp.file(std::string("out_") + method);
         const auto r = run_cli(tmp, "run '" + f + "' -m 5 -s 4 --iters 6 -t 1 --skip-ncv-color "
-                                    "--chunk-size 2000 --cluster-method " + method +
+                                    "-c '" + cfg + "' --cluster-method " + method +
                                     " -o '" + out + "'");
         ASSERT_EQ(r.exit_code, 0) << method << r.out << r.err;
         const std::string log = r.out + r.err;
@@ -1018,7 +1033,7 @@ TEST(ChunkCli, OneChunkPieceWithGraphClusteringWritesTheMonolithsOutputs) {
                                  "--n-clusters 3 --cluster-method " + std::string(method);
         const std::string mono = tmp.file(std::string("mono_") + method);
         const std::string chunk = tmp.file(std::string("chunk_") + method);
-        auto r = run_cli(tmp, "run '" + f + "'" + opts + " --no-chunks -o '" + mono + "'");
+        auto r = run_cli(tmp, "run '" + f + "'" + opts + " -o '" + mono + "'");
         ASSERT_EQ(r.exit_code, 0) << method << r.out << r.err;
         r = run_cli(tmp, "run '" + f + "'" + opts + " -o '" + chunk + "'");
         ASSERT_EQ(r.exit_code, 0) << method << r.out << r.err;
@@ -1106,7 +1121,7 @@ TEST(ChunkCli, OneChunkPieceWithImageOrBoundaryPriorWritesTheMonolithsOutputs) {
         const std::string mono = tmp.file(std::string("mono_") + kind);
         const std::string chunk = tmp.file(std::string("chunk_") + kind);
         auto r = run_cli(tmp, "run '" + fixture.csv + "' '" + prior + "'" + opts +
-                              " --no-chunks -o '" + mono + "'");
+                              " -o '" + mono + "'");
         ASSERT_EQ(r.exit_code, 0) << kind << r.out << r.err;
         r = run_cli(tmp, "run '" + fixture.csv + "' '" + prior + "'" + opts +
                               " -o '" + chunk + "'");
@@ -1206,8 +1221,9 @@ std::string write_two_blobs_3d(const TempDir& tmp, const std::string& name) {
 TEST(ChunkCli, ResumeOfInterruptedMultiPieceChunkedRunsGivesTheUninterruptedBytes) {
     TempDir tmp("chunk_multi_resume_points");
     const std::string f = write_two_blobs(tmp, "two.csv");
+    const std::string cfg = tmp.write("cfg600.toml", "[components]\ngap = 50\n[chunks]\nmolecules = 600\n");
     const std::string opts =
-        " -m 5 -s 4 --iters 8 -t 1 --n-clusters 2 --chunk-size 600 --component-gap 50 "
+        " -m 5 -s 4 --iters 8 -t 1 --n-clusters 2 -c '" + cfg + "' "
         "--ncv-method no --count-matrix-format tsv";
     const std::string ref_out = tmp.file("ref_out");
     const std::string ref_scratch = tmp.file("ref_scratch");
@@ -1263,9 +1279,10 @@ TEST(ChunkCli, ThreeDimensionalMultiPieceChunkedRunReadsBackMergedCells) {
     TempDir tmp("chunk_3d_pieces");
     const std::string f = write_two_blobs_3d(tmp, "two3d.csv");
     const std::string out = tmp.file("out");
+    const std::string cfg = tmp.write("cfg800.toml", "[components]\ngap = 50\n[chunks]\nmolecules = 800\n");
     const auto r = run_cli(tmp, "run '" + f + "' -z z -m 5 -s 4 --iters 10 -t 1 "
-                                "--skip-ncv-color --n-clusters 2 --chunk-size 800 "
-                                "--component-gap 50 --ncv-method no -o '" + out + "'");
+                                "--skip-ncv-color --n-clusters 2 "
+                                "-c '" + cfg + "' --ncv-method no -o '" + out + "'");
     ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
     const fs::path o(out);
     EXPECT_FALSE(fs::exists(o / "components"));
@@ -1531,8 +1548,9 @@ TEST(ChunkCli, MultiPieceRunsGoThroughTheChunkStoreAndMergeDirectly) {
     }
     // Above the cap the same one piece is cut by the plan.
     const std::string cut_single = tmp.file("single_cut");
+    const std::string molecules1000 = tmp.write("molecules1000.toml", "[chunks]\nmolecules = 1000\n");
     r = run_cli(tmp, "run '" + f + "' -m 5 -s 4 --iters 8 -t 1 --skip-ncv-color"
-                       " --no-components --chunk-size 1000 -o '" + cut_single + "'");
+                       " --no-components -c '" + molecules1000 + "' -o '" + cut_single + "'");
     ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
     EXPECT_FALSE(fs::exists(fs::path(cut_single) / "components.json"));
     EXPECT_FALSE(fs::exists(fs::path(cut_single) / "components.png"));
@@ -1544,12 +1562,15 @@ TEST(ChunkCli, MultiPieceRunsGoThroughTheChunkStoreAndMergeDirectly) {
         EXPECT_FALSE(cut.contains("components"));
     }
 
-    // --no-chunks with several pieces still goes through the store, with one
-    // chunk per piece and no cut (even with a tiny --chunk-size).
-    const std::string no_chunks = tmp.file("no_chunks");
-    r = run_cli(tmp, "run '" + f + "'" + opts + " --no-chunks --chunk-size 100 -o '" + no_chunks + "'");
+    // A [chunks] molecules above both pieces runs each piece as one chunk
+    // without cutting, and writes the same merged files.
+    const std::string one_chunk_each = tmp.file("one_chunk_each");
+    const std::string molecules_large = tmp.write("molecules_large.toml",
+                                                  "[chunks]\nmolecules = 100000\n");
+    r = run_cli(tmp, "run '" + f + "'" + opts + " -c '" + molecules_large +
+                       "' -o '" + one_chunk_each + "'");
     ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
-    const fs::path nc(no_chunks);
+    const fs::path nc(one_chunk_each);
     EXPECT_FALSE(fs::exists(nc / "components"));
     const auto nc_info = nlohmann::json::parse(read_text_file(nc / "run_info.json"));
     ASSERT_TRUE(nc_info.contains("chunks"));
@@ -1768,10 +1789,11 @@ TEST(ChunkCli, MultiPieceParquetTsvAndReport) {
 TEST(ChunkCli, MultiPieceCutWithGraphClusteringRunsEachCutPieceAsOneChunk) {
     TempDir tmp("chunk_cli_graph_one_chunk");
     const std::string f = write_two_blobs(tmp, "two.csv");
+    const std::string cfg = tmp.write("cfg600.toml", "[components]\ngap = 50\n[chunks]\nmolecules = 600\n");
     for (const char* method : {"leiden", "louvain"}) {
         const std::string out = tmp.file(std::string("out_") + method);
         const auto r = run_cli(tmp, "run '" + f + "' -m 5 -s 4 --iters 8 -t 1 --n-clusters 2 "
-                                    "--chunk-size 600 --component-gap 50 --ncv-method no "
+                                    "-c '" + cfg + "' --ncv-method no "
                                     "--cluster-basis-sample-size 200 --cluster-method " +
                                     std::string(method) + " -o '" + out + "'");
         ASSERT_EQ(r.exit_code, 0) << method << r.out << r.err;
@@ -1816,7 +1838,7 @@ TEST(ChunkCli, OneChunkPieceTakesAStdZeroPriorScale) {
     const std::string mono = tmp.file("mono");
     const std::string chunk = tmp.file("chunk");
     auto r = run_cli(tmp, "run '" + csv + "' :prior --unassigned-prior-label 0" + opts +
-                               " --no-chunks -o '" + mono + "'");
+                               " -o '" + mono + "'");
     ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
     r = run_cli(tmp, "run '" + csv + "' :prior --unassigned-prior-label 0" + opts +
                           " -o '" + chunk + "'");
@@ -1843,7 +1865,7 @@ TEST(ChunkCli, OneChunkComponentsHaveNoChunkLayer) {
     const std::string opts = " -m 5 -s 5 --iters 5 -t 1 --skip-ncv-color";
     const std::string mono = tmp.file("mono");
     const std::string chunk = tmp.file("chunk");
-    auto r = run_cli(tmp, "run '" + f + "'" + opts + " --no-chunks -o '" + mono + "'");
+    auto r = run_cli(tmp, "run '" + f + "'" + opts + " -o '" + mono + "'");
     ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
     r = run_cli(tmp, "run '" + f + "'" + opts + " -o '" + chunk + "'");
     ASSERT_EQ(r.exit_code, 0) << r.out << r.err;

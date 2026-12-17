@@ -155,11 +155,11 @@ loading. It never changes the segmentation.
 | Key | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `detect` | bool | `true` | Find the pieces, log the table and write `components.png` and `components.json`; `--no-components` sets `false`: the whole dataset is one piece planned by `--memory-limit` like any other, with no component files. |
-| `gap` | float | `150` | Pieces whose tissue comes closer than this (coordinate units) are one component; `--component-gap`. |
-| `mask` | bool | `true` | Remove the sparse molecules of an ambient-RNA cloud from the tissue map before the pieces are linked, and ignore pieces without dense tissue (see [tissue pieces](resources.md#tissue-pieces)); `--no-component-mask` sets `false`. |
+| `gap` | float | `150` | Pieces whose tissue comes closer than this (coordinate units) are one component. Config key only: there is no CLI flag. |
 
 The section is written to the params dump only when a key differs from its
-default.
+default. The ambient-RNA mask and the dense-tissue check are always on; use
+`--no-components` when piece detection misjudges a dataset.
 
 ## `[chunks]`
 
@@ -170,17 +170,19 @@ cross a seam and writes the piece's merged outputs.
 
 | Key | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `enabled` | bool | `true` | Plan chunks and write the store; `--no-chunks` sets `false` (do not cut: every piece runs as one chunk through the store). |
 | `memory_limit` | string | `"6G"` | Memory limit of one chunk; a plain number is GiB, `B`/`K`/`M`/`G`/`T` suffixes are accepted; `--memory-limit`. |
-| `molecules` | int | `0` | Molecules in a chunk core, the hard core cap; `0` derives it from `memory_limit`, an explicit value overrides it (`--chunk-size`) without lifting the cap on core + halo. |
-| `target` | float | `0.9` | Target core as a fraction of the derived core cap; the seams may move mass up to the cap; `1` targets the cap (`--chunk-target`). |
-| `scratch` | string | `<output>/chunks` | Scratch directory of the store; `--chunk-scratch`. |
+| `molecules` | int | `0` | Molecules in a chunk core, the hard core cap; `0` derives it from `memory_limit`, an explicit value overrides it without lifting the cap on core + halo. Config key only: there is no CLI flag. |
 | `keep_scratch` | bool | `false` | Keep the store when it is no longer needed; `--keep-scratch`. |
-| `halo` | float | `-1` | Halo size; negative means `6 x scale`; `--chunk-halo`. |
-| `prior_cells` | bool | `true` | Snap every eligible prior cell whole into one chunk and prefer seams that cross few prior cells; `false` restores the geometric rule (`--no-chunk-prior-cells`). |
+| `halo` | float | `-1` | Halo size in coordinate units; negative means `6 x scale`. Config key only: there is no CLI flag. |
 
 Like `[components]`, the section is written to the params dump only when a key
-differs from its default.
+differs from its default. The scratch directory is the `--chunk-scratch` CLI
+flag only: it belongs to the machine and the run, not to the analysis settings,
+and `[chunks] scratch` is rejected as an unknown key. To run a piece without
+cutting it, use a `--memory-limit` above its peak (or `[chunks] molecules`
+above its molecule count). With a column, image or boundary prior, every
+eligible prior cell is snapped whole into one chunk; a cell too large, with too
+many molecules or crossing tissue pieces keeps the geometric seams.
 
 ## Unknown sections and keys
 

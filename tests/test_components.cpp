@@ -705,28 +705,18 @@ TEST(Components, OptionsConfigAndDump) {
     const std::string dump = params_toml_string(def, "");
     EXPECT_EQ(dump.find("[components]"), std::string::npos);
 
-    // The tissue mask is on by default, so the default dump stays unchanged.
-    EXPECT_TRUE(def.components.mask);
-    EXPECT_TRUE(component_params(def.components).mask);
-
     TempDir tmp("components_cfg");
-    const std::string cfg = tmp.write("c.toml", "[components]\ndetect = false\ngap = 250\nmask = false\n");
+    const std::string cfg = tmp.write("c.toml", "[components]\ndetect = false\ngap = 250\n");
     const RunOptions opts = load_config(cfg);
     EXPECT_FALSE(opts.components.detect);
     EXPECT_DOUBLE_EQ(opts.components.gap, 250.0);
-    EXPECT_FALSE(opts.components.mask);
     const std::string dump2 = params_toml_string(opts, "");
-    EXPECT_NE(dump2.find("[components]\ndetect = false\ngap = 250\nmask = false\n"), std::string::npos);
+    EXPECT_NE(dump2.find("[components]\ndetect = false\ngap = 250\n"), std::string::npos);
     // The dump reads back.
     const RunOptions again = load_config(tmp.write("d.toml", dump2));
     EXPECT_FALSE(again.components.detect);
     EXPECT_DOUBLE_EQ(again.components.gap, 250.0);
-    EXPECT_FALSE(again.components.mask);
     EXPECT_DOUBLE_EQ(component_params(opts.components).gap, 250.0);
-    EXPECT_FALSE(component_params(opts.components).mask);
-    // The mask alone is not a default either.
-    const RunOptions mask_off = load_config(tmp.write("e.toml", "[components]\nmask = false\n"));
-    EXPECT_FALSE(component_options_are_default(mask_off.components));
 }
 
 // ---------------------------------------------------------------------------
@@ -1046,7 +1036,7 @@ TEST(Components, GapLinkingMatchesTheBruteForcePartition) {
 
 TEST(Components, LargeGapLinksTheRunsOfTheRows) {
     // 25 blobs of 20 x 20 bins over a 2000 x 2000-bin extent (32 mm at 16 um),
-    // 400 bins apart: with --component-gap 5000 um (312 bins) the neighbours
+    // 400 bins apart: with [components] gap = 5000 um (312 bins) the neighbours
     // stay separate; the linking walks the runs of the rows, so the cost does
     // not grow with the square of the gap.
     const std::int64_t kBlob = 20, kPitch = 400;
@@ -1130,12 +1120,6 @@ TEST(ComponentsMask, JsonAndMessages) {
         }
     }
     EXPECT_TRUE(mask_line);
-    // The mask option off: no mask block, and the plain detection's JSON.
-    ComponentParams off = params;
-    off.mask = false;
-    const ComponentDetection plain = detect_components(g.coarse, &g.fine, off);
-    EXPECT_FALSE(plain.mask.computed);
-    EXPECT_EQ(components_json(plain, {}).find("\"mask\""), std::string::npos);
 }
 
 
@@ -1166,28 +1150,15 @@ TEST(ComponentsCli, RunWritesMapAndTableIndependentOfThreads) {
     EXPECT_EQ(m.n_components, 4);
 }
 
-TEST(ComponentsCli, NoComponentMaskTurnsTheMaskOff) {
+TEST(ComponentsCli, NoComponentMaskOptionIsRemoved) {
+    // The mask is always on; the flag is gone (the config key too, see
+    // ConfigValues.RemovedChunkAndComponentKeysAreRejected).
     TempDir tmp("components_mask_cli");
     const Points pts = four_pieces(20);
     const std::string f = write_csv(tmp, "m.csv", pts, false);
-    const std::string on = tmp.file("on"), off = tmp.file("off");
-    auto r = run_cli(tmp, "run '" + f + "' -m 5 -s 5 -o '" + on + "'", "BAYSOR_TEST=fail_at=load");
+    const auto r = run_cli(tmp, "run '" + f + "' -m 5 -s 5 --no-component-mask");
     EXPECT_NE(r.exit_code, 0);
-    r = run_cli(tmp, "run '" + f + "' -m 5 -s 5 --no-component-mask -o '" + off + "'",
-                "BAYSOR_TEST=fail_at=load");
-    EXPECT_NE(r.exit_code, 0);
-    const std::string json_on = read_text_file(std::filesystem::path(on) / "components.json");
-    const std::string json_off = read_text_file(std::filesystem::path(off) / "components.json");
-    ASSERT_FALSE(json_on.empty());
-    ASSERT_FALSE(json_off.empty());
-    EXPECT_NE(json_on.find("\"local_count_cut\""), std::string::npos) << json_on;
-    EXPECT_EQ(json_off.find("\"mask\""), std::string::npos) << json_off;
-    const std::string log_on = read_text_file(std::filesystem::path(on) / "segmentation_log.log");
-    const std::string log_off = read_text_file(std::filesystem::path(off) / "segmentation_log.log");
-    EXPECT_NE(log_on.find("Tissue mask: "), std::string::npos) << log_on;
-    EXPECT_EQ(log_off.find("Tissue mask: "), std::string::npos) << log_off;
-    EXPECT_EQ(component_map_from_json(json_on).n_components,
-              component_map_from_json(json_off).n_components);
+    EXPECT_NE(r.all().find("--no-component-mask"), std::string::npos) << r.all();
 }
 
 TEST(ComponentsCli, ResumeReproducesTheMap) {
@@ -1236,10 +1207,12 @@ TEST(ComponentsCli, DryRunPrintsTableAndWritesNothing) {
     r = run_cli(tmp, "run '" + f + "' -m 5 -s 5 --dry-run --no-components");
     EXPECT_EQ(r.exit_code, 0) << r.err;
     EXPECT_EQ(r.out.find("Tissue pieces"), std::string::npos) << r.out;
-    r = run_cli(tmp, "run '" + f + "' -m 5 -s 5 --dry-run --component-gap 400");
+    const std::string gap400 = tmp.write("gap400.toml", "[components]\ngap = 400\n");
+    r = run_cli(tmp, "run '" + f + "' -m 5 -s 5 --dry-run -c '" + gap400 + "'");
     EXPECT_EQ(r.exit_code, 0) << r.err;
     EXPECT_NE(r.out.find("Tissue pieces: one component"), std::string::npos) << r.out;
-    r = run_cli(tmp, "run '" + f + "' -m 5 -s 5 --dry-run --component-gap -1");
+    const std::string gap_bad = tmp.write("gap_bad.toml", "[components]\ngap = -1\n");
+    r = run_cli(tmp, "run '" + f + "' -m 5 -s 5 --dry-run -c '" + gap_bad + "'");
     EXPECT_NE(r.exit_code, 0);
 }
 

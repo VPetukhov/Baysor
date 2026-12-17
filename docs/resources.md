@@ -203,7 +203,7 @@ not fit the machine:
 
 ```
 [warn] Chunk plan: --memory-limit is 6.00 GiB but the machine has 1.90 GiB available; a chunk that reaches the limit may not fit.
-[warn] Chunk plan: the run is predicted to peak at 2.62 GiB (NCV fit) against 1.90 GiB available; use a smaller --memory-limit or --chunk-size.
+[warn] Chunk plan: the run is predicted to peak at 2.62 GiB (NCV fit) against 1.90 GiB available; use a smaller --memory-limit or [chunks] molecules.
 [warn] Chunk plan: the run is predicted to peak at 2.62 GiB (NCV fit) above the memory limit of 2.00 GiB; this run may exceed the limit.
 ```
 
@@ -219,7 +219,7 @@ Remedies, in the order that usually helps most:
   representative window, then run the full dataset with the chosen parameters
   and without `--crop`; cropping is not a substitute for checking every region;
 - lower `--memory-limit` to cut a piece into smaller chunks (more seams) or
-  raise it to fit fewer, larger chunks; `--chunk-size` sets the core cap;
+  raise it to fit fewer, larger chunks; `[chunks] molecules` (config only) sets the core cap;
 - `--ncv-method no` skips NCV colours; it saves memory on small crops and on
   large pieces (the NCV fit is a piece-wide stage);
 - drop `-p` / `--plot` for very large runs (the report stage is piece-wide);
@@ -421,7 +421,7 @@ How the pieces are found:
   at four times the threshold (10 %), i.e. dense tissue joined only by sparse
   tissue, is kept together and reported in the log;
 - tissue bins whose centres are at most the gap threshold apart
-  (`--component-gap`, default 150) belong to one component. Holes and tears
+  (`[components] gap`, default 150; config key only) belong to one component. Holes and tears
   narrower than the gap do not split a piece. The threshold is applied at the
   resolution of the bins: with 16 µm bins, pieces closer than 127 µm are
   always joined and pieces farther than 173 µm always separated. The default exceeds the reach of every
@@ -446,8 +446,7 @@ How the pieces are found:
   to the component whose tissue starts first in row-major order (smaller y,
   then smaller x).
 
-**The ambient-RNA mask** (`[components] mask`, on by default; `--no-component-mask`
-keeps it off) removes sparse molecules from the tissue map before the pieces are
+**The ambient-RNA mask** (always on) removes sparse molecules from the tissue map before the pieces are
 linked, so that a cloud of ambient RNA on the glass does not join pieces that are
 otherwise apart. It is fitted on a 2-unit count grid that the same streaming pass
 fills, and it uses nothing else:
@@ -484,7 +483,7 @@ The component of a molecule is a function of its x and y only: it does not
 depend on the row order of the input or on the number of threads.
 
 Warnings name two components closer than twice the gap threshold (borderline:
-check the map, and join or separate them with `--component-gap`), the debris
+check the map, and join or separate them with the `[components] gap` key), the debris
 and background molecules that were attached (a warning when they are at least
 1 % of the molecules), and a largest component whose predicted peak exceeds the
 available memory (then processing the pieces one at a time would not be enough
@@ -532,7 +531,7 @@ a chunk scratch under `<output>/chunks` (or `--chunk-scratch`) and removes it
 at the end unless `--keep-scratch` is given. Separate pieces stay independent,
 and the plan is a pure function of the piece's 16-unit grids and the options:
 the input row order, the thread count and the machine do not change it.
-`--no-chunks` means "do not cut": every piece is one chunk. `--no-components`
+A `--memory-limit` above a piece's peak (or `[chunks] molecules` above its molecule count) makes the piece one chunk. `--no-components`
 turns the piece detection off: the whole dataset is one piece, planned by
 `--memory-limit` like any other. With `louvain`/`leiden` clustering a piece
 that would be cut runs whole as one chunk (the whole piece in memory) with a
@@ -551,7 +550,7 @@ and the chunk cap is the smallest of the stages' linear caps. The floor, the
 gene-panel block and the base are paid on top of the rows, so the cap
 subtracts them from the limit first: a limit that cannot hold even a one-row
 chunk is refused, with the smallest workable limit and the stage that sets it.
-`--chunk-size` overrides the core cap, never the limit's cap on core + halo.
+`[chunks] molecules` (config only) overrides the core cap, never the limit's cap on core + halo.
 The default limit is a fixed number so that two machines produce the same plan,
 and it leaves a 16 GB laptop about 9 GiB for the rest of the system; the run
 warns when the machine has less memory available than the limit.
@@ -610,10 +609,10 @@ chunks.
   balanced by a Lagrangian per-row penalty. A seam is only admissible when it
   keeps the strip's chunk count, and a leaf-sized side may not become a sliver
   (occupied-bbox aspect ≤ 2.5), else the straight cut is used.
-- **Soft target.** The number of chunks comes from `--chunk-target`
-  (default 0.9) × the core cap, and the seams may move mass between chunks as
-  long as every chunk core stays within the cap and every chunk keeps at least
-  40 % of its target; `--chunk-target 1` targets the cap itself. A region whose
+- **Soft target.** The number of chunks comes from the planner's fixed 0.9 ×
+  the core cap, and the seams may move mass between chunks as long as every
+  chunk core stays within the cap and every chunk keeps at least 40 % of its
+  target. A region whose
   planned chunks are over-full (more mass than the cap holds, or an average
   mass more than halfway from the soft target to the cap, so its cuts have no
   room for the seams) gets the chunks the target asks for
@@ -632,7 +631,7 @@ chunks.
   (its territory bins and, with a prior, the bounding box of every prior
   cell snapped into it): a molecule within `h` of a core molecule is never
   missed, whole bins beyond `h` are not copied, and a chunk's halo stays inside
-  its own tissue piece. `--chunk-halo` sets `h` explicitly.
+  its own tissue piece. `[chunks] halo` (config only) sets `h` explicitly.
 - **Prior cells.** With a column, image or boundary prior, an eligible prior cell is never cut by
   a chunk seam: all its molecules are the core of one chunk and of no other.
   The cell goes to the chunk of its centroid's bin (or, when that bin has none,
@@ -642,7 +641,7 @@ chunks.
   pieces and labels with no stored molecules keep the geometric rule. The log,
   `--dry-run` and `components.json` report the prior cells, how many the seams
   cross, how many are snapped whole and how many keep the geometric rule and
-  why. `--no-chunk-prior-cells` turns the snapping off.
+  why. The snapping is always on.
 - **Scale.** `h` needs the scale before the molecules are loaded. An explicit
   `--scale` is used as is; otherwise the scale is estimated from the prior with
   the monolith's rule: a column prior or a boundary table from the median half
@@ -711,7 +710,7 @@ Piece-wide stages (chunk peak aside): store 126 MiB; report 1.10 GiB; stitch
   221 MiB; cell stats 321 MiB; ... (binding: report or NCV fit).
 ```
 
-(with `--memory-limit 2G --chunk-size 300000` on the 2 M-molecule Xenium breast
+(with `--memory-limit 2G` and `[chunks] molecules = 300000` in the config on the 2 M-molecule Xenium breast
 crop; the predicted run peak is the largest of the chunk table and the
 piece-wide stages, and the run measured 294.5 MiB).
 
@@ -762,8 +761,6 @@ are computed per piece and cannot be compared across pieces.
   and removes it at the end unless `--keep-scratch` is given. There is no
   resume point inside a chunk's segmentation loop: the resume unit is a chunk
   (see [Resume and scratch](resume.md)).
-  `--no-chunks` with several pieces still uses the store with one chunk per
-  piece (nothing is cut), so its scratch cost stays.
 - **One input pass.** The detection, tables and store passes read the input a
   fixed number of times whatever the number of pieces, instead of once more
   per piece.

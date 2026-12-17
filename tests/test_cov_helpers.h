@@ -326,6 +326,17 @@ public:
         std::ofstream(path / name) << content;
         return file(name);
     }
+
+    /// Write a config file: `extra` appended to the text of `base` (if any),
+    /// so a test can merge a key such as `[chunks] molecules` into an
+    /// existing config. Returns its path.
+    std::string config(const std::string& name, const std::string& extra,
+                       const std::string& base = "") const {
+        std::string text = base.empty() ? std::string() : read_text_file(base);
+        if (!text.empty() && text.back() != '\n') text += "\n";
+        text += extra;
+        return write(name, text);
+    }
 };
 
 /// `nx` x `ny` cells of `per_cell` molecules on a 12-unit grid, 5 genes with

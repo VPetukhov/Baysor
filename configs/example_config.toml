@@ -61,15 +61,10 @@ image_origin_y = 0.0
 
 [components]
 detect = true # Find disconnected tissue pieces before loading and segment them one at a time (--no-components sets false)
-gap = 150.0 # Pieces whose tissue comes closer than this (coordinate units) are one component
-mask = true # Remove the ambient-RNA cloud from the tissue map before linking the pieces (--no-component-mask sets false)
+gap = 150.0 # Pieces whose tissue comes closer than this (coordinate units) are one component; config key only
 
 [chunks]
-enabled = true # Plan chunks and write the chunk store (--no-chunks sets false)
 memory_limit = "6G" # Memory limit of one chunk; a plain number is GiB, B/K/M/G/T suffixes are accepted
-molecules = 0 # Molecules in a chunk core; 0 derives it from memory_limit (--chunk-size overrides the size)
-target = 0.9 # Target core as a fraction of the derived core cap
-scratch = "" # Scratch directory of the chunk store. Empty: <output>/chunks
+molecules = 0 # Molecules in a chunk core; 0 derives it from memory_limit; config key only (overrides the derived size)
 keep_scratch = false # Keep the chunk scratch after a successful run
 halo = -1.0 # Halo size in micrometres; negative means 6 x scale
-prior_cells = true # Keep every eligible prior cell whole in one chunk (--no-chunk-prior-cells sets false)

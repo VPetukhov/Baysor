@@ -132,7 +132,6 @@ ChunkParams cell_params(const ChunkGrid& grid) {
     params.row_budget = 0;
     params.halo_um = 40.0;
     params.chunk_every_component = true;
-    params.prior_cells = true;
     return params;
 }
 

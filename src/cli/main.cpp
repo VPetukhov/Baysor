@@ -558,15 +558,6 @@ void register_subcommands(CLI::App& app, CliArgs& args, RunOptions& opts, bool h
     add_flag_off(opts_run, "--no-components", opts.components.detect,
         "Do not look for disconnected tissue pieces: segment the whole dataset in one run "
         "(no multi-piece run, no components.png / components.json)");
-    add_flag_off(opts_run, "--no-component-mask", opts.components.mask,
-        "Do not remove the sparse molecules of ambient RNA from the tissue map before the "
-        "pieces are linked (the mask is on by default)");
-    opts_run->add_option("--component-gap", opts.components.gap,
-        "Tissue pieces closer than this (coordinate units, default 150) are one component");
-    add_flag_off(opts_run, "--no-chunks", opts.chunks.enabled,
-        "Do not cut tissue pieces into chunks: one piece runs as one monolith run, and several "
-        "pieces still go through the chunk store with one chunk per piece (each needs its whole "
-        "memory)");
     opts_run->add_option("--memory-limit", args.run_memory_limit,
         "Memory limit of one chunk (default 6G, a fixed plan for a 16 GB machine): a chunk's "
         "core + halo is predicted to run within it in every per-chunk stage, and the chunk "
@@ -574,23 +565,11 @@ void register_subcommands(CLI::App& app, CliArgs& args, RunOptions& opts, bool h
         ->check(checked_value([](const std::string& value) {
             parse_memory_size(value, "--memory-limit");
         }));
-    opts_run->add_option("--chunk-size", opts.chunks.molecules,
-        "Molecules in a chunk core, the hard core cap: a tissue piece above it is cut into "
-        "chunks whose cores and halos are written to a scratch store (default: derived from "
-        "--memory-limit)");
-    opts_run->add_option("--chunk-target", opts.chunks.target,
-        "Target size of a chunk core as a fraction of the memory limit's core cap (default "
-        "0.9): the plan aims below the cap so the seams can move mass up to the cap; 1 "
-        "targets the cap itself");
     opts_run->add_option("--chunk-scratch", opts.chunks.scratch,
-        "Scratch directory of the chunk store (default: <output>/chunks)");
+        "Scratch directory of the chunk store (default: <output>/chunks); flag only, "
+        "no config key");
     opts_run->add_flag("--keep-scratch", opts.chunks.keep_scratch,
         "Keep the chunk store after a run that no longer needs it");
-    opts_run->add_option("--chunk-halo", opts.chunks.halo,
-        "Halo of a chunk in coordinate units (default: 6 x scale)");
-    add_flag_off(opts_run, "--no-chunk-prior-cells", opts.chunks.prior_cells,
-        "Do not snap whole prior cells into one chunk: a cell may be cut by the geometric "
-        "seams (the default keeps every eligible prior cell whole)");
     opts_run->add_flag("--dry-run", args.run_dry_run,
         "Predict peak memory and CPU/wall time for these inputs, then exit "
         "without segmenting");

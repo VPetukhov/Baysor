@@ -163,7 +163,7 @@ std::vector<ChunkPlanWarning> chunk_plan_warnings(
         out.push_back({true,
             "Chunk plan: the run is predicted to peak at " + format_bytes(peak) + binding +
                 " against " + format_bytes(budget.available_bytes) +
-                " available; use a smaller --memory-limit or --chunk-size."});
+                " available; use a smaller --memory-limit or [chunks] molecules."});
     }
     if (peak > 0 && peak > static_cast<double>(opts.chunks.memory_limit)) {
         out.push_back({true,
@@ -236,7 +236,6 @@ ChunkPreparation prepare_chunks(
 ) {
     ChunkPreparation out;
     const bool multi_piece = tissue.det.components.size() >= 2;
-    const bool no_cut = !opts.chunks.enabled;
     const bool graph_clustering = opts.segmentation.cluster_method == ClusterMethod::Louvain ||
                                   opts.segmentation.cluster_method == ClusterMethod::Leiden;
 
@@ -262,7 +261,7 @@ ChunkPreparation prepare_chunks(
     const std::vector<int> active = all_active();
     const bool halo_from_scale = opts.chunks.halo <= 0;
     double scale = chunk_scale_from_options(opts);
-    const bool need_prior_cells = opts.chunks.prior_cells && prior_has_labels(opts.prior);
+    const bool need_prior_cells = prior_has_labels(opts.prior);
     if (need_tables) {
         std::error_code input_ec;
         const auto input_bytes = std::filesystem::file_size(coordinates, input_ec);
@@ -300,11 +299,11 @@ ChunkPreparation prepare_chunks(
     const std::int64_t row_cap = chunk_row_cap(static_cast<double>(opts.chunks.memory_limit),
                                                cells_per_row, tissue.n_dims, tissue.n_genes,
                                                &model_inputs);
-    if (!no_cut) {
-        // The smallest workable limit is the largest of the per-chunk minimum
-        // and the piece-wide stages' peaks of the piece: the whole-piece one
-        // chunk the one model predicts. A lower limit cannot run the piece at
-        // any chunking: the piece-wide stages would exceed it.
+    // The smallest workable limit is the largest of the per-chunk minimum
+    // and the piece-wide stages' peaks of the piece: the whole-piece one
+    // chunk the one model predicts. A lower limit cannot run the piece at
+    // any chunking: the piece-wide stages would exceed it.
+    {
         ChunkMinMemoryLimit need = chunk_min_memory_limit(
             1, cells_per_row, tissue.n_dims, tissue.n_genes, &model_inputs);
         for (int c : active) {
@@ -329,10 +328,10 @@ ChunkPreparation prepare_chunks(
                 " before the first row, then " +
                 format_count(static_cast<std::int64_t>(std::llround(need.row_bytes))) +
                 " B per row. Use --memory-limit " + std::to_string((need.bytes + mib - 1) / mib) +
-                "M or more, or --no-chunks.");
+                "M or more.");
         }
     }
-    if (!no_cut && row_cap < 1) {
+    if (row_cap < 1) {
         const std::int64_t mib = 1LL << 20;
         const ChunkMinMemoryLimit need = chunk_min_memory_limit(
             1, cells_per_row, tissue.n_dims, tissue.n_genes, &model_inputs);
@@ -344,24 +343,20 @@ ChunkPreparation prepare_chunks(
             format_bytes(need.fixed_bytes) + " before the first row, then " +
             format_count(static_cast<std::int64_t>(std::llround(need.row_bytes))) +
             " B per row. Use --memory-limit " + std::to_string((need.bytes + mib - 1) / mib) +
-            "M or more, or --no-chunks.");
+            "M or more.");
     }
     std::vector<int> single_chunk_components;
-    if (no_cut) {
-        single_chunk_components = active;
-    } else {
-        // An explicit --chunk-size is the user's core budget; otherwise the
-        // limit's cap, with the per-cell term, is.
-        if (opts.chunks.molecules <= 0) {
-            core_cap = chunk_core_cap(static_cast<double>(opts.chunks.memory_limit),
-                                      cells_per_row, tissue.n_dims, tissue.n_genes,
-                                      &model_inputs);
-        }
-        // A piece at or below the core cap is one chunk without halo.
-        for (int c : active) {
-            if (masses[static_cast<std::size_t>(c)] <= core_cap)
-                single_chunk_components.push_back(c);
-        }
+    // An explicit [chunks] molecules is the user's core budget; otherwise the
+    // limit's cap, with the per-cell term, is.
+    if (opts.chunks.molecules <= 0) {
+        core_cap = chunk_core_cap(static_cast<double>(opts.chunks.memory_limit),
+                                  cells_per_row, tissue.n_dims, tissue.n_genes,
+                                  &model_inputs);
+    }
+    // A piece at or below the core cap is one chunk without halo.
+    for (int c : active) {
+        if (masses[static_cast<std::size_t>(c)] <= core_cap)
+            single_chunk_components.push_back(c);
     }
     std::sort(single_chunk_components.begin(), single_chunk_components.end());
     single_chunk_components.erase(
@@ -369,21 +364,19 @@ ChunkPreparation prepare_chunks(
         single_chunk_components.end());
     const std::int64_t target = std::max<std::int64_t>(
         1, static_cast<std::int64_t>(std::llround(
-               opts.chunks.target * static_cast<double>(core_cap))));
-    const std::int64_t plan_target = no_cut ? 0 : target;
+               kChunkSoftTarget * static_cast<double>(core_cap))));
+    const std::int64_t plan_target = target;
     ChunkParams params;
     params.molecule_budget = core_cap;
     params.target_molecules = plan_target;
-    params.row_budget = no_cut ? 0 : row_cap;
+    params.row_budget = row_cap;
     // Every piece of the dataset goes through this path (the small ones as a
     // single chunk), so that a run with one big and one small piece writes all
     // of its outputs here.
     params.chunk_every_component = true;
-    params.single_chunk = no_cut;
     params.single_chunk_components = std::move(single_chunk_components);
     params.halo_um = opts.chunks.halo > 0 ? opts.chunks.halo : -1.0;
-    params.prior_cells = opts.chunks.prior_cells;
-    if (!no_cut) {
+    {
         const std::int64_t cap_cells = static_cast<std::int64_t>(
             std::ceil(cells_per_row * static_cast<double>(row_cap)));
         const ChunkStageModel& binding =
@@ -398,8 +391,8 @@ ChunkPreparation prepare_chunks(
             format_count(core_cap), static_cast<int>(std::llround(100.0 * kChunkHaloReserve)),
             ", soft target " + format_count(plan_target) + " molecules");
     }
-    // The prior cells of the chunked pieces: the snapping and the seam cost
-    // read them from the table geometry of the same pass.
+    // The prior cells of the chunked pieces: the snapping reads them from the
+    // table geometry of the same pass.
     ChunkPriorInput prior_input;
     if (need_prior_cells && out.has_tables) {
         prior_input = collect_chunk_prior_cells(out.tables.components,
@@ -436,7 +429,7 @@ ChunkPreparation prepare_chunks(
             graph_one_chunk = true;
         }
     }
-    if (!no_cut && !graph_one_chunk && row_cap > 0 &&
+    if (!graph_one_chunk && row_cap > 0 &&
         out.plan.largest_chunk_molecules() > row_cap) {
         // The core cap is not above the halo scale: after the post-halo splits a
         // chunk still holds more rows than the limit allows, and every further
@@ -453,12 +446,7 @@ ChunkPreparation prepare_chunks(
             " um the largest chunk of the plan (core + halo) holds " + format_count(largest) +
             " (" + format_count(static_cast<std::int64_t>(out.plan.chunks.size())) +
             " chunks). A limit of " + std::to_string((need.bytes + mib - 1) / mib) +
-            "M holds it; use that or more (a larger limit gives larger and fewer chunks), "
-            "or --no-chunks.");
-    }
-    if (no_cut) {
-        out.plan.notes.push_back(
-            "no piece is cut (--no-chunks): every piece runs as one chunk through the store");
+            "M holds it; use that or more (a larger limit gives larger and fewer chunks).");
     }
     for (auto& t : out.tables.components) {
         if (t.scale <= 0) t.scale = scale;

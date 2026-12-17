@@ -728,6 +728,71 @@ TEST(ConfigValues, IntegralFloatsAndDigitSeparatorsAreAccepted) {
     EXPECT_DOUBLE_EQ(load_config_text("[molecules]\nx_min = 1_234.5\n").molecules.x_min, 1234.5);
 }
 
+TEST(ConfigValues, RemovedChunkAndComponentKeysAreRejected) {
+    // Keys of options removed after cpp-0.9.0 are unknown keys, not aliases:
+    // the error names the key.
+    const struct {
+        const char* toml;
+        const char* key;
+    } cases[] = {
+        {"[chunks]\nscratch = \"/tmp/scratch\"\n", "scratch"},
+        {"[chunks]\nenabled = false\n", "enabled"},
+        {"[chunks]\ntarget = 0.8\n", "target"},
+        {"[chunks]\nprior_cells = false\n", "prior_cells"},
+        {"[components]\nmask = false\n", "mask"},
+    };
+    for (const auto& c : cases) {
+        EXPECT_THROW_MSG(load_config_text(c.toml), std::runtime_error,
+                         std::string("Unknown config key '") + c.key + "'");
+    }
+}
+
+TEST(ConfigValues, ChunkSizeIsAConfigKeyNotACliFlag) {
+    // The chunk size is [chunks] molecules only: the CLI flag is gone, and
+    // the config key still parses.
+    const auto opts = load_config_text("[chunks]\nmolecules = 1234\n");
+    EXPECT_EQ(opts.chunks.molecules, 1234);
+    baysor_test::TempDir tmp("chunk_size_flag");
+    const auto r = baysor_test::cli::run_cli(
+        tmp, "run '" + tmp.write("m.csv", "x,y,gene\n0,0,G1\n") + "' -s 5 -m 1 --chunk-size 1000");
+    EXPECT_NE(r.exit_code, 0);
+    EXPECT_NE(r.all().find("--chunk-size"), std::string::npos) << r.all();
+}
+
+TEST(ConfigValues, ChunkHaloIsAConfigKeyNotACliFlag) {
+    const auto opts = load_config_text("[chunks]\nhalo = 25.5\n");
+    EXPECT_DOUBLE_EQ(opts.chunks.halo, 25.5);
+    baysor_test::TempDir tmp("chunk_halo_flag");
+    const auto r = baysor_test::cli::run_cli(
+        tmp, "run '" + tmp.write("m.csv", "x,y,gene\n0,0,G1\n") + "' -s 5 -m 1 --chunk-halo 25");
+    EXPECT_NE(r.exit_code, 0);
+    EXPECT_NE(r.all().find("--chunk-halo"), std::string::npos) << r.all();
+}
+
+TEST(ConfigValues, NoChunksFlagAndKeyAreRemoved) {
+    baysor_test::TempDir tmp("no_chunks_removed");
+    const auto r = baysor_test::cli::run_cli(
+        tmp, "run '" + tmp.write("m.csv", "x,y,gene\n0,0,G1\n") + "' -s 5 -m 1 --no-chunks");
+    EXPECT_NE(r.exit_code, 0);
+    EXPECT_NE(r.all().find("--no-chunks"), std::string::npos) << r.all();
+}
+
+TEST(ConfigValues, ChunkTargetFlagIsRemoved) {
+    baysor_test::TempDir tmp("chunk_target_removed");
+    const auto r = baysor_test::cli::run_cli(
+        tmp, "run '" + tmp.write("m.csv", "x,y,gene\n0,0,G1\n") + "' -s 5 -m 1 --chunk-target 1");
+    EXPECT_NE(r.exit_code, 0);
+    EXPECT_NE(r.all().find("--chunk-target"), std::string::npos) << r.all();
+}
+
+TEST(ConfigValues, NoChunkPriorCellsFlagIsRemoved) {
+    baysor_test::TempDir tmp("chunk_prior_cells_removed");
+    const auto r = baysor_test::cli::run_cli(
+        tmp, "run '" + tmp.write("m.csv", "x,y,gene\n0,0,G1\n") + "' -s 5 -m 1 --no-chunk-prior-cells");
+    EXPECT_NE(r.exit_code, 0);
+    EXPECT_NE(r.all().find("--no-chunk-prior-cells"), std::string::npos) << r.all();
+}
+
 TEST(ConfigValues, NonIntegralOutOfRangeAndMalformedValuesAreRejected) {
     const struct {
         std::string section, key, value;

@@ -126,8 +126,7 @@ struct PlottingOptions {
 /// the config; see data_loading/components.h).
 struct ComponentOptions {
     bool detect = true;    ///< `--no-components` / `detect = false` turns it off
-    double gap = 150.0;    ///< `--component-gap`: pieces closer than this are one component
-    bool mask = true;      ///< `--no-component-mask` / `mask = false` turns the tissue mask off
+    double gap = 150.0;    ///< `[components] gap` (config only): pieces closer than this are one component
 };
 
 /// True when every `[components]` option is still at its default value (the
@@ -137,30 +136,22 @@ bool component_options_are_default(const ComponentOptions& opts);
 /// Chunks of a tissue piece that is larger than the molecule budget
 /// (`[chunks]` in the config; see data_loading/chunks.h).
 struct ChunkOptions {
-    bool enabled = true;              ///< `--no-chunks` / `enabled = false`
     /// The primary control: the memory limit of one chunk in bytes
     /// (`--memory-limit`, `[chunks] memory_limit`). The chunk row cap and the
     /// core cap are derived from it; 6 GiB by default, a fixed plan that fits a
     /// 16 GB machine with headroom.
     std::int64_t memory_limit = std::int64_t{6} * 1024 * 1024 * 1024;
     /// Molecules in a chunk core, the hard core cap; 0 = derived from
-    /// `memory_limit` (`chunk_core_cap()`). An explicit `--chunk-size`
-    /// overrides the derived core cap, but never the memory limit's cap on
-    /// core + halo.
+    /// `memory_limit` (`chunk_core_cap()`). `[chunks] molecules` is a config
+    /// key only (no CLI flag); an explicit value overrides the derived core
+    /// cap, but never the memory limit's cap on core + halo.
     std::int64_t molecules = 0;
-    /// The soft target size of a chunk core as a fraction of the core cap
-    /// (`--chunk-target`, `[chunks] target`): the plan aims below the cap so
-    /// the seams can move mass up to the cap. 0.9 by default; 1.0 targets the
-    /// cap itself.
-    double target = 0.9;
-    /// Scratch directory of the store; empty = <output>/chunks.
+    /// Scratch directory of the store from `--chunk-scratch` (CLI only, no
+    /// config key); empty = <output>/chunks.
     std::string scratch;
     bool keep_scratch = false;        ///< `--keep-scratch`
-    /// Halo size h in coordinate units; <= 0 = 6 x scale.
+    /// Halo size h in coordinate units; <= 0 = 6 x scale. `[chunks] halo`, config only.
     double halo = -1.0;
-    /// Snap every eligible prior cell whole into one chunk (`--no-chunk-prior-cells`
-    /// sets false). On by default; without a column prior nothing changes.
-    bool prior_cells = true;
 };
 
 struct RunOptions {

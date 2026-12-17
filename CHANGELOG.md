@@ -7,14 +7,14 @@ All notable changes to the C++ line of Baysor are documented here.
 ### Added
 
 - **Resume from the chunk scratch and `--resume`.** Every run keeps its
-  finished work in the chunk scratch (`--chunk-scratch`, default
+  finished work in the chunk scratch (`--chunk-scratch`, a CLI flag only, default
   `<output>/chunks`), and `--resume` continues an interrupted or failed run
   from the kept store, finished chunks, stitch and finalisation fragments.
   **The resume unit is a chunk: there is no resume point inside a chunk's
   segmentation loop.** With the default 6 GiB limit a tissue piece of up to
   about 16 million molecules is one chunk, whose loop can run for hours; to get
-  closer resume points, lower `--memory-limit` or use a smaller `--chunk-size`
-  (config `[chunks] molecules`), which cuts the piece into more chunks at the
+  closer resume points, lower `--memory-limit` or set a smaller `[chunks]
+  molecules` in the config, which cuts the piece into more chunks at the
   cost of seams. A scratch with no earlier run gets a plain warning and the
   run starts from the beginning. The scratch is about 220-300 B per molecule
   (measured: 38 MB for 130 k molecules, 589 MB for 2 M with `--plot`), its free
@@ -35,18 +35,20 @@ All notable changes to the C++ line of Baysor are documented here.
   and segmented one at a time, which bounds the memory of a multi-piece slide.
   A run writes `components.png` and `components.json` and merges the pieces'
   outputs with `component` columns and unique cell names; `--no-components`
-  segments everything in one run. A piece that fails a check of its input
+  segments everything in one run; the ambient-RNA mask is always on, and the
+  piece gap is the `[components] gap` config key. A piece that fails a check of its input
   (for example a prior that covers none of its molecules) is reported and left
   out of the merged files; the other pieces are merged and the run exits with
   code 3. See
   [Tissue pieces](https://kharchenkolab.github.io/Baysor/latest/resources/#tissue-pieces).
 - **Chunks of a large tissue piece.** A piece larger than `--memory-limit`
   (default 6 GiB for one chunk) is cut into chunks whose seams follow the
-  ambient RNA and keep every eligible prior cell whole; the chunks share the
+  ambient RNA and always keep every eligible prior cell whole; the chunks share the
   piece's parameters, are segmented one at a time and their cells are stitched
   across the seams. The run writes the piece's usual outputs and one report;
-  `--chunk-size`, `--chunk-target`, `--chunk-halo`, `--chunk-scratch`,
-  `--keep-scratch` and `--no-chunks` (config `[chunks]`) tune it. See
+  `[chunks] molecules`, `[chunks] halo`, `--chunk-scratch` and
+  `--keep-scratch` tune it; the soft target of a chunk core is fixed at 0.9 of
+  the core cap. See
   [Chunks of a large tissue piece](https://kharchenkolab.github.io/Baysor/latest/resources/#chunks).
 - **Platform flags `--xenium`, `--cosmx`, `--merscope` and `--atera`** for
   `run`, `preview` and `segfree` read a vendor bundle with its columns, units,
@@ -165,10 +167,10 @@ All notable changes to the C++ line of Baysor are documented here.
     loop (the resume unit is a chunk);
   - `--plot` writes one report for the run, sampled when the run exceeds the
     report memory cap, instead of one report per piece;
-  - `--no-chunks` means "do not cut": every piece runs as one chunk through
-    the store; `--no-components` means no piece detection: the whole dataset is
-    one piece planned by `--memory-limit` like any other, with no
-    `components.png` / `components.json`;
+  - `--no-components` means no piece detection: the whole dataset is one
+    piece planned by `--memory-limit` like any other, with no
+    `components.png` / `components.json`; a large `--memory-limit` runs every
+    piece as one chunk;
   - `--resume` keeps completed chunk results, accepts another thread count and
     named result-affecting errors, and redoes output steps when output-only
     options change (a changed `--ncv-method` or neighbourhood size segments
@@ -201,8 +203,7 @@ All notable changes to the C++ line of Baysor are documented here.
   - `run_info.json` always carries the `chunks` block and `peak_rss_bytes`;
   - `--no-components` means no piece detection: the whole dataset is one piece
     planned by `--memory-limit` like any other, with no `components.png` /
-    `components.json`; `--no-chunks` means "do not cut": every piece is one
-    chunk;
+    `components.json`; a large `--memory-limit` runs every piece as one chunk;
   - a piece that would be cut with `louvain`/`leiden` runs whole as one chunk
     with a warning stating its estimated peak, for a single piece and a
     multi-piece run alike, and stops only if that estimate exceeds the host's

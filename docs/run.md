@@ -149,7 +149,7 @@ as an uninterrupted one. Ctrl-C or SIGTERM during a chunk stops the run at the
 next safe point. **There is no resume point inside a chunk's segmentation
 loop**: with the default 6 GiB limit a piece of up to about 16 million
 molecules is one chunk, whose loop can run for hours. For closer resume
-points, lower `--memory-limit` or use a smaller `--chunk-size`; the piece is
+points, lower `--memory-limit` or set a smaller `[chunks] molecules` in the config; the piece is
 then cut into more chunks, at the cost of seams. A successful run removes the
 whole chunk scratch unless `--keep-scratch` is given. See [Resume and
 scratch](resume.md) for the resume points, the scratch size and free-space

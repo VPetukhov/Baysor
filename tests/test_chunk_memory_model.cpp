@@ -115,7 +115,7 @@ TEST(ChunkMemoryModel, OneChunkPredictionAtTheLimitWarnsOnEachSide) {
 }
 
 // The memory-limit option: its size grammar, its config key and the
-// --chunk-size override of the derived core cap.
+// [chunks] molecules override of the derived core cap.
 TEST(ChunkMemoryModel, MemorySizeGrammarAndCoreCapOverride) {
     constexpr std::int64_t kGiB = std::int64_t{1024} * 1024 * 1024;
     EXPECT_EQ(parse_memory_size("6", "--memory-limit"), 6 * kGiB);
@@ -134,11 +134,10 @@ TEST(ChunkMemoryModel, MemorySizeGrammarAndCoreCapOverride) {
     baysor_test::TempDir dir("chunk_memory");
     const RunOptions cfg = load_config(dir.write(
         "cfg.toml",
-        "[chunks]\nmemory_limit = \"2G\"\ntarget = 0.9\n"));
+        "[chunks]\nmemory_limit = \"2G\"\n"));
     EXPECT_EQ(cfg.chunks.memory_limit, 2 * kGiB);
-    EXPECT_DOUBLE_EQ(cfg.chunks.target, 0.9);
 
-    // The core cap of the plan: --chunk-size when given, else the limit's cap.
+    // The core cap of the plan: [chunks] molecules when given, else the limit's cap.
     ChunkOptions opts;
     const auto core_cap = [](const ChunkOptions& c) {
         return c.molecules > 0 ? c.molecules : chunk_core_cap(static_cast<double>(c.memory_limit));

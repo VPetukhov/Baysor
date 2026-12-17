@@ -880,19 +880,15 @@ TEST(NcvFastCli, ChunkedPiecesUseTheFastColours) {
 // halo, and the colour stage fits one Lab map for the piece; the segmentation
 // is the same as with --ncv-method full, only ncv_color differs.
 TEST(NcvFastCli, OneChunkFastColoursEqualTheMonolith) {
-    // A single piece below the chunk cap is one chunk without halo, with and
-    // without --no-chunks, and has no forced-budget notes.
+    // A single piece below the chunk cap is one chunk without halo and has no
+    // forced-budget notes.
     baysor_test::TempDir tmp("ncv_fast_cli_onechunk");
     const std::string csv = write_two_block_csv(tmp);
     const fs::path plain = tmp.path / "plain";
     auto r = baysor_test::cli::run_cli(tmp, run_args(csv, plain, ""));
     ASSERT_EQ(r.exit_code, 0) << r.all();
-    const fs::path one = tmp.path / "one";
-    r = baysor_test::cli::run_cli(tmp, run_args(csv, one, "--no-chunks"));
-    ASSERT_EQ(r.exit_code, 0) << r.all();
-    EXPECT_EQ(baysor_test::csv_column(one / "segmentation.csv", "ncv_color"),
-              baysor_test::csv_column(plain / "segmentation.csv", "ncv_color"));
-    for (const fs::path& dir : {plain, one}) {
+    // The one chunk path: the same fast colours and no forced-budget notes.
+    for (const fs::path& dir : {plain}) {
         const auto info = nlohmann::json::parse(baysor_test::read_text_file(dir / "run_info.json"));
         ASSERT_EQ(info["chunks"]["n_chunks"], 1);
         const auto& chunk = info["chunks"]["components"][0]["chunks"][0];
@@ -921,8 +917,9 @@ TEST(NcvFastCli, SeveralChunksShareOneFastPalette) {
         }
     }
     const std::string path = tmp.write("field.csv", csv);
+    const std::string cfg = tmp.write("molecules2500.toml", "[chunks]\nmolecules = 2500\n");
     const std::string opts =
-        " -m 10 -s 4 --iters 10 -t 2 --chunk-size 2500";
+        " -m 10 -s 4 --iters 10 -t 2 -c '" + cfg + "'";
     const fs::path fast = tmp.path / "fast";
     auto r = baysor_test::cli::run_cli(tmp, "run '" + path + "'" + opts + " -o '" +
                                               fast.string() + "'");

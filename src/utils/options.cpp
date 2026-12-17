@@ -711,13 +711,11 @@ RunOptions load_config(const std::string& path, const RunOptions& base) {
         auto& sec = section("components");
         opts.components.detect = toml_get_bool(sec, "detect", opts.components.detect);
         opts.components.gap = toml_get_double(sec, "gap", opts.components.gap);
-        opts.components.mask = toml_get_bool(sec, "mask", opts.components.mask);
     }
 
     // [chunks]
     {
         auto& sec = section("chunks");
-        opts.chunks.enabled = toml_get_bool(sec, "enabled", opts.chunks.enabled);
         const std::string memory_limit_raw = toml_get(sec, "memory_limit", "");
         if (!memory_limit_raw.empty()) {
             try {
@@ -728,11 +726,8 @@ RunOptions load_config(const std::string& path, const RunOptions& base) {
             }
         }
         opts.chunks.molecules = toml_get_int64(sec, "molecules", opts.chunks.molecules);
-        opts.chunks.target = toml_get_double(sec, "target", opts.chunks.target);
-        opts.chunks.scratch = toml_get(sec, "scratch", opts.chunks.scratch);
         opts.chunks.keep_scratch = toml_get_bool(sec, "keep_scratch", opts.chunks.keep_scratch);
         opts.chunks.halo = toml_get_double(sec, "halo", opts.chunks.halo);
-        opts.chunks.prior_cells = toml_get_bool(sec, "prior_cells", opts.chunks.prior_cells);
     }
 
     check_unread_config(doc, sections);
@@ -754,10 +749,10 @@ namespace {
 /// params dump writes the section only otherwise.
 bool chunk_options_are_default(const ChunkOptions& opts) {
     const ChunkOptions def;
-    return opts.enabled == def.enabled && opts.memory_limit == def.memory_limit &&
-           opts.molecules == def.molecules && opts.target == def.target &&
-           opts.scratch == def.scratch && opts.keep_scratch == def.keep_scratch &&
-           opts.halo == def.halo && opts.prior_cells == def.prior_cells;
+    return opts.memory_limit == def.memory_limit &&
+           opts.molecules == def.molecules &&
+           opts.keep_scratch == def.keep_scratch &&
+           opts.halo == def.halo;
 }
 
 std::string format_bound(double value) {
@@ -867,30 +862,21 @@ std::string params_toml_string(const RunOptions& opts, const std::string& cli_cm
         f << "\n[components]\n";
         f << "detect = " << (opts.components.detect ? "true" : "false") << "\n";
         f << "gap = " << opts.components.gap << "\n";
-        f << "mask = " << (opts.components.mask ? "true" : "false") << "\n";
     }
     if (!chunk_options_are_default(opts.chunks)) {
         f << "\n[chunks]\n";
-        f << "enabled = " << (opts.chunks.enabled ? "true" : "false") << "\n";
         f << "memory_limit = \"" << format_memory_size(opts.chunks.memory_limit)
           << "\"\n";
         f << "molecules = " << opts.chunks.molecules << "\n";
-        f << "target = " << opts.chunks.target << "\n";
-        if (!opts.chunks.scratch.empty()) {
-            f << "scratch = \"" << opts.chunks.scratch << "\"\n";
-        }
         f << "keep_scratch = " << (opts.chunks.keep_scratch ? "true" : "false") << "\n";
         f << "halo = " << opts.chunks.halo << "\n";
-        // The default is true; omit it like the other default keys so that a
-        // no-prior run's params dump stays byte-identical.
-        if (!opts.chunks.prior_cells) f << "prior_cells = false\n";
     }
     return f.str();
 }
 
 bool component_options_are_default(const ComponentOptions& opts) {
     const ComponentOptions def;
-    return opts.detect == def.detect && opts.gap == def.gap && opts.mask == def.mask;
+    return opts.detect == def.detect && opts.gap == def.gap;
 }
 
 void save_params_toml(const RunOptions& opts, const std::string& cli_cmd,

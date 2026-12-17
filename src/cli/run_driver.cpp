@@ -189,8 +189,8 @@ TissueDetection detect_tissue(const std::string& coordinates, const RunOptions& 
     const ComponentParams params = component_params(opts.components);
     FineGrid fine;
     const DensityGrid grid = scan_density_grid(coordinates, opts.molecules, params, &out.summary,
-                                              params.mask ? &fine : nullptr);
-    const ComponentDetection det = detect_components(grid, params.mask ? &fine : nullptr, params);
+                                              &fine);
+    const ComponentDetection det = detect_components(grid, &fine, params);
     out.plan_grid = chunk_grid_from_detection(det.grid, det);
     out.det = std::move(det);
     return out;
@@ -294,12 +294,11 @@ void fill_and_check_component_options(const RunOptions& opts) {
     if (opts.components.detect &&
         (!std::isfinite(opts.components.gap) || opts.components.gap <= 0)) {
         throw std::invalid_argument(
-            "--component-gap (config [components] gap) must be a positive number.");
+            "[components] gap must be a positive number.");
     }
 }
 
 void fill_and_check_chunk_options(const RunOptions& opts) {
-    if (!opts.chunks.enabled) return;
     const ChunkModelInputs model_inputs = chunk_model_inputs(opts, 0, 0, false);
     const ChunkMinMemoryLimit minimum = chunk_min_memory_limit(1, 0.0, 0, 0, &model_inputs);
     if (minimum.stage != nullptr && opts.chunks.memory_limit < minimum.bytes) {
@@ -311,21 +310,18 @@ void fill_and_check_chunk_options(const RunOptions& opts) {
             "stage needs {} before the first row plus {} B per row, so even a {}-row "
             "chunk does not fit (a dataset with many genes needs more). Use "
             "--memory-limit {}M or more (a larger limit gives larger and fewer "
-            "chunks), or --no-chunks.",
+            "chunks).",
             format_bytes(static_cast<double>(opts.chunks.memory_limit)),
             format_count(minimum.bytes), minimum.stage->stage,
             format_bytes(minimum.fixed_bytes),
             static_cast<std::int64_t>(minimum.stage->bytes_per_row), minimum.rows, suggest_mib));
     }
-    if (!(opts.chunks.target > 0 && opts.chunks.target <= 1)) {
-        throw std::invalid_argument("--chunk-target (config [chunks] target) must be in (0, 1].");
-    }
     if (opts.chunks.molecules < 0) {
-        throw std::invalid_argument("--chunk-size (config [chunks] molecules) must be a positive number "
+        throw std::invalid_argument("[chunks] molecules must be a positive number "
                                     "or 0 to derive it from --memory-limit.");
     }
     if (opts.chunks.halo == 0) {
-        throw std::invalid_argument("--chunk-halo (config [chunks] halo) must be positive, or unset for "
+        throw std::invalid_argument("[chunks] halo must be positive, or unset for "
                                     "6 x scale.");
     }
 }

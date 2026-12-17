@@ -27,8 +27,8 @@
 // the candidate bins are found with the exact rectangle distance, so a molecule
 // within h is never missed and whole bins beyond h are not included.
 //
-// With a column prior segmentation every eligible prior cell is snapped whole
-// into one chunk (ChunkParams::prior_cells, on by default): all of its stored
+// With a column, image or boundary prior segmentation every eligible prior cell
+// is snapped whole into one chunk: all of its stored
 // molecules are core in the chunk of the cell centroid's bin (or, when that bin
 // has no chunk, the chunk holding most of the cell's molecules), and in no other
 // chunk. The geometric seams still choose the bin labels; the cell-to-chunk map
@@ -409,8 +409,8 @@ struct ChunkParams {
     std::int64_t molecule_budget = 16'000'000;
     /// The soft target size of a chunk core in molecules: the plan aims at
     /// `ceil(mass / target_molecules)` chunks and lets the seams move mass up
-    /// to `molecule_budget` per chunk (the target is a fraction of the cap
-    /// set by the memory limit). 0 aims at the cap itself.
+    /// to `molecule_budget` per chunk. The run sets it to
+    /// kChunkSoftTarget x the core cap; 0 aims at the cap itself.
     std::int64_t target_molecules = 0;
     /// The memory limit's cap on a chunk's rows (core + halo): after the exact
     /// halo, a chunk whose core + halo exceeds it is split again. 0 disables
@@ -422,15 +422,6 @@ struct ChunkParams {
     /// below the budget becomes one chunk. A run that chunked a dataset uses
     /// this so that its small pieces are written by the same path.
     bool chunk_every_component = false;
-    /// Snap every eligible prior cell whole into one chunk (on by default; the
-    /// run disables it with --no-chunk-prior-cells). Without a column prior
-    /// nothing is snapped and the plan is byte-identical. A cell whose box
-    /// diagonal is above the halo h is not moved whole (it is reported as too
-    /// large).
-    bool prior_cells = true;
-    /// --no-chunks: no region is cut, every piece is one chunk whatever its
-    /// mass.
-    bool single_chunk = false;
     /// Components kept as one chunk even when the soft target would ask for
     /// several: pieces at or below the core cap and cut pieces that run whole
     /// for graph clustering. Empty leaves every component to the budget.
@@ -441,6 +432,9 @@ struct ChunkParams {
 /// (h = kChunkHaloFactor x scale unless ChunkParams::halo_um is set).
 inline constexpr double kChunkBinUm = 16.0;
 inline constexpr double kChunkHaloFactor = 6.0;
+/// The soft target of a chunk core as a fraction of the core cap: the plan
+/// aims below the cap so the seams can move mass up to it.
+inline constexpr double kChunkSoftTarget = 0.9;
 
 /// The largest share of the chunk budget one prior cell may take to be snapped
 /// whole: a cell above it could push a chunk over the cap by itself and is
@@ -683,9 +677,9 @@ ChunkGrid chunk_grid_from_detection(const DensityGrid& density16,
 // Component tables of a chunked run
 // ============================================================================
 
-/// The prior-table geometry the tables pass accumulates for the snapping and
-/// the seam cost: the exact stored rows of every label (CSR into the plan
-/// grid), its box and centroid. Empty when the scan did not ask for it.
+/// The prior-table geometry the tables pass accumulates for the snapping: the
+/// exact stored rows of every label (CSR into the plan grid), its box and
+/// centroid. Empty when the scan did not ask for it.
 struct ChunkPriorGeometry {
     std::vector<double> cx, cy;
     std::vector<double> x_min, x_max, y_min, y_max;
