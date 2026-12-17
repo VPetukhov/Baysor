@@ -31,18 +31,13 @@ std::atomic<int> g_stop_signal{0};
 std::mutex g_text_mutex;
 std::string g_stage = "start-up";
 std::string g_exit_note;
-// Held while g_exit_handler runs: clearing it waits for a running call, so the
-// handler cannot outlive the object that registered it.
-std::mutex g_exit_handler_mutex;
-std::function<std::string()> g_exit_handler;
 
 void handle_first_signal(int signal) {
     if (g_deferrable.load()) {
         g_stop_signal.store(signal);
         g_stop.store(true);
-        spdlog::warn("Received {}: stopping at the next safe point (a checkpoint is saved where "
-                     "the run has one). Send the signal again to exit immediately.",
-                     signal_name(signal));
+        spdlog::warn("Received {}: stopping at the next safe point. Send the signal again to "
+                     "exit immediately.", signal_name(signal));
         return;
     }
     exit_now(signal);
@@ -103,16 +98,8 @@ void throw_if_stopped() {
 }
 
 void exit_now(int signal) {
-    // The handler shuffles the checkpoint onto the disk and builds the hint, so
-    // the last checkpoint is not lost and the hint names it.
-    std::string hint;
-    {
-        std::lock_guard<std::mutex> lock(g_exit_handler_mutex);
-        if (g_exit_handler) hint = g_exit_handler();
-    }
     progress::clear_for_exit();
     spdlog::error("Interrupted by {} during {}.", signal_name(signal), stage());
-    if (!hint.empty()) spdlog::error("{}", hint);
     const std::string note = exit_note();
     if (!note.empty()) spdlog::error("{}", note);
     spdlog::default_logger()->flush();
@@ -127,11 +114,6 @@ void set_stage(const std::string& name) {
 std::string stage() {
     std::lock_guard<std::mutex> lock(g_text_mutex);
     return g_stage;
-}
-
-void set_exit_handler(std::function<std::string()> handler) {
-    std::lock_guard<std::mutex> lock(g_exit_handler_mutex);
-    g_exit_handler = std::move(handler);
 }
 
 std::string exit_note() {
@@ -182,42 +164,6 @@ void test_fail_point(const std::string& point) {
         throw std::runtime_error("simulated failure (BAYSOR_TEST=fail_at=" + *value + ")");
     }
     if (*value == point + ":oom") throw std::bad_alloc();
-}
-
-double parse_duration_seconds(const std::string& text) {
-    auto invalid = [&]() {
-        return std::invalid_argument("invalid duration '" + text +
-                                     "' (examples: 30m, 1h, 1h30m, 90s, 0)");
-    };
-    std::string s;
-    for (char c : text) {
-        if (!std::isspace(static_cast<unsigned char>(c))) s += static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-    }
-    if (s.empty()) throw invalid();
-    double total = 0.0;
-    std::size_t i = 0;
-    while (i < s.size()) {
-        std::size_t used = 0;
-        double value = 0.0;
-        try {
-            value = std::stod(s.substr(i), &used);
-        } catch (const std::exception&) {
-            throw invalid();
-        }
-        if (used == 0 || !std::isfinite(value) || value < 0) throw invalid();
-        i += used;
-        std::string unit;
-        while (i < s.size() && std::isalpha(static_cast<unsigned char>(s[i]))) unit += s[i++];
-        if (unit.empty()) {
-            if (i != s.size() || total > 0) throw invalid();
-            unit = "m";
-        }
-        if (unit == "s" || unit == "sec") total += value;
-        else if (unit == "m" || unit == "min") total += 60.0 * value;
-        else if (unit == "h") total += 3600.0 * value;
-        else throw invalid();
-    }
-    return total;
 }
 
 } // namespace baysor::run_control

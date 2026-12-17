@@ -432,7 +432,7 @@ TEST(MoleculeOrderCli, PerMoleculeOutputsAreInInputRowOrder) {
     const auto in_y = csv_column(csv, "y");
 
     const fs::path out = tmp.path / "out";
-    const auto r = run_cli(tmp, toy_run_args(csv, out, " --no-checkpoints"));
+    const auto r = run_cli(tmp, toy_run_args(csv, out, ""));
     ASSERT_EQ(r.exit_code, 0) << r.out;
     EXPECT_NE(r.out.find("Processing molecules in spatial (Morton) order"),
               std::string::npos) << r.out;
@@ -461,7 +461,7 @@ TEST(MoleculeOrderCli, ParquetPriorSegmentationIsInInputRowOrder) {
     const auto expected_prior = csv_column(csv, "cell_id");
     const fs::path out = tmp.path / "out";
     const auto r = run_cli(tmp, toy_run_args(csv, out,
-                                             " --no-checkpoints --output-style parquet", 1));
+                                             " --output-style parquet", 1));
     ASSERT_EQ(r.exit_code, 0) << r.out;
     const auto prior = baysor::read_double_column((out / "molecules.parquet").string(),
                                                   "prior_segmentation");
@@ -477,7 +477,7 @@ TEST(MoleculeOrderCli, RunsAreDeterministicAndWidthIndependent) {
     // switch, whatever the test run has set.
     TempDir tmp("morder_det");
     const std::string csv = write_gene_sorted_csv(tmp, 24);
-    const std::string extra = " --no-checkpoints";
+    const std::string extra = "";
     const fs::path narrow = tmp.path / "narrow";
     const fs::path narrow2 = tmp.path / "narrow2";
     const fs::path wide = tmp.path / "wide";

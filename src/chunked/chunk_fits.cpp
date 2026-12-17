@@ -14,7 +14,7 @@
 #include "baysor/processing/bmm_algorithm/molecule_clustering.h"
 #include "baysor/processing/models/molecule_index.h"
 #include "baysor/processing/utils/utils.h"
-#include "baysor/utils/checkpoint_io.h"
+#include "baysor/utils/file_io.h"
 #include "baysor/utils/general.h"
 #include "baysor/utils/xoshiro.h"
 #include "baysor/utils/options.h"

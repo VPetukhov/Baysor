@@ -365,7 +365,7 @@ inline std::string write_cells_csv(const TempDir& tmp, const std::string& name, 
 
 /// Arguments of a resumable `baysor run` on a write_cells_csv() file: 60
 /// iterations by default, so the fixed 50-iteration vote window starts at
-/// iteration 11 and iterations 1..10 can be checkpointed; TSV counts, because
+/// iteration 11; TSV counts, because
 /// Loom (HDF5) files differ in metadata bytes between two runs.
 inline std::string resume_run_args(const std::string& csv, const fs::path& out,
                                    const std::string& extra = "", int threads = 2,

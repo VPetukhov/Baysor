@@ -2,7 +2,6 @@
 
 #include "baysor/chunked/chunks.h"
 #include "baysor/pipeline/chunk_run.h"
-#include "baysor/processing/bmm_algorithm/checkpoint.h"
 #include "baysor/utils/progress.h"
 #include "baysor/utils/run_control.h"
 #include "baysor/data_loading/components.h"
@@ -11,7 +10,7 @@
 #include "baysor/reporting/reports.h"
 #include "baysor/reporting/stain_image.h"
 #include "baysor/utils/docs_links.h"
-#include "baysor/utils/checkpoint_io.h"
+#include "baysor/utils/file_io.h"
 #include "baysor/utils/general.h"
 #include "baysor/utils/resource_estimate.h"
 #include "baysor/utils/strings.h"
@@ -285,7 +284,7 @@ TissueComponents report_tissue_components(
 /// The chosen window is written into the coordinate bounds, so loading, the
 /// prior and the parameter dump all see the same explicit bounds. `--crop auto`
 /// is deterministic for the same input, so a `--resume` of a cropped run picks
-/// the same window again and the checkpoint's bounds still match.
+/// the same window again and the scratch's bounds still match.
 void apply_auto_crop(
     const std::string& path,
     const std::string& spec,
@@ -368,7 +367,8 @@ int cmd_run(
     const RunArgs& args,
     const OutputPaths& out_paths,
     const std::string& cli_cmd,
-    RunCheckpoints& checkpoints,
+    bool resume,
+    const std::string& resume_cmd,
     int n_threads
 ) {
     using run_control::set_stage;
@@ -416,12 +416,12 @@ int cmd_run(
                                                  /*need_tables=*/true);
     chunk_work.auto_composition_neighborhood = composition_k_auto;
 
-    if (!checkpoints.options().resume) {
+    if (!resume) {
         // No run writes per-piece components/<id>/ directories any more; a
         // directory holding an older multi-piece run's directories is cleaned.
         remove_stale_component_dirs(args.output, 0);
     }
-    return run_chunked_run(coordinates, opts, args, out_paths, cli_cmd, checkpoints,
+    return run_chunked_run(coordinates, opts, args, out_paths, cli_cmd, resume, resume_cmd,
                            n_threads, stain_specs, components, chunk_work);
 }
 
@@ -525,12 +525,12 @@ int dry_run(
     return 0;
 }
 
-// Output directory, log file, signals and checkpoints of `baysor run`, then cmd_run.
+// Output directory, log file, signals and resume state of `baysor run`, then cmd_run.
 int run_command(
     const std::string& coordinates,
     RunOptions& opts,
     const RunArgs& args,
-    const CheckpointOptions& checkpoint_opts,
+    bool resume,
     const std::string& cli_cmd,
     const std::string& resume_cmd,
     int n_threads
@@ -563,7 +563,7 @@ int run_command(
         auto guarded_stderr = progress::guard_sink(stderr_sink);
         guarded_stderr->set_level(spdlog::level::warn);
         file_sink         = std::make_shared<spdlog::sinks::basic_file_sink_mt>(
-                                out_paths.log_file, /*truncate=*/!checkpoint_opts.resume);
+                                out_paths.log_file, /*truncate=*/!resume);
         auto logger = std::make_shared<spdlog::logger>(
                           "baysor", spdlog::sinks_init_list{guarded_console, guarded_stderr, file_sink});
         const auto level = resolve_log_level();
@@ -577,57 +577,40 @@ int run_command(
 
     // Before any other thread starts: the threads inherit the signal mask.
     run_control::install_signal_handling();
-    if (checkpoint_opts.resume) spdlog::info("==================== resumed run ====================");
+    if (resume) spdlog::info("==================== resumed run ====================");
     spdlog::info("Baysor {} (git {}): {}", BAYSOR_VERSION, BAYSOR_GIT_COMMIT, cli_cmd);
     start_thread_pool(n_threads, opts.threads);
     for (const auto& note : args.notes) spdlog::info("{}", note);
 
-    RunCheckpoints checkpoints(checkpoint_opts, resume_cmd, BAYSOR_VERSION);
-    // The resume hint of the checkpoint, else the note the run set (a chunked
-    // run keeps no top-level checkpoint and says what is kept).
+    // The chunked run sets the exit note (where its scratch is and the
+    // command that resumes the run) before the store; every failure or
+    // interruption that leaves finished work prints it.
     auto log_hint = [&]() {
-        checkpoints.sync();
-        const std::string hint = checkpoints.resume_hint();
-        if (!hint.empty()) {
-            spdlog::error("{}", hint);
-            return;
-        }
         const std::string note = run_control::exit_note();
         if (!note.empty()) spdlog::error("{}", note);
     };
     try {
-        return cmd_run(coordinates, opts, args, out_paths, cli_cmd, checkpoints, n_threads);
+        return cmd_run(coordinates, opts, args, out_paths, cli_cmd, resume, resume_cmd, n_threads);
     } catch (const RunInterrupted& e) {
-        checkpoints.sync();
         spdlog::error("Interrupted by {} during {}.", run_control::signal_name(e.signal), run_control::stage());
-        if (checkpoints.has_checkpoint()) {
-            log_hint();
+        const std::string note = run_control::exit_note();
+        if (!note.empty()) {
+            spdlog::error("{}", note);
         } else {
-            const std::string note = run_control::exit_note();
-            spdlog::error("{}", note.empty()
-                ? "No checkpoint was written: the run has to start from the beginning."
-                : note);
+            spdlog::error("The run stopped before it saved any progress: it has to start from "
+                          "the beginning.");
         }
         return e.exit_code();
-    } catch (const CheckpointMismatch& e) {
-        spdlog::error("{}", e.what());
-        return 1;
     } catch (const InputValidationError& e) {
         // Errors of the inputs go to stderr, so that pipelines that keep stderr
-        // see the cause, and to the log; no checkpoint exists (validation runs
-        // before the first one, and a run with 0 cells removes it), so there
-        // is no resume hint.
-        checkpoints.sync();
+        // see the cause, and to the log; they are reported before the store or
+        // are a dataset check, so no resume hint is printed.
         std::cerr << "Error: " << e.what() << "\n";
         spdlog::logger("baysor", file_sink).error("{}", e.what());
         return 1;
     } catch (const std::bad_alloc&) {
         spdlog::error("Out of memory during {}.", run_control::stage());
         log_hint();
-        return 1;
-    } catch (const CheckpointFormatError& e) {
-        // A corrupted payload of the resumed checkpoint: no resume hint.
-        spdlog::error("{}", checkpoints.refuse(std::string(e.what()) + ".").what());
         return 1;
     } catch (const std::exception& e) {
         spdlog::error("Error during {}: {}", run_control::stage(), e.what());

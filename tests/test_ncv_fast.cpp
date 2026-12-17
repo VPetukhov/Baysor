@@ -690,7 +690,7 @@ std::string write_two_block_csv(const baysor_test::TempDir& tmp) {
 }
 
 std::string run_args(const std::string& csv, const fs::path& out, const std::string& extra) {
-    return "run '" + csv + "' -m 10 -s 3 --iters 5 --no-checkpoints -t 2 " + extra +
+    return "run '" + csv + "' -m 10 -s 3 --iters 5 -t 2 " + extra +
            " -o '" + out.string() + "'";
 }
 
@@ -922,7 +922,7 @@ TEST(NcvFastCli, SeveralChunksShareOneFastPalette) {
     }
     const std::string path = tmp.write("field.csv", csv);
     const std::string opts =
-        " -m 10 -s 4 --iters 10 --no-checkpoints -t 2 --chunk-size 2500";
+        " -m 10 -s 4 --iters 10 -t 2 --chunk-size 2500";
     const fs::path fast = tmp.path / "fast";
     auto r = baysor_test::cli::run_cli(tmp, "run '" + path + "'" + opts + " -o '" +
                                               fast.string() + "'");

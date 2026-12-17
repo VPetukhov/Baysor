@@ -10,7 +10,6 @@
 #include "baysor/data_loading/crop.h"
 #include "baysor/reporting/output.h"
 #include "baysor/reporting/stain_image.h"
-#include "baysor/processing/bmm_algorithm/checkpoint.h"
 #include "baysor/utils/options.h"
 #include "baysor/utils/resource_estimate.h"
 
@@ -152,7 +151,7 @@ TissueComponents report_tissue_components(
 /// The chosen window is written into the coordinate bounds, so loading, the
 /// prior and the parameter dump all see the same explicit bounds. `--crop auto`
 /// is deterministic for the same input, so a `--resume` of a cropped run picks
-/// the same window again and the checkpoint's bounds still match.
+/// the same window again and the scratch's bounds still match.
 void apply_auto_crop(
     const std::string& path,
     const std::string& spec,
@@ -186,14 +185,15 @@ void fill_and_check_chunk_options(const RunOptions& opts);
 void fill_and_check_component_options(const RunOptions& opts);
 
 /// `baysor run`: the automatic crop, the tissue-piece detection, the chunk plan
-/// and the dispatch to the chunked run or one segmentation.
+/// and the chunked run.
 int cmd_run(
     const std::string& coordinates,
     RunOptions& opts,
     const RunArgs& args,
     const OutputPaths& out_paths,
     const std::string& cli_cmd,
-    RunCheckpoints& checkpoints,
+    bool resume,
+    const std::string& resume_cmd,
     int n_threads);
 
 /// `baysor run --dry-run`: the same option checks and crop as a run, then the
@@ -204,13 +204,13 @@ int dry_run(
     const RunArgs& args,
     int n_threads);
 
-/// Output directory, log file, signals and checkpoints of `baysor run`, then
+/// Output directory, log file, signals and resume state of `baysor run`, then
 /// cmd_run.
 int run_command(
     const std::string& coordinates,
     RunOptions& opts,
     const RunArgs& args,
-    const CheckpointOptions& checkpoint_opts,
+    bool resume,
     const std::string& cli_cmd,
     const std::string& resume_cmd,
     int n_threads);

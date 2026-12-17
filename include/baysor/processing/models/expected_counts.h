@@ -23,11 +23,9 @@ namespace baysor {
 /// add_* calls for different molecules may run concurrently (the E-step works
 /// on disjoint molecules); calls for the same molecule must not.
 ///
-/// Checkpoints: the accumulator is not saved. BMM checkpoints are never
-/// written inside the history window (the last `assignment_history_depth`
-/// iterations), so a run resumed from one rebuilds
-/// it from scratch like the history itself. The post-segmentation checkpoint
-/// stores the final expected-count matrix instead (SegmentationResult).
+/// The accumulator lives only inside the history window (the last
+/// `assignment_history_depth` iterations); the final expected-count matrix
+/// is stored in the chunk result file (SegmentationResult).
 class ExpectedCountsAccumulator {
 public:
     static constexpr int kSlots = 4;

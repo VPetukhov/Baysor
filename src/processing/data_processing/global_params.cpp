@@ -1,6 +1,6 @@
 #include "baysor/processing/global_params.h"
 
-#include "baysor/utils/checkpoint_io.h"
+#include "baysor/utils/file_io.h"
 #include "baysor/utils/scratch_file.h"
 
 #include <nlohmann/json.hpp>

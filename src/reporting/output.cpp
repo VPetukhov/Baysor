@@ -1,7 +1,7 @@
 #include "baysor/reporting/output.h"
 #include "baysor/data_loading/data.h"
 #include "baysor/reporting/report_image.h"
-#include "baysor/utils/checkpoint_io.h"
+#include "baysor/utils/file_io.h"
 
 #include "output_internal.h"
 

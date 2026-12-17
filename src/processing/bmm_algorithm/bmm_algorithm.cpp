@@ -901,9 +901,7 @@ BmmHistorySummary bmm(BmmData<N, IdxT>& data, BmmOptions& options)
     };
 
     std::vector<double>& change_fracs = data.change_frac_trace;
-
-    const int start_iter = std::max(options.start_iter, 1);
-    if (start_iter <= 1) change_fracs.clear();
+    change_fracs.clear();
     change_fracs.reserve(options.n_iters);
 
     // --iters auto: the loop ends at end_iter, n_iters (the cap) until the
@@ -925,19 +923,9 @@ BmmHistorySummary bmm(BmmData<N, IdxT>& data, BmmOptions& options)
         spdlog::info("Plateau reached at iteration {} (--iters auto): running the {}-iteration vote window, "
                      "stopping at iteration {}.", iter, options.assignment_history_depth, end_iter);
     };
-    if (start_iter > 1) {
-        // Resumed from a checkpoint: parameters and trace are restored, only
-        // the grouping of the M-step has to be rebuilt.
-        prepare_workspace(data);
-        parallel_region([&](ParallelRegion& region) { group_phase(region, data); });
-        // A checkpoint can be taken at the iteration where the plateau rule
-        // fired (its history is still empty): re-evaluate the rule there.
-        check_plateau(start_iter - 1);
-    } else {
-        // Initial maximize to warm-start parameters + trace
-        maximize(data);
-        trace_n_components(data.n_components_trace, ws.ids_by_comp.offsets, disp_thresh);
-    }
+    // Initial maximize to warm-start parameters + trace
+    maximize(data);
+    trace_n_components(data.n_components_trace, ws.ids_by_comp.offsets, disp_thresh);
 
     const bool has_segments = !data.segment_per_molecule.empty();
 
@@ -955,9 +943,8 @@ BmmHistorySummary bmm(BmmData<N, IdxT>& data, BmmOptions& options)
     // Stats are averaged over the last split period: noise % and cell counts
     // oscillate with it.
     std::unique_ptr<progress::Bar> progress_bar;
-    // A resumed run starts at start_iter; the ETA counts only this run's iterations.
     if (options.verbose) {
-        progress_bar = std::make_unique<progress::Bar>("Segmentation", end_iter, start_iter - 1);
+        progress_bar = std::make_unique<progress::Bar>("Segmentation", end_iter);
         progress_bar_set_total = [&](int total) { progress_bar->set_total(total); };
     }
     std::vector<DiagStats> recent_stats;
@@ -973,9 +960,9 @@ BmmHistorySummary bmm(BmmData<N, IdxT>& data, BmmOptions& options)
         return fmt::format("cells={:.0f} noise={:.1f}%", cells / n, noise / n);
     };
 
-    int iters_done = start_iter - 1;
+    int iters_done = 0;
     bool window_started = false;
-    for (int iter = start_iter; iter <= end_iter; ++iter) {
+    for (int iter = 1; iter <= end_iter; ++iter) {
         iters_done = iter;
         const bool split_now = (iter % kSplitPeriod == 0) || (iter == end_iter);
         // Only the last assignment_history_depth entries feed the vote.

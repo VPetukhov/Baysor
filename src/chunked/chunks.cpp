@@ -27,7 +27,7 @@
 #include "baysor/data_loading/atera.h"
 #include "baysor/data_loading/prior_segmentation.h"
 #include "baysor/processing/utils/utils.h"
-#include "baysor/utils/checkpoint_io.h"
+#include "baysor/utils/file_io.h"
 #include "baysor/utils/resource_estimate.h"
 #include "baysor/processing/utils/stats.h"
 
@@ -3260,26 +3260,20 @@ void hash_doubles(Hasher64& h, std::initializer_list<double> values) {
     for (const double v : values) h.update(&v, sizeof(v));
 }
 
-/// Everything that decides the bytes of a store: the input (the path and every
-/// regular file under it with its size and modification time), the options of
-/// the input pass, the plan (labels, chunks, halo, snapped cells) and the
-/// tables. A store with the same fingerprint holds the same rows.
-std::string store_fingerprint(const ChunkPlan& plan, const ChunkScanSpec& spec,
-                              const ChunkTableResult& tables) {
-    Hasher64 h;
+void hash_input_files(Hasher64& h, const std::string& input, const PriorInputOptions& prior) {
     std::error_code ec;
     std::vector<fs::path> files;
-    if (fs::is_directory(spec.input, ec)) {
-        for (const auto& entry : fs::recursive_directory_iterator(spec.input, ec)) {
+    if (fs::is_directory(input, ec)) {
+        for (const auto& entry : fs::recursive_directory_iterator(input, ec)) {
             if (entry.is_regular_file(ec)) files.push_back(entry.path());
         }
         std::sort(files.begin(), files.end());
     } else {
-        files.emplace_back(spec.input);
+        files.emplace_back(input);
     }
-    if ((spec.prior.type == PriorInputType::Image || spec.prior.type == PriorInputType::Boundary) &&
-        !spec.prior.path.empty() && fs::is_regular_file(spec.prior.path, ec)) {
-        files.emplace_back(spec.prior.path);
+    if ((prior.type == PriorInputType::Image || prior.type == PriorInputType::Boundary) &&
+        !prior.path.empty() && fs::is_regular_file(prior.path, ec)) {
+        files.emplace_back(prior.path);
     }
     std::sort(files.begin(), files.end());
     for (const fs::path& file : files) {
@@ -3289,6 +3283,22 @@ std::string store_fingerprint(const ChunkPlan& plan, const ChunkScanSpec& spec,
         h.update(&size, sizeof(size));
         h.update(&time, sizeof(time));
     }
+}
+
+std::string hex_digest(const Hasher64& h) {
+    char hex[17];
+    std::snprintf(hex, sizeof(hex), "%016llx", static_cast<unsigned long long>(h.digest()));
+    return hex;
+}
+
+/// Everything that decides the bytes of a store: the input (the path and every
+/// regular file under it with its size and modification time), the options of
+/// the input pass, the plan (labels, chunks, halo, snapped cells) and the
+/// tables. A store with the same fingerprint holds the same rows.
+std::string store_fingerprint(const ChunkPlan& plan, const ChunkScanSpec& spec,
+                              const ChunkTableResult& tables) {
+    Hasher64 h;
+    hash_input_files(h, spec.input, spec.prior);
     const MoleculeInputOptions& m = spec.molecules;
     for (const std::string* text : {&m.x_col, &m.y_col, &m.z_col, &m.gene_col, &m.qv_col,
                                     &m.exclude_genes, &spec.prior.column_name,
@@ -3332,12 +3342,16 @@ std::string store_fingerprint(const ChunkPlan& plan, const ChunkScanSpec& spec,
         hash_doubles(h, {t.scale, t.scale_std, t.has_prior_column ? 1.0 : 0.0,
                          t.labels_are_values ? 1.0 : 0.0});
     }
-    char hex[17];
-    std::snprintf(hex, sizeof(hex), "%016llx", static_cast<unsigned long long>(h.digest()));
-    return hex;
+    return hex_digest(h);
 }
 
 } // namespace
+
+std::string input_files_fingerprint(const std::string& input, const PriorInputOptions& prior) {
+    Hasher64 h;
+    hash_input_files(h, input, prior);
+    return hex_digest(h);
+}
 
 std::optional<ChunkStoreMeta> reuse_chunk_store(const ChunkPlan& plan, const ChunkScanSpec& spec,
                                                 const ChunkTableResult& tables,

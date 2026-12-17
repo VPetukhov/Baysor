@@ -620,7 +620,7 @@ TEST(PlatformCli, XeniumPresetMoleculeTableCarriesLoadedPriorLabels) {
     ASSERT_FALSE(data.prior_segmentation.empty());
 
     const std::string common = "run --xenium '" + bundle +
-        "' -m 5 --min-molecules-per-gene 1 --iters 20 --no-checkpoints -t 1 -o '";
+        "' -m 5 --min-molecules-per-gene 1 --iters 20 -t 1 -o '";
 
     const fs::path legacy = tmp.path / "legacy";
     const auto r = run_cli(tmp, common + legacy.string() + "'");
@@ -658,7 +658,7 @@ TEST(PlatformCli, DryRunLogsDetectionAndEquivalentArguments) {
 TEST(PlatformCli, PresetRunEqualsExplicitRun) {
     TempDir tmp("platform_run");
     const fs::path tx = kData / "cosmx_legacy" / "Lung5_Rep1_tx_file.csv";
-    const std::string common = " -m 5 --min-molecules-per-gene 1 --iters 20 --no-checkpoints -t 1";
+    const std::string common = " -m 5 --min-molecules-per-gene 1 --iters 20 -t 1";
     const auto a = run_cli(tmp, "run --cosmx '" + tx.string() + "'" + common + " -o '" + tmp.file("preset") + "'");
     ASSERT_EQ(a.exit_code, 0) << a.out << a.err;
     // The scales are config keys only, so the explicit equivalent passes them
