@@ -150,10 +150,10 @@ std::map<int, ChunkFitsFields> read_chunk_fits_fields(const std::string& dir) {
         throw std::runtime_error("chunk runner: cannot read '" + path + "': " + e.what());
     }
     std::map<int, ChunkFitsFields> out;
-    if (!j.contains("pieces") || !j["pieces"].is_array()) {
-        throw std::runtime_error("chunk runner: '" + path + "' has no pieces");
+    if (!j.contains("sections") || !j["sections"].is_array()) {
+        throw std::runtime_error("chunk runner: '" + path + "' has no sections");
     }
-    for (const auto& section : j["pieces"]) {
+    for (const auto& section : j["sections"]) {
         if (!section.contains("chunks") || !section["chunks"].is_array()) continue;
         for (const auto& chunk : section["chunks"]) {
             out[chunk.value("id", 0)] = {chunk.value("n_cells_init", 0),
@@ -215,7 +215,7 @@ public:
             throw std::runtime_error("chunk runner: '" + path + "' has no graph thresholds");
         }
         if (n_cells <= 0) {
-            throw std::runtime_error("chunk runner: piece " + std::to_string(section) +
+            throw std::runtime_error("chunk runner: section " + std::to_string(section) +
                                      " has no n_cells_init in fits.json");
         }
         params.n_cells = n_cells;
@@ -935,19 +935,19 @@ std::vector<ChunkSegResult> segment_chunks(const std::string& dir,
     if (n_section_chunks == 0) {
         throw std::runtime_error("chunk runner: the store '" + dir + "' has no chunk of" +
                                  (options.section > 0
-                                      ? " piece " + std::to_string(options.section)
-                                      : std::string(" any piece")));
+                                      ? " section " + std::to_string(options.section)
+                                      : std::string(" any section")));
     }
     if (options.ncv) {
-        spdlog::info("Neighborhood composition colors (NCV): the chunks share the piece's colour "
+        spdlog::info("Neighborhood composition colors (NCV): the chunks share the section's colour "
                      "model (fast: the averaging over each chunk's graph; full: the projection of "
                      "its core molecules).");
     }
     if (options.section > 0) {
-        spdlog::info("Segmenting the {} chunk(s) of piece {} in the store '{}', one at a time.",
+        spdlog::info("Segmenting the {} chunk(s) of section {} in the store '{}', one at a time.",
                      n_section_chunks, options.section, dir);
     } else {
-        spdlog::info("Segmenting {} chunk(s) of {} piece(s) in the store '{}', one at a time.",
+        spdlog::info("Segmenting {} chunk(s) of {} section(s) in the store '{}', one at a time.",
                      n_section_chunks, meta.sections.size(), dir);
     }
 
@@ -979,7 +979,7 @@ std::vector<ChunkSegResult> segment_chunks(const std::string& dir,
         if (options.ncv && (!params.params.ncv || !params.params.ncv->usable()) &&
             !warned_no_ncv) {
             spdlog::warn(
-                "Chunk NCV: the parameters of piece {} carry no usable NCV colour model "
+                "Chunk NCV: the parameters of section {} carry no usable NCV colour model "
                 "(were the fits run with --ncv-method no?); the .seg files get no "
                 "ncv_color.", chunk.section);
             warned_no_ncv = true;
@@ -1041,8 +1041,8 @@ std::vector<ChunkSegResult> segment_chunks(const std::string& dir,
 
         release_free_heap();
         if (options.log) {
-            spdlog::info("Chunk {}/{} (piece {}, {} rows: {} core + {} halo): segmenting with "
-                         "the piece's parameters ({} initial cells, {}).",
+            spdlog::info("Chunk {}/{} (section {}, {} rows: {} core + {} halo): segmenting with "
+                         "the section's parameters ({} initial cells, {}).",
                          chunk.local_id, n_section_chunks, chunk.section,
                          static_cast<std::int64_t>(chunk.core_rows + chunk.halo_rows),
                          chunk.core_rows, chunk.halo_rows, params.n_cells,

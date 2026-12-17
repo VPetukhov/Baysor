@@ -576,7 +576,7 @@ RunOptions load_config(const std::string& path, const RunOptions& base) {
         return sections.try_emplace(name, it == doc.end() ? kNoSection : it->second).first->second;
     };
     for (const char* name : {"", "molecules", "data", "segmentation", "prior", "plotting",
-                            "components", "chunks"}) {
+                            "sections", "chunks"}) {
         section(name);
     }
 
@@ -708,8 +708,8 @@ RunOptions load_config(const std::string& path, const RunOptions& base) {
 
     // [components]
     {
-        auto& sec = section("components");
-        opts.sections.independent = toml_get_bool(sec, "detect", opts.sections.independent);
+        auto& sec = section("sections");
+        opts.sections.independent = toml_get_bool(sec, "independent", opts.sections.independent);
         opts.sections.gap = toml_get_double(sec, "gap", opts.sections.gap);
     }
 
@@ -859,8 +859,8 @@ std::string params_toml_string(const RunOptions& opts, const std::string& cli_cm
     // The same for the tissue-piece detection, which does not change the
     // segmentation.
     if (!section_options_are_default(opts.sections)) {
-        f << "\n[components]\n";
-        f << "detect = " << (opts.sections.independent ? "true" : "false") << "\n";
+        f << "\n[sections]\n";
+        f << "independent = " << (opts.sections.independent ? "true" : "false") << "\n";
         f << "gap = " << opts.sections.gap << "\n";
     }
     if (!chunk_options_are_default(opts.chunks)) {

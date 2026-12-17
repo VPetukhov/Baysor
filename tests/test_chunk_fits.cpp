@@ -423,7 +423,7 @@ TEST(ChunkFits, SingleChunkReproducesTheMonolithParamsAndConfidences) {
     const GlobalParams params = read_global_params(chunk_section_params_path(fixture.store, 1));
     ASSERT_TRUE(params.noise.has_value());
     ASSERT_TRUE(params.graph.has_value());
-    expect_noise_bitwise(*params.noise, mono.fit.params, "piece noise");
+    expect_noise_bitwise(*params.noise, mono.fit.params, "section noise");
     EXPECT_EQ(std::memcmp(&params.graph->long_edge_threshold_log,
                           &mono.graph.long_edge_threshold_log, sizeof(double)), 0);
     EXPECT_EQ(std::memcmp(&params.graph->min_edge_length, &mono.graph.min_edge_length,

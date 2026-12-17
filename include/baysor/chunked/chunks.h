@@ -170,7 +170,7 @@ inline constexpr std::array<ChunkStageModel, 18> kSectionWideStageModels = {{
     {"count matrices", 120.5855 * kChunkModelMiB, 0.0, 13.377, 724.1242, 0.0000, 0.0000, 0, 0.0, ChunkStageGate::Always, 0, false, 0.000, 0.0000 * kChunkModelMiB, 0.000},
     {"molecule table", 100.0000 * kChunkModelMiB, 0.0, 24.000, 0.0000, 0.0000, 0.0000, 0, 0.0, ChunkStageGate::Always, 0, false, 0.000, 0.0000 * kChunkModelMiB, 0.000, 3.4000 * kChunkModelMiB},
     {"polygons", 119.8480 * kChunkModelMiB, 0.0, 17.195, 422.4652, 0.0000, 0.0000, 0, 0.0, ChunkStageGate::Always, 0, false, 0.000, 0.0000 * kChunkModelMiB, 0.000},
-    {"merge: pieces", 120.0000 * kChunkModelMiB, 0.0, 0.000, 390.0000, 0.0000, 0.0000, 0, 0.0, ChunkStageGate::MultiSection, 0, false, 0.000, 0.0000 * kChunkModelMiB, 0.000},
+    {"merge: sections", 120.0000 * kChunkModelMiB, 0.0, 0.000, 390.0000, 0.0000, 0.0000, 0, 0.0, ChunkStageGate::MultiSection, 0, false, 0.000, 0.0000 * kChunkModelMiB, 0.000},
     {"far distances", 97.5515 * kChunkModelMiB, 0.0, 0.000, 0.0000, 0.0000, 0.0000, 0, 0.0, ChunkStageGate::MultiChunk, 0, false, 72.600, 0.0000 * kChunkModelMiB, 0.000},
     {"quantiles", 130.0419 * kChunkModelMiB, 0.0, 0.000, 0.0000, 0.0000, 0.0000, 0, 0.0, ChunkStageGate::Always, 0, false, 80.842, 0.0000 * kChunkModelMiB, 0.000},
     {"noise fit", 96.2518 * kChunkModelMiB, 0.0, 0.000, 854.6360, 0.0000, 0.0000, 0, 0.0, ChunkStageGate::Always, 0, false, 95.038, 0.0000 * kChunkModelMiB, 0.000},

@@ -1194,7 +1194,7 @@ SectionInputs section_inputs(const ChunkStore& store, int section) {
     }
     inputs.has_prior = (store.meta().flags & kChunkHasPrior) != 0;
     if (inputs.gene_names.empty()) {
-        throw std::runtime_error("chunk fits: the store has no component " +
+        throw std::runtime_error("chunk fits: the store has no section " +
                                  std::to_string(section));
     }
     return inputs;
@@ -1206,7 +1206,7 @@ std::vector<int> section_chunks(const ChunkStore& store, int section) {
         if (c.section == section) ids.push_back(c.id);
     }
     if (ids.empty()) {
-        throw std::runtime_error("chunk fits: the store has no chunk of component " +
+        throw std::runtime_error("chunk fits: the store has no chunk of section " +
                                  std::to_string(section));
     }
     std::sort(ids.begin(), ids.end());
@@ -2420,7 +2420,7 @@ void remove_if_exists(const std::string& path) {
 void log_quantiles(const ChunkQuantiles& q) {
     spdlog::info("Chunk quantiles ({} distances, {} edges with {} kept): q10={:.6g}, q90={:.6g}, "
                  "long-edge threshold={:.6g} (log10, {:.6g} in length), min_edge_length={:.6g}, "
-                 "noise graph scale={:.6g}, piece normalisation factor={:.6g}; {} pass(es), {:.1f} s.",
+                 "noise graph scale={:.6g}, section normalisation factor={:.6g}; {} pass(es), {:.1f} s.",
                  format_count(q.n_distances), format_count(q.n_edges),
                  format_count(q.n_kept_edges), q.q10, q.q90, q.long_edge_threshold_log,
                  std::pow(10.0, q.long_edge_threshold_log), q.min_edge_length,
@@ -2771,7 +2771,7 @@ std::map<int, int> write_section_centres(const std::string& dir, int section,
     // The ranks of select_ids_uniformly(): round(i (hc - 1) / (n - 1)).
     std::int64_t n = n_cells_init;
     if (hc < n) {
-        spdlog::warn("Piece {}: n_cells_init={} is larger than the {} molecules with confidence "
+        spdlog::warn("Section {}: n_cells_init={} is larger than the {} molecules with confidence "
                      ">= {}; all of them are initial centres.", section, n_cells_init, hc,
                      kCentreConfidence);
         n = hc;
@@ -3568,8 +3568,8 @@ ChunkQuantiles compute_chunk_quantiles_of_edges(const std::string& dir,
     ++passes;
     out.n_distances = n_distances;
     out.n_edges = n_edges;
-    if (n_distances == 0) throw std::runtime_error("chunk fits: the piece has no molecule");
-    if (n_edges == 0) throw std::runtime_error("chunk fits: the piece has no graph edge");
+    if (n_distances == 0) throw std::runtime_error("chunk fits: the section has no molecule");
+    if (n_edges == 0) throw std::runtime_error("chunk fits: the section has no graph edge");
 
     StreamBins distance_bins;
     StreamBins length_bins;
@@ -3735,7 +3735,7 @@ ChunkQuantiles compute_chunk_quantiles_of_edges(const std::string& dir,
     if (distance_bins.failed() || length_bins.failed() || !have_q10 || !have_q90 ||
         !have_q30 || !have_median || !have_mad || !have_kept || !have_min_edge) {
         throw std::runtime_error(
-            "chunk fits: the exact quantiles of the piece cannot be resolved (a histogram bin "
+            "chunk fits: the exact quantiles of the section cannot be resolved (a histogram bin "
             "holds more than " + std::to_string(kCollectCap) + " distinct values, or the values "
             "changed between the passes over the phase-1 files)");
     }
@@ -3807,7 +3807,7 @@ ChunkSectionFit fit_chunk_section(const std::string& dir, int section,
     }
     if (opts.log) {
         for (const auto& info : phase1) {
-            spdlog::info("Chunk {} of piece {} ({} of {}): {} molecules ({} core, {} halo), "
+            spdlog::info("Chunk {} of section {} ({} of {}): {} molecules ({} core, {} halo), "
                          "{} edges ({} counted), normalisation factor {:.6g}, {:.1f} s "
                          "({} jittered).",
                          info.chunk_id, section, info.local_id, static_cast<int>(phase1.size()),
@@ -3828,8 +3828,8 @@ ChunkSectionFit fit_chunk_section(const std::string& dir, int section,
         out.far_distances = exact_far_distances(dir, phase1, opts.nn_id, store.meta().halo_um);
         out.far_seconds = seconds_since(tf);
         if (opts.log && out.far_distances > 0) {
-            spdlog::info("Piece {}: {} core molecule(s) have a neighbourhood beyond their chunk's "
-                         "halo; their k-th neighbour distances were recomputed over the piece "
+            spdlog::info("Section {}: {} core molecule(s) have a neighbourhood beyond their chunk's "
+                         "halo; their k-th neighbour distances were recomputed over the section "
                          "({:.1f} s).", section, format_count(out.far_distances),
                          out.far_seconds);
         }
@@ -3979,7 +3979,7 @@ ChunkSectionFit fit_chunk_section(const std::string& dir, int section,
     out.noise_resident_probability_chunks = residency.resident_probability_chunks;
     out.noise_resident_bytes = residency.resident_bytes;
     if (opts.log) {
-        spdlog::info("Noise fit of piece {}: {} chunk(s), {} of graph and distances written ({}), "
+        spdlog::info("Noise fit of section {}: {} chunk(s), {} of graph and distances written ({}), "
                      "{} of probabilities, kept {}.",
                      section, static_cast<int>(phase1.size()),
                      format_bytes(static_cast<double>(cache_bytes)),
@@ -4063,7 +4063,7 @@ ChunkSectionFit fit_chunk_section(const std::string& dir, int section,
         out.centres = std::min<std::int64_t>(section_cells, out.centre_candidates);
         out.centres_seconds = seconds_since(tcen);
         if (opts.log) {
-            spdlog::info("Initial cells of piece {}: the monolith's {} centres among {} "
+            spdlog::info("Initial cells of section {}: the monolith's {} centres among {} "
                          "molecules with confidence >= {}; {:.1f} s.", section,
                          format_count(out.centres), format_count(out.centre_candidates),
                          kCentreConfidence, out.centres_seconds);
@@ -4087,8 +4087,8 @@ ChunkSectionFit fit_chunk_section(const std::string& dir, int section,
         if (phase1.size() != 1) {
             throw std::runtime_error(
                 "chunk fits: " + cluster_method_to_string(opts.cluster_method) +
-                " clustering of piece " + std::to_string(section) + " needs one chunk (the "
-                "run falls back to one monolith per piece when a piece is cut)");
+                " clustering of section " + std::to_string(section) + " needs one chunk (the "
+                "run falls back to one monolith per section when a section is cut)");
         }
         const auto tp = clock_type::now();
         const MemoryStage graph_stage("graph clustering", section, 0, largest_rows);
@@ -4225,9 +4225,9 @@ ChunkSectionFit fit_chunk_section(const std::string& dir, int section,
     out.params_path = chunk_section_params_path(dir, section);
     write_global_params(out.params_path, out.params);
     if (opts.log) {
-        log_noise("Noise model of piece " + std::to_string(section) + ":",
+        log_noise("Noise model of section " + std::to_string(section) + ":",
                   fit.params, fit.n_iters);
-        spdlog::info("Piece {}: {} molecules in {} chunk(s), n_cells_init={} "
+        spdlog::info("Section {}: {} molecules in {} chunk(s), n_cells_init={} "
                      "({} prior label(s)), {} MRF iteration(s), parameters written to '{}'.",
                      section, format_count(n_core), static_cast<int>(phase1.size()),
                      section_cells,
@@ -4264,7 +4264,7 @@ void write_chunk_fits_json(const std::string& dir, const std::vector<ChunkSectio
         nlohmann::ordered_json graph = nullptr;
         if (fit.params.graph) graph = graph_params_json(*fit.params.graph);
         sections.push_back({
-            {"component", fit.section},
+            {"section", fit.section},
             {"probabilities_in_memory", fit.probabilities_in_memory},
             {"noise_graphs_in_memory", fit.noise_graphs_in_memory},
             {"noise_em_budget_bytes", fit.noise_em_budget_bytes},
@@ -4321,7 +4321,7 @@ void write_chunk_fits_json(const std::string& dir, const std::vector<ChunkSectio
     const nlohmann::ordered_json j{
         {"format", "baysor-chunk-fits"},
         {"version", 1},
-        {"pieces", sections},
+        {"sections", sections},
     };
     write_text_file_atomically((fs::path(dir) / "fits.json").string(), j.dump(2) + "\n");
 }

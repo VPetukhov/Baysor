@@ -411,12 +411,12 @@ TEST(Cov5CliRun, ParquetStyleWithPlotAndIgnoredFormatWarnings) {
     auto csv = write_wide_csv(tmp, 40);
     const fs::path out = tmp.path / "seg";
 
-    // --no-components keeps the four distant clumps in one piece: this test
+    // --no-independent-sections keeps the four distant clumps in one piece: this test
     // is about the monolith's one report (the split overview is tested in
     // test_component_split.cpp).
     auto r = run_cli(tmp, "run '" + csv.string() + "' -m 10 -s 2.5 --iters 12 -p --output-style parquet"
                           " --cluster-method none --polygon-format GeometryCollection"
-                          " --count-matrix-format tsv --no-components -o '" + out.string() + "'");
+                          " --count-matrix-format tsv --no-independent-sections -o '" + out.string() + "'");
     ASSERT_TRUE(cli_success(r));
 
     // Non-default polygon/count formats are ignored under parquet output.
@@ -641,10 +641,10 @@ TEST(Cov5CliRun, ZeroCellsGuardStopsBeforeOutputs) {
     const fs::path path = tmp.write("isolated.csv", csv);
     const fs::path out = tmp.path / "seg";
 
-    // --no-components: the guard is the subject, not the 7 s of tissue-piece
+    // --no-independent-sections: the guard is the subject, not the 7 s of tissue-piece
     // detection on this huge sparse area (TRUN-2).
     auto r = run_cli(tmp, "run '" + path.string() +
-                          "' -m 5 -s 1 --iters 5 --skip-ncv-color --no-components -o '" +
+                          "' -m 5 -s 1 --iters 5 --skip-ncv-color --no-independent-sections -o '" +
                           out.string() + "'");
     EXPECT_EQ(r.exit_code, 1) << r.out << r.err;
     EXPECT_NE(r.err.find("segmentation finished with 0 cells"), std::string::npos) << r.err;

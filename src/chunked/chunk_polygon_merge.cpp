@@ -61,7 +61,7 @@ std::string offset_cell_name(const std::string& name, std::int64_t offset) {
     if (name.empty() || name == "0") return name;
     const std::int64_t id = cell_id_from_name(name);
     if (id <= 0 || name.compare(0, 5, "cell_") != 0) {
-        throw std::runtime_error("unexpected cell name '" + name + "' in a component output");
+        throw std::runtime_error("unexpected cell name '" + name + "' in a section output");
     }
     return cell_name(id + offset);
 }
@@ -124,8 +124,8 @@ std::int64_t merge_parquet_tables(const std::vector<SectionFile>& inputs, const 
         std::shared_ptr<arrow::Schema> schema;
         arrow_check(reader->GetSchema(&schema), "read parquet schema");
         if (schema->GetFieldIndex("cell") < 0) throw std::runtime_error("'" + in.path + "' has no 'cell' column");
-        if (schema->GetFieldIndex("component") >= 0) {
-            throw std::runtime_error("'" + in.path + "' already has a 'component' column");
+        if (schema->GetFieldIndex("section") >= 0) {
+            throw std::runtime_error("'" + in.path + "' already has a 'section' column");
         }
         schemas.push_back(schema);
     }
@@ -141,14 +141,14 @@ std::int64_t merge_parquet_tables(const std::vector<SectionFile>& inputs, const 
             const auto f = s->GetFieldByName(name);
             if (!f) continue;
             if (field && !field->type()->Equals(f->type())) {
-                throw std::runtime_error("column '" + name + "' has different types in the component outputs");
+                throw std::runtime_error("column '" + name + "' has different types in the section outputs");
             }
             if (!field) field = f;
         }
         fields.push_back(field->WithNullable(true));
     }
     const std::size_t section_at = section_position(cols);
-    fields.insert(fields.begin() + static_cast<std::ptrdiff_t>(section_at), arrow::field("component", arrow::int32()));
+    fields.insert(fields.begin() + static_cast<std::ptrdiff_t>(section_at), arrow::field("section", arrow::int32()));
     const auto metadata = schemas.front()->metadata();
     const auto schema = arrow::schema(fields, metadata);
 
@@ -179,9 +179,9 @@ std::int64_t merge_parquet_tables(const std::vector<SectionFile>& inputs, const 
                 }
                 arrow::Int32Builder section;
                 arrow_check(section.AppendValues(std::vector<std::int32_t>(static_cast<std::size_t>(n), in.section)),
-                            "component column");
+                            "section column");
                 columns.insert(columns.begin() + static_cast<std::ptrdiff_t>(section_at),
-                               arrow_unwrap(section.Finish(), "component column"));
+                               arrow_unwrap(section.Finish(), "section column"));
                 const auto out_batch = arrow::RecordBatch::Make(schema, n, columns);
                 arrow_check(file.writer->WriteRecordBatch(*out_batch), "write parquet batch");
                 n_rows += n;

@@ -477,7 +477,7 @@ void project_ncv_colors_streaming(
     if (n_query == 0) return;
     if (!model.usable() || n_genes <= 0 || model.gene_emb_t.cols() != n_genes) {
         if (!model.usable()) {
-            spdlog::warn("NCV color projection: the piece has no usable NCV colour model.");
+            spdlog::warn("NCV color projection: the section has no usable NCV colour model.");
         } else {
             spdlog::warn("NCV color projection: the model has {} genes, this chunk has {}.",
                          model.gene_emb_t.cols(), n_genes);

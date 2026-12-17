@@ -77,7 +77,7 @@ template <class Count>
 CountGridBuilder<Count>::CountGridBuilder(double base_bin, std::int64_t max_bins)
     : base_bin_(base_bin), max_bins_(std::max<std::int64_t>(max_bins, 1)) {
     if (!(base_bin > 0) || !std::isfinite(base_bin)) {
-        throw std::invalid_argument("component detection: the bin size must be positive");
+        throw std::invalid_argument("section detection: the bin size must be positive");
     }
 }
 
@@ -480,7 +480,7 @@ DensityGrid scan_density_grid(const std::string& path, const MoleculeInputOption
     const std::int64_t cells_per_bin = static_cast<std::int64_t>(std::llround(ratio));
     if (fine) {
         if (cells_per_bin < 1 || std::abs(ratio - static_cast<double>(cells_per_bin)) > 1e-9) {
-            throw std::invalid_argument("component detection: the mask bin must divide the density bin");
+            throw std::invalid_argument("section detection: the mask bin must divide the density bin");
         }
         fine_builder.emplace(params.mask_bin, params.mask_max_bins);
     }
@@ -579,7 +579,7 @@ nlohmann::ordered_json map_json(const SectionMap& m) {
         {"bin", m.bin_size()},
         {"origin", {m.origin_x, m.origin_y}},
         {"shape", {m.nx, m.ny}},
-        {"n_components", m.n_sections},
+        {"n_sections", m.n_sections},
         {"labels_rle", nlohmann::json::parse(labels_rle_json(m.labels))},
     };
 }
@@ -903,7 +903,7 @@ SectionDetection detect_sections(const DensityGrid& grid_all, const FineGrid* fi
         return det;
     }
     if (n > static_cast<std::size_t>(std::numeric_limits<std::int32_t>::max())) {
-        throw std::invalid_argument("component detection: grid too large");
+        throw std::invalid_argument("section detection: grid too large");
     }
     const double bin = grid_all.bin_size();
     // All molecules: every molecule count and the size rule read this grid.
@@ -1250,15 +1250,15 @@ std::vector<std::string> format_section_table(const SectionDetection& det,
     const std::string geometry = "gap threshold " + fmt_double("%g", det.params.gap) +
                                  ", bins of " + fmt_double("%g", bin);
     if (det.n_molecules() == 0) {
-        lines.push_back("Tissue pieces: no molecules.");
+        lines.push_back("Tissue sections: no molecules.");
         return lines;
     }
     if (det.sections.size() <= 1) {
-        lines.push_back("Tissue pieces: one component (" + format_count(det.n_molecules()) +
+        lines.push_back("Tissue sections: one section (" + format_count(det.n_molecules()) +
                         " molecules; " + geometry + ").");
         return lines;
     }
-    lines.push_back("Tissue pieces: " + std::to_string(det.sections.size()) + " components (" +
+    lines.push_back("Tissue sections: " + std::to_string(det.sections.size()) + " sections (" +
                     geometry + "; coordinates and distances in input units, area in mm² for µm):");
     std::vector<std::vector<std::string>> rows;
     rows.push_back({"id", "molecules", "%", "x range", "y range", "area", "nearest", "peak alone"});
@@ -1320,37 +1320,37 @@ std::vector<SectionMessage> section_messages(const SectionDetection& det,
         out.push_back({false, line});
         if (det.demoted_sections > 0) {
             out.push_back({false, "Tissue mask: " + std::to_string(det.demoted_sections) +
-                           " piece(s) without the size rule's area of tissue at the dense threshold (" +
+                           " section(s) without the size rule's area of tissue at the dense threshold (" +
                            fmt_double("%g", 100.0 * det.params.dense_factor * det.params.tissue_fraction) +
-                           "% of the reference density) joined the nearest component (" +
-                           format_count(det.demoted_molecules) + " molecules): debris, not a piece."});
+                           "% of the reference density) joined the nearest section (" +
+                           format_count(det.demoted_molecules) + " molecules): debris, not a section."});
         }
     }
     if (det.n_molecules() > 0 && bin > det.params.gap / 2) {
-        out.push_back({true, "Tissue pieces: the density bins (" + fmt_double("%g", bin) +
+        out.push_back({true, "Tissue sections: the density bins (" + fmt_double("%g", bin) +
                       ") are coarse for the gap threshold (" + fmt_double("%g", det.params.gap) +
-                      "): the extent of the data forced larger bins, so pieces are joined or "
+                      "): the extent of the data forced larger bins, so sections are joined or "
                       "separated only at that resolution."});
     }
     for (const auto& p : det.close_pairs) {
-        out.push_back({true, "Tissue pieces: components " + std::to_string(p.a) + " and " +
+        out.push_back({true, "Tissue sections: sections " + std::to_string(p.a) + " and " +
                       std::to_string(p.b) + " are only " + fmt_coord(p.distance) +
                       " apart (gap threshold " + fmt_double("%g", det.params.gap) +
-                      "): borderline, check components.png; the [components] gap key joins or separates them."});
+                      "): borderline, check sections.png; the [sections] gap key joins or separates them."});
     }
     for (const auto& c : det.sections) {
         if (c.dense_sections < 2) continue;
-        out.push_back({false, "Tissue pieces: component " + std::to_string(c.id) + " holds " +
-                      std::to_string(c.dense_sections) + " pieces of denser tissue joined only by sparse tissue "
+        out.push_back({false, "Tissue sections: section " + std::to_string(c.id) + " holds " +
+                      std::to_string(c.dense_sections) + " sections of denser tissue joined only by sparse tissue "
                       "(below " + fmt_double("%g", 100.0 * det.params.dense_factor * det.params.tissue_fraction) +
                       " % of the reference density); they are kept together, since a split through tissue "
                       "would cut the cells there."});
     }
     const std::int64_t attached = det.debris_molecules + det.background_molecules;
     if (det.sections.size() > 1 && attached > 0) {
-        std::string text = "Tissue pieces: attached to the nearest component: ";
+        std::string text = "Tissue sections: attached to the nearest section: ";
         if (det.n_debris > 0) {
-            text += std::to_string(det.n_debris) + " small piece" + (det.n_debris > 1 ? "s" : "") +
+            text += std::to_string(det.n_debris) + " small section" + (det.n_debris > 1 ? "s" : "") +
                     " of debris (" + format_count(det.debris_molecules) + " molecules, " +
                     fmt_double("%.2f", 100.0 * static_cast<double>(det.debris_molecules) / total) + "%)";
             if (det.background_molecules > 0) text += " and ";
@@ -1364,10 +1364,10 @@ std::vector<SectionMessage> section_messages(const SectionDetection& det,
     }
     if (det.sections.size() > 1 && available_bytes >= 0 && !peaks.per_section.empty() &&
         peaks.per_section[0] > available_bytes) {
-        out.push_back({true, "Tissue pieces: the largest component alone is predicted to need " +
+        out.push_back({true, "Tissue sections: the largest section alone is predicted to need " +
                       format_bytes(peaks.per_section[0]) + ", more than the available " +
                       format_bytes(available_bytes) +
-                      ": processing the pieces one at a time will not be enough."});
+                      ": processing the sections one at a time will not be enough."});
     }
     return out;
 }
@@ -1387,7 +1387,7 @@ std::string sections_json(const SectionDetection& det, const SectionPeaks& peaks
             {"tissue_area", c.tissue_area},
             {"tissue_bbox", {c.box.x_min, c.box.y_min, c.box.x_max, c.box.y_max}},
             {"molecule_bbox", {c.mol_box.x_min, c.mol_box.y_min, c.mol_box.x_max, c.mol_box.y_max}},
-            {"dense_pieces", c.dense_sections},
+            {"dense_sections", c.dense_sections},
             {"label_position", {c.label_x, c.label_y}},
             {"nearest", c.nearest > 0 ? ojson(c.nearest) : ojson(nullptr)},
             {"nearest_distance", c.nearest > 0 ? ojson(c.nearest_distance) : ojson(nullptr)},
@@ -1398,11 +1398,11 @@ std::string sections_json(const SectionDetection& det, const SectionPeaks& peaks
     ojson close = ojson::array();
     for (const auto& p : det.close_pairs) close.push_back({{"a", p.a}, {"b", p.b}, {"distance", p.distance}});
     ojson doc = {
-        {"format", "baysor-components"},
+        {"format", "baysor-sections"},
         {"version", 1},
         {"units", "input coordinate units after --coordinate-scale (micrometres on every documented platform)"},
         {"n_molecules", det.n_molecules()},
-        {"n_components", det.map.n_sections},
+        {"n_sections", det.map.n_sections},
         {"parameters", {
             {"gap", det.params.gap},
             {"base_bin", det.params.base_bin},
@@ -1410,19 +1410,19 @@ std::string sections_json(const SectionDetection& det, const SectionPeaks& peaks
             {"tissue_fraction", det.params.tissue_fraction},
             {"tissue_min_count", det.params.tissue_min_count},
             {"dense_factor", det.params.dense_factor},
-            {"min_component_molecule_fraction", det.params.min_section_molecule_fraction},
-            {"min_component_molecules", det.params.min_section_molecules},
-            {"min_component_area", det.params.min_section_area},
-            {"min_component_area_fraction", det.params.min_section_area_fraction},
+            {"min_section_molecule_fraction", det.params.min_section_molecule_fraction},
+            {"min_section_molecules", det.params.min_section_molecules},
+            {"min_section_area", det.params.min_section_area},
+            {"min_section_area_fraction", det.params.min_section_area_fraction},
         }},
         {"reference_count", det.reference_count},
         {"tissue_threshold", det.tissue_threshold},
         {"dense_threshold", det.dense_threshold},
-        {"debris_pieces", det.n_debris},
+        {"debris_sections", det.n_debris},
         {"debris_molecules", det.debris_molecules},
         {"background_molecules", det.background_molecules},
         {"predicted_peak_bytes_whole", std::round(peaks.whole)},
-        {"components", comps},
+        {"sections", comps},
         {"close_pairs", close},
     };
     if (det.mask.computed) {
@@ -1435,7 +1435,7 @@ std::string sections_json(const SectionDetection& det, const SectionPeaks& peaks
             {"bin", det.mask.bin_um},
             {"window", det.mask.window},
             {"dropped_fraction", det.mask.dropped_fraction},
-            {"demoted_pieces", det.demoted_sections},
+            {"demoted_sections", det.demoted_sections},
             {"demoted_molecules", det.demoted_molecules},
         };
     }

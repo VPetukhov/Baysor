@@ -296,7 +296,7 @@ std::vector<double> section_z_breaks(const std::string& dir, const std::vector<i
             seen += count;
             if (seen > ranks[k]) return z;
         }
-        throw std::runtime_error("chunk finalize: the z quantile of the piece was not found");
+        throw std::runtime_error("chunk finalize: the z quantile of the section was not found");
     };
     const auto interpolate = [&](const QuantileInterpolation& q, std::size_t k) {
         const double lo = order_statistic(k);
@@ -364,7 +364,7 @@ FinalChunkStats finalize_one_chunk(const std::string& dir, const ChunkStoreChunk
     }
     run_control::test_interrupt_point("finalize:" + std::to_string(chunk.id));
     if (options.log) {
-        spdlog::info("Chunk {}/{} of piece {}: finalising {} rows ({} cells)...", chunk.local_id,
+        spdlog::info("Chunk {}/{} of section {}: finalising {} rows ({} cells)...", chunk.local_id,
                      n_chunks, chunk.section, format_count(seg_meta.n_rows), seg_meta.n_cells);
     }
     // What the per-chunk finalisation cost, step by step: the log line below is
@@ -588,7 +588,7 @@ FinalChunkStats finalize_one_chunk(const std::string& dir, const ChunkStoreChunk
     t_polygons = timer.step();
     nlohmann::json marker_json = {
         {"fingerprint", fingerprint},
-        {"piece_fingerprint", section_final_fingerprint(stitch_fingerprint, options)},
+        {"section_fingerprint", section_final_fingerprint(stitch_fingerprint, options)},
         {"chunk", chunk.id},
         {"local_id", chunk.local_id},
         {"polygons", !out->polygons_failed},
@@ -742,7 +742,7 @@ public:
             std::ifstream marker_in(chunk_final_marker_path(dir_, id));
             nlohmann::json marker;
             marker_in >> marker;
-            if (marker.value("piece_fingerprint", std::uint64_t{0}) != section_fingerprint_) {
+            if (marker.value("section_fingerprint", std::uint64_t{0}) != section_fingerprint_) {
                 throw std::runtime_error("chunk finalize: the fragments of chunk " +
                                          std::to_string(id) + " are of another run");
             }
@@ -1120,7 +1120,7 @@ ChunkFinalizeRunResult finalize_run_impl(const std::string& dir,
             if (c.section == section_id) chunks.push_back(c);
         }
         if (chunks.empty()) {
-            throw std::runtime_error("chunk finalize: the store has no chunk of tissue piece " +
+            throw std::runtime_error("chunk finalize: the store has no chunk of tissue section " +
                                      std::to_string(section_id));
         }
         std::sort(chunks.begin(), chunks.end(),
@@ -1129,10 +1129,10 @@ ChunkFinalizeRunResult finalize_run_impl(const std::string& dir,
         for (const auto& c : meta.sections) {
             if (c.id == section_id) info = &c;
         }
-        if (!info) throw std::runtime_error("chunk finalize: no gene table of the piece");
+        if (!info) throw std::runtime_error("chunk finalize: no gene table of the section");
         const std::optional<ChunkStitchResult> stitch = read_stitch_record(dir, section_id);
         if (!stitch || stitch->fingerprint == 0) {
-            throw std::runtime_error("chunk finalize: the chunks of piece " +
+            throw std::runtime_error("chunk finalize: the chunks of section " +
                                      std::to_string(section_id) + " are not stitched yet");
         }
         const std::uint64_t stitch_fingerprint = stitch->fingerprint;
@@ -1224,7 +1224,7 @@ ChunkFinalizeRunResult finalize_run_impl(const std::string& dir,
         (void)section_start;
         states.push_back(std::move(p));
     }
-    if (states.empty()) throw std::runtime_error("chunk finalize: no pieces to write");
+    if (states.empty()) throw std::runtime_error("chunk finalize: no sections to write");
 
     const bool multi = options.multi_section || states.size() >= 2;
     std::int64_t cell_offset = 0;
@@ -1518,7 +1518,7 @@ ChunkFinalizeRunResult finalize_run_impl(const std::string& dir,
                                           static_cast<std::size_t>(p.result.n_cells),
                                           static_cast<double>(p.section));
                     }
-                    col_attrs["component"] = std::move(section_values);
+                    col_attrs["section"] = std::move(section_values);
                 }
             }
             auto counts = make_rows(ChunkStreamMatrixRows::Kind::Counts);
@@ -1534,7 +1534,7 @@ ChunkFinalizeRunResult finalize_run_impl(const std::string& dir,
     }
 
     for (auto& p : states) {
-        spdlog::info("Piece {}: {} cells, {} molecules ({} noise) written to '{}' ({:.1f} s).",
+        spdlog::info("Section {}: {} cells, {} molecules ({} noise) written to '{}' ({:.1f} s).",
                      p.section, p.result.n_cells, format_count(p.molecules),
                      format_count(p.noise), options.paths.segmented_df,
                      std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
@@ -1559,7 +1559,7 @@ CellStatsColumns chunk_cell_stats_columns(const std::string& dir, int section) {
         if (c.section == section && (first_chunk == 0 || c.id < first_chunk)) first_chunk = c.id;
     }
     if (first_chunk == 0) {
-        throw std::runtime_error("chunk finalize: the store has no chunk of tissue piece " +
+        throw std::runtime_error("chunk finalize: the store has no chunk of tissue section " +
                                  std::to_string(section));
     }
     bool is_3d = false;
@@ -1578,7 +1578,7 @@ void for_each_final_cell(const std::string& dir, int section,
         if (c.section == section) ids.push_back(c.id);
     }
     if (ids.empty()) {
-        throw std::runtime_error("chunk finalize: the store has no chunk of tissue piece " +
+        throw std::runtime_error("chunk finalize: the store has no chunk of tissue section " +
                                  std::to_string(section));
     }
     std::sort(ids.begin(), ids.end());
@@ -1589,7 +1589,7 @@ void for_each_final_cell(const std::string& dir, int section,
     }
     nlohmann::json marker;
     marker_in >> marker;
-    const std::uint64_t section_fingerprint = marker.value("piece_fingerprint", std::uint64_t{0});
+    const std::uint64_t section_fingerprint = marker.value("section_fingerprint", std::uint64_t{0});
     const std::optional<ChunkStitchResult> stitch = read_stitch_record(dir, section);
     ChunkCellRows cells(dir, ids, section_fingerprint, stitch ? stitch->n_cells : 0,
                         /*collect_sums=*/false);
@@ -1623,7 +1623,7 @@ ChunkFinalizeResult finalize_chunks(const std::string& dir, int section,
                                     const ChunkFinalizeOptions& options) {
     ChunkFinalizeRunResult run = finalize_chunk_run(dir, {section}, options);
     if (run.sections.empty()) {
-        throw std::runtime_error("chunk finalize: no result of tissue piece " +
+        throw std::runtime_error("chunk finalize: no result of tissue section " +
                                  std::to_string(section));
     }
     ChunkFinalizeResult result = std::move(run.sections.front());

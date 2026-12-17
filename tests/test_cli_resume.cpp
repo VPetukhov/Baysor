@@ -240,10 +240,10 @@ TEST(CliResume, ResumeRefusesChangedParametersOrInput) {
     EXPECT_NE(none.all().find("no earlier run found in"), std::string::npos) << none.all();
     expect_same_outputs(out, tmp.path / "new");
 
-    // The [components] keys are not result parameters: changing one keeps the
+    // The [sections] keys are not result parameters: changing one keeps the
     // scratch and gives the same data outputs.
     const fs::path out2 = tmp.path / "out2";
-    const std::string gap200 = tmp.write("gap200.toml", "[components]\ngap = 200\n");
+    const std::string gap200 = tmp.write("gap200.toml", "[sections]\ngap = 200\n");
     ASSERT_EQ(run_cli(tmp, resume_run_args(csv, out2, " --keep-scratch", 2),
                       "BAYSOR_TEST=interrupt_at=chunk:1").exit_code, 143);
     const auto comp_keys = run_cli(tmp, resume_run_args(

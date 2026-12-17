@@ -669,10 +669,10 @@ std::string split_section_html(const ChunkStoreMeta& meta, const ChunkedReportIn
                                std::int64_t total_core, std::size_t sample_rows, double weight,
                                int charts_section, std::int64_t charts_molecules) {
     using namespace baysor::report;
-    std::string h = section_start("split", "Split run: tissue pieces and chunks");
+    std::string h = section_start("split", "Split run: tissue sections and chunks");
 
     // The schematic: one image with every piece id and chunk border/id.
-    const fs::path png = fs::path(inputs.output_dir) / "components.png";
+    const fs::path png = fs::path(inputs.output_dir) / "sections.png";
     std::ifstream png_in(png, std::ios::binary);
     std::string map_body;
     if (png_in) {
@@ -681,22 +681,22 @@ std::string split_section_html(const ChunkStoreMeta& meta, const ChunkedReportIn
         if (!bytes.empty()) {
             const std::string uri = "data:image/png;base64," +
                 base64_encode(reinterpret_cast<const std::uint8_t*>(bytes.data()), bytes.size());
-            map_body = "<img class=\"plain\" alt=\"Tissue pieces and chunks\" "
+            map_body = "<img class=\"plain\" alt=\"Tissue sections and chunks\" "
                        "style=\"width:min(100%,760px);height:auto;image-rendering:pixelated\" "
                        "src=\"" + uri + "\">";
         }
     }
     if (map_body.empty()) map_body = "<p class=\"note\">The schematic is not available.</p>";
-    h += section_start("split-map", "Tissue pieces and chunks", true);
+    h += section_start("split-map", "Tissue sections and chunks", true);
     h += figure_block(
         "split-map",
-        "Each colour is one tissue piece, labelled with its id; the lines are the chunk borders, labelled "
-        "with the chunk id. A good split covers the tissue with pieces of comparable size, and no piece "
-        "spans two distant blobs. Pieces that touch only through a thin bridge cost halo molecules; a "
+        "Each colour is one tissue section, labelled with its id; the lines are the chunk borders, labelled "
+        "with the chunk id. A good split covers the tissue with sections of comparable size, and no section "
+        "spans two distant blobs. Sections that touch only through a thin bridge cost halo molecules; a "
         "long, thin chunk costs more of them than a square one.",
         map_body,
-        "The pieces were found from the molecule density; a piece with fewer molecules than the component "
-        "size rule stays part of its neighbour. The image is also written as <code>components.png</code>.",
+        "The sections were found from the molecule density; a section with fewer molecules than the section "
+        "size rule stays part of its neighbour. The image is also written as <code>sections.png</code>.",
         "");
     h += "</details>";
 
@@ -709,7 +709,7 @@ std::string split_section_html(const ChunkStoreMeta& meta, const ChunkedReportIn
         rows_per_section[c.section] += c.core_rows + c.halo_rows;
         core_per_section[c.section] += c.core_rows;
     }
-    std::string table = "<div class=\"card\"><table class=\"kv\"><tr><td>piece</td><td>chunks</td>"
+    std::string table = "<div class=\"card\"><table class=\"kv\"><tr><td>section</td><td>chunks</td>"
                         "<td>molecules</td><td>genes</td><td>scale</td></tr>";
     char buf[160];
     for (const auto& c : meta.sections) {
@@ -727,22 +727,22 @@ std::string split_section_html(const ChunkStoreMeta& meta, const ChunkedReportIn
         table += "</td></tr>";
     }
     table += "</table></div>";
-    h += section_start("split-table", "Pieces and chunks", true);
+    h += section_start("split-table", "Sections and chunks", true);
     h += figure_block(
         "split-table",
-        "Each row is one tissue piece: its chunks, molecules and gene panel. Pieces of very different "
-        "sizes are expected on a slide with debris; a one-chunk piece keeps every molecule in the report, "
-        "while a cut piece reports a weighted sample.",
+        "Each row is one tissue section: its chunks, molecules and gene panel. Sections of very different "
+        "sizes are expected on a slide with debris; a one-chunk section keeps every molecule in the report, "
+        "while a cut section reports a weighted sample.",
         table,
         "Molecules are the core molecules (a molecule within a chunk halo is counted once, by the chunk "
-        "that owns it). Scale is the run's cell scale for the piece.");
+        "that owns it). Scale is the run's cell scale for the section.");
     h += "</details>";
 
     std::vector<std::pair<std::string, std::string>> rows;
-    rows.push_back({"Pieces / chunks", std::to_string(meta.sections.size()) + " / " +
+    rows.push_back({"Sections / chunks", std::to_string(meta.sections.size()) + " / " +
                                           std::to_string(meta.chunks.size())});
-    rows.push_back({"Parameters", "shared by the chunks of each piece (one noise model, graph "
-                                  "thresholds, MRF profiles and NCV model per piece)"});
+    rows.push_back({"Parameters", "shared by the chunks of each section (one noise model, graph "
+                                  "thresholds, MRF profiles and NCV model per section)"});
     if (inputs.memory_limit > 0) {
         rows.push_back({"Memory limit", format_bytes(static_cast<double>(inputs.memory_limit))});
     }
@@ -768,7 +768,7 @@ std::string split_section_html(const ChunkStoreMeta& meta, const ChunkedReportIn
         // A split run has one set of piece-wide charts: the noise model, the
         // clustering convergence and the gene manifold are the fits of the
         // piece with the most molecules.
-        rows.push_back({"Charts from", "piece " + std::to_string(charts_section) + " (" +
+        rows.push_back({"Charts from", "section " + std::to_string(charts_section) + " (" +
                                            format_count(charts_molecules) +
                                            " molecules, the most of the run): its noise model, its "
                                            "clustering convergence and its gene manifold; the cell "

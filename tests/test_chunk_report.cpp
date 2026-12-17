@@ -82,7 +82,7 @@ nlohmann::json manifold_payload(const std::string& html) {
 }
 
 
-/// Two tissue blobs far enough apart for two pieces (`[components] gap = 50`). `extra_gene`: a
+/// Two tissue blobs far enough apart for two pieces (`[sections] gap = 50`). `extra_gene`: a
 /// gene "A0" (sorting before G1) that only the second piece has. 5 x 5 cells
 /// of 40 molecules per blob: 1,000 rows each (TCHUNK-2).
 std::string write_two_blobs(const TempDir& tmp, const std::string& name, bool extra_gene = false) {
@@ -362,7 +362,7 @@ TEST(ChunkReportCli, SeveralChunksWriteOneReportWithTheSchematic) {
     EXPECT_FALSE(fs::exists(o / "dataset_report.html"));
     EXPECT_FALSE(fs::exists(o / "segmentation_report.html"));
     EXPECT_NE(html.find("id=\"split\""), std::string::npos);
-    EXPECT_NE(html.find("Tissue pieces and chunks"), std::string::npos);
+    EXPECT_NE(html.find("Tissue sections and chunks"), std::string::npos);
     EXPECT_NE(html.find("data:image/png;base64,"), std::string::npos);
     EXPECT_NE(html.find("Report sample"), std::string::npos);
     // One page with the three tabs and their sections.
@@ -417,9 +417,9 @@ TEST(ChunkReportCli, SeveralChunksWriteOneReportWithTheSchematic) {
 }
 
 TEST(ChunkReportCli, TwoSectionsWriteOneReportForTheWholeRun) {
-    TempDir tmp("chunk_report_two_pieces");
+    TempDir tmp("chunk_report_two_sections");
     const std::string f = write_two_blobs(tmp, "two.csv");
-    const std::string cfg = tmp.write("cfg600.toml", "[components]\ngap = 50\n[chunks]\nmolecules = 600\n");
+    const std::string cfg = tmp.write("cfg600.toml", "[sections]\ngap = 50\n[chunks]\nmolecules = 600\n");
     const std::string opts =
         " -m 5 -s 4 --iters 8 -t 1 --n-clusters 2 -c '" + cfg + "' -p"
         " --ncv-method full";
@@ -430,7 +430,7 @@ TEST(ChunkReportCli, TwoSectionsWriteOneReportForTheWholeRun) {
     ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
     const fs::path o(out);
     // The pieces share the run's files: there are no per-piece directories.
-    EXPECT_FALSE(fs::exists(o / "components"));
+    EXPECT_FALSE(fs::exists(o / "sections"));
     for (const char* file : {"segmentation.csv", "segmentation_cell_stats.csv",
                              "segmentation_counts.loom", "report.html"}) {
         EXPECT_TRUE(fs::exists(o / file)) << file;
@@ -441,12 +441,12 @@ TEST(ChunkReportCli, TwoSectionsWriteOneReportForTheWholeRun) {
     ASSERT_NE(split, std::string::npos);
     EXPECT_NE(html.find("<td><b>1</b></td>", split), std::string::npos);
     EXPECT_NE(html.find("<td><b>2</b></td>", split), std::string::npos);
-    EXPECT_NE(html.find("Tissue pieces and chunks"), std::string::npos);
+    EXPECT_NE(html.find("Tissue sections and chunks"), std::string::npos);
     // PIECES-2: run_info.json of the chunked run of two pieces has the chunk block and the process peak.
     const auto info = nlohmann::json::parse(read_text_file(o / "run_info.json"));
     EXPECT_TRUE(info.contains("chunks") && info["chunks"].is_object()) << info.dump();
     EXPECT_GT(info.value("peak_rss_bytes", std::int64_t{0}), 0) << info.dump();
-    EXPECT_EQ(info["components"]["count"], 2);
+    EXPECT_EQ(info["sections"]["count"], 2);
     // Every chunk of both pieces left a summary and a trace, and the report's
     // total is the whole run's core-molecule count.
     const nlohmann::json chunks =
@@ -470,22 +470,22 @@ TEST(ChunkReportCli, TwoSectionsWriteOneReportForTheWholeRun) {
     // names it.
     std::int64_t per_section[3] = {0, 0, 0};
     for (const auto& c : list) {
-        const int section = c.at("component").get<int>();
+        const int section = c.at("section").get<int>();
         if (section >= 1 && section <= 2) {
             per_section[section] += c.at("core_rows").get<std::int64_t>();
         }
     }
     const int largest = per_section[2] > per_section[1] ? 2 : 1;
-    const std::string charts = "Charts from</td><td>piece " + std::to_string(largest);
+    const std::string charts = "Charts from</td><td>section " + std::to_string(largest);
     EXPECT_NE(html.find(charts, split), std::string::npos) << html.substr(split, 4000);
 }
 
 TEST(ChunkReportCli, ResumeKeepsTheChunksOfTheFinishedSections) {
     // RUNNER-1: starting piece 2 deleted the .seg files of piece 1, so a resumed run
     // segmented the finished piece again.
-    TempDir tmp("chunk_two_pieces_resume");
+    TempDir tmp("chunk_two_sections_resume");
     const std::string f = write_two_blobs(tmp, "two.csv");
-    const std::string cfg = tmp.write("cfg600.toml", "[components]\ngap = 50\n[chunks]\nmolecules = 600\n");
+    const std::string cfg = tmp.write("cfg600.toml", "[sections]\ngap = 50\n[chunks]\nmolecules = 600\n");
     const std::string opts =
         " -m 5 -s 4 --iters 12 -t 1 --n-clusters 2 -c '" + cfg + "'"
         " --ncv-method no";
@@ -512,8 +512,8 @@ TEST(ChunkReportCli, ResumeKeepsTheChunksOfTheFinishedSections) {
         ++kept;
     }
     EXPECT_EQ(kept, 3u) << log;
-    EXPECT_NE(log.find("Chunk 2/2 (piece 2"), std::string::npos) << log;
-    EXPECT_EQ(log.find("(piece 1"), std::string::npos) << log;
+    EXPECT_NE(log.find("Chunk 2/2 (section 2"), std::string::npos) << log;
+    EXPECT_EQ(log.find("(section 1"), std::string::npos) << log;
 }
 
 TEST(ChunkReportCli, AFailedReportKeepsTheScratchAndResumeWritesIt) {
@@ -546,7 +546,7 @@ TEST(ChunkReportCli, AnInterruptionDuringTheLastChunkStopsTheRun) {
     TempDir tmp("chunk_last_interrupt");
     const std::string f = write_two_blobs(tmp, "two.csv");
     const std::string out = tmp.file("out");
-    const std::string cfg = tmp.write("cfg600.toml", "[components]\ngap = 50\n[chunks]\nmolecules = 600\n");
+    const std::string cfg = tmp.write("cfg600.toml", "[sections]\ngap = 50\n[chunks]\nmolecules = 600\n");
     const std::string run = "run '" + f + "' -m 5 -s 4 --iters 12 -t 1 --n-clusters 2 "
                             "-c '" + cfg + "' --ncv-method no -o '" + out + "'";
     const auto first = run_cli(tmp, run, "BAYSOR_TEST=interrupt_at=chunk:4");
@@ -560,10 +560,10 @@ TEST(ChunkReportCli, AnInterruptionDuringTheLastChunkStopsTheRun) {
 // R1: more than one piece gets the Split section even when every piece is one
 // chunk (the condition is >1 piece or >1 chunk).
 TEST(ChunkReportCli, TwoSectionsOneChunkEachHasTheSplitSection) {
-    TempDir tmp("chunk_report_two_pieces_one_chunk");
+    TempDir tmp("chunk_report_two_sections_one_chunk");
     const std::string f = write_two_blobs(tmp, "two.csv");
     const std::string out = tmp.file("out");
-    const std::string cfg = tmp.write("gap50.toml", "[components]\ngap = 50\n");
+    const std::string cfg = tmp.write("gap50.toml", "[sections]\ngap = 50\n");
     auto r = run_cli(tmp, "run '" + f + "' -m 5 -s 4 --iters 8 -t 1 --n-clusters 2"
                                " -c '" + cfg + "' --ncv-method no -p"
                                " -o '" + out + "'");
@@ -571,7 +571,7 @@ TEST(ChunkReportCli, TwoSectionsOneChunkEachHasTheSplitSection) {
     const std::string html = read_text_file(fs::path(out) / "report.html");
     EXPECT_NE(html.find("id=\"split\""), std::string::npos);
     EXPECT_NE(html.find("<a href=\"#split\">Split run</a>"), std::string::npos);
-    EXPECT_NE(html.find("Tissue pieces and chunks"), std::string::npos);
+    EXPECT_NE(html.find("Tissue sections and chunks"), std::string::npos);
 }
 
 // R8/O11: the report failure of a one-chunk piece uses the monolith's optional
@@ -605,7 +605,7 @@ TEST(ChunkReportCli, TheGeneManifoldColoursAreInTheReportsGeneOrder) {
     // columns while the points are numbered in the union of the pieces' genes: a gene that only
     // the second piece has shifted every later gene by one.
     TempDir tmp("chunk_report_manifold_genes");
-    const std::string cfg = tmp.write("cfg600.toml", "[components]\ngap = 50\n[chunks]\nmolecules = 600\n");
+    const std::string cfg = tmp.write("cfg600.toml", "[sections]\ngap = 50\n[chunks]\nmolecules = 600\n");
     const std::string opts =
         " -m 5 -s 4 --iters 8 -t 1 --n-clusters 2 -c '" + cfg + "' -p"
         " --ncv-method full";

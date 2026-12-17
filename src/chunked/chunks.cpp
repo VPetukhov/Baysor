@@ -1334,7 +1334,7 @@ void finalize_plan(ChunkPlan& plan, const ChunkGrid& grid, const ChunkParams& pa
     for (const auto& info : plan.chunks) {
         if (info.core_molecules > params.molecule_budget) {
             plan.notes.push_back(
-                "chunk " + std::to_string(info.id) + " (component " +
+                "chunk " + std::to_string(info.id) + " (section " +
                 std::to_string(info.section) + ") holds " +
                 std::to_string(info.core_molecules) + " molecules, above the budget " +
                 std::to_string(params.molecule_budget));
@@ -1354,7 +1354,7 @@ void finalize_plan(ChunkPlan& plan, const ChunkGrid& grid, const ChunkParams& pa
     if (core_sum != chunked_grid_mass) {
         plan.notes.push_back("the chunk cores hold " + std::to_string(core_sum) +
                              " molecules of the " + std::to_string(chunked_grid_mass) +
-                             " molecules of the chunked components");
+                             " molecules of the chunked sections");
     }
 }
 
@@ -1689,7 +1689,7 @@ static ChunkPlan plan_chunks_impl(const ChunkGrid& grid, const ChunkParams& para
         }
         const auto [i0, j0, i1, j1] = section_box[idx(c)];
         if (i1 <= i0 || j1 <= j0) {
-            plan.notes.push_back("component " + std::to_string(c) +
+            plan.notes.push_back("section " + std::to_string(c) +
                                  " is above the budget but has no occupied bin");
             continue;
         }
@@ -1715,7 +1715,7 @@ static ChunkPlan plan_chunks_impl(const ChunkGrid& grid, const ChunkParams& para
         emit_leaves(grid.nx, std::move(root), roots, cut_opts, keep,
                     &next_label, &plan.map.labels, &plan.notes, &cut_notes);
         for (const auto& note : cut_notes) {
-            plan.notes.push_back("component " + std::to_string(c) + ": " + note);
+            plan.notes.push_back("section " + std::to_string(c) + ": " + note);
         }
     }
     finalize_plan(plan, grid, params, section_mass, section_box);
@@ -2251,7 +2251,7 @@ std::vector<std::string> format_chunk_em_residency(const ChunkPlan& plan, int n_
             chunk_em_residency_plan(plan, section, n_clusters, memory_limit_bytes);
         if (!residency.mrf.planned) continue;
         const std::string prefix = sections.size() > 1
-            ? "piece " + std::to_string(section) + ", "
+            ? "section " + std::to_string(section) + ", "
             : std::string();
         lines.push_back("  " + prefix +
                         describe_em_residency("MRF fit", "EM streamed chunk (MRF)",
@@ -2415,7 +2415,7 @@ std::int64_t report_sample_rows_for(double memory_limit_bytes, std::int64_t core
 bool stage_is_global_output(const std::string& name) {
     return name == "store" || name == "report" || name == "cell stats" ||
            name == "count matrices" || name == "molecule table" || name == "polygons" ||
-           name == "merge: pieces";
+           name == "merge: sections";
 }
 
 struct PeakScope {
@@ -4057,7 +4057,7 @@ nlohmann::ordered_json prior_stats_json(const ChunkPriorStats& s) {
         {"snapped", s.snapped},
         {"left_too_large", s.left_too_large},
         {"left_too_many_molecules", s.left_too_many_molecules},
-        {"left_crossing_pieces", s.left_crossing_sections},
+        {"left_crossing_sections", s.left_crossing_sections},
         {"left_no_molecules", s.left_no_molecules},
         {"left_no_chunk", s.left_no_chunk},
         {"unassigned_molecules", s.unassigned_molecules},
@@ -4077,7 +4077,7 @@ nlohmann::ordered_json store_json(const ChunkStoreMeta& m) {
     nlohmann::ordered_json chunks = nlohmann::ordered_json::array();
     for (const auto& c : m.chunks) {
         chunks.push_back({
-            {"id", c.id}, {"component", c.section}, {"local_id", c.local_id},
+            {"id", c.id}, {"section", c.section}, {"local_id", c.local_id},
             {"core_rows", c.core_rows}, {"halo_rows", c.halo_rows},
             {"scratch_bytes", c.scratch_bytes},
             {"box", {c.box.x_min, c.box.y_min, c.box.x_max, c.box.y_max}},
@@ -4094,7 +4094,7 @@ nlohmann::ordered_json store_json(const ChunkStoreMeta& m) {
         {"n_input_rows", m.n_input_rows},
         {"scratch_bytes", m.scratch_bytes},
         {"map", nlohmann::json::parse(m.map.to_json())},
-        {"components", sections},
+        {"sections", sections},
         {"chunks", chunks},
     };
 }
@@ -4116,7 +4116,7 @@ ChunkStoreMeta read_store_json(const nlohmann::json& j) {
     m.n_input_rows = j.value("n_input_rows", std::int64_t{0});
     m.scratch_bytes = j.value("scratch_bytes", std::int64_t{0});
     m.map = ChunkMap::from_json(j.at("map").dump());
-    for (const auto& c : j.at("components")) {
+    for (const auto& c : j.at("sections")) {
         ChunkStoreSection section;
         section.id = c.at("id").get<int>();
         section.n_molecules = c.value("n_molecules", std::int64_t{0});
@@ -4133,7 +4133,7 @@ ChunkStoreMeta read_store_json(const nlohmann::json& j) {
     for (const auto& c : j.at("chunks")) {
         ChunkStoreChunk chunk;
         chunk.id = c.at("id").get<int>();
-        chunk.section = c.at("component").get<int>();
+        chunk.section = c.at("section").get<int>();
         chunk.local_id = c.value("local_id", 0);
         chunk.core_rows = c.value("core_rows", std::int64_t{0});
         chunk.halo_rows = c.value("halo_rows", std::int64_t{0});
@@ -4166,7 +4166,7 @@ MoleculeData ChunkStore::load_chunk(int chunk_id, std::vector<std::uint8_t>* cor
     }
     const ChunkStoreSection* section = nullptr;
     for (const auto& c : meta_.sections) if (c.id == it->section) section = &c;
-    if (!section) throw std::runtime_error("chunk store: no component of chunk " +
+    if (!section) throw std::runtime_error("chunk store: no section of chunk " +
                                              std::to_string(chunk_id));
     ChunkRowStream rows(*this, chunk_id);
     MoleculeData data;
@@ -4301,7 +4301,7 @@ std::string chunk_prior_cells_summary(const ChunkPlan& plan) {
         << format_count(s.left_too_large + s.left_too_many_molecules) << " too large ("
         << format_count(s.left_too_large) << " box, "
         << format_count(s.left_too_many_molecules) << " molecules), "
-        << format_count(s.left_crossing_sections) << " crossing pieces, "
+        << format_count(s.left_crossing_sections) << " crossing sections, "
         << format_count(s.left_no_molecules) << " no stored molecules, "
         << format_count(s.left_no_chunk) << " no chunk; "
         << format_count(s.unassigned_molecules) << " unassigned molecule"
@@ -4310,7 +4310,7 @@ std::string chunk_prior_cells_summary(const ChunkPlan& plan) {
 }
 
 std::string chunk_summary(const ChunkPlan& plan) {
-    if (plan.chunks.empty()) return "No chunk: every tissue piece fits the budget.";
+    if (plan.chunks.empty()) return "No chunk: every tissue section fits the budget.";
     std::int64_t min_core = std::numeric_limits<std::int64_t>::max(), max_core = 0;
     std::int64_t core = 0, halo = 0;
     for (const auto& c : plan.chunks) {
@@ -4324,7 +4324,7 @@ std::string chunk_summary(const ChunkPlan& plan) {
     std::ostringstream out;
     out << plan.chunks.size() << " chunk" << (plan.chunks.size() == 1 ? "" : "s") << " for "
         << format_count(plan.chunked_molecules()) << " molecules in " << sections.size()
-        << " tissue piece" << (sections.size() == 1 ? "" : "s") << " (core "
+        << " tissue section" << (sections.size() == 1 ? "" : "s") << " (core "
         << format_count(min_core) << "-" << format_count(max_core) << " molecules, halo "
         << (core > 0 ? std::llround(1000.0 * static_cast<double>(halo) / static_cast<double>(core)) / 10.0
                      : 0.0)
@@ -4336,7 +4336,7 @@ std::vector<std::string> format_chunk_table(const ChunkPlan& plan) {
     std::vector<std::string> lines;
     if (plan.chunks.empty()) return lines;
     lines.push_back(
-        "chunk  component  core molecules  halo molecules  initial cells  predicted peak  "
+        "chunk  section  core molecules  halo molecules  initial cells  predicted peak  "
         "binding stage");
     for (const auto& c : plan.chunks) {
         std::ostringstream line;
@@ -4380,7 +4380,7 @@ std::string chunk_section_wide_summary(std::int64_t core_molecules, std::int64_t
         out << (out.tellp() > 0 ? "; " : "") << stage.stage << " "
             << format_bytes(static_cast<double>(bytes));
     }
-    return "Piece-wide stages (chunk peak aside): " + out.str() + " (binding: " + binding + ").";
+    return "Section-wide stages (chunk peak aside): " + out.str() + " (binding: " + binding + ").";
 }
 
 namespace {
@@ -4434,7 +4434,7 @@ nlohmann::ordered_json chunk_block_json(const ChunkPlan& plan, const ChunkStoreM
         {"n_chunks", plan.chunks.size()},
         {"largest_chunk_molecules", plan.largest_chunk_molecules()},
         {"map", nlohmann::json::parse(plan.map.to_json())},
-        {"components", sections},
+        {"sections", sections},
         {"notes", plan.notes},
     };
     if (store) {

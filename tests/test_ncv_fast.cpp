@@ -822,7 +822,7 @@ TEST(NcvFastCli, ResumeMayChangeTheMethod) {
 TEST(NcvFastCli, ChunkedSectionsUseTheFastColours) {
     baysor_test::TempDir tmp("ncv_fast_cli_chunked");
     const std::string csv = write_two_block_csv(tmp);
-    const std::string note = "NCV colours: the chunked pieces use --ncv-method fast";
+    const std::string note = "NCV colours: the chunked sections use --ncv-method fast";
     const fs::path def = tmp.path / "default";
     auto r = baysor_test::cli::run_cli(tmp, run_args(csv, def, ""));
     ASSERT_EQ(r.exit_code, 0) << r.all();
@@ -873,7 +873,7 @@ TEST(NcvFastCli, ChunkedSectionsUseTheFastColours) {
         tmp, "run '" + csv + "' -m 10 -s 3 --dry-run -o '" +
                  (tmp.path / "dry").string() + "'");
     ASSERT_EQ(r.exit_code, 0) << r.all();
-    EXPECT_NE(r.out.find("NCV colours of the chunked pieces: fast"), std::string::npos) << r.all();
+    EXPECT_NE(r.out.find("NCV colours of the chunked sections: fast"), std::string::npos) << r.all();
 }
 
 // A piece cut into several chunks: every chunk averages over its own core +
@@ -891,7 +891,7 @@ TEST(NcvFastCli, OneChunkFastColoursEqualTheMonolith) {
     for (const fs::path& dir : {plain}) {
         const auto info = nlohmann::json::parse(baysor_test::read_text_file(dir / "run_info.json"));
         ASSERT_EQ(info["chunks"]["n_chunks"], 1);
-        const auto& chunk = info["chunks"]["components"][0]["chunks"][0];
+        const auto& chunk = info["chunks"]["sections"][0]["chunks"][0];
         EXPECT_EQ(chunk["halo_molecules"], 0);
         const std::string& log = baysor_test::read_text_file(dir / "segmentation_log.log");
         EXPECT_EQ(log.find("forced single chunk"), std::string::npos) << dir;
@@ -927,7 +927,7 @@ TEST(NcvFastCli, SeveralChunksShareOneFastPalette) {
     const auto info = nlohmann::json::parse(
         baysor_test::read_text_file(fast / "run_info.json"));
     ASSERT_TRUE(info.contains("chunks"));
-    EXPECT_GE(info["chunks"]["components"][0]["chunks"].size(), 2u);
+    EXPECT_GE(info["chunks"]["sections"][0]["chunks"].size(), 2u);
     const auto colours = baysor_test::csv_column(fast / "segmentation.csv", "ncv_color");
     ASSERT_FALSE(colours.empty());
     EXPECT_GT(std::set<std::string>(colours.begin(), colours.end()).size(), 1u);

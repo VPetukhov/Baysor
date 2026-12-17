@@ -79,7 +79,7 @@ std::map<int, int> sections_of_points(const SectionDetection& det, const Points&
         if (pts.section[k] == 0) continue;
         auto [it, inserted] = comp_of_section.emplace(pts.section[k], c);
         if (!inserted && it->second != c) {
-            ADD_FAILURE() << "piece " << pts.section[k] << " split between components " << it->second
+            ADD_FAILURE() << "section " << pts.section[k] << " split between sections " << it->second
                           << " and " << c << " at (" << pts.x[k] << ", " << pts.y[k] << ")";
             return {};
         }
@@ -235,10 +235,10 @@ TEST(Sections, DenseSectionsJoinedBySparseTissueAreNotSplit) {
         EXPECT_EQ(det.sections[0].dense_sections, joined ? 2 : 1);
         bool reported = false;
         for (const auto& m : section_messages(det, {}, -1)) {
-            if (m.text.find("pieces of denser tissue joined only by sparse tissue") != std::string::npos) reported = true;
+            if (m.text.find("sections of denser tissue joined only by sparse tissue") != std::string::npos) reported = true;
         }
         EXPECT_EQ(reported, joined);
-        EXPECT_NE(sections_json(det, {}).find("\"dense_pieces\": " + std::string(joined ? "2" : "1")),
+        EXPECT_NE(sections_json(det, {}).find("\"dense_sections\": " + std::string(joined ? "2" : "1")),
                   std::string::npos);
     }
 }
@@ -446,7 +446,7 @@ TEST(Sections, EmptyAndTinyInputs) {
     EXPECT_EQ(empty.map.section_of(1, 2), 0);
     EXPECT_FALSE(sections_png(empty).empty());
     EXPECT_EQ(section_map_from_json(empty.map.to_json()), empty.map);
-    EXPECT_EQ(format_section_table(empty, SectionPeaks{}).at(0), "Tissue pieces: no molecules.");
+    EXPECT_EQ(format_section_table(empty, SectionPeaks{}).at(0), "Tissue sections: no molecules.");
 
     // A few molecules (no bin reaches the tissue threshold): one component.
     Points few;
@@ -517,7 +517,7 @@ TEST(Sections, PendingMoleculesOfRareGenes) {
     // --min-molecules-per-gene: a gene's molecules enter the grid once the gene
     // has enough of them, whatever the order of the rows (the scan holds them
     // back by their cell, not the builder).
-    TempDir tmp("components_pending");
+    TempDir tmp("sections_pending");
     // A: 3 molecules (kept with min 3), B: 2 molecules (dropped).
     const std::string forward = "x,y,gene\n0,0,A\n100,0,B\n200,50,A\n300,300,B\n50,400,A\n";
     const std::string backward = "x,y,gene\n50,400,A\n300,300,B\n200,50,A\n100,0,B\n0,0,A\n";
@@ -562,10 +562,10 @@ TEST(Sections, JsonRoundTrip) {
 
     EXPECT_THROW(section_map_from_json("{\"base_bin\": 16}"), std::exception);
     EXPECT_THROW(section_map_from_json(
-        R"({"base_bin":16,"level":0,"origin":[0,0],"shape":[2,1],"n_components":1,"labels_rle":[1,1]})"),
+        R"({"base_bin":16,"level":0,"origin":[0,0],"shape":[2,1],"n_sections":1,"labels_rle":[1,1]})"),
         std::runtime_error);
     EXPECT_THROW(section_map_from_json(
-        R"({"base_bin":16,"level":0,"origin":[0,0],"shape":[2,1],"n_components":1,"labels_rle":[2,2]})"),
+        R"({"base_bin":16,"level":0,"origin":[0,0],"shape":[2,1],"n_sections":1,"labels_rle":[2,2]})"),
         std::runtime_error);
 }
 
@@ -582,7 +582,7 @@ TEST(Sections, ImageAndTable) {
     peaks.whole = 2e9;
     const auto lines = format_section_table(det, peaks);
     ASSERT_EQ(lines.size(), 2u + det.sections.size() + 1u);  // title, header, rows, total
-    EXPECT_NE(lines[0].find("4 components"), std::string::npos);
+    EXPECT_NE(lines[0].find("4 sections"), std::string::npos);
     EXPECT_NE(lines.back().find("all"), std::string::npos);
     const auto messages = section_messages(det, peaks, 0.5e9);
     bool memory = false, debris = false;
@@ -591,7 +591,7 @@ TEST(Sections, ImageAndTable) {
             memory = true;
             EXPECT_TRUE(m.warning);
         }
-        if (m.text.find("attached to the nearest component") != std::string::npos) {
+        if (m.text.find("attached to the nearest section") != std::string::npos) {
             debris = true;
             // A warning: the background is 3.75 % of the molecules.
             EXPECT_EQ(m.warning, det.background_molecules + det.debris_molecules >=
@@ -621,7 +621,7 @@ TEST(Sections, ImageAndTable) {
     const auto m2 = section_messages(det2, {}, -1);
     ASSERT_EQ(m2.size(), 1u);
     EXPECT_TRUE(m2[0].warning);
-    EXPECT_NE(m2[0].text.find("components 1 and 2 are only"), std::string::npos) << m2[0].text;
+    EXPECT_NE(m2[0].text.find("sections 1 and 2 are only"), std::string::npos) << m2[0].text;
 }
 
 // ---------------------------------------------------------------------------
@@ -646,7 +646,7 @@ std::string write_csv(const TempDir& tmp, const std::string& name, const Points&
 }
 
 TEST(Sections, ScanMatchesSummaryAndIsIndependentOf2D3DAndOrder) {
-    TempDir tmp("components");
+    TempDir tmp("sections");
     const Points pts = four_sections(16);
     const std::vector<std::size_t> perm = shuffled_order(pts, 17);
     const std::string f2 = write_csv(tmp, "a2d.csv", pts, false);
@@ -691,10 +691,10 @@ TEST(Sections, ScanMatchesSummaryAndIsIndependentOf2D3DAndOrder) {
         else if (x >= 530 && x <= 700 && y >= 400 && y <= 700) section = 4;
         if (section == 0) continue;  // background
         const int comp = d3.map.section_of(x, y);
-        ASSERT_GT(comp, 0) << "molecule at " << x << ", " << y << " is in no component";
+        ASSERT_GT(comp, 0) << "molecule at " << x << ", " << y << " is in no section";
         auto [it, inserted] = comp_of_section.emplace(section, comp);
         EXPECT_TRUE(inserted || it->second == comp)
-            << "piece " << section << " maps to components " << it->second << " and " << comp;
+            << "section " << section << " maps to sections " << it->second << " and " << comp;
     }
     EXPECT_EQ(comp_of_section.size(), 4u);
 }
@@ -703,20 +703,24 @@ TEST(Sections, OptionsConfigAndDump) {
     RunOptions def;
     EXPECT_TRUE(section_options_are_default(def.sections));
     const std::string dump = params_toml_string(def, "");
-    EXPECT_EQ(dump.find("[components]"), std::string::npos);
+    EXPECT_EQ(dump.find("[sections]"), std::string::npos);
 
-    TempDir tmp("components_cfg");
-    const std::string cfg = tmp.write("c.toml", "[components]\ndetect = false\ngap = 250\n");
+    TempDir tmp("sections_cfg");
+    const std::string cfg = tmp.write("c.toml", "[sections]\nindependent = false\ngap = 250\n");
     const RunOptions opts = load_config(cfg);
     EXPECT_FALSE(opts.sections.independent);
     EXPECT_DOUBLE_EQ(opts.sections.gap, 250.0);
     const std::string dump2 = params_toml_string(opts, "");
-    EXPECT_NE(dump2.find("[components]\ndetect = false\ngap = 250\n"), std::string::npos);
+    EXPECT_NE(dump2.find("[sections]\nindependent = false\ngap = 250\n"), std::string::npos);
     // The dump reads back.
     const RunOptions again = load_config(tmp.write("d.toml", dump2));
     EXPECT_FALSE(again.sections.independent);
     EXPECT_DOUBLE_EQ(again.sections.gap, 250.0);
     EXPECT_DOUBLE_EQ(section_params(opts.sections).gap, 250.0);
+    // The old [components] table is not an alias: it stops with the unknown-table error.
+    const std::string old_cfg = tmp.write("old.toml", "[components]\nindependent = false\ngap = 250\n");
+    EXPECT_THROW_MSG(load_config(old_cfg), std::runtime_error,
+                     "Unknown config section [components]");
 }
 
 // ---------------------------------------------------------------------------
@@ -1036,7 +1040,7 @@ TEST(Sections, GapLinkingMatchesTheBruteForcePartition) {
 
 TEST(Sections, LargeGapLinksTheRunsOfTheRows) {
     // 25 blobs of 20 x 20 bins over a 2000 x 2000-bin extent (32 mm at 16 um),
-    // 400 bins apart: with [components] gap = 5000 um (312 bins) the neighbours
+    // 400 bins apart: with [sections] gap = 5000 um (312 bins) the neighbours
     // stay separate; the linking walks the runs of the rows, so the cost does
     // not grow with the square of the gap.
     const std::int64_t kBlob = 20, kPitch = 400;
@@ -1127,7 +1131,7 @@ using baysor_test::cli::run_cli;
 using baysor_test::read_text_file;
 
 TEST(SectionsCli, RunWritesMapAndTableIndependentOfThreads) {
-    TempDir tmp("components_cli");
+    TempDir tmp("sections_cli");
     const Points pts = four_sections(18);
     const std::string f = write_csv(tmp, "m.csv", pts, true);
     std::string json[2];
@@ -1138,11 +1142,11 @@ TEST(SectionsCli, RunWritesMapAndTableIndependentOfThreads) {
         const auto r = run_cli(tmp, "run '" + f + "' -m 5 -s 5 --threads " + std::to_string(threads) +
                                     " -o '" + out + "'", "BAYSOR_TEST=fail_at=load");
         EXPECT_NE(r.exit_code, 0);
-        json[k] = read_text_file(std::filesystem::path(out) / "components.json");
+        json[k] = read_text_file(std::filesystem::path(out) / "sections.json");
         ASSERT_FALSE(json[k].empty()) << r.out << r.err;
-        EXPECT_TRUE(std::filesystem::exists(std::filesystem::path(out) / "components.png"));
+        EXPECT_TRUE(std::filesystem::exists(std::filesystem::path(out) / "sections.png"));
         const std::string log = read_text_file(std::filesystem::path(out) / "segmentation_log.log");
-        EXPECT_NE(log.find("Tissue pieces: 4 components"), std::string::npos) << log;
+        EXPECT_NE(log.find("Tissue sections: 4 sections"), std::string::npos) << log;
         ++k;
     }
     EXPECT_EQ(json[0], json[1]);
@@ -1153,7 +1157,7 @@ TEST(SectionsCli, RunWritesMapAndTableIndependentOfThreads) {
 TEST(SectionsCli, NoSectionMaskOptionIsRemoved) {
     // The mask is always on; the flag is gone (the config key too, see
     // ConfigValues.RemovedChunkAndComponentKeysAreRejected).
-    TempDir tmp("components_mask_cli");
+    TempDir tmp("sections_mask_cli");
     const Points pts = four_sections(20);
     const std::string f = write_csv(tmp, "m.csv", pts, false);
     const auto r = run_cli(tmp, "run '" + f + "' -m 5 -s 5 --no-component-mask");
@@ -1163,8 +1167,8 @@ TEST(SectionsCli, NoSectionMaskOptionIsRemoved) {
 
 TEST(SectionsCli, ResumeReproducesTheMap) {
     // The mask is a function of the kept molecules and the parameters, so a
-    // resumed run finds the same cut and writes the same components.json.
-    TempDir tmp("components_resume");
+    // resumed run finds the same cut and writes the same sections.json.
+    TempDir tmp("sections_resume");
     const Points pts = four_sections(21);
     const std::string f = write_csv(tmp, "m.csv", pts, false);
     const std::string out = tmp.file("out");
@@ -1173,7 +1177,7 @@ TEST(SectionsCli, ResumeReproducesTheMap) {
         const auto r = run_cli(tmp, "run '" + f + "' -m 5 -s 5 -o '" + out + "'" +
                                     (run == 0 ? "" : " --resume"), "BAYSOR_TEST=fail_at=load");
         EXPECT_NE(r.exit_code, 0);
-        json[run] = read_text_file(std::filesystem::path(out) / "components.json");
+        json[run] = read_text_file(std::filesystem::path(out) / "sections.json");
         ASSERT_FALSE(json[run].empty()) << r.out << r.err;
     }
     EXPECT_EQ(json[0], json[1]);
@@ -1181,13 +1185,13 @@ TEST(SectionsCli, ResumeReproducesTheMap) {
 }
 
 TEST(SectionsCli, DryRunPrintsTableAndWritesNothing) {
-    TempDir tmp("components_dry");
+    TempDir tmp("sections_dry");
     const Points pts = four_sections(19);
     const std::string f = write_csv(tmp, "m.csv", pts, false);
     const std::string out = tmp.file("out");
     auto r = run_cli(tmp, "run '" + f + "' -m 5 -s 5 -o '" + out + "' --dry-run");
     EXPECT_EQ(r.exit_code, 0) << r.err;
-    EXPECT_NE(r.out.find("Tissue pieces: 4 components"), std::string::npos) << r.out;
+    EXPECT_NE(r.out.find("Tissue sections: 4 sections"), std::string::npos) << r.out;
     // The dry run sees the same pieces as the run: the same table title and the
     // same tissue-mask line (the mask is fitted in the counting pass).
     {
@@ -1196,22 +1200,22 @@ TEST(SectionsCli, DryRunPrintsTableAndWritesNothing) {
                                 "BAYSOR_TEST=fail_at=load");
         EXPECT_NE(rr.exit_code, 0);
         const std::string log = read_text_file(std::filesystem::path(run_out) / "segmentation_log.log");
-        const std::string title = log.substr(log.find("Tissue pieces: "),
-                                            log.find('\n', log.find("Tissue pieces: ")) - log.find("Tissue pieces: "));
+        const std::string title = log.substr(log.find("Tissue sections: "),
+                                            log.find('\n', log.find("Tissue sections: ")) - log.find("Tissue sections: "));
         EXPECT_NE(r.out.find(title), std::string::npos) << r.out << "\n--- log ---\n" << log;
         EXPECT_EQ(r.out.find("Tissue mask: ") != std::string::npos,
                   log.find("Tissue mask: ") != std::string::npos)
             << r.out << "\n--- log ---\n" << log;
     }
     EXPECT_FALSE(std::filesystem::exists(out));
-    r = run_cli(tmp, "run '" + f + "' -m 5 -s 5 --dry-run --no-components");
+    r = run_cli(tmp, "run '" + f + "' -m 5 -s 5 --dry-run --no-independent-sections");
     EXPECT_EQ(r.exit_code, 0) << r.err;
-    EXPECT_EQ(r.out.find("Tissue pieces"), std::string::npos) << r.out;
-    const std::string gap400 = tmp.write("gap400.toml", "[components]\ngap = 400\n");
+    EXPECT_EQ(r.out.find("Tissue sections"), std::string::npos) << r.out;
+    const std::string gap400 = tmp.write("gap400.toml", "[sections]\ngap = 400\n");
     r = run_cli(tmp, "run '" + f + "' -m 5 -s 5 --dry-run -c '" + gap400 + "'");
     EXPECT_EQ(r.exit_code, 0) << r.err;
-    EXPECT_NE(r.out.find("Tissue pieces: one component"), std::string::npos) << r.out;
-    const std::string gap_bad = tmp.write("gap_bad.toml", "[components]\ngap = -1\n");
+    EXPECT_NE(r.out.find("Tissue sections: one section"), std::string::npos) << r.out;
+    const std::string gap_bad = tmp.write("gap_bad.toml", "[sections]\ngap = -1\n");
     r = run_cli(tmp, "run '" + f + "' -m 5 -s 5 --dry-run -c '" + gap_bad + "'");
     EXPECT_NE(r.exit_code, 0);
 }

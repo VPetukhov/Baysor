@@ -204,7 +204,7 @@ void MemoryStage::end() {
     // the stage's.
     const std::int64_t peak = process_high_water_rss_bytes();
     process_peak_rss_bytes();  // fold it into the run's peak
-    spdlog::info("Memory stage '{}' (piece {}, chunk {}, {} rows): peak RSS {} B ({}), "
+    spdlog::info("Memory stage '{}' (section {}, chunk {}, {} rows): peak RSS {} B ({}), "
                  "start RSS {} B, peak before the stage {} B.", name_, section_, chunk_, rows_, peak,
                  format_bytes(static_cast<double>(peak)), start_rss_, gap_peak_);
 }

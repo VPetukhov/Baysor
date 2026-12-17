@@ -204,7 +204,7 @@ TissueSections report_tissue_sections(
     const std::string& coordinates,
     const RunOptions& opts
 ) {
-    spdlog::info("Finding the tissue pieces (one pass over the input)...");
+    spdlog::info("Finding the tissue sections (one pass over the input)...");
     TissueDetection tissue = detect_tissue(coordinates, opts);
     return TissueSections{std::move(*tissue.det), SectionPeaks{}, std::move(tissue.plan_grid),
                             tissue.summary.has_z ? 3 : 2, tissue.summary.n_genes};
@@ -239,12 +239,12 @@ void write_planned_sections(TissueSections& sections,
         if (m.warning) spdlog::warn("{}", m.text); else spdlog::info("{}", m.text);
     }
     const std::filesystem::path dir(output);
-    write_text_file_atomically((dir / "components.json").string(),
+    write_text_file_atomically((dir / "sections.json").string(),
                                sections_json(det, sections.peaks));
     const std::vector<std::uint8_t> png = sections_png(det);
-    write_text_file_atomically((dir / "components.png").string(),
+    write_text_file_atomically((dir / "sections.png").string(),
                                std::string(png.begin(), png.end()));
-    spdlog::info("Tissue pieces: components.png and components.json written.");
+    spdlog::info("Tissue sections: sections.png and sections.json written.");
 }
 
 /// Apply `--crop auto[:N]` to the molecule input options.
@@ -294,7 +294,7 @@ void fill_and_check_section_options(const RunOptions& opts) {
     if (opts.sections.independent &&
         (!std::isfinite(opts.sections.gap) || opts.sections.gap <= 0)) {
         throw std::invalid_argument(
-            "[components] gap must be a positive number.");
+            "[sections] gap must be a positive number.");
     }
 }
 
@@ -359,7 +359,7 @@ int cmd_run(
 
     TissueSections sections = [&]() {
         if (opts.sections.independent) {
-            set_stage("finding the tissue pieces");
+            set_stage("finding the tissue sections");
             return report_tissue_sections(coordinates, opts);
         }
         set_stage("loading data");
@@ -512,17 +512,17 @@ int dry_run(
                          chunks.prediction.largest_chunk.bytes)) << ".\n"
                   << "A run above the chunk cap writes the store under "
                      "--chunk-scratch, fits the shared parameters from all chunks, "
-                     "segments every chunk with them, stitches the pieces into the "
+                     "segments every chunk with them, stitches the sections into the "
                      "merged outputs and report, and removes the scratch unless "
                      "--keep-scratch.\n";
         if (opts.plotting.ncv_method == "fast") {
-            std::cout << "NCV colours of the chunked pieces: fast (one set of gene "
-                         "vectors and gene coordinates per piece, T calibrated over the "
+            std::cout << "NCV colours of the chunked sections: fast (one set of gene "
+                         "vectors and gene coordinates per section, T calibrated over the "
                          "chunks' graphs, the averaging per chunk and one Lab map for the "
-                         "whole piece).\n";
+                         "whole section).\n";
         } else if (opts.plotting.ncv_method == "full") {
-            std::cout << "NCV colours of the chunked pieces: full (one NCV model per "
-                         "piece, projected by every chunk).\n";
+            std::cout << "NCV colours of the chunked sections: full (one NCV model per "
+                         "section, projected by every chunk).\n";
         }
         std::cout << "Predicted peak RSS   " << format_bytes(plan_peak)
                   << "   (binding stage: "

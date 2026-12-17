@@ -122,7 +122,7 @@ static double chunk_cells_per_row(const std::vector<std::int64_t>& masses,
             prior_counts.begin() + 1, prior_counts.end(), [](std::int64_t n) { return n > 0; }))
             : 0;
         if (static_cast<std::size_t>(c) < labels.size()) labels[static_cast<std::size_t>(c)] = active;
-        spdlog::info("Chunk plan: piece {} has {} molecules and {} initial cells ({:.4f} per "
+        spdlog::info("Chunk plan: section {} has {} molecules and {} initial cells ({:.4f} per "
                      "molecule{}).", c, format_count(mass), format_count(cells), ratio,
                      has_counts ? ", " + format_count(active) + " prior label(s), " +
                                       format_count(prior_counts[0]) + " unassigned molecules"
@@ -208,7 +208,7 @@ void read_chunk_tables(const TissueSections& tissue, const std::string& coordina
     spec.plan_grid = &tissue.plan_grid;
     const auto t0 = std::chrono::steady_clock::now();
     spdlog::info("Chunk tables: a pass over the input for the genes and the prior labels of "
-                 "{} piece(s) routed to the chunks...", n_above);
+                 "{} section(s) routed to the chunks...", n_above);
     out.tables = scan_chunk_tables(spec);
     out.has_tables = true;
     const double seconds = std::chrono::duration<double>(
@@ -464,7 +464,7 @@ ChunkPreparation prepare_chunks(
             const double peak = section != nullptr ? static_cast<double>(section->bytes) : 0.0;
             if (budget.known && peak > budget.available_bytes) {
                 throw std::runtime_error(
-                    "piece " + std::to_string(c) + " runs as one chunk for " + method +
+                    "section " + std::to_string(c) + " runs as one chunk for " + method +
                     " clustering, but its predicted peak " + format_bytes(peak) +
                     " is above the available memory (" +
                     format_bytes(budget.available_bytes) +
@@ -473,8 +473,8 @@ ChunkPreparation prepare_chunks(
             }
             spdlog::warn(
                 "The run would be chunked, but {} clustering is not supported for a tissue "
-                "piece cut into several chunks (a one-chunk piece accepts it; the clusters "
-                "are fitted per piece, not across the chunks of a cut piece). Piece {} runs "
+                "section cut into several chunks (a one-chunk section accepts it; the clusters "
+                "are fitted per section, not across the chunks of a cut section). Section {} runs "
                 "as one chunk, predicted to peak at {} (--memory-limit does not bind it).",
                 method, c, format_bytes(peak));
         }
@@ -549,12 +549,12 @@ ChunkStoreMeta store_chunks(
     }
     if (opts.sections.independent) {
         const bool chunked_layout = plan_has_multi_chunk_section(chunks.plan);
-        write_text_file_atomically((std::filesystem::path(output) / "components.json").string(),
+        write_text_file_atomically((std::filesystem::path(output) / "sections.json").string(),
                                    sections_json(tissue.det, tissue.peaks,
                                                    chunked_layout ? &chunks.plan : nullptr));
         const std::vector<std::uint8_t> png =
             chunked_layout ? chunks_png(tissue.det, chunks.plan) : sections_png(tissue.det);
-        write_text_file_atomically((std::filesystem::path(output) / "components.png").string(),
+        write_text_file_atomically((std::filesystem::path(output) / "sections.png").string(),
                                    std::string(png.begin(), png.end()));
     }
     return meta;
@@ -666,8 +666,8 @@ std::map<int, std::string> check_chunked_prior_per_section(
             check_prior_coverage(figures, opts.segmentation.scale, opts.molecules.ignore_input_errors);
         } catch (const InputValidationError& e) {
             failures[table.section] = e.what();
-            spdlog::error("Piece {}/{} failed during loading the prior segmentation: {} (this "
-                          "check was applied to tissue piece {} alone.)", table.section,
+            spdlog::error("Section {}/{} failed during loading the prior segmentation: {} (this "
+                          "check was applied to tissue section {} alone.)", table.section,
                           n_sections, e.what(), table.section);
         }
     }
@@ -881,9 +881,9 @@ struct ChunkedRun {
         // fast every chunk averages its gene coordinates over its own graph and
         // a piece-wide pass fits the Lab map (docs/reports.md#ncv-colours).
         if (opts.plotting.ncv_method == "fast") {
-            spdlog::info("NCV colours: the chunked pieces use --ncv-method fast (one set of gene "
-                         "vectors and gene coordinates per piece, T calibrated over the chunks' "
-                         "graphs, the averaging per chunk and one Lab map for the whole piece).");
+            spdlog::info("NCV colours: the chunked sections use --ncv-method fast (one set of gene "
+                         "vectors and gene coordinates per section, T calibrated over the chunks' "
+                         "graphs, the averaging per chunk and one Lab map for the whole section).");
         }
         remove_scratch_files(scratch_dir, kScratchFits);
         std::vector<int> sections;
@@ -954,7 +954,7 @@ struct ChunkedRun {
         for (const auto& section : store.sections) {
             if (section.id == c) return section;
         }
-        throw std::runtime_error("chunked run: the store has no gene table for piece " +
+        throw std::runtime_error("chunked run: the store has no gene table for section " +
                                  std::to_string(c));
     }
 
@@ -982,7 +982,7 @@ struct ChunkedRun {
     /// the piece's averaged coordinates and the colours go into the `.seg` files,
     /// before the stitch and the outputs read them.
     void fit_fast_colours(int c, const ChunkSectionFit& fit) {
-        run_control::set_stage("fitting the fast NCV colours of piece " + std::to_string(c));
+        run_control::set_stage("fitting the fast NCV colours of section " + std::to_string(c));
         std::int64_t largest_rows = 0;
         for (const auto& chunk : store.chunks) {
             if (chunk.section != c) continue;
@@ -994,10 +994,10 @@ struct ChunkedRun {
             colours = apply_chunk_ncv_colors(scratch_dir, c, *fit.params.ncv, true);
         }
         if (colours.skipped) {
-            spdlog::info("Piece {}/{}: the fast NCV colours of an earlier run are kept ({} core "
+            spdlog::info("Section {}/{}: the fast NCV colours of an earlier run are kept ({} core "
                          "molecules).", c, runs.size(), format_count(colours.core_rows));
         } else {
-            spdlog::info("Piece {}/{}: fast NCV colours of {} core molecules written in {:.1f} s "
+            spdlog::info("Section {}/{}: fast NCV colours of {} core molecules written in {:.1f} s "
                          "(Lab map {:.1f} s, colours {:.1f} s, {} sample molecules).", c,
                          runs.size(), format_count(colours.core_rows), colours.seconds,
                          colours.fit_seconds, colours.write_seconds,
@@ -1072,7 +1072,7 @@ struct ChunkedRun {
                 fit_fast_colours(c, *fit);
             }
             // The stitch of the piece's cell versions.
-            set_stage("stitching the chunks of piece " + std::to_string(c));
+            set_stage("stitching the chunks of section " + std::to_string(c));
             ChunkStitchOptions stitch_opts;
             stitch_opts.resume = reuse_chunks;
             {
@@ -1094,8 +1094,8 @@ struct ChunkedRun {
             mark_failed(c, e.what());
             run.summary.seconds = std::chrono::duration<double>(
                 std::chrono::steady_clock::now() - section_start).count();
-            spdlog::error("Piece {}/{} failed during {}: {} (this check was applied to tissue "
-                          "piece {} alone.)", c, n_sections, run_control::stage(), run.failure,
+            spdlog::error("Section {}/{} failed during {}: {} (this check was applied to tissue "
+                          "section {} alone.)", c, n_sections, run_control::stage(), run.failure,
                           c);
             release_free_heap();
             return;
@@ -1110,7 +1110,7 @@ struct ChunkedRun {
         run.summary.n_iters = opts.segmentation.iters;
         run.summary.seconds = std::chrono::duration<double>(
             std::chrono::steady_clock::now() - section_start).count();
-        spdlog::info("Piece {}/{}: {} molecules, stitch: {} cells from {} versions ({} matched "
+        spdlog::info("Section {}/{}: {} molecules, stitch: {} cells from {} versions ({} matched "
                      "pairs, {} translated, {} orphaned of which {} rescued, {} left unassigned); "
                      "{}s.", c, n_sections, format_count(section.n_molecules),
                      format_count(stitch.n_cells), format_count(stitch.diag.versions),
@@ -1121,7 +1121,7 @@ struct ChunkedRun {
                      format_count(stitch.diag.orphaned_molecules - stitch.diag.rescued_molecules),
                      run.summary.seconds);
         if (stitch.diag.far_molecules > 0) {
-            spdlog::warn("Piece {}: {} molecules take a cell of a chunk that did not process them; "
+            spdlog::warn("Section {}: {} molecules take a cell of a chunk that did not process them; "
                          "their cell's numbers are those of the chunk that keeps it (a chunk's "
                          "halo is assumed to cover every molecule another chunk's cell holds).", c,
                          format_count(stitch.diag.far_molecules));
@@ -1175,7 +1175,7 @@ struct ChunkedRun {
             run.exit_code = fin.n_optional_failures > 0 ? kExitCompletedWithErrors : 0;
             total_cells += fin.n_cells;
         }
-        spdlog::info("Piece {}/{}: output files written in {:.1f} s (process peak RSS {}).",
+        spdlog::info("Section {}/{}: output files written in {:.1f} s (process peak RSS {}).",
                      runs.size(), runs.size(), seconds,
                      format_bytes(static_cast<double>(process_peak_rss_bytes())));
         return finalized.n_optional_failures > 0 ? kExitCompletedWithErrors : 0;
@@ -1280,16 +1280,16 @@ struct ChunkedRun {
             list.push_back(std::move(item));
         }
         if (n_failed > 0) {
-            spdlog::error("The run completed with errors: {} piece(s) failed a check of their input "
+            spdlog::error("The run completed with errors: {} section(s) failed a check of their input "
                           "and are not in the merged files (see above).", n_failed);
         }
-        nlohmann::json extra = {{"components", {{"count", runs.size()},
-                                                 {"molecule_order", "grouped by component, input order within each"},
+        nlohmann::json extra = {{"sections", {{"count", runs.size()},
+                                                 {"molecule_order", "grouped by section, input order within each"},
                                                  {"list", list}}},
                                 {"chunks", chunks},
                                 {"peak_rss_bytes", process_peak_rss_bytes()}};
         write_run_info(out_paths.run_info, cli_cmd, n_threads, coordinates, opts.prior, extra);
-        spdlog::info("Results of {} pieces saved to '{}' in {} style ({} cells).", runs.size(),
+        spdlog::info("Results of {} sections saved to '{}' in {} style ({} cells).", runs.size(),
                      args.output, to_string(args.output_style), format_count(total_cells));
         return n_with_errors > 0 ? kExitCompletedWithErrors : 0;
     }
@@ -1421,7 +1421,7 @@ struct ChunkedRun {
                 check_chunked_prior_per_section(store, chunk_work, opts);
             for (const auto& [c, message] : failures) mark_failed(c, message);
             if (!failures.empty() && failures.size() == runs.size()) {
-                spdlog::error("Every piece failed a check of its input; nothing is merged.");
+                spdlog::error("Every section failed a check of its input; nothing is merged.");
                 return 1;
             }
         } else {
@@ -1493,7 +1493,7 @@ int run_chunked_run(
 /// the output directory. Only directories named by a number.
 void remove_stale_section_dirs(const std::string& output, std::size_t n_sections) {
     namespace fs = std::filesystem;
-    const fs::path dir = fs::path(output) / "components";
+    const fs::path dir = fs::path(output) / "sections";
     std::error_code ec;
     std::vector<fs::path> stale;
     for (const auto& entry : fs::directory_iterator(dir, ec)) {

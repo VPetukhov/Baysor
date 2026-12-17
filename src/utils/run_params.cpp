@@ -22,7 +22,7 @@ std::map<std::string, std::string> parse_params(const std::string& text) {
     out.erase("threads");
     out.erase("prior.path");
     std::erase_if(out, [](const auto& kv) {
-        return kv.first.rfind("chunks.", 0) == 0 || kv.first.rfind("components.", 0) == 0;
+        return kv.first.rfind("chunks.", 0) == 0 || kv.first.rfind("sections.", 0) == 0;
     });
     return out;
 }

@@ -555,9 +555,9 @@ void register_subcommands(CLI::App& app, CliArgs& args, RunOptions& opts, bool h
         "Minimal number of molecules per gene (default: 1)");
     opts_run->add_option("--exclude-genes", opts.molecules.exclude_genes,
         "Comma-separated list of genes or patterns to exclude (e.g. 'Blank*,MALAT1')");
-    add_flag_off(opts_run, "--no-components", opts.sections.independent,
-        "Do not look for disconnected tissue pieces: segment the whole dataset in one run "
-        "(no multi-piece run, no components.png / components.json)");
+    add_flag_off(opts_run, "--no-independent-sections", opts.sections.independent,
+        "Do not look for disconnected tissue sections: segment the whole dataset in one run "
+        "(no multi-section run, no components.png / components.json)");
     opts_run->add_option("--memory-limit", args.run_memory_limit,
         "Memory limit of one chunk (default 6G, a fixed plan for a 16 GB machine): a chunk's "
         "core + halo is predicted to run within it in every per-chunk stage, and the chunk "

@@ -1319,10 +1319,10 @@ TEST(ChunksEmResidency, TheDryRunPrintsThePlan) {
     const std::vector<std::string> split =
         format_chunk_em_residency(two_sections, n_clusters, std::int64_t{64} << 30);
     ASSERT_EQ(split.size(), 5u);
-    EXPECT_NE(split[1].find("piece 1, MRF fit"), std::string::npos) << split[1];
-    EXPECT_NE(split[2].find("piece 1, noise fit"), std::string::npos) << split[2];
-    EXPECT_NE(split[3].find("piece 2, MRF fit"), std::string::npos) << split[3];
-    EXPECT_NE(split[4].find("piece 2, noise fit"), std::string::npos) << split[4];
+    EXPECT_NE(split[1].find("section 1, MRF fit"), std::string::npos) << split[1];
+    EXPECT_NE(split[2].find("section 1, noise fit"), std::string::npos) << split[2];
+    EXPECT_NE(split[3].find("section 2, MRF fit"), std::string::npos) << split[3];
+    EXPECT_NE(split[4].find("section 2, noise fit"), std::string::npos) << split[4];
     // The pieces' chunks are counted separately.
     EXPECT_EQ(chunk_em_residency_plan(two_sections, 2, n_clusters, std::int64_t{64} << 30)
                   .mrf.chunk_resident.size(), 1u);
