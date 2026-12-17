@@ -238,6 +238,10 @@ struct ComponentDetection {
 ComponentDetection detect_components(const DensityGrid& grid, const FineGrid* fine,
                                      const ComponentParams& params);
 
+/// One component holding every molecule of the grid: the whole dataset as a
+/// single tissue piece, without running the piece detection (`--no-components`).
+ComponentDetection single_piece_detection(const DensityGrid& grid);
+
 /// One streaming pass over the input (a `MoleculeTable` pass): the density grid of the
 /// molecules `load_molecules` keeps (row filters, gene exclusion patterns and
 /// --min-molecules-per-gene) and, in the same pass, the dataset summary that

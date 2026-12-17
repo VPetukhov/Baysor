@@ -237,6 +237,7 @@ add_library(baysor_lib
     src/chunked/chunk_fits.cpp
     src/chunked/chunk_ncv.cpp
     src/pipeline/chunk_run.cpp
+    src/cli/run_driver.cpp
     src/chunked/chunk_polygon_merge.cpp
     src/chunked/chunk_runner.cpp
     src/chunked/chunk_stitch.cpp
@@ -272,7 +273,6 @@ add_library(baysor_lib
     # Processing - bmm_algorithm
     src/processing/bmm_algorithm/bmm_algorithm.cpp
     src/processing/bmm_algorithm/segmentation_stage.cpp
-    src/processing/segmentation_run.cpp
     src/processing/bmm_algorithm/checkpoint.cpp
     src/processing/bmm_algorithm/expected_counts.cpp
     src/processing/bmm_algorithm/gene_pair_matrix.cpp
@@ -354,7 +354,6 @@ endif()
 # --- Executable ---
 add_executable(baysor
     src/cli/main.cpp
-    src/cli/run_driver.cpp
 )
 
 target_link_libraries(baysor PRIVATE baysor_lib)

@@ -856,7 +856,7 @@ TEST(PriorSegmentation, EstimateScale) {
         assignment[15 + i] = 4;
     }
 
-    auto [scale, scale_std] = baysor::estimate_scale_from_assignment(data, assignment, 3);
+    auto [scale, scale_std] = baysor_test::direct_scale_from_assignment(data, assignment, 3);
 
     // NN distance between centers ~10.0, so radius ~5.0
     EXPECT_NEAR(scale, 5.0, 0.5);
@@ -917,9 +917,9 @@ TEST(PriorSegmentation, EstimateScaleMatchesExactNearestCenterReference) {
         ((abs_devs[n_cells / 2 - 1] + abs_devs[n_cells / 2]) / 2.0) * 1.4826;
 
     baysor_test::PoolSizeGuard pool(1);
-    auto [scale_1, scale_std_1] = baysor::estimate_scale_from_assignment(data, assignment, mols_per_cell);
+    auto [scale_1, scale_std_1] = baysor_test::direct_scale_from_assignment(data, assignment, mols_per_cell);
     baysor::set_thread_pool_size(4);
-    auto [scale_4, scale_std_4] = baysor::estimate_scale_from_assignment(data, assignment, mols_per_cell);
+    auto [scale_4, scale_std_4] = baysor_test::direct_scale_from_assignment(data, assignment, mols_per_cell);
 
     EXPECT_NEAR(scale_1, expected_scale, 1e-10);
     EXPECT_NEAR(scale_std_1, expected_std, 1e-10);
@@ -952,7 +952,7 @@ TEST(PriorSegmentation, LoadFromColumn) {
 
     auto data = baysor::load_molecules(path, opts, prior);
 
-    auto [scale, scale_std] = baysor::load_prior_segmentation(
+    auto [scale, scale_std] = baysor_test::direct_load_prior_segmentation(
         data, prior, 3);
 
     ASSERT_EQ(data.prior_segmentation.size(), 9u);
@@ -991,7 +991,7 @@ TEST(PriorSegmentation, LoadFromBoundaryCsv) {
     prior.type = baysor::PriorInputType::Boundary;
     prior.path = boundary_path;
 
-    auto [scale, scale_std] = baysor::load_prior_segmentation(
+    auto [scale, scale_std] = baysor_test::direct_load_prior_segmentation(
         data, prior, 2);
 
     EXPECT_EQ(data.prior_segmentation, (std::vector<int>{1, 1, 1, 2, 2, 2, 0}));
@@ -1037,7 +1037,7 @@ ImagePriorLoad load_with_image_prior(const baysor_test::TempDir& tmp,
     prior.min_molecules_per_segment = 2;
     prior.estimate_scale_from_prior = true;
 
-    std::tie(out.scale, out.scale_std) = baysor::load_prior_segmentation(out.data, prior, 2);
+    std::tie(out.scale, out.scale_std) = baysor_test::direct_load_prior_segmentation(out.data, prior, 2);
     return out;
 }
 

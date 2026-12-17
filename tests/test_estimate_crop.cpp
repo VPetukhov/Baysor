@@ -649,7 +649,7 @@ TEST(CliCrop, WritesTheChosenBoundsIntoTheParamsDump) {
                                 "-o '" + out_dir + "'");
     ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
     EXPECT_NE(r.out.find("auto crop:"), std::string::npos);
-    EXPECT_NE(r.out.find("Resource estimate"), std::string::npos);
+    EXPECT_NE(r.out.find("Chunk plan:"), std::string::npos);
 
     const std::string dump = baysor_test::read_text_file(out_dir + "/segmentation_params.dump.toml");
     ASSERT_FALSE(dump.empty());

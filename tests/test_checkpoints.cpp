@@ -272,7 +272,7 @@ baysor::MoleculeData make_molecules(int per_cell, bool with_prior) {
 }
 
 baysor::BmmData<2> init_bmm(const baysor::MoleculeData& mols, double prior_confidence) {
-    auto adj = baysor::build_molecule_graph_compact(mols, /*filter=*/true);
+    auto adj = baysor_test::build_graph_for_test(mols, /*filter=*/true);
     auto data = baysor::initialize_bmm_data<2>(mols, std::move(adj), /*n_cells_init=*/30, /*scale=*/3.0,
                                                "25%", prior_confidence, /*min_molecules_per_cell=*/10,
                                                /*verbose=*/false);

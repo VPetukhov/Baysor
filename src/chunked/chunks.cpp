@@ -1332,7 +1332,7 @@ void finalize_plan(ChunkPlan& plan, const ChunkGrid& grid, const ChunkParams& pa
 
     // Run-time checks of the geometry.
     for (const auto& info : plan.chunks) {
-        if (info.core_molecules > params.molecule_budget) {
+        if (!params.single_chunk && info.core_molecules > params.molecule_budget) {
             plan.notes.push_back(
                 "chunk " + std::to_string(info.id) + " (component " +
                 std::to_string(info.component) + ") holds " +
@@ -1628,7 +1628,7 @@ static ChunkPlan plan_chunks_impl(const ChunkGrid& grid, const ChunkParams& para
     if (!(params.molecule_budget > 0)) {
         throw std::invalid_argument("chunk plan: the molecule budget must be positive");
     }
-    if (grid.bin_um != kChunkBinUm) {
+    if (!(grid.bin_um > 0) || !std::isfinite(grid.bin_um)) {
         throw std::invalid_argument("chunk plan: inconsistent bin size");
     }
     ChunkPlan plan;
@@ -1644,9 +1644,9 @@ static ChunkPlan plan_chunks_impl(const ChunkGrid& grid, const ChunkParams& para
         plan.halo_um = kChunkHaloFactor * scale;
     }
     plan.halo_bins = plan.halo_um > 0
-        ? static_cast<int>(std::ceil(plan.halo_um / kChunkBinUm)) + 1 : 0;
+        ? static_cast<int>(std::ceil(plan.halo_um / grid.bin_um)) + 1 : 0;
     plan.margin_bins = plan.halo_um > 0
-        ? static_cast<int>(std::ceil(4.0 * plan.halo_um / kChunkBinUm)) : 0;
+        ? static_cast<int>(std::ceil(4.0 * plan.halo_um / grid.bin_um)) : 0;
     // The plan aims at `target` molecules per chunk and lets the seams move
     // mass up to `molecule_budget`; no target means the budget itself.
     const std::int64_t target = params.target_molecules > 0 ? params.target_molecules
@@ -1675,7 +1675,7 @@ static ChunkPlan plan_chunks_impl(const ChunkGrid& grid, const ChunkParams& para
                              &prior_status);
     }
 
-    plan.map.base_bin = kChunkBinUm;
+    plan.map.base_bin = grid.bin_um;
     plan.map.origin_x = grid.origin_x;
     plan.map.origin_y = grid.origin_y;
     plan.map.nx = grid.nx;

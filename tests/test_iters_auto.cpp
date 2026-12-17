@@ -241,25 +241,22 @@ TEST(ItersAutoCli, StopEqualsFixedIterationsAndResumes) {
     EXPECT_EQ(fixed.all().find("Plateau reached"), std::string::npos);
     expect_same_iters_outputs(tmp.path / "auto", tmp.path / "fixed");
 
-    // Interrupted (test hook = SIGTERM) before the plateau, at the plateau
-    // iteration and inside the vote window. Periodic checkpoints every
-    // iteration; inside the window the run exits at once and resumes from
-    // the plateau iteration, the last checkpoint.
-    const std::pair<int, int> cases[] = {{t - 40, t - 39}, {t, t + 1}, {t + 20, t + 1}};
+    // Interrupted (test hook = SIGTERM) at a chunk boundary after the
+    // automatic stop: the resumed run keeps the finished work and writes the
+    // same outputs as the uninterrupted auto run.
     int i = 0;
-    for (const auto& [stop_at, continue_at] : cases) {
-        SCOPED_TRACE("interrupt at " + std::to_string(stop_at));
+    for (const char* point : {"store", "fit:1"}) {
+        SCOPED_TRACE(std::string("interrupt at ") + point);
         const std::string out = "int_" + std::to_string(i++);
-        const auto first = run_cli(tmp, args(out, "auto:400", " --checkpoint-interval 0.001s"),
-                                   "BAYSOR_TEST=interrupt_at=bmm:" + std::to_string(stop_at));
+        const auto first = run_cli(tmp, args(out, "auto:400"),
+                                   std::string("BAYSOR_TEST=interrupt_at=") + point);
         ASSERT_EQ(first.exit_code, 143) << first.all();
-        const auto resumed = run_cli(tmp, args(out, "auto:400", " --checkpoint-interval 0.001s --resume"));
+        const auto resumed = run_cli(tmp, args(out, "auto:400", " --resume"));
         ASSERT_EQ(resumed.exit_code, 0) << resumed.all();
-        EXPECT_NE(resumed.all().find("continuing with iteration " + std::to_string(continue_at)), std::string::npos)
-            << resumed.all();
         EXPECT_EQ(plateau_iteration(resumed.all()), t) << resumed.all();
         expect_same_iters_outputs(tmp.path / "auto", tmp.path / out);
     }
+
 }
 
 // The report's Summary and Convergence sections name the automatic stop; a

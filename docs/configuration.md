@@ -154,7 +154,7 @@ loading. It never changes the segmentation.
 
 | Key | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `detect` | bool | `true` | Find the pieces, log the table, write `components.png` and `components.json`, and with two or more pieces send them through the chunk store ([Split runs](resources.md#split-runs)); `--no-components` sets `false` (one monolith run). |
+| `detect` | bool | `true` | Find the pieces, log the table and write `components.png` and `components.json`; `--no-components` sets `false`: the whole dataset is one piece planned by `--memory-limit` like any other, with no component files. |
 | `gap` | float | `150` | Pieces whose tissue comes closer than this (coordinate units) are one component; `--component-gap`. |
 | `mask` | bool | `true` | Remove the sparse molecules of an ambient-RNA cloud from the tissue map before the pieces are linked, and ignore pieces without dense tissue (see [tissue pieces](resources.md#tissue-pieces)); `--no-component-mask` sets `false`. |
 
@@ -170,7 +170,7 @@ cross a seam and writes the piece's merged outputs.
 
 | Key | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `enabled` | bool | `true` | Plan chunks and write the store; `--no-chunks` sets `false` (one piece runs as a monolith; several pieces still use the store as one chunk each). |
+| `enabled` | bool | `true` | Plan chunks and write the store; `--no-chunks` sets `false` (do not cut: every piece runs as one chunk through the store). |
 | `memory_limit` | string | `"6G"` | Memory limit of one chunk; a plain number is GiB, `B`/`K`/`M`/`G`/`T` suffixes are accepted; `--memory-limit`. |
 | `molecules` | int | `0` | Molecules in a chunk core, the hard core cap; `0` derives it from `memory_limit`, an explicit value overrides it (`--chunk-size`) without lifting the cap on core + halo. |
 | `target` | float | `0.9` | Target core as a fraction of the derived core cap; the seams may move mass up to the cap; `1` targets the cap (`--chunk-target`). |

@@ -11,16 +11,14 @@ loaded from the network. Identical image payloads, such as the outlines shared
 by gene and cluster maps or molecule-support images shared by viewers, are
 embedded once. Thumbnails and different-resolution views are distinct images.
 
-A run with [several tissue pieces](resources.md#split-runs) writes one
-`report.html` for the whole run, with the same tabs and sections as a
-monolith's plus a *Split run* section (pieces, chunks and shared parameters)
-when the run has more than one piece or a piece has more than one chunk. A
-single one-chunk piece has no *Split run* section or nav link and its report
-equals the monolith's apart from the recorded command line. There are no
-per-piece reports or `components/<id>/` directories. A multi-piece run may
-keep a sample of the molecules in the report when the run exceeds the report
-memory cap; the dataset insets then read the run's one merged molecule table
-to draw every molecule in their windows.
+Every run writes one `report.html` for the whole run. It has the three tabs
+and sections below, plus a *Split run* section (pieces, chunks and shared
+parameters) when the run has more than one piece or a piece has more than one
+chunk; a single one-chunk piece has no *Split run* section or nav link. There
+are no per-piece reports or `components/<id>/` directories. A multi-piece or
+multi-chunk run may keep a sample of the molecules in the report when the run
+exceeds the report memory cap; the dataset insets then read the run's one
+merged molecule table to draw every molecule in their windows.
 
 ### Layout
 
@@ -63,15 +61,18 @@ manifold) and the outlines of the cells it keeps (as a compact sidecar, not
 GeoJSON). The report stage merges the summaries and reads the cells of every
 piece from the finalisation's `.cells` fragments — the exact doubles, never the
 6-significant-digit CSV (so a multi-chunk report's cell-level charts may differ
-from an older Baysor's in the last digits only). Every
-piece of a chunked run, a one-chunk piece included, is sampled the same way:
-the run keeps at most about 6 million molecules in the report sample (one in
-`ceil(molecules / cap)`, where `cap` is 6 M or the smaller value derived from
-`--memory-limit`), and the maps and displayed molecule counts are weighted to
-the full run. When the whole run fits the cap every molecule is kept, and a
-single one-chunk piece's report is then the monolith's apart from the recorded
-command line (on a default 6 GiB limit a one-chunk 2D report is first sampled
-above 6,000,000 molecules, the model's cap; never below 500,000). The dataset
+from an older Baysor's in the last digits only). A multi-piece or
+multi-chunk run keeps at most about 6 million molecules in the report sample
+(one in `ceil(molecules / cap)`, where `cap` is 6 M or the smaller value
+derived from `--memory-limit`, never below 500,000), and the maps and
+displayed molecule counts are weighted to the full run. A run with one piece
+and one chunk is not capped at 6 million: its report is sampled only when the
+report model's memory budget (its fixed block, per-cell cost and per-sample-row
+cost against `--memory-limit`) requires it, with the same 500,000 floor;
+on a default 6 GiB limit a one-chunk 2D report is therefore written in full
+up to the model's allowance. When the whole run fits the cap every molecule is
+kept, and a single one-chunk piece's report equals the full one apart from the
+recorded command line. The dataset
 insets are the exception: once the windows are
 chosen from the sample, the report streams the chunks that meet them again and
 keeps every molecule inside (at most 400 000 per window; a denser window says

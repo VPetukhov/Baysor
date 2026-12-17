@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "baysor/chunked/chunks.h"
+#include "baysor/pipeline/chunk_run.h"
 #include "baysor/utils/options.h"
 #include "baysor/utils/resource_estimate.h"
 #include "test_chunk_grid_fixtures.h"
@@ -435,6 +436,35 @@ TEST(ChunkMemoryModel, ReportSampleBudgetUsesTheCellTerm) {
     const std::int64_t too_many = static_cast<std::int64_t>(
         7.0 * kGiB / report.bytes_per_cell);
     EXPECT_EQ(report_sample_row_budget(6.0 * kGiB, too_many), -1);
+}
+
+// R7: a run with one piece and one chunk is not capped at 6 million report
+// rows: only the report model's memory budget decides. Multi-chunk and
+// multi-piece runs keep the 6-million cap.
+TEST(ChunkMemoryModel, OnePieceOneChunkReportIsSampledOnlyByTheModelBudget) {
+    constexpr double kGiB = 1024.0 * 1024.0 * 1024.0;
+    const std::int64_t cells = 240'000;
+    const std::int64_t genes = 300;
+    const double limit = 6.0 * kGiB;
+    const std::int64_t budget = report_sample_row_budget(limit, cells, genes);
+    ASSERT_GT(budget, 6'000'000);
+    // Multi-chunk / multi-piece rule: the 6-million cap binds just above it.
+    EXPECT_EQ(report_sample_stride_for(limit, 6'000'000, cells, genes, false), 1);
+    EXPECT_EQ(report_sample_stride_for(limit, 6'000'001, cells, genes, false), 2);
+    // One piece and one chunk: the cap does not apply; the model budget binds.
+    EXPECT_EQ(report_sample_stride_for(limit, 6'000'001, cells, genes, true), 1);
+    EXPECT_EQ(report_sample_stride_for(limit, budget, cells, genes, true), 1);
+    EXPECT_EQ(report_sample_stride_for(limit, budget + 1, cells, genes, true), 2);
+    // With a tighter limit, where the model budget is below 6 million, both
+    // rules sample at the same boundary.
+    const double tight = 2.0 * kGiB;
+    const std::int64_t tight_budget = report_sample_row_budget(tight, cells, genes);
+    ASSERT_GT(tight_budget, 500'000);
+    ASSERT_LT(tight_budget, 6'000'000);
+    for (bool one : {false, true}) {
+        EXPECT_EQ(report_sample_stride_for(tight, tight_budget, cells, genes, one), 1);
+        EXPECT_EQ(report_sample_stride_for(tight, tight_budget + 1, cells, genes, one), 2);
+    }
 }
 
 }  // namespace

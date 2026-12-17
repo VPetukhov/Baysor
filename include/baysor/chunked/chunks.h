@@ -397,12 +397,12 @@ struct ChunkParams {
     /// diagonal is above the halo h is not moved whole (it is reported as too
     /// large).
     bool prior_cells = true;
-    /// --chunks-force: no region is cut, every piece is one chunk whatever its
-    /// mass (the plan notes say which pieces are above the budget).
+    /// --no-chunks: no region is cut, every piece is one chunk whatever its
+    /// mass.
     bool single_chunk = false;
     /// Components kept as one chunk even when the soft target would ask for
-    /// several: pieces below the core cap whose monolith estimate is above the
-    /// memory limit (E-1). Empty leaves every component to the budget.
+    /// several: pieces at or below the core cap and cut pieces that run whole
+    /// for graph clustering. Empty leaves every component to the budget.
     std::vector<int> single_chunk_components;
 };
 

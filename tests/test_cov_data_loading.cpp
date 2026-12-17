@@ -541,7 +541,7 @@ TEST(Cov1Data_Prior, EstimateScaleRejectsAllUnassigned) {
     data.x = {0.0, 1.0, 2.0, 3.0};
     data.y = {0.0, 0.0, 0.0, 0.0};
     std::vector<int> zeros(4, 0);
-    EXPECT_THROW_MSG(baysor::estimate_scale_from_assignment(data, zeros, 2),
+    EXPECT_THROW_MSG(baysor_test::direct_scale_from_assignment(data, zeros, 2),
                      std::runtime_error, "No assigned molecules");
 }
 
@@ -610,7 +610,7 @@ TEST(Cov1Data_Prior, BoundaryWithLabelIdColumn) {
     prior.min_molecules_per_segment = 2;
     prior.estimate_scale_from_prior = true;
 
-    auto [scale, scale_std] = baysor::load_prior_segmentation(data, prior, /*min_cells=*/2);
+    auto [scale, scale_std] = baysor_test::direct_load_prior_segmentation(data, prior, /*min_cells=*/2);
 
     // The far-away polygon (outside molecule bounds) is filtered out; the
     // three overlapping squares keep their labels.
@@ -635,7 +635,7 @@ TEST(Cov1Data_Prior, BoundaryScaleEstimationFailureIsSwallowed) {
 
     // Only 3 molecules per segment pass min_molecules_per_cell = 5, so the
     // estimate fails and is swallowed: scale stays at the sentinel.
-    auto [scale, scale_std] = baysor::load_prior_segmentation(data, prior, /*min_cells=*/5);
+    auto [scale, scale_std] = baysor_test::direct_load_prior_segmentation(data, prior, /*min_cells=*/5);
     EXPECT_EQ(scale, -1.0);
     EXPECT_EQ(scale_std, -1.0);
     EXPECT_EQ(data.prior_segmentation, (std::vector<int>{1, 1, 1, 2, 2, 2, 3, 3, 3}));
@@ -646,14 +646,14 @@ TEST(Cov1Data_Prior, ColumnPriorNotLoadedThrows) {
     baysor::PriorInputOptions prior;
     prior.type = baysor::PriorInputType::Column;
     prior.column_name = "cell_id";
-    EXPECT_THROW_MSG(baysor::load_prior_segmentation(data, prior, 3),
+    EXPECT_THROW_MSG(baysor_test::direct_load_prior_segmentation(data, prior, 3),
                      std::runtime_error, "no prior labels were loaded");
 }
 
 TEST(Cov1Data_Prior, NoneReturnsSentinel) {
     auto data = make_molecules({1, 2}, {1, 2});
     baysor::PriorInputOptions prior; // type == None
-    auto result = baysor::load_prior_segmentation(data, prior, 3);
+    auto result = baysor_test::direct_load_prior_segmentation(data, prior, 3);
     EXPECT_EQ(result.first, -1.0);
     EXPECT_EQ(result.second, -1.0);
     EXPECT_TRUE(data.prior_segmentation.empty());
@@ -667,7 +667,7 @@ TEST(Cov1Data_Prior, TiffMultiChannelRejected) {
     TempDir dir("cov1_data");
     std::vector<uint8_t> rgb(8 * 8 * 3, 255);
     const auto path = baysor_test::write_tiff(dir.path / "rgb.tif", rgb.data(), 8 * 3, 8, 8, 8, /*spp=*/3);
-    EXPECT_THROW_MSG(baysor::load_prior_from_image(path, {2}, {2}, 1),
+    EXPECT_THROW_MSG(baysor_test::direct_load_prior_from_image(path, {2}, {2}, 1),
                      std::runtime_error, "Only single-channel TIFF masks");
 }
 
@@ -676,7 +676,7 @@ TEST(Cov1Data_Prior, TiffUnsupportedBitsPerSample) {
     // 8 pixels wide at 4 bits/sample = 4 bytes per row.
     std::vector<uint8_t> rows(4 * 8, 0xF0);
     const auto path = baysor_test::write_tiff(dir.path / "bps4.tif", rows.data(), 4, 8, 8, /*bps=*/4);
-    EXPECT_THROW_MSG(baysor::load_prior_from_image(path, {2, 3}, {2, 3}, 1),
+    EXPECT_THROW_MSG(baysor_test::direct_load_prior_from_image(path, {2, 3}, {2, 3}, 1),
                      std::runtime_error, "Unsupported TIFF bits/sample: 4");
 }
 
@@ -689,7 +689,7 @@ TEST(Cov1Data_Prior, TiffCorruptScanlineThrows) {
                                  /*bps=*/8, /*spp=*/1, /*deflate=*/true);
     corrupt_tiff_pixel_data(path);
 
-    EXPECT_THROW_MSG(baysor::load_prior_from_image(path, {2, 3}, {2, 3}, 1),
+    EXPECT_THROW_MSG(baysor_test::direct_load_prior_from_image(path, {2, 3}, {2, 3}, 1),
                      std::runtime_error, "Error reading TIFF scanline");
 }
 
@@ -698,16 +698,16 @@ TEST(Cov1Data_Prior, TiffWithoutMoleculesInBounds) {
     const auto path = write_tiff_mask(dir, "m8.tif", std::vector<uint8_t>(8 * 8, 255), 8, 8);
 
     // No molecules at all.
-    auto res = baysor::load_prior_from_image(path, {}, {}, 1);
+    auto res = baysor_test::direct_load_prior_from_image(path, {}, {}, 1);
     EXPECT_TRUE(res.segment_per_molecule.empty());
     EXPECT_TRUE(res.component_pixel_areas.empty());
 
     // All molecules outside the image -> nothing to load.
-    res = baysor::load_prior_from_image(path, {100, 200}, {100, 200}, 1);
+    res = baysor_test::direct_load_prior_from_image(path, {100, 200}, {100, 200}, 1);
     EXPECT_EQ(res.segment_per_molecule, (std::vector<int>{0, 0}));
 
     // Mixed: only the in-bounds molecule is considered (and lands on mask).
-    res = baysor::load_prior_from_image(path, {2, 100}, {2, 100}, 1);
+    res = baysor_test::direct_load_prior_from_image(path, {2, 100}, {2, 100}, 1);
     ASSERT_EQ(res.segment_per_molecule.size(), 2u);
     EXPECT_GT(res.segment_per_molecule[0], 0);
     EXPECT_EQ(res.segment_per_molecule[1], 0);
@@ -718,7 +718,7 @@ TEST(Cov1Data_Prior, TiffFullImageWindow) {
     // Molecules at the extreme corners -> window equals the full image.
     std::vector<uint8_t> px(6 * 6, 255);
     const auto path = write_tiff_mask(dir, "full.tif", px, 6, 6);
-    auto res = baysor::load_prior_from_image(path, {1, 6, 3}, {1, 6, 3}, 1);
+    auto res = baysor_test::direct_load_prior_from_image(path, {1, 6, 3}, {1, 6, 3}, 1);
     ASSERT_EQ(res.segment_per_molecule.size(), 3u);
     EXPECT_GT(res.segment_per_molecule[0], 0);
     // Binary mask -> one connected component with area 36.
@@ -731,13 +731,13 @@ TEST(Cov1Data_Prior, Tiff16And32BitMultiLabel) {
     const std::vector<double> x{2, 2, 2, 6, 6, 6};
     const std::vector<double> y{2, 3, 4, 2, 3, 4};
     auto check = [&](const std::string& path, int left, int right) {
-        auto res = baysor::load_prior_from_image(path, x, y, /*min=*/1);
+        auto res = baysor_test::direct_load_prior_from_image(path, x, y, /*min=*/1);
         EXPECT_EQ(res.segment_per_molecule, (std::vector<int>{left, left, left, right, right, right}));
         auto areas = res.component_pixel_areas;
         std::sort(areas.begin(), areas.end());
         EXPECT_EQ(areas, (std::vector<size_t>{6, 9}));
         // Molecule-count filtering zeroes every label when min is too large.
-        EXPECT_EQ(baysor::load_prior_from_image(path, x, y, /*min=*/4).segment_per_molecule, std::vector<int>(6, 0));
+        EXPECT_EQ(baysor_test::direct_load_prior_from_image(path, x, y, /*min=*/4).segment_per_molecule, std::vector<int>(6, 0));
     };
     // 8x8 masks: label `left` in columns 0-3, `right` in columns 4-7.
     auto mask = [](auto left, auto right) {
@@ -764,7 +764,7 @@ TEST(Cov1Data_Prior, ImageScaleFallbackWhenNoMoleculesInMask) {
     prior.min_molecules_per_segment = 1;
     prior.estimate_scale_from_prior = true;
 
-    auto [scale, scale_std] = baysor::load_prior_segmentation(data, prior, 2);
+    auto [scale, scale_std] = baysor_test::direct_load_prior_segmentation(data, prior, 2);
     EXPECT_EQ(scale, -1.0);
     EXPECT_EQ(scale_std, -1.0);
     EXPECT_EQ(data.prior_segmentation, (std::vector<int>{0, 0, 0}));
@@ -791,7 +791,7 @@ TEST(Cov1Data_Prior, ImageScaleFromComponents) {
     prior.min_molecules_per_segment = 1;
     prior.estimate_scale_from_prior = true;
 
-    auto [scale, scale_std] = baysor::load_prior_segmentation(data, prior, 2);
+    auto [scale, scale_std] = baysor_test::direct_load_prior_segmentation(data, prior, 2);
     // Every component has area 4 -> radius sqrt(4/pi), zero MAD.
     EXPECT_NEAR(scale, std::sqrt(4.0 / baysor::kPi), 1e-9);
     EXPECT_NEAR(scale_std, 0.0, 1e-9);
@@ -1573,7 +1573,7 @@ TEST(Cov1Data_Prior, CompressedAndTabSeparatedBoundaryTables) {
         auto prior = baysor::parse_prior_input_spec(dir.file(name));
         ASSERT_EQ(prior.type, baysor::PriorInputType::Boundary) << name;
         prior.min_molecules_per_segment = 1;
-        baysor::load_prior_segmentation(data, prior, 1);
+        baysor_test::direct_load_prior_segmentation(data, prior, 1);
         EXPECT_EQ(data.prior_segmentation, (std::vector<int>{1, 1, 1, 2, 2, 2})) << name;
     }
 }
@@ -1607,7 +1607,7 @@ TEST(Cov1Data_Prior, TiledTiffMaskIsRefusedWithAMessage) {
     baysor::PriorInputOptions prior = baysor::parse_prior_input_spec(path);
     ASSERT_EQ(prior.type, baysor::PriorInputType::Image);
     prior.min_molecules_per_segment = 1;
-    EXPECT_THROW_MSG(baysor::load_prior_segmentation(molecules, prior, 1), std::runtime_error,
+    EXPECT_THROW_MSG(baysor_test::direct_load_prior_segmentation(molecules, prior, 1), std::runtime_error,
                      "Tiled TIFF masks are not supported");
 }
 
@@ -1633,14 +1633,14 @@ TEST(Cov1Data_Prior, BoundaryLabelIdsAreExactAndNumberedDensely) {
     auto data = make_molecules({1, 1.5, 6, 6.5, 11, 11.5, 16, 16.5}, {1, 1.5, 1, 1.5, 1, 1.5, 1, 1.5});
     auto prior = baysor::parse_prior_input_spec(path);
     prior.min_molecules_per_segment = 1;
-    baysor::load_prior_segmentation(data, prior, 1);
+    baysor_test::direct_load_prior_segmentation(data, prior, 1);
     // Ascending ids: 5 -> 1, 10^12 -> 2, ...035 -> 3, ...036 -> 4.
     EXPECT_EQ(data.prior_segmentation, (std::vector<int>{4, 4, 2, 2, 3, 3, 1, 1}));
 
     // A label_id that is not an integer is an error, not "use cell_id".
     const std::string bad = dir.write("bad.csv", "vertex_x,vertex_y,label_id,cell_id\n0,0,abc,c1\n3,0,abc,c1\n3,3,abc,c1\n");
     auto bad_prior = baysor::parse_prior_input_spec(bad);
-    EXPECT_THROW_MSG(baysor::load_prior_segmentation(data, bad_prior, 1), std::runtime_error,
+    EXPECT_THROW_MSG(baysor_test::direct_load_prior_segmentation(data, bad_prior, 1), std::runtime_error,
                      "label_id value 'abc' is not an integer id");
 }
 

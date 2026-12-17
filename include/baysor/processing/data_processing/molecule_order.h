@@ -20,7 +20,7 @@
 // same order.
 //
 // Memory: the order costs one index per molecule (4 B for the narrow molecule
-// IDs, 8 B for the wide ones) and one 8-byte Morton key; `segment_dataset`
+// IDs, 8 B for the wide ones) and one 8-byte Morton key; a chunk's segmentation
 // builds it after the load.
 
 #include "baysor/utils/bbox.h"

@@ -29,7 +29,8 @@ Eigen::MatrixXd dense_gene_pair_weights(
     const MoleculeGraph& adj_list,
     const std::vector<std::uint8_t>* core = nullptr,
     double confidence_threshold = 0.95,
-    int n_genes = 0
+    int n_genes = 0,
+    std::int64_t n_rows = -1
 );
 
 /// Normalisation of a raw dense gene-pair matrix, in place.
@@ -42,7 +43,8 @@ Eigen::SparseMatrix<double> sparse_gene_pair_weights(
     const MoleculeGraph& adj_list,
     const std::vector<std::uint8_t>* core = nullptr,
     double confidence_threshold = 0.95,
-    int n_genes = 0
+    int n_genes = 0,
+    std::int64_t n_rows = -1
 );
 
 /// The `sum_weight` vector of the sparse normalisation: row sum plus column

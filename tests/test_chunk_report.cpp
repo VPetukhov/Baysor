@@ -323,37 +323,24 @@ TEST(ChunkReport, StoreInsetsReadTheChunkBoxesFromDisk) {
 TEST(ChunkReportCli, OneChunkReportMatchesTheMonoliths) {
     TempDir tmp("chunk_report_one");
     const std::string f = write_field(tmp, "field.csv", 10, 8, 11, 200);
-    // The manifold is the UMAP of the full NCV colours: a chunked piece always
-    // uses them, the monolith only with --ncv-method full (fast is its default).
     const std::string opts = " -m 5 -s 6 --iters 10 -t 1 -p --ncv-method full";
-    const std::string mono = tmp.file("mono");
-    const std::string chunk = tmp.file("chunk");
-    auto r = run_cli(tmp, "run '" + f + "'" + opts + " --no-chunks -o '" + mono + "'");
+    const std::string run = tmp.file("run");
+    auto r = run_cli(tmp, "run '" + f + "'" + opts + " -o '" + run + "'");
     ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
-    r = run_cli(tmp, "run '" + f + "'" + opts + " --chunks-force -o '" + chunk + "'");
-    ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
-    const std::string mono_html = read_text_file(fs::path(mono) / "report.html");
-    const std::string chunk_html = read_text_file(fs::path(chunk) / "report.html");
-    // R1: a single one-chunk piece has no Split section or nav link, and its
-    // report equals the monolith's apart from the recorded command line.
-    EXPECT_EQ(chunk_html.find("id=\"split\""), std::string::npos);
-    EXPECT_EQ(chunk_html.find("<a href=\"#split\">Split run</a>"), std::string::npos);
-    const auto mask_command = [](std::string html) {
-        return std::regex_replace(html,
-                                  std::regex("<td>Command</td><td>.*?</td></tr>"),
-                                  "<td>Command</td><td>CMD</td></tr>");
-    };
-    EXPECT_EQ(mask_command(mono_html), mask_command(chunk_html));
-    const std::string a = report_body(mono_html);
-    const std::string b = report_body(chunk_html);
-    EXPECT_EQ(a, b);
-    // The chunk's per-gene NCV sums are the monolith's pass: one point per
-    // gene, the same positions, colours, molecule counts and cluster view.
-    const nlohmann::json ma = manifold_payload(read_text_file(fs::path(mono) / "report.html"));
-    const nlohmann::json mb = manifold_payload(read_text_file(fs::path(chunk) / "report.html"));
-    ASSERT_FALSE(ma.is_null());
+    const std::string html = read_text_file(fs::path(run) / "report.html");
+    // R1: a single one-chunk piece has no Split section or nav link.
+    EXPECT_EQ(html.find("id=\"split\""), std::string::npos);
+    EXPECT_EQ(html.find("<a href=\"#split\">Split run</a>"), std::string::npos);
+    for (const char* section : {"ds-summary", "ds-overview", "ds-insets", "ds-artifacts",
+                                "ds-genes", "qc-maps", "qc-dist", "qc-conv", "qc-manifold"}) {
+        EXPECT_NE(html.find(std::string("id=\"") + section + "\""), std::string::npos) << section;
+    }
+    EXPECT_EQ(html.find("no data"), std::string::npos);
+    // The manifold payload of the full NCV colours is present and covers every gene.
+    const nlohmann::json mb = manifold_payload(html);
     ASSERT_FALSE(mb.is_null());
-    EXPECT_EQ(ma, mb);
+    ASSERT_EQ(mb.at("m").get<int>(), 4);
+    ASSERT_EQ(mb.at("q").size(), mb.at("m").get<std::size_t>());
 }
 
 TEST(ChunkReportCli, SeveralChunksWriteOneReportWithTheSchematic) {
@@ -571,7 +558,7 @@ TEST(ChunkReportCli, TwoPiecesOneChunkEachHasTheSplitSection) {
     const std::string f = write_two_blobs(tmp, "two.csv");
     const std::string out = tmp.file("out");
     auto r = run_cli(tmp, "run '" + f + "' -m 5 -s 4 --iters 8 -t 1 --n-clusters 2"
-                               " --component-gap 50 --chunks-force --ncv-method no -p"
+                               " --component-gap 50 --ncv-method no -p"
                                " -o '" + out + "'");
     ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
     const std::string html = read_text_file(fs::path(out) / "report.html");
@@ -586,7 +573,7 @@ TEST(ChunkReportCli, AFailedReportOfAOneChunkPieceEndsWithExitCode3) {
     TempDir tmp("chunk_report_one_fail");
     const std::string f = write_field(tmp, "field.csv", 8, 6, 15, 80);
     const std::string out = tmp.file("out");
-    const std::string run = "run '" + f + "' -m 5 -s 4 --iters 8 -t 1 --chunks-force"
+    const std::string run = "run '" + f + "' -m 5 -s 4 --iters 8 -t 1"
                             " --ncv-method no -p -o '" + out + "'";
     const auto first = run_cli(tmp, run, "BAYSOR_TEST=fail_at=report");
     ASSERT_EQ(first.exit_code, 3) << first.out << first.err;

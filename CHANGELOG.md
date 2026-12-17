@@ -6,13 +6,13 @@ All notable changes to the C++ line of Baysor are documented here.
 
 ### Added
 
-- **Checkpoints and `--resume`.** A run saves a checkpoint after molecule
-  clustering, every 30 minutes during the segmentation and after it;
-  `--resume` continues an interrupted run from the latest one. Ctrl-C or
-  SIGTERM during the iterations finishes the iteration, saves a checkpoint and
-  exits with 130 or 143. `--checkpoint-interval`, `--checkpoint-dir`,
-  `--keep-checkpoints` and `--no-checkpoints` control saving. See
-  [Checkpoints and resume](https://kharchenkolab.github.io/Baysor/latest/checkpoints/).
+- **Checkpoints and `--resume`.** Every run keeps its resume state in the
+  chunk scratch, and `--resume` continues an interrupted or failed run from the
+  kept finished chunks, stitch and finalisation fragments. Ctrl-C or SIGTERM
+  during a chunk stops the run at the next safe point and exits with 130 or
+  143. The `--checkpoint-interval`, `--checkpoint-dir`, `--keep-checkpoints`
+  and `--no-checkpoints` options are currently accepted and have no effect on a
+  run. See [Checkpoints and resume](https://kharchenkolab.github.io/Baysor/latest/checkpoints/).
 - **`run --dry-run`** predicts peak memory, CPU and wall time for the same
   arguments without segmenting and writes nothing. A run logs the estimate
   after loading (a chunked run logs its chunk plan) and warns when the
@@ -133,9 +133,10 @@ All notable changes to the C++ line of Baysor are documented here.
     loop (the resume unit is a chunk);
   - `--plot` writes one report for the run, sampled when the run exceeds the
     report memory cap, instead of one report per piece;
-  - `--no-chunks` with several pieces still goes through the store with one
-    chunk per piece and no cut; `--no-components` still segments the whole
-    dataset in one monolith run;
+  - `--no-chunks` means "do not cut": every piece runs as one chunk through
+    the store; `--no-components` means no piece detection: the whole dataset is
+    one piece planned by `--memory-limit` like any other, with no
+    `components.png` / `components.json`;
   - `--resume` keeps completed chunk results, accepts another thread count and
     named result-affecting errors, and redoes output steps when output-only
     options change (a changed `--ncv-method` or neighbourhood size segments
@@ -144,10 +145,9 @@ All notable changes to the C++ line of Baysor are documented here.
     cells) is recorded as `failed: <message>`, left out of the written files,
     the other pieces are written and the run exits with code 3, and `--resume`
     keeps the finished work and retries it;
-  - with `louvain`/`leiden`, a cut piece of a multi-piece run runs as one
-    chunk with a warning stating its estimated peak and stops only if that
-    estimate exceeds available memory; a single piece cut into chunks falls
-    back to the monolith with a warning.
+  - with `louvain`/`leiden`, a cut piece runs as one chunk with a warning
+    stating its estimated peak and stops only if that estimate exceeds
+    available memory, for a single piece and a multi-piece run alike.
   `run_info.json` carries the per-piece record (molecules, genes, cells,
   offsets, scale, iterations, time and status). See
   [Split runs](https://kharchenkolab.github.io/Baysor/latest/resources/#split-runs).
@@ -158,27 +158,41 @@ All notable changes to the C++ line of Baysor are documented here.
   reading the `.nzg` cache. The data outputs stay byte-identical; a cut piece
   and the streamed files under a tight `--memory-limit` keep the existing
   cache-file path.
-- **A piece whose monolith estimate is above `--memory-limit` runs as one
-  chunk.** A tissue piece below the chunk core cap used to run as a monolith
-  even when the monolith estimate predicted a peak above the limit, ignoring
-  `--memory-limit` with only a warning. It now goes through the chunk line as
-  a single chunk (its stages are bounded by the limit) and writes the
-  monolith's data outputs; `--dry-run` names the routing. Pieces whose monolith
-  estimate fits the limit are unchanged, and `--no-chunks` keeps the monolith.
+- **Every `baysor run` goes through the chunk line; the second pipeline is
+  gone.** A single piece at or below the chunk cap is one chunk without halo
+  and writes the same data files, log lines and report as before; a piece
+  above the cap is cut into chunks as before. What changes for every run:
+  - every run uses a chunk scratch under `<output>/chunks` (or
+    `--chunk-scratch`), removed at the end unless `--keep-scratch` is given,
+    and resumes from that scratch with `--resume`; there is no checkpoint
+    inside a piece's segmentation loop, and the checkpoint options are
+    accepted for now and have no effect;
+  - `run_info.json` always carries the `chunks` block and `peak_rss_bytes`;
+  - `--no-components` means no piece detection: the whole dataset is one piece
+    planned by `--memory-limit` like any other, with no `components.png` /
+    `components.json`; `--no-chunks` means "do not cut": every piece is one
+    chunk;
+  - a piece that would be cut with `louvain`/`leiden` runs whole as one chunk
+    with a warning stating its estimated peak, for a single piece and a
+    multi-piece run alike, and stops only if that estimate exceeds the host's
+    memory;
+  - a report of a run with one piece and one chunk is sampled only when the
+    report model's memory budget requires it (the 6-million-molecule cap
+    applies to multi-piece and multi-chunk runs); `--dry-run` always prints the
+    chunk plan of the run that will execute, and the E-1 routing line is gone.
   See
   [Chunks of a large tissue piece](https://kharchenkolab.github.io/Baysor/latest/resources/#chunks).
 - **Chunked runs accept every prior type and, on a one-chunk piece, every
   clustering method.** Image label masks and boundary tables are labelled in
   the store pass and behave like a column prior for cut pieces too; a piece
   that fits one chunk runs `louvain` and `leiden` on the loaded chunk and
-  writes the monolith's outputs bit for bit. A single piece cut into several
-  chunks with `louvain`/`leiden` still falls back to the monolith with a
-  warning; in a multi-piece run it runs as one chunk with a warning stating
-  its estimated peak and stops only if that estimate exceeds available
-  memory. A one-chunk `louvain`/`leiden` run may peak like the monolith of
-  that piece. A single-piece run with an image or boundary prior
-  above the chunk cap is now cut into chunks instead of falling back to the
-  monolith above the limit, so its results come from the chunk line; the label
+  writes the same data outputs bit for bit. A piece that would be cut into
+  several chunks with `louvain`/`leiden` runs as one chunk with a warning
+  stating its estimated peak and stops only if that estimate exceeds
+  available memory, for a single piece and a multi-piece run alike. A
+  one-chunk `louvain`/`leiden` run may peak like a full-piece run of that
+  piece. A single-piece run with an image or boundary prior above the chunk
+  cap is cut into chunks, so its results come from the chunk line; the label
   image window is held in memory during the tables and store passes (windows
   are batched within a quarter of `--memory-limit`, and a boundary table's
   polygons are loaded once).

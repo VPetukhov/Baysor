@@ -24,14 +24,6 @@ struct ChunkPreparation {
     ChunkPlan plan;
     ChunkTableResult tables;  ///< the tables pass (empty when it did not run)
     bool has_tables = false;
-    bool needed = false;
-    /// The routing lines of the pieces that would run as a monolith but whose
-    /// monolith estimate is above --memory-limit, so they run as one chunk: the
-    /// --dry-run prints them (E-1).
-    std::vector<std::string> routing_lines;
-    /// Set instead of `needed` when a piece is above the cap but the chunk line cannot
-    /// serve the run (an image or boundary prior): why, for the fall-back to the monolith.
-    std::string monolith_reason;
     /// The run did not configure `[plotting] gene_composition_neighborhood`:
     /// the parameter dump records the resolved value (the monolith's rule on
     /// the whole dataset), while each piece's fit keeps the per-piece default
@@ -39,13 +31,13 @@ struct ChunkPreparation {
     bool auto_composition_neighborhood = false;
 };
 
-/// Plan the chunks of the pieces routed to the chunk line (above the core cap
-/// or with a monolith estimate above the memory limit; a piece in the latter
-/// case only is planned as a single chunk). For a store (`need_tables`)
-/// the gene and prior tables and, when the halo needs it, the scale are
-/// computed in streaming passes over the input. For --dry-run the tables are
-/// read only when the scale cannot be resolved from the options. Throws when
-/// the halo cannot be built (no scale, unsupported prior) or a pass fails.
+/// Plan the chunks of every piece of the dataset: a piece at or below the core
+/// cap is one chunk without halo, a larger piece is cut unless `--no-chunks`
+/// (no cut: every piece one chunk). For a store (`need_tables`) the gene and
+/// prior tables and, when the halo needs it, the scale are computed in
+/// streaming passes over the input. For --dry-run the tables are read only
+/// when the scale cannot be resolved from the options. Throws when the halo
+/// cannot be built (no scale, unsupported prior) or a pass fails.
 ChunkPreparation prepare_chunks(
     const TissueComponents& tissue,
     const std::string& coordinates,
@@ -82,12 +74,6 @@ int run_chunked_run(
     const TissueComponents& tissue,
     ChunkPreparation& chunk_work);
 
-/// A run that would be chunked but that the chunk line cannot serve (`reason`)
-/// segments each piece in one run, as in `cpp-0.9.0`: warn with the predicted
-/// peak of that run and stop only when the peak is above the memory the machine
-/// has available (false, error logged).
-bool fall_back_to_the_monolith(const TissueComponents& tissue, const std::string& reason);
-
 /// Removes <output>/components/<id> for every id above `n_pieces` (all of them
 /// for `n_pieces == 0`): what an earlier build's multi-piece run left in the
 /// output directory. Only directories named by a number.
@@ -109,8 +95,11 @@ std::int64_t largest_chunk_peak(const ChunkPlan& plan);
 /// The report sample stride for a plan whose pieces hold `cells` initial cells:
 /// the report stage's model (its fixed block, its measured per-sample-row cost
 /// and its per-cell cost) against the memory limit. The stride is the number of
-/// rows one sample row stands for.
+/// rows one sample row stands for. Multi-piece and multi-chunk plans cap the
+/// sample at kReportSampleCap; with `one_piece_one_chunk` that cap does not
+/// apply and only the report model's budget decides.
 std::int64_t report_sample_stride_for(double memory_limit, std::int64_t core_molecules,
-                                      std::int64_t cells, std::int64_t n_genes = 0);
+                                      std::int64_t cells, std::int64_t n_genes = 0,
+                                      bool one_piece_one_chunk = false);
 
 } // namespace baysor

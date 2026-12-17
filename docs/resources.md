@@ -365,8 +365,8 @@ disconnected tissue pieces (*components*) with one streaming pass over the
 input. When there are two or more, every piece goes through the chunk store:
 a small piece is one chunk, a large piece is cut into chunks, and the pieces
 are fitted and segmented one at a time (see [Split runs](#split-runs) below).
-A dataset with one piece runs exactly as before (a monolith, or chunks above
-the chunk thresholds).
+A dataset with one piece goes through the same chunk line (one chunk below
+the chunk cap, cut into chunks above it).
 
 When the data is one piece, the log has one line:
 
@@ -504,31 +504,29 @@ largest Atera slide); the reader's decoded batches come on top, as in
 `--dry-run`.
 
 `--no-components` (or `[components] detect = false` in the config) turns the
-detection off: the whole dataset is segmented in one run, as before this
-feature. A failure of the detection is logged as an error and the run goes on
-as one run.
+detection off: the whole dataset is one tissue piece, planned by
+`--memory-limit` like any other (one chunk below the cap, cut into chunks
+above it), and no `components.png` / `components.json` are written;
+`run_info.json` is the one-piece record.
 
 ### Chunks of a large tissue piece {#chunks}
 
-A tissue piece that holds more than the chunk cap is cut into chunks, so that
-the later steps segment it in bounded memory. A piece below the cap whose
-monolith memory estimate is above `--memory-limit` also goes through the chunk
-line, as a single chunk: its stages are then bounded by the limit and it writes
-the monolith's data outputs (the one-chunk identity), while the dry run says
-that it runs as one chunk because its monolith estimate is above the limit.
-A single piece outside that window runs as before, as a monolith, and writes
-no scratch. **Every multi-piece run goes through the chunk store**: a piece
-below the thresholds is one chunk (`--no-chunks` with several pieces keeps
-each piece as one chunk and cuts none, but still writes the store), and
-`--no-components` segments the whole dataset as one monolith run. Separate
-pieces stay independent, and the plan is a pure function of the piece's
-16-unit grids and the options: the input row order, the thread count and the
-machine do not change it. A multi-piece run with `louvain`/`leiden` clustering
-keeps a piece that would be cut as one chunk (the whole piece in memory) with
-a warning that states its estimated peak; it stops only when that estimate is
-above the active memory the machine has. A single piece that would be cut with
-`louvain`/`leiden` falls back to the monolith with the same warning, as
-before.
+**Every run goes through the chunk line**: store, fits, chunks, stitch and
+finalisation. A tissue piece that holds at most the chunk cap is one chunk
+without halo, so a single small piece produces the same data outputs as before
+with its parameters, log lines and report; a piece above the cap is cut into
+chunks, so that the later steps segment it in bounded memory. Every run writes
+a chunk scratch under `<output>/chunks` (or `--chunk-scratch`) and removes it
+at the end unless `--keep-scratch` is given. Separate pieces stay independent,
+and the plan is a pure function of the piece's 16-unit grids and the options:
+the input row order, the thread count and the machine do not change it.
+`--no-chunks` means "do not cut": every piece is one chunk. `--no-components`
+turns the piece detection off: the whole dataset is one piece, planned by
+`--memory-limit` like any other. With `louvain`/`leiden` clustering a piece
+that would be cut runs whole as one chunk (the whole piece in memory) with a
+warning that states its estimated peak; it stops only when that estimate is
+above the active memory the machine has. This applies to a single piece and to
+a piece of a multi-piece run alike.
 
 **`--memory-limit` (default 6 GiB) is the primary control, not a molecule
 count.** Every per-chunk stage is predicted to run within the limit by its own
@@ -702,28 +700,26 @@ chunks.
 - **Restrictions.** A one-chunk piece accepts every clustering method (`mrf`,
   `none`, `louvain`, `leiden`) and every prior type (none, column, image mask,
   boundary table). A single-piece run with an image or boundary prior above the
-  chunk cap is now cut into chunks (it used to fall back to the monolith above
-  the limit), so its results come from the chunk line. A piece cut into
+  chunk cap is cut into chunks, so its results come from the chunk line. A
+  piece cut into
   several chunks accepts every prior type and `mrf`/`none` clustering;
-  `louvain` and `leiden` need the shared clusters across chunks, so in a
-  multi-piece run a cut piece runs as one chunk with a warning that states its
-  estimated peak and stops only when that estimate is above the available
-  memory; a single piece cut into chunks falls back to the monolith with the
-  same warning. An `mrf`/`none` one-chunk piece keeps the chunk line's bounded
-  stages; a one-chunk piece with `louvain`/`leiden` holds the piece's graph
-  clustering and NCV basis and may peak like a monolith run of that piece.
+  `louvain` and `leiden` need the shared clusters across chunks, so a cut
+  piece runs as one chunk with a warning that states its estimated peak and
+  stops only when that estimate is above the available memory, whether the
+  run has one piece or several. An `mrf`/`none` one-chunk piece keeps the
+  chunk line's bounded stages; a one-chunk piece with `louvain`/`leiden` holds
+  the piece's graph clustering and NCV basis and may peak like a full-piece
+  run of that piece.
 - **Measuring.** `BAYSOR_CHUNK_MEM_TRACE=1` makes a chunked run log the peak
   RSS of every stage (`Memory stage '<stage>' ...`) and its own true run peak
   in `run_info.json`; each stage resets the process's high-water mark, so
   without the trace `/usr/bin/time` is exact.
 
-A chunked or multi-piece `--dry-run` prints the plan: first the routing line of every piece
-that runs as one chunk because its monolith estimate is above `--memory-limit`
-(`Piece N runs as one chunk: its monolith estimate X is above --memory-limit
-Y.`), then per chunk the predicted initial cells, the predicted peak and the
-stage that binds it, the EM residency (what the noise and MRF fits are expected
-to keep in memory under the limit; a real run logs instead the residency the
-fits choose), the piece-wide stages' peaks and the estimated scratch space:
+`--dry-run` prints the plan of the run that will execute: per chunk the
+predicted initial cells, the predicted peak and the stage that binds it, the
+EM residency (what the noise and MRF fits are expected to keep in memory under
+the limit; a real run logs instead the residency the fits choose), the
+piece-wide stages' peaks and the estimated scratch space:
 
 ```
 chunk  component  core molecules  halo molecules  initial cells  predicted peak  binding stage
@@ -807,9 +803,9 @@ are computed per piece and cannot be compared across pieces.
 - **Errors and exit codes.** With `-p` a failed report, a failed optional
   polygon stage or a failed piece ends with exit code 3 and keeps the scratch
   so `--resume` can redo the failed step. With `louvain`/`leiden`, a cut piece
-  of a multi-piece run runs as one chunk with a warning stating its estimated
-  peak and stops only if that estimate exceeds available memory; a single
-  piece cut into chunks falls back to the monolith with a warning, as before.
+  runs as one chunk with a warning stating its estimated peak and stops only
+  if that estimate exceeds available memory, for a single piece and a
+  multi-piece run alike.
 - **`--dry-run`** of a multi-piece dataset prints the chunk plan of the run
   that will execute (one chunk per small piece, cuts of large pieces, predicted
   peaks and scratch estimate), not a separate split plan.

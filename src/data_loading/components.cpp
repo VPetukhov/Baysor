@@ -1173,6 +1173,53 @@ ComponentDetection detect_components(const DensityGrid& grid_all, const FineGrid
     return det;
 }
 
+ComponentDetection single_piece_detection(const DensityGrid& grid) {
+    ComponentDetection det;
+    det.grid = grid;
+    det.map.base_bin = grid.base_bin;
+    det.map.level = grid.level;
+    det.map.origin_x = grid.origin_x;
+    det.map.origin_y = grid.origin_y;
+    det.map.nx = grid.nx;
+    det.map.ny = grid.ny;
+    const std::size_t n = grid.counts.size();
+    if (n == 0 || grid.n_molecules() == 0) {
+        det.map.nx = det.map.ny = 0;
+        return det;
+    }
+    det.map.n_components = 1;
+    det.map.labels.assign(n, 1);
+    const double bin = grid.bin_size();
+    bool any = false;
+    double min_x = 0, max_x = 0, min_y = 0, max_y = 0;
+    for (std::int64_t j = 0; j < grid.ny; ++j) {
+        for (std::int64_t i = 0; i < grid.nx; ++i) {
+            const std::size_t b = static_cast<std::size_t>(j * grid.nx + i);
+            if (grid.counts[b] <= 0) continue;
+            const double x0 = static_cast<double>(grid.origin_x + i) * bin;
+            const double y0 = static_cast<double>(grid.origin_y + j) * bin;
+            if (!any) {
+                min_x = x0; max_x = x0 + bin;
+                min_y = y0; max_y = y0 + bin;
+                any = true;
+            } else {
+                min_x = std::min(min_x, x0); max_x = std::max(max_x, x0 + bin);
+                min_y = std::min(min_y, y0); max_y = std::max(max_y, y0 + bin);
+            }
+        }
+    }
+    det.components.resize(1);
+    ComponentInfo& c = det.components[0];
+    c.id = 1;
+    c.n_molecules = grid.n_molecules();
+    c.n_tissue_molecules = c.n_molecules;
+    c.mol_box = BBox{min_x, min_y, max_x, max_y};
+    c.box = c.mol_box;
+    c.label_x = 0.5 * (min_x + max_x);
+    c.label_y = 0.5 * (min_y + max_y);
+    return det;
+}
+
 // ============================================================================
 // Diagnostics
 // ============================================================================

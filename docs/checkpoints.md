@@ -1,17 +1,18 @@
 # Checkpoints and resume
 
 A long `baysor run` that fails, runs out of memory, hits a scheduler time
-limit or is stopped with Ctrl-C keeps its progress. By default the run saves
-checkpoints, and `--resume` continues from the latest one:
+limit or is stopped with Ctrl-C keeps its progress in the [chunk
+scratch](output_files.md#chunk-scratch-files), and `--resume` continues from
+the kept finished chunks, stitch and finalisation fragments:
 
 ```bash
 baysor run -c config.toml -o out molecules.parquet            # interrupted
 baysor run -c config.toml -o out molecules.parquet --resume   # continues
 ```
 
-When a run stops after a checkpoint was saved, its last log message gives the
-exact command to resume. A resumed run gives the same output files as a run
-that was never interrupted, byte for byte.
+When a run stops, its last log message gives the exact command to resume. A
+resumed run gives the same output files as a run that was never interrupted,
+byte for byte.
 
 ## When checkpoints are saved
 
@@ -48,9 +49,11 @@ each finished chunk's segmentation is a result file of its own in the
 chunk whose result is complete and was written with the same store, parameters
 and options, and segments only the others. A result written by another run
 (another store, other parameters or options) is reported as a mismatch instead
-of being reused, and a truncated file is segmented again. The checkpoint inside
-the BMM iteration loop is for a monolith run only: in a multi-piece or chunked
-run the resume unit is a chunk.
+of being reused, and a truncated file is segmented again. There is no
+checkpoint inside a piece's segmentation loop: the resume unit is a chunk.
+The `--checkpoint-interval`, `--checkpoint-dir`, `--keep-checkpoints` and
+`--no-checkpoints` options are accepted for now and have no effect on a run;
+the checkpoint file below is no longer written.
 
 The same applies to the two steps after the segmentation: the stitch
 and a chunk's finalisation fragments (its cells, polygons, report summary and
