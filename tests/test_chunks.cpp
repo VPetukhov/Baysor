@@ -335,7 +335,7 @@ TEST(ChunksPlanner, EmptyBinsCarryTheLabelOfTheirNearestOccupiedBin) {
 
 // The study slides of the chunk-geometry study: for every cell (a slide grid
 // at one molecule budget) the plan at the cap (target = budget) and at the
-// three target fractions the study used (0.9 is the default --chunk-target).
+// three target fractions the study used (0.9 is kChunkSoftTarget, the planner default).
 // Every chunk fits the cap, the cores cover the piece and the count is at
 // least ceil(mass / target). On the cell marked `soft_target` the plan is
 // also a pure function of the grids, every chunk holds molecules and no cut

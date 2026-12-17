@@ -364,7 +364,7 @@ ChunkPreparation prepare_chunks(
         single_chunk_components.end());
     const std::int64_t target = std::max<std::int64_t>(
         1, static_cast<std::int64_t>(std::llround(
-               opts.chunks.target * static_cast<double>(core_cap))));
+               kChunkSoftTarget * static_cast<double>(core_cap))));
     const std::int64_t plan_target = target;
     ChunkParams params;
     params.molecule_budget = core_cap;

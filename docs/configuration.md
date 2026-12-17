@@ -172,7 +172,6 @@ cross a seam and writes the piece's merged outputs.
 | --- | --- | --- | --- |
 | `memory_limit` | string | `"6G"` | Memory limit of one chunk; a plain number is GiB, `B`/`K`/`M`/`G`/`T` suffixes are accepted; `--memory-limit`. |
 | `molecules` | int | `0` | Molecules in a chunk core, the hard core cap; `0` derives it from `memory_limit`, an explicit value overrides it without lifting the cap on core + halo. Config key only: there is no CLI flag. |
-| `target` | float | `0.9` | Target core as a fraction of the derived core cap; the seams may move mass up to the cap; `1` targets the cap (`--chunk-target`). |
 | `keep_scratch` | bool | `false` | Keep the store when it is no longer needed; `--keep-scratch`. |
 | `halo` | float | `-1` | Halo size in coordinate units; negative means `6 x scale`. Config key only: there is no CLI flag. |
 | `prior_cells` | bool | `true` | Snap every eligible prior cell whole into one chunk and prefer seams that cross few prior cells; `false` restores the geometric rule (`--no-chunk-prior-cells`). |

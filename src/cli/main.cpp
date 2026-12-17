@@ -568,10 +568,6 @@ void register_subcommands(CLI::App& app, CliArgs& args, RunOptions& opts, bool h
         ->check(checked_value([](const std::string& value) {
             parse_memory_size(value, "--memory-limit");
         }));
-    opts_run->add_option("--chunk-target", opts.chunks.target,
-        "Target size of a chunk core as a fraction of the memory limit's core cap (default "
-        "0.9): the plan aims below the cap so the seams can move mass up to the cap; 1 "
-        "targets the cap itself");
     opts_run->add_option("--chunk-scratch", opts.chunks.scratch,
         "Scratch directory of the chunk store (default: <output>/chunks); flag only, "
         "no config key");

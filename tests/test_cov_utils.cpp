@@ -737,6 +737,7 @@ TEST(ConfigValues, RemovedChunkAndComponentKeysAreRejected) {
     } cases[] = {
         {"[chunks]\nscratch = \"/tmp/scratch\"\n", "scratch"},
         {"[chunks]\nenabled = false\n", "enabled"},
+        {"[chunks]\ntarget = 0.8\n", "target"},
     };
     for (const auto& c : cases) {
         EXPECT_THROW_MSG(load_config_text(c.toml), std::runtime_error,
@@ -772,6 +773,14 @@ TEST(ConfigValues, NoChunksFlagAndKeyAreRemoved) {
         tmp, "run '" + tmp.write("m.csv", "x,y,gene\n0,0,G1\n") + "' -s 5 -m 1 --no-chunks");
     EXPECT_NE(r.exit_code, 0);
     EXPECT_NE(r.all().find("--no-chunks"), std::string::npos) << r.all();
+}
+
+TEST(ConfigValues, ChunkTargetFlagIsRemoved) {
+    baysor_test::TempDir tmp("chunk_target_removed");
+    const auto r = baysor_test::cli::run_cli(
+        tmp, "run '" + tmp.write("m.csv", "x,y,gene\n0,0,G1\n") + "' -s 5 -m 1 --chunk-target 1");
+    EXPECT_NE(r.exit_code, 0);
+    EXPECT_NE(r.all().find("--chunk-target"), std::string::npos) << r.all();
 }
 
 TEST(ConfigValues, NonIntegralOutOfRangeAndMalformedValuesAreRejected) {

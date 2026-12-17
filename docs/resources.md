@@ -610,10 +610,10 @@ chunks.
   balanced by a Lagrangian per-row penalty. A seam is only admissible when it
   keeps the strip's chunk count, and a leaf-sized side may not become a sliver
   (occupied-bbox aspect ≤ 2.5), else the straight cut is used.
-- **Soft target.** The number of chunks comes from `--chunk-target`
-  (default 0.9) × the core cap, and the seams may move mass between chunks as
-  long as every chunk core stays within the cap and every chunk keeps at least
-  40 % of its target; `--chunk-target 1` targets the cap itself. A region whose
+- **Soft target.** The number of chunks comes from the planner's fixed 0.9 ×
+  the core cap, and the seams may move mass between chunks as long as every
+  chunk core stays within the cap and every chunk keeps at least 40 % of its
+  target. A region whose
   planned chunks are over-full (more mass than the cap holds, or an average
   mass more than halfway from the soft target to the cap, so its cuts have no
   room for the seams) gets the chunks the target asks for

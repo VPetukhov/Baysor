@@ -134,9 +134,8 @@ TEST(ChunkMemoryModel, MemorySizeGrammarAndCoreCapOverride) {
     baysor_test::TempDir dir("chunk_memory");
     const RunOptions cfg = load_config(dir.write(
         "cfg.toml",
-        "[chunks]\nmemory_limit = \"2G\"\ntarget = 0.9\n"));
+        "[chunks]\nmemory_limit = \"2G\"\n"));
     EXPECT_EQ(cfg.chunks.memory_limit, 2 * kGiB);
-    EXPECT_DOUBLE_EQ(cfg.chunks.target, 0.9);
 
     // The core cap of the plan: [chunks] molecules when given, else the limit's cap.
     ChunkOptions opts;

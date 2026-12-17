@@ -409,8 +409,8 @@ struct ChunkParams {
     std::int64_t molecule_budget = 16'000'000;
     /// The soft target size of a chunk core in molecules: the plan aims at
     /// `ceil(mass / target_molecules)` chunks and lets the seams move mass up
-    /// to `molecule_budget` per chunk (the target is a fraction of the cap
-    /// set by the memory limit). 0 aims at the cap itself.
+    /// to `molecule_budget` per chunk. The run sets it to
+    /// kChunkSoftTarget x the core cap; 0 aims at the cap itself.
     std::int64_t target_molecules = 0;
     /// The memory limit's cap on a chunk's rows (core + halo): after the exact
     /// halo, a chunk whose core + halo exceeds it is split again. 0 disables
@@ -438,6 +438,9 @@ struct ChunkParams {
 /// (h = kChunkHaloFactor x scale unless ChunkParams::halo_um is set).
 inline constexpr double kChunkBinUm = 16.0;
 inline constexpr double kChunkHaloFactor = 6.0;
+/// The soft target of a chunk core as a fraction of the core cap: the plan
+/// aims below the cap so the seams can move mass up to it.
+inline constexpr double kChunkSoftTarget = 0.9;
 
 /// The largest share of the chunk budget one prior cell may take to be snapped
 /// whole: a cell above it could push a chunk over the cap by itself and is

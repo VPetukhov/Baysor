@@ -1746,7 +1746,7 @@ static ChunkPlan plan_chunks_impl(const ChunkGrid& grid, const ChunkParams& para
                 replanned_params.molecule_budget = calibrated;
                 replanned_params.target_molecules = std::max<std::int64_t>(
                     1, std::min(target, static_cast<std::int64_t>(std::floor(
-                                            0.9 * static_cast<double>(calibrated)))));
+                                            kChunkSoftTarget * static_cast<double>(calibrated)))));
                 ChunkPlan replanned = plan_chunks_impl(
                     grid, replanned_params, scale, prior_cells, false);
                 replanned.params = params;

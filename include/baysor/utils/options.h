@@ -147,11 +147,6 @@ struct ChunkOptions {
     /// key only (no CLI flag); an explicit value overrides the derived core
     /// cap, but never the memory limit's cap on core + halo.
     std::int64_t molecules = 0;
-    /// The soft target size of a chunk core as a fraction of the core cap
-    /// (`--chunk-target`, `[chunks] target`): the plan aims below the cap so
-    /// the seams can move mass up to the cap. 0.9 by default; 1.0 targets the
-    /// cap itself.
-    double target = 0.9;
     /// Scratch directory of the store from `--chunk-scratch` (CLI only, no
     /// config key); empty = <output>/chunks.
     std::string scratch;

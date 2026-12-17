@@ -67,7 +67,6 @@ mask = true # Remove the ambient-RNA cloud from the tissue map before linking th
 [chunks]
 memory_limit = "6G" # Memory limit of one chunk; a plain number is GiB, B/K/M/G/T suffixes are accepted
 molecules = 0 # Molecules in a chunk core; 0 derives it from memory_limit; config key only (overrides the derived size)
-target = 0.9 # Target core as a fraction of the derived core cap
 keep_scratch = false # Keep the chunk scratch after a successful run
 halo = -1.0 # Halo size in micrometres; negative means 6 x scale
 prior_cells = true # Keep every eligible prior cell whole in one chunk (--no-chunk-prior-cells sets false)
