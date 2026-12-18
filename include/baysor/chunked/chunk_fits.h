@@ -119,6 +119,15 @@ struct ChunkProcessingRows {
 ChunkProcessingRows load_chunk_processing_rows(const ChunkStore& store,
                                                const std::string& dir, int chunk_id,
                                                bool processing_order = true);
+/// The `.nbr` row map of one chunk: the core flag and the store row of every
+/// row, both in the chunk's processing (spatial) order.
+struct ChunkProcessingRowOrder {
+    std::vector<std::uint8_t> core;
+    std::vector<std::int32_t> store_row;
+};
+ChunkProcessingRowOrder load_chunk_processing_row_order(const std::string& dir, int chunk_id,
+                                                        std::int64_t expected_rows,
+                                                        std::int64_t expected_core);
 std::vector<double> read_chunk_confidence(const std::string& dir, int chunk_id,
                                           std::int64_t n);
 

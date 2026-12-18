@@ -610,6 +610,35 @@ ChunkProcessingRows load_chunk_processing_rows(const ChunkStore& store,
     return rows;
 }
 
+ChunkProcessingRowOrder load_chunk_processing_row_order(const std::string& dir, int chunk_id,
+                                                        std::int64_t expected_rows,
+                                                        std::int64_t expected_core) {
+    ChunkProcessingRowOrder out;
+    NbrFile file(chunk_nbr_path(dir, chunk_id));
+    const NbrHeader& h = file.header();
+    if (h.chunk_id != chunk_id) {
+        throw std::runtime_error("chunk fits: '" + file.path() + "' belongs to chunk " +
+                                 std::to_string(h.chunk_id) + ", not " + std::to_string(chunk_id));
+    }
+    if (h.n_rows != expected_rows || h.n_core != expected_core) {
+        throw std::runtime_error("chunk fits: '" + file.path() + "' has " +
+                                 std::to_string(h.n_rows) + " rows and " +
+                                 std::to_string(h.n_core) + " core rows, expected " +
+                                 std::to_string(expected_rows) + " and " +
+                                 std::to_string(expected_core));
+    }
+    if (h.n_rows > 0) {
+        file.read(h.core_offset, 0, h.n_rows, &out.core);
+        file.read(h.row_offset, 0, h.n_rows, &out.store_row);
+    }
+    for (int row : out.store_row) {
+        if (row < 0 || row >= h.n_rows) {
+            throw std::runtime_error("chunk fits: '" + file.path() + "' has a bad store row");
+        }
+    }
+    return out;
+}
+
 namespace {
 
 /// The phase-1 arrays a one-chunk piece keeps for its noise fit: they are the
