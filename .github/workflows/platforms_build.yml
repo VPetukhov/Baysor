@@ -73,9 +73,13 @@ jobs:
           ref: ${{ env.VCPKG_GIT_REF }}
           path: .vcpkg
 
+      # Restore and save are separate so that the cache is also written after
+      # a failed build: a cold Windows run rebuilds the vcpkg dependencies
+      # (about 70 minutes), a cached one only the changed C++ sources.
       - name: Restore vcpkg binary cache
         if: runner.os == 'Windows'
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
+        id: vcpkg-cache
         with:
           path: .vcpkg-bincache
           key: ${{ runner.os }}-${{ matrix.triplet }}-vcpkg-${{ env.VCPKG_GIT_REF }}-${{ hashFiles('vcpkg.json', 'vcpkg-configuration.json', 'packaging/vcpkg-overlay-ports/**') }}
@@ -148,6 +152,13 @@ jobs:
           path: .vcpkg/buildtrees/**/*.log
           if-no-files-found: ignore
           retention-days: 7
+
+      - name: Save vcpkg binary cache
+        if: always() && runner.os == 'Windows'
+        uses: actions/cache/save@v4
+        with:
+          path: .vcpkg-bincache
+          key: ${{ steps.vcpkg-cache.outputs.cache-primary-key }}
 
   ubuntu_tests:
     name: Ubuntu tests
