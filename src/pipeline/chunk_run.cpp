@@ -300,9 +300,11 @@ ChunkPreparation prepare_chunks(
                                                cells_per_row, tissue.n_dims, tissue.n_genes,
                                                &model_inputs);
     // The smallest workable limit is the largest of the per-chunk minimum
-    // and the piece-wide stages' peaks of the piece: the whole-piece one
-    // chunk the one model predicts. A lower limit cannot run the piece at
-    // any chunking: the piece-wide stages would exceed it.
+    // and the section-wide stages charged on what they hold for the section:
+    // fixed blocks, prior-label tables, section cells, at most the bounded
+    // samples, and streamed work on the smallest chunk the planner may make
+    // at that limit. The per-chunk stages are never charged on the whole
+    // section's rows: a large section is cut into those chunks.
     {
         ChunkMinMemoryLimit need = chunk_min_memory_limit(
             1, cells_per_row, tissue.n_dims, tissue.n_genes, &model_inputs);

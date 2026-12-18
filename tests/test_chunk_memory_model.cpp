@@ -555,4 +555,61 @@ TEST(ChunkMemoryModel, OneSectionOneChunkReportIsSampledOnlyByTheModelBudget) {
     }
 }
 
+
+// The minimum of a large section is not the whole-section one-chunk
+// prediction: the per-chunk stages are charged on the smallest chunk the
+// planner may make at that limit, never on the section's rows; only the
+// section-wide stages are charged on what they hold for the section. For a
+// 40 M-row section in 2D and 3D the minimum is therefore far below the
+// one-chunk phase-1 prediction and equals the largest section-wide stage
+// (here the count matrices' per-cell output state).
+TEST(ChunkMemoryModel, LargeSectionMinimumIsNotTheOneChunkPrediction) {
+    constexpr std::int64_t rows = 40'000'000;
+    constexpr double cpr = 0.03;
+    constexpr int genes = 315;
+    ChunkModelInputs inputs;
+    inputs.n_genes = genes;
+    for (int dims : {2, 3}) {
+        inputs.dims = dims;
+        const ChunkMinMemoryLimit per_chunk =
+            chunk_min_memory_limit(1, cpr, dims, genes, &inputs);
+        const ChunkMinMemoryLimit section =
+            chunk_min_memory_limit_for_section(rows, cpr, dims, genes, 0, inputs);
+        ASSERT_NE(section.stage, nullptr);
+        EXPECT_GT(section.bytes, per_chunk.bytes);
+        EXPECT_STREQ(section.stage->stage, "count matrices");
+        const std::int64_t section_cells =
+            static_cast<std::int64_t>(std::ceil(cpr * static_cast<double>(rows)));
+        // The count matrices output stream holds state per cell, not per
+        // section row: its peak is its floor plus the cell term.
+        const ChunkStageModel& count = chunk_stage_model("count matrices");
+        const std::int64_t expected =
+            chunk_stage_fixed_bytes(count, genes) +
+            static_cast<std::int64_t>(std::llround(count.bytes_per_cell *
+                                                   static_cast<double>(section_cells)));
+        EXPECT_EQ(section.bytes, expected);
+        // The whole-section one-chunk plan is far above it (phase 1).
+        ChunkPlan one;
+        ChunkInfo chunk;
+        chunk.id = 1;
+        chunk.section = 1;
+        chunk.core_molecules = rows;
+        one.chunks.push_back(chunk);
+        const ChunkPlanPrediction predicted =
+            predict_chunk_peaks(one, inputs, cpr, static_cast<std::int64_t>(8) << 30);
+        EXPECT_GT(predicted.whole.bytes, section.bytes * 4);
+        // The streamed chunk terms in the minimum are charged on the smallest
+        // chunk the planner may make at that limit, not on the section's rows:
+        // even the streamed fit's section-wide fixed/bounded part fits below
+        // the minimum.
+        const std::int64_t row_cap =
+            chunk_row_cap(static_cast<double>(section.bytes), cpr, dims, genes, &inputs);
+        ASSERT_GT(row_cap, 0);
+        EXPECT_LT(row_cap, rows);
+        const ChunkStageModel& ncv = chunk_stage_model("NCV fit");
+        const std::int64_t ncv_peak =
+            chunk_stage_peak_bytes(ncv, rows, section_cells, dims, genes, 1, false, 0, 1);
+        EXPECT_LE(ncv_peak, section.bytes);
+    }
+}
 }  // namespace
