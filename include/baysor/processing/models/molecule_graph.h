@@ -52,6 +52,13 @@
 #include <emmintrin.h>
 #endif
 
+// MSVC has no __builtin_expect; GCC and Clang keep the branch hint.
+#if defined(__GNUC__) || defined(__clang__)
+#define BAYSOR_EXPECT(cond, likely) __builtin_expect((cond), (likely))
+#else
+#define BAYSOR_EXPECT(cond, likely) (cond)
+#endif
+
 namespace baysor {
 
 namespace detail {
@@ -81,9 +88,9 @@ public:
         }
     }
     void inc(std::int64_t i, std::uint64_t by = 1) {
-        if (__builtin_expect(!wide(), 1)) {
+        if (BAYSOR_EXPECT(!wide(), 1)) {
             const std::uint64_t next = bytes_[static_cast<std::size_t>(i)] + by;
-            if (__builtin_expect(next <= 255, 1)) {
+            if (BAYSOR_EXPECT(next <= 255, 1)) {
                 bytes_[static_cast<std::size_t>(i)] = static_cast<std::uint8_t>(next);
                 return;
             }
@@ -92,7 +99,7 @@ public:
             return;
         }
         const std::uint64_t next = words_[static_cast<std::size_t>(i)] + by;
-        if (__builtin_expect(next <= std::numeric_limits<std::uint32_t>::max(), 1)) {
+        if (BAYSOR_EXPECT(next <= std::numeric_limits<std::uint32_t>::max(), 1)) {
             words_[static_cast<std::size_t>(i)] = static_cast<std::uint32_t>(next);
             return;
         }
@@ -735,3 +742,5 @@ private:
 };
 
 } // namespace baysor
+
+#undef BAYSOR_EXPECT
