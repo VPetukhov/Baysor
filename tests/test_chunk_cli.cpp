@@ -248,10 +248,11 @@ TEST(ChunkCli, OneChunkSectionOf3dDataWithCopiedMoleculesRunsAndWritesTheMonolit
     }
 }
 
-// E3 follow-up boundary: the minimum workable limit of a piece is the larger of
-// the per-chunk minimum and the piece-wide stages' peaks (the piece-wide
-// quantiles stage for this --skip-ncv-color field, 131.0 MiB). One MiB below it
-// is refused with the existing message; at the exact minimum the dry run plans.
+// E3 follow-up boundary: the minimum workable limit of a section is the larger
+// of the per-chunk minimum and the section-wide stages charged on what they
+// hold for it (the streamed quantiles stage for this --skip-ncv-color field,
+// about 130 MiB). One MiB below it is refused with the existing message; at
+// the exact minimum the dry run plans.
 TEST(ChunkCli, ABelowSectionMinimumLimitIsRefusedAndTheMinimumPlans) {
     TempDir tmp("chunk_small_limit");
     const std::string f = write_field(tmp, "field.csv", 20, 15, 14, 400);
