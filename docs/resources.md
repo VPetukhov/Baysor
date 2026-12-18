@@ -42,7 +42,7 @@ Chunk plan (dry run, written nowhere): 1 chunk for 129,786 molecules in 1 tissue
 Prior cells: 579; geometric seams cross 0; snapped whole 579; left with the geometric rule: 0 too large (0 box, 0 molecules), 0 crossing sections, 0 no stored molecules, 0 no chunk; 61,181 unassigned molecules keep the geometric rule.
 chunk  section  core molecules  halo molecules  initial cells  predicted peak  binding stage
  1  1  129,786  0  3,748  131 MiB  seg write
-Section-wide stages (chunk peak aside): store 101 MiB; stitch 98.7 MiB; cell stats 123 MiB; count matrices 125 MiB; molecule table 106 MiB; polygons 123 MiB; quantiles 140 MiB; noise fit 111 MiB; confidence 95.5 MiB; MRF fit 118 MiB; NCV fit 200 MiB; NCV calibration 111 MiB; NCV colours 124 MiB (binding: NCV fit).
+Section-wide stages (chunk peak aside): store 101 MiB; stitch 92.3 MiB; cell stats 117 MiB; count matrices 122 MiB; molecule table 109 MiB; polygons 117 MiB; quantiles 140 MiB; noise fit 118 MiB; confidence 107 MiB; MRF fit 125 MiB; NCV fit 200 MiB; NCV calibration 111 MiB; NCV colours 113 MiB (binding: NCV fit).
 Chunk scratch: about 36.3 MiB for 1 chunk file(s): ...
 Predicted peak RSS   200 MiB   (binding stage: NCV fit)
 Chunk verdict        fits: the run is predicted to peak at 200 MiB, within the available memory (46.8 GiB).
@@ -131,20 +131,21 @@ and the section's halo rows are used where the stage streams the chunks):
 |---|---:|---:|---:|---:|---:|---|---|
 | store | 99.4 MiB | 2.4 B | – | – | 2.24 kB per prior label | – | always |
 | report | 153.3 MiB | 238 B per sample row | – | – | 101 B | – | `--plot` |
-| stitch | 91.0 MiB | 62 B | – | – | – | – | always |
-| cell stats / polygons | 119.8 MiB | 17 B | – | – | 422 B | – | always |
-| count matrices | 120.6 MiB | 13 B | – | – | 724 B | – | always |
-| molecule table | 100.0 MiB | 24 B | – | – | – | – | always (+3.4 MiB per chunk stream) |
+| stitch | 91.0 MiB | – | – | – | 337 B | – | always |
+| cell stats | 114.2 MiB | – | 15.7 B | – | 127.6 B | – | always |
+| count matrices | 120.6 MiB | – | – | – | 540 B | – | always |
+| molecule table | 101.6 MiB | – | 21.7 B | – | – | – | always (+3.4 MiB per chunk stream) |
+| polygons | 114.2 MiB | – | 15.7 B | – | 127.6 B | – | always |
 | merge: sections | 120.0 MiB | – | – | – | 390 B | – | multi-section |
-| far distances | 97.6 MiB | – | 73 B | – | – | – | >1 chunk |
-| quantiles | 130.0 MiB | – | 81 B | – | – | – | always |
-| noise fit | 96.3 MiB | – | 95 B | – | 855 B | – | always |
-| confidence | 81.8 MiB | – | 102 B | – | 270 B | – | always |
-| initial cells | 106.1 MiB | – | 73 B | – | – | – | >1 chunk |
-| MRF profile fit | 107.6 MiB | 65 B | – | – | 486 B | 16.2 B x min(genes, 3000)² (dense only) | MRF |
-| NCV colour fit | 140.0 MiB + 34.0 MiB with a prior | 3.0 B | 184 B | 72.6 B | 293 B | 20.4 B x min(genes, 2500)² | colours on |
+| far distances | 107.2 MiB | – | 26.5 B | – | – | – | >1 chunk |
+| quantiles | 130.0 MiB | – | 80.8 B | – | – | – | always |
+| noise fit | 96.3 MiB | 2.0 B | 173 B | – | – | – | always |
+| confidence | 95.9 MiB | – | 88.8 B | – | – | – | always |
+| initial cells | 108.0 MiB | – | 46.3 B | – | – | – | >1 chunk |
+| MRF profile fit | 98.3 MiB | – | 202 B | – | – | 18.4 B x min(genes, 3000)² (dense only) | MRF |
+| NCV colour fit | 140.0 MiB + 34.0 MiB with a prior | 3.0 B | 184 B (capped at 10.1 M rows) | 72.6 B (capped at 668 k rows) | 293 B (capped at 197,742 cells) | 20.4 B x min(genes, 2500)² | colours on |
 | NCV calibration | 110.1 MiB | – | 10.4 B | – | – | – | fast colours |
-| NCV colours | 115.6 MiB | 63 B | – | – | 251 B | – | fast colours |
+| NCV colours | 97.2 MiB | – | 32.7 B | – | – | 90.8 B x min(rows, 2,000,000) bounded Lab sample | fast colours |
 | graph clustering | – | 3.99 kB | – | – | – | 337 B x genes² (dense only, <= 3000 genes) | Louvain/Leiden |
 
 `store` stores its tables per prior label (STORE-15); `--dry-run` charges it
@@ -161,16 +162,28 @@ The row cap for `--memory-limit` uses the per-chunk stage rows:
 the row-cap helper in `include/baysor/chunked/chunks.h` finds the largest
 number of core + halo rows every enabled per-chunk stage holds within the
 limit. The **minimum workable limit** is the larger of that per-chunk
-minimum (a one-row chunk) and the section-wide stages' peaks of the section — a
-whole-section one-chunk plan, the same numbers the chunk-plan prediction gives:
-the stage floors, cell, prior and largest-chunk-row terms are paid before any
-chunking can help, so a limit below them cannot run the section at any chunk
-size. A limit below it stops the run (and a dry run says so) with the
-smallest workable limit and the stage that sets it. With the default fast
-colours on the 130 k Xenium crop the smallest workable limit is about
-**200 MiB** (the section-wide NCV fit stage: 209,255,341 B in the example above,
-209,929,627 B with the identity prior command; the one-row `.seg` write floor
-alone is 113.6 MiB). The old monolith/row-only floor was about 241 MiB.
+minimum (a one-row chunk) and the section-wide stages charged on what they hold
+for the section: their fixed floors and gene blocks, the **store**'s per-prior-
+label tables, the output stages' per-cell state (cell statistics, polygons and
+the count matrices' cell names and attributes), and the bounded samples (the
+NCV colours' Lab map is fitted on at most 2 M rows; the NCV colour fit's
+anchor and streamed terms saturate at the measured whole-slide caps shown in
+the table). A streamed fit's working set is **not** charged on the section's
+rows: its largest-chunk-row term is paid on the smallest chunk the planner may
+make (one row) when the section has to be cut at that limit; a section that
+still fits one chunk pays its own rows in that chunk. Never are the per-chunk
+stages (phase 1, segmentation, NCV averaging/projection, `.seg` write and
+finalisation) charged on the whole section's rows. A limit below the minimum
+stops the run (and a dry run says so) with the smallest workable limit and the
+stage that sets it. With the default fast colours on the 130 k Xenium crop the
+smallest workable limit is still about **200 MiB** (the section-wide NCV fit
+stage: 209,929,627 B with the identity prior command; the one-row `.seg` write
+floor alone is 113.6 MiB). On the whole 37 M-molecule CosMx lung section with
+its 92,221 prior labels the minimum is **1,272,579,021 B (1,214 MiB)**, set by
+the count matrices' per-cell output state (121 MiB + 540 B per predicted initial
+cell), far below the one-chunk phase-1 prediction (10.27 GiB); the default
+6 GiB limit therefore plans 3 chunks instead of refusing the section. The old
+monolith/row-only floor was about 241 MiB.
 
 ### How accurate is it?
 
@@ -563,11 +576,15 @@ row cap; the smallest workable limit is the larger of the per-chunk minimum
 and the section-wide stages' peaks of the section (the section-wide NCV fit is the
 binding stage on the 130 k crop, about 200 MiB with the default fast colours;
 the one-row `.seg` write floor is 113.6 MiB). The once-per-section stages are
-evaluated at the section's rows (or its largest chunk's rows and halo rows where
-they stream chunks); the molecule table opens every chunk's row, `.seg` and
-`.fin` readers at once and is charged 3.4 MiB per chunk stream (the 116M
-58-chunk trace peaks at 301.5 MiB in that stage; the corrected row predicts
-300 MiB, ratio 1.00). The once-per-section stages do not change the chunk plan.
+evaluated at the section's rows, cells and prior labels, or at its largest
+chunk's rows where they stream chunks; a bounded sample is charged only up to
+its bound (the NCV colours' Lab map on min(rows, 2,000,000) rows), and the
+NCV colour fit's anchor, cell, halo and chunk terms saturate at the measured
+whole-slide caps (10.1 M chunk rows, 197,742 cells, 668 k halo rows). The
+molecule table opens every chunk's row, `.seg` and `.fin` readers at once and
+is charged 3.4 MiB per chunk stream (the 116M 58-chunk trace peaks at 301.5 MiB
+in that stage; the corrected row predicts 300 MiB, ratio 1.00). The
+once-per-section stages do not change the chunk plan.
 
 The store's tables are per prior label: 99.4 MiB + 2.42 B per core row +
 2.24 kB per prior label (the dry run charges it with the plan's prior-label

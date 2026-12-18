@@ -123,14 +123,31 @@ All notable changes to the C++ line of Baysor are documented here.
   in `include/baysor/chunked/chunks.h`; the row cap uses the enabled per-chunk
   stages and the smallest workable limit is the larger of the per-chunk
   one-row floor (about 114 MiB with the default fast colours, set by the
-  `.seg` write stage) and the section-wide stages' peaks of the section (about
-  200 MiB on the 130 k crop, set by the NCV fit stage); a limit below it is
-  refused. The molecule table output stage is charged 3.4 MiB per chunk
-  stream. A section cut into
-  many chunks is charged its halo rows in the section-wide fits, and a one-chunk
-  section is predicted at its section rows; every one-chunk and chunked row of the
-  E3 ladder is within predicted/measured 0.90-1.25. See
+  `.seg` write stage) and the section-wide stages charged on what they hold for
+  the section (about 200 MiB on the 130 k crop, set by the NCV fit stage; on
+  the whole 37 M-molecule CosMx lung section 1,214 MiB, set by the count
+  matrices' per-cell state). A limit below it is refused. The per-chunk stages
+  are never charged on the whole section's rows: a large section is cut into
+  chunks, and the streamed fits' chunk terms are charged on the smallest chunk
+  the planner may make; bounded samples (the NCV colours' Lab map on at most
+  2 M rows) stop at their bound; the NCV fit's anchor/cell/halo/chunk terms
+  saturate at their measured whole-slide caps; and the molecule table output
+  stage is charged 3.4 MiB per chunk stream. Every one-chunk and chunked row
+  of the E3 ladder is within predicted/measured 0.90-1.25. See
   [Large datasets and resources](https://kharchenkolab.github.io/Baysor/latest/resources/).
+
+- **Large sections plan again under the default and lower
+  `--memory-limit`.** The smallest workable limit now charges only the truly
+  section-wide stages on what they hold for the section (fixed blocks, store
+  prior-label tables, output per-cell state and bounded samples), never the
+  per-chunk stages at the section's row count. The whole CosMx lung section
+  (37 M molecules, 92 k prior labels) has a minimum of 1,214 MiB and plans
+  3 chunks at the default 6 GiB; its section-wide stage models were corrected
+  from whole-slide traces (count matrices per-cell state, streamed fits on the
+  largest chunk, capped NCV fit, bounded NCV colour sample). Dry-run
+  predictions, `run_info.json`/`sections.json` predicted peaks and the
+  minimum change; the E3 ladder predictions and every data output stay
+  identical.
 
 - **A single one-chunk section run through the chunk line looks like the
   monolith to the user.** Its prior diagnostics (the retained-label counts and
