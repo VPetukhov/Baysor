@@ -19,8 +19,8 @@ jobs:
           - name: Ubuntu 24.04
             os: ubuntu-24.04
             triplet: x64-linux
-          - name: macOS 14
-            os: macos-14
+          - name: macOS 15
+            os: macos-15
             triplet: arm64-osx
           - name: Windows 2022
             os: windows-2022
