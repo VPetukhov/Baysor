@@ -161,7 +161,8 @@ public:
         if (n_verts == 0) return MoleculeGraph();
 
         detail::RowCounter up(n_verts), low(n_verts), slots(n_verts);
-        detail::RowCounter far(n_verts), far_src(n_verts);
+        // `far_words`, not `far`: windows.h defines `far` as an empty macro.
+        detail::RowCounter far_words(n_verts), far_src(n_verts);
 
         IdxT prev_s = 0, prev_d = 0;
         for (std::int64_t e = 0; e < n_edges; ++e) {
@@ -181,8 +182,8 @@ public:
             low.inc(d);
             if (!unit) slots.inc(s);
             if (d - s > kDeltaMax) {
-                far.inc(s);
-                far.inc(d);
+                far_words.inc(s);
+                far_words.inc(d);
                 far_src.inc(s);
             }
         }
@@ -249,7 +250,7 @@ public:
                 ++lower_words;
                 if (q >= kQEsc) {
                     lower_words += 4;
-                    far.inc(d);
+                    far_words.inc(d);
                 }
             }
             words.inc(d, lower_words);
@@ -267,7 +268,7 @@ public:
         }
         if (wide_counts) {
             up.promote(); low.promote(); slots.promote();
-            far.promote(); far_src.promote(); words.promote();
+            far_words.promote(); far_src.promote(); words.promote();
         }
 
         std::int64_t n_blocks = (n_verts + kBlockRows - 1) / kBlockRows;
@@ -301,7 +302,7 @@ public:
             const std::uint64_t entries = up.get(i) + low.get(i);
             const std::uint64_t row_words = words.get(i);
             const std::uint64_t row_slots = slots.get(i);
-            const bool long_row = far.get(i) > 0 || entries > 127;
+            const bool long_row = far_words.get(i) > 0 || entries > 127;
             g.store_count(rec, static_cast<unsigned>(i & kBlockMask), 0, row_words);
             g.store_count(rec, static_cast<unsigned>(i & kBlockMask), 1,
                           entries | (long_row ? g.long_flag() : 0));
@@ -317,7 +318,7 @@ public:
         low.reset();
         words.reset();
         for (std::int64_t i = 0; i < n_verts; ++i)
-            far.set(i, up.get(i) + 4 * far_src.get(i));
+            far_words.set(i, up.get(i) + 4 * far_src.get(i));
         cur_src = -1;
         Cursor cs;
         std::uint64_t src_word = 0;
@@ -347,11 +348,11 @@ public:
 
             const Cursor cd = g.cursor(d);
             if (g.row_is_long(d)) {
-                std::uint64_t pos = far.get(d);
+                std::uint64_t pos = far_words.get(d);
                 g.write_entry(cd.word + pos, s - d, unit);
                 pos += entry_words;
                 if (!unit) pos += encode_back_offset(g.words_.data() + cd.word + pos, q);
-                far.set(d, pos);
+                far_words.set(d, pos);
             } else {
                 const std::uint64_t entries = g.entry_count_raw(d);
                 const std::uint64_t pos = up.get(d) + low.get(d);
