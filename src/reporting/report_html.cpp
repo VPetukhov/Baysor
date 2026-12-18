@@ -294,7 +294,8 @@ function initViewer(v){
     else if(p.length>=2){ var a=p[0],b=p[1]; g={t:'pinch',d0:Math.hypot(a.x-b.x,a.y-b.y)||1,m0:{x:(a.x+b.x)/2,y:(a.y+b.y)/2},s:s,tx:tx,ty:ty}; } }
   v._fit=fit;
   v.addEventListener('wheel',function(e){ e.preventDefault(); var p=rel(e); zoomAt(Math.exp(-e.deltaY*0.0015),p.x,p.y); },{passive:false});
-  v.addEventListener('pointerdown',function(e){ if(e.target.closest('.vctl')) return; if(e.pointerType==='mouse'&&e.target.closest('a')) return;
+  v.addEventListener('pointerdown',function(e){ if(e.target.closest('.vctl')) return; if(e.pointerType==='mouse'&&e.target.closest('a')) return;)JS"
+R"JS(
     // The captured pointer is delivered to the viewer, so the click never
     // reaches an inset box link on touch: remember the box under the finger.
     downLink=e.target.closest&&e.target.closest('svg.boxes a');
@@ -430,7 +431,8 @@ function initChart(box){
   clip.setAttribute('clip-path','url(#'+uid+')');
   svg.insertBefore(clip,polys[0]);
   var band=null, bandLabel=null;
-  if(D.b&&D.b.length>=2){
+  if(D.b&&D.b.length>=2){)JS"
+R"JS(
     band=document.createElementNS(NS,'rect');
     band.setAttribute('fill','#f28e2b'); band.setAttribute('fill-opacity','0.10');
     band.setAttribute('stroke','#f28e2b'); band.setAttribute('stroke-opacity','0.35');
