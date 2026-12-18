@@ -16,6 +16,13 @@ if(BAYSOR_EXPORT_COMPILE_COMMANDS)
 endif()
 include(GNUInstallDirs)
 
+# MSVC: math.h hides M_PI behind _USE_MATH_DEFINES, and windows.h (reached
+# through spdlog and other dependencies) defines min/max macros that break
+# std::min/std::max/std::clamp. No-ops for other compilers.
+if(MSVC)
+    add_compile_definitions(_USE_MATH_DEFINES NOMINMAX)
+endif()
+
 if(APPLE)
     foreach(_homebrew_prefix /opt/homebrew /usr/local)
         if(EXISTS "${_homebrew_prefix}")
