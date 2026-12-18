@@ -53,7 +53,7 @@ cluster_basis_sample_size = 100000 # louvain/leiden: maximal number of anchor mo
 [plotting]
 gene_composition_neighborhood = 0 # Neighborhood size for the neighborhood composition vectors (NCVs). 0: max(min(n_genes / 10, 400), min_molecules_per_cell, 3)
 max_z_slices = 10 # Number of z-layers used for 3D polygons; more distinct z values are binned into this many layers
-polygon_style = "legacy" # Polygons: smooth, compact, strict or legacy (Baysor 0.9 per-cell hulls)
+polygon_style = "compact" # Polygons: compact (default) or strict
 ncv_method = "fast" # NCV colours: fast, full or no
 image_pixel_size = 0.0 # Pixel size of the stain images, micrometres; required with --image
 image_origin_x = 0.0 # Molecule coordinates of the stain image's corner (pixel 0,0)

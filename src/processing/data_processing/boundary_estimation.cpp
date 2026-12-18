@@ -1,5 +1,4 @@
 #include "baysor/processing/data_processing/boundary_estimation.h"
-#include "baysor/processing/data_processing/boundary_estimation_internal.h"
 
 #include "baysor/processing/data_processing/triangulation.h"
 #include "baysor/processing/utils/stats.h"
@@ -37,11 +36,11 @@ void check_partition_polygon_size(std::int64_t n_molecules, std::int64_t n_faces
     constexpr std::int64_t k_max = std::numeric_limits<int>::max();
     if (n_molecules > k_max || 6 * n_faces > k_max) {
         throw std::length_error(
-            "the partition cell polygons (polygon_style smooth, compact or strict) keep vertex and "
+            "the partition cell polygons (polygon_style compact or strict) keep vertex and "
             "triangle ids and their adjacency offsets in 32-bit integers: this call has " +
             std::to_string(n_molecules) + " molecules and " + std::to_string(n_faces) +
             " triangles, more than the " + std::to_string(k_max / 6) +
-            " adjacency entries they can hold. Use polygon_style = \"legacy\" or split the slide.");
+            " adjacency entries they can hold. Split the slide into smaller pieces.");
     }
 }
 
@@ -49,21 +48,9 @@ void check_partition_polygon_size(std::int64_t n_molecules, std::int64_t n_faces
 
 namespace {
 
-using BBox = internal::BoundaryBox; // xmin, xmax, ymin, ymax
-using Edge = std::pair<int, int>;
-using Triangle = std::array<int, 3>;
-
 using CgalKernel = CGAL::Exact_predicates_inexact_constructions_kernel;
 using CgalVertexBase = CGAL::Triangulation_vertex_base_with_info_2<int, CgalKernel>;
-using CgalFaceBase = CGAL::Triangulation_face_base_2<CgalKernel>;
-using CgalTds = CGAL::Triangulation_data_structure_2<CgalVertexBase, CgalFaceBase>;
-using CgalDelaunay = CGAL::Delaunay_triangulation_2<CgalKernel, CgalTds>;
 using CgalPoint = CgalKernel::Point_2;
-using CgalPointWithInfo = std::pair<CgalPoint, int>;
-
-inline Edge canonical_edge(int a, int b) {
-    return {std::min(a, b), std::max(a, b)};
-}
 
 // Rotate to the smallest vertex and fix the direction.
 void canonicalize_polygon(Eigen::MatrixXd& p) {
@@ -151,348 +138,6 @@ Eigen::MatrixXd subset_columns(const Eigen::MatrixXd& mat, const std::vector<Idx
         out.col(i) = mat.col(ids[static_cast<std::size_t>(i)]);
     }
     return out;
-}
-
-/// The bounding box of every cell from the cell's molecule ids (one pass over
-/// the rows, in cell order).
-template<class IdxT>
-std::vector<BBox> boundary_boxes_per_cell(
-    const Eigen::MatrixXd& pos_data,
-    const std::vector<std::vector<IdxT>>& ids_per_cell
-) {
-    const int max_label = static_cast<int>(ids_per_cell.size());
-    std::vector<BBox> bboxes(max_label, {
-        std::numeric_limits<double>::infinity(),
-        -std::numeric_limits<double>::infinity(),
-        std::numeric_limits<double>::infinity(),
-        -std::numeric_limits<double>::infinity()
-    });
-
-    for (int cid = 0; cid < max_label; ++cid) {
-        const auto& ids = ids_per_cell[static_cast<std::size_t>(cid)];
-        if (ids.empty()) continue;
-        for (IdxT idx : ids) {
-            const double x = pos_data(0, idx);
-            const double y = pos_data(1, idx);
-            bboxes[cid][0] = std::min(bboxes[cid][0], x);
-            bboxes[cid][1] = std::max(bboxes[cid][1], x);
-            bboxes[cid][2] = std::min(bboxes[cid][2], y);
-            bboxes[cid][3] = std::max(bboxes[cid][3], y);
-        }
-    }
-
-    return bboxes;
-}
-
-int get_n_points_in_triangle(const Eigen::MatrixXd& points, const Eigen::Matrix<double, 2, 3>& tri) {
-    if (points.cols() == 0) return 0;
-
-    const Eigen::Vector2d a = tri.col(0);
-    const Eigen::Vector2d v0 = tri.col(2) - a;
-    const Eigen::Vector2d v1 = tri.col(1) - a;
-
-    const double dot00 = v0.dot(v0);
-    const double dot01 = v0.dot(v1);
-    const double dot11 = v1.dot(v1);
-    const double denom = dot00 * dot11 - dot01 * dot01;
-    if (std::abs(denom) < 1e-12) return 0;
-    const double inv_denom = 1.0 / denom;
-
-    int n_inner = 0;
-    for (int i = 0; i < points.cols(); ++i) {
-        const Eigen::Vector2d v2 = points.col(i) - a;
-        const double dot02 = v0.dot(v2);
-        const double dot12 = v1.dot(v2);
-        const double u = (dot11 * dot02 - dot01 * dot12) * inv_denom;
-        const double v = (dot00 * dot12 - dot01 * dot02) * inv_denom;
-        if ((u >= 0.0) && (v >= 0.0) && (u + v < 1.0)) {
-            ++n_inner;
-        }
-    }
-    return n_inner;
-}
-
-std::vector<Triangle> extract_triangle_verts(CgalDelaunay& dt) {
-    std::vector<Triangle> triangles;
-    triangles.reserve(static_cast<size_t>(dt.number_of_faces()));
-    for (auto fit = dt.finite_faces_begin(); fit != dt.finite_faces_end(); ++fit) {
-        triangles.push_back({fit->vertex(0)->info(), fit->vertex(1)->info(), fit->vertex(2)->info()});
-    }
-    return triangles;
-}
-
-} // namespace
-
-namespace internal {
-
-std::vector<Edge> find_border_without_admixture(
-    const std::vector<Triangle>& triangles,
-    const Eigen::MatrixXd& pos_data,
-    const Eigen::MatrixXd& non_cell_pos,
-    int max_iters
-) {
-    const int n_tri = static_cast<int>(triangles.size());
-    // Dense edge counts: the filter loop never hashes an edge.
-    std::vector<std::pair<Edge, int>> refs;
-    refs.reserve(static_cast<std::size_t>(n_tri) * 3);
-    int max_vertex = -1;
-    for (int i = 0; i < n_tri; ++i) {
-        const auto& t = triangles[static_cast<std::size_t>(i)];
-        const Edge e[3] = {canonical_edge(t[0], t[1]), canonical_edge(t[1], t[2]),
-                           canonical_edge(t[2], t[0])};
-        for (int k = 0; k < 3; ++k) refs.push_back({e[k], 3 * i + k});
-        max_vertex = std::max({max_vertex, t[0], t[1], t[2]});
-    }
-    std::sort(refs.begin(), refs.end());
-    std::vector<Edge> unique_edges;
-    std::vector<int> edge_id(static_cast<std::size_t>(n_tri) * 3);
-    for (const auto& [e, slot] : refs) {
-        if (unique_edges.empty() || unique_edges.back() != e) unique_edges.push_back(e);
-        edge_id[static_cast<std::size_t>(slot)] = static_cast<int>(unique_edges.size()) - 1;
-    }
-    std::vector<int> edge_counts(unique_edges.size(), 0);
-    for (int id : edge_id) ++edge_counts[static_cast<std::size_t>(id)];
-    std::vector<int> n_borders_per_node(static_cast<std::size_t>(std::max(max_vertex + 1, 0)), 0);
-    for (std::size_t id = 0; id < unique_edges.size(); ++id) {
-        if (edge_counts[id] != 1) continue;
-        ++n_borders_per_node[static_cast<std::size_t>(unique_edges[id].first)];
-        ++n_borders_per_node[static_cast<std::size_t>(unique_edges[id].second)];
-    }
-    auto eid = [&](int i, int k) { return edge_id[static_cast<std::size_t>(i) * 3 + k]; };
-    std::vector<char> excluded(static_cast<std::size_t>(n_tri), 0);
-    // The admixture test depends only on the triangle's corners: once each.
-    std::vector<signed char> n_admix_per_tri(static_cast<std::size_t>(n_tri), -1);
-    for (int iter = 0; iter < max_iters; ++iter) {
-        bool converged = true;
-        for (int i = 0; i < n_tri; ++i) {
-            if (excluded[static_cast<std::size_t>(i)]) continue;
-            const int n_borders = (edge_counts[static_cast<std::size_t>(eid(i, 0))] == 1) +
-                                  (edge_counts[static_cast<std::size_t>(eid(i, 1))] == 1) +
-                                  (edge_counts[static_cast<std::size_t>(eid(i, 2))] == 1);
-            if (n_borders == 0 || n_borders > 1) continue;
-
-            if (n_admix_per_tri[static_cast<std::size_t>(i)] < 0) {
-                Eigen::Matrix<double, 2, 3> tri_pts;
-                for (int k = 0; k < 3; ++k) tri_pts.col(k) = pos_data.col(triangles[i][k]);
-                n_admix_per_tri[static_cast<std::size_t>(i)] = static_cast<signed char>(
-                    std::min(get_n_points_in_triangle(non_cell_pos, tri_pts), 127));
-            }
-            if (n_admix_per_tri[static_cast<std::size_t>(i)] <= 0) continue;
-
-            bool skip = false;
-            for (int k = 0; k < 3 && !skip; ++k) {
-                const int id = eid(i, k);
-                if (edge_counts[static_cast<std::size_t>(id)] != 2) continue;
-                const Edge& e = unique_edges[static_cast<std::size_t>(id)];
-                skip = n_borders_per_node[static_cast<std::size_t>(e.first)] == 2 &&
-                       n_borders_per_node[static_cast<std::size_t>(e.second)] == 2;
-            }
-            if (skip) continue;
-
-            converged = false;
-            excluded[static_cast<std::size_t>(i)] = 1;
-            for (int k = 0; k < 3; ++k) {
-                const int id = eid(i, k);
-                const Edge& e = unique_edges[static_cast<std::size_t>(id)];
-                const int c = --edge_counts[static_cast<std::size_t>(id)];
-                const int delta = c == 0 ? -1 : (c == 1 ? 1 : 0);
-                n_borders_per_node[static_cast<std::size_t>(e.first)] += delta;
-                n_borders_per_node[static_cast<std::size_t>(e.second)] += delta;
-            }
-        }
-        if (converged) break;
-        if (iter == max_iters - 1) {
-            spdlog::warn("Polygon filtering did not converge within {} iterations", max_iters);
-        }
-    }
-
-    std::vector<Edge> border_edges;
-    for (std::size_t id = 0; id < unique_edges.size(); ++id) {
-        if (edge_counts[id] == 1) border_edges.push_back(unique_edges[id]);
-    }
-    return border_edges;
-}
-
-std::vector<int> border_edges_to_poly(const std::vector<Edge>& border_edges, int max_border_len) {
-    if (border_edges.size() <= 2) return {};
-
-    int max_vertex = -1;
-    for (const auto& [a, b] : border_edges) max_vertex = std::max({max_vertex, a, b});
-    std::vector<std::pair<int, int>> adjacency(static_cast<std::size_t>(std::max(max_vertex + 1, 0)),
-                                               {-1, -1});
-    auto add_neighbour = [&](int v, int other) {
-        auto& a = adjacency[static_cast<std::size_t>(v)];
-        if (a.first < 0) a.first = other;
-        else a.second = other;
-    };
-    for (const auto& [a, b] : border_edges) {
-        add_neighbour(a, b);
-        add_neighbour(b, a);
-    }
-
-    int start = -1;
-    for (int v = 0; v <= max_vertex; ++v) {
-        if (adjacency[static_cast<std::size_t>(v)].first >= 0) {
-            start = v;
-            break;
-        }
-    }
-    if (start < 0) return {};
-    int cur = start;
-    int prev = -1;
-
-    std::vector<int> poly;
-    poly.reserve(border_edges.size() + 1);
-    poly.push_back(start);
-
-    for (int iter = 0; iter < max_border_len; ++iter) {
-        const auto [a, b] = adjacency[static_cast<std::size_t>(cur)];
-        const int next = (a == prev) ? b : a;
-        if (next < 0) return {};
-        prev = cur;
-        cur = next;
-        if (cur == start) {
-            return poly;
-        }
-        poly.push_back(cur);
-    }
-
-    spdlog::warn("Could not build a polygon border of size {}", border_edges.size());
-    return {};
-}
-
-} // namespace internal
-
-namespace {
-
-template<class IdxT>
-PolygonCollection build_polygons_for_cells(
-    const Eigen::MatrixXd& pos_data,
-    const std::vector<int>& cell_labels,
-    double offset_rel
-) {
-    const std::int64_t n = static_cast<std::int64_t>(pos_data.cols());
-    if (n < 3) return {};
-
-    const LabelSpace label_space = shift_labels(cell_labels);
-    const std::vector<int>& labels = *label_space.labels;
-    const int n_cells = label_space.n_cells;
-    if (n_cells <= 0) return {};
-
-    // Two-dimensional positions for the polygon stage. 2D data (the usual
-    // case) is read in place: the caller hands over a matrix of its own.
-    Eigen::MatrixXd pos2d_copy;
-    if (pos_data.rows() != 2) pos2d_copy = pos_data.topRows(2);
-    const Eigen::MatrixXd& pos2d = pos_data.rows() == 2 ? pos_data : pos2d_copy;
-    double mean_nn_distance = 0.0;
-    const Eigen::MatrixXd norm_pts = normalize_points(pos2d, nullptr, &mean_nn_distance);
-
-    auto mids_per_cell = split_ids<IdxT>(labels, n_cells);
-    auto bboxes = boundary_boxes_per_cell<IdxT>(pos2d, mids_per_cell);
-    auto ids_per_bbox = internal::extract_ids_per_bbox<IdxT>(pos2d, bboxes);
-
-    // The 1-/2-molecule and fallback padding: offset_rel times the mean
-    // second-neighbour distance of the jitter's kNN above.
-    const double offset = mean_nn_distance * offset_rel;
-
-    // Free-form polygon of one cell; empty if the estimation fails.
-    auto cell_polygon = [&](std::int64_t cid) -> Eigen::MatrixXd {
-        const auto& cell_ids = mids_per_cell[cid - 1];
-        if (cell_ids.size() == 1) {
-            const Eigen::Vector2d p = pos2d.col(cell_ids[0]);
-            Eigen::MatrixXd poly(2, 4);
-            poly.col(0) = p + Eigen::Vector2d(offset, 0.0);
-            poly.col(1) = p + Eigen::Vector2d(-offset, 0.0);
-            poly.col(2) = p + Eigen::Vector2d(0.0, offset);
-            poly.col(3) = p + Eigen::Vector2d(0.0, -offset);
-            return poly;
-        }
-        if (cell_ids.size() == 2) {
-            const Eigen::Vector2d p1 = pos2d.col(cell_ids[0]);
-            const Eigen::Vector2d p2 = pos2d.col(cell_ids[1]);
-            const Eigen::Vector2d center = (p1 + p2) / 2.0;
-            Eigen::MatrixXd poly(2, 4);
-            poly.col(0) = p1;
-            poly.col(1) = p2;
-            poly.col(2) = center + Eigen::Vector2d(offset, 0.0);
-            poly.col(3) = center + Eigen::Vector2d(-offset, 0.0);
-            return poly;
-        }
-
-        const auto& mids = ids_per_bbox[static_cast<std::size_t>(cid - 1)];
-        if (mids.empty()) return {};
-
-        const Eigen::MatrixXd bbox_pos = subset_columns<IdxT>(pos2d, mids);
-        const Eigen::MatrixXd bbox_norm = subset_columns<IdxT>(norm_pts, mids);
-
-        // Local (bbox) positions: bounded by the cell's bounding box.
-        const std::int64_t n_bbox = static_cast<std::int64_t>(mids.size());
-        std::vector<int> bbox_labels(static_cast<std::size_t>(n_bbox));
-        std::int64_t n_cell_pts = 0;
-        for (std::int64_t i = 0; i < n_bbox; ++i) {
-            bbox_labels[static_cast<std::size_t>(i)] =
-                labels[static_cast<std::size_t>(mids[static_cast<std::size_t>(i)])];
-            n_cell_pts += (bbox_labels[static_cast<std::size_t>(i)] == cid);
-        }
-        if (n_cell_pts < 3) return {};
-
-        std::vector<CgalPointWithInfo> cell_points;
-        cell_points.reserve(static_cast<std::size_t>(n_cell_pts));
-        std::vector<int> non_cell_ids;
-        non_cell_ids.reserve(static_cast<std::size_t>(n_bbox - n_cell_pts));
-
-        for (std::int64_t i = 0; i < n_bbox; ++i) {
-            if (bbox_labels[static_cast<std::size_t>(i)] == cid) {
-                cell_points.push_back({CgalPoint(bbox_norm(0, i), bbox_norm(1, i)),
-                                       static_cast<int>(i)});
-            } else {
-                non_cell_ids.push_back(static_cast<int>(i));
-            }
-        }
-
-        CgalDelaunay dt;
-        dt.insert(cell_points.begin(), cell_points.end());
-        auto triangles = extract_triangle_verts(dt);
-        if (triangles.empty()) return {};
-
-        Eigen::MatrixXd non_cell_pos(2, static_cast<Eigen::Index>(non_cell_ids.size()));
-        for (std::int64_t i = 0; i < static_cast<std::int64_t>(non_cell_ids.size()); ++i) {
-            non_cell_pos.col(i) = bbox_pos.col(non_cell_ids[static_cast<std::size_t>(i)]);
-        }
-
-        auto border_edges = internal::find_border_without_admixture(triangles, bbox_pos, non_cell_pos);
-        return subset_columns<int>(bbox_pos, internal::border_edges_to_poly(border_edges));
-    };
-
-    auto bbox_polygon = [&](std::int64_t cid) {
-        const Eigen::MatrixXd pts =
-            subset_columns<IdxT>(pos2d, mids_per_cell[static_cast<std::size_t>(cid - 1)]);
-        return padded_bbox_polygon(pts.rowwise().minCoeff(), pts.rowwise().maxCoeff(), offset);
-    };
-
-    std::vector<Eigen::MatrixXd> polygons_by_cell(static_cast<std::size_t>(n_cells));
-    parallel_for(1, n_cells + 1, 32, [&](std::int64_t cid) {
-        if (mids_per_cell[static_cast<std::size_t>(cid - 1)].empty()) return;
-        polygons_by_cell[static_cast<std::size_t>(cid - 1)] = cell_polygon(cid);
-    });
-    // The cells whose estimation failed keep the padded bounding box (every
-    // cell with a molecule needs a polygon).
-    for (int cid = 1; cid <= n_cells; ++cid) {
-        if (mids_per_cell[static_cast<std::size_t>(cid - 1)].empty()) continue;
-        if (polygons_by_cell[static_cast<std::size_t>(cid - 1)].cols() >= 3) continue;
-        polygons_by_cell[static_cast<std::size_t>(cid - 1)] = bbox_polygon(cid);
-    }
-
-    PolygonCollection polygons;
-    polygons.reserve(static_cast<std::size_t>(n_cells));
-    for (int cid = 1; cid <= n_cells; ++cid) {
-        if (polygons_by_cell[static_cast<std::size_t>(cid - 1)].cols() == 0) continue;
-        Eigen::MatrixXd poly = std::move(polygons_by_cell[static_cast<std::size_t>(cid - 1)]);
-        canonicalize_polygon(poly);
-        polygons.push_back(CellPolygon{label_space.cell_id(cid), std::move(poly)});
-    }
-
-    return polygons;
 }
 
 // ---------------------------------------------------------------------------
@@ -1663,7 +1308,6 @@ PolygonCollection build_partition_polygons(
     const Eigen::MatrixXd& pos_data,
     const std::vector<int>& cell_labels,
     double offset_rel,
-    bool filter_labels,
     bool compact
 ) {
     using namespace partition;
@@ -1675,7 +1319,7 @@ PolygonCollection build_partition_polygons(
     const int max_label = label_space.n_cells;
     if (max_label <= 0) return {};
     Params prm;
-    if (!filter_labels) prm.label_iterations = 0;
+    if (!compact) prm.label_iterations = 0;
     const Eigen::MatrixXd pos2d = pos_data.topRows(2);
     BaseTriangulation base = triangulate(pos2d, labels, prm.gap_factor);
     // The subdivided mesh has up to 6 triangles per triangle of the base.
@@ -1790,12 +1434,13 @@ PolygonCollection build_partition_polygons(
 } // namespace
 
 PolygonStyle parse_polygon_style(const std::string& name) {
-    if (name == "smooth") return PolygonStyle::Smooth;
-    if (name == "strict") return PolygonStyle::Strict;
     if (name == "compact") return PolygonStyle::Compact;
-    if (name == "legacy") return PolygonStyle::Legacy;
-    throw std::invalid_argument("Unknown polygon style '" + name +
-                                "'. Expected one of: smooth, compact, strict, legacy");
+    if (name == "strict") return PolygonStyle::Strict;
+    const std::string hint = (name == "legacy" || name == "smooth")
+                                 ? " (removed with the Baysor 0.9 polygons)"
+                                 : "";
+    throw std::invalid_argument("Unknown polygon style '" + name + "'" + hint +
+                                ": the styles are \"compact\" (the default) and \"strict\".");
 }
 
 template<class IdxT>
@@ -1809,11 +1454,7 @@ PolygonCollection boundary_polygons(
         spdlog::error("Only 2D and 3D data are supported for boundary estimation");
         return {};
     }
-    if (style == PolygonStyle::Legacy) {
-        return build_polygons_for_cells<IdxT>(pos_data, cell_labels, offset_rel);
-    }
     return build_partition_polygons(pos_data, cell_labels, offset_rel,
-                                    /*filter_labels=*/style != PolygonStyle::Strict,
                                     /*compact=*/style == PolygonStyle::Compact);
 }
 

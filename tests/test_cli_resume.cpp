@@ -259,8 +259,8 @@ TEST(CliResume, ResumeAfterAnOutputOnlyChange) {
     TempDir tmp("cli_ckpt_outputs");
     const auto csv = write_cells_csv(tmp, "mols.csv", 3, 3);
     const auto compact = tmp.write("compact.toml", "[plotting]\npolygon_style = \"compact\"\n");
-    const auto smooth = tmp.write("smooth.toml",
-                                  "[plotting]\npolygon_style = \"smooth\"\nmax_z_slices = 3\n");
+    const auto strict = tmp.write("strict.toml",
+                                  "[plotting]\npolygon_style = \"strict\"\nmax_z_slices = 3\n");
     const std::string base = "run '" + csv + "' :cell_id --prior-segmentation-confidence 0.5 -m 10 -s 3"
                              " --n-clusters 2 --count-matrix-format tsv --iters 60 -t 2 -p";
     const fs::path out = tmp.path / "out";
@@ -274,11 +274,11 @@ TEST(CliResume, ResumeAfterAnOutputOnlyChange) {
 
     // Only [plotting] differs (plus --polygon-format, an output option): the
     // kept chunks are reused, the outputs are written again.
-    const auto resumed = run_cli(tmp, base + " -c '" + smooth + "' --polygon-format GeometryCollection"
+    const auto resumed = run_cli(tmp, base + " -c '" + strict + "' --polygon-format GeometryCollection"
                                             " --resume -o '" + out.string() + "'");
     ASSERT_EQ(resumed.exit_code, 0) << resumed.all();
     EXPECT_NE(resumed.all().find("Output options changed ("), std::string::npos) << resumed.all();
-    EXPECT_NE(resumed.all().find("plotting.polygon_style = \"compact\" in the chunk scratch, \"smooth\" now"),
+    EXPECT_NE(resumed.all().find("plotting.polygon_style = \"compact\" in the chunk scratch, \"strict\" now"),
               std::string::npos) << resumed.all();
     EXPECT_NE(resumed.all().find("plotting.max_z_slices = 10 in the chunk scratch, 3 now"), std::string::npos) << resumed.all();
     // The segmentation is untouched, the outputs are new.
@@ -296,7 +296,7 @@ TEST(CliResume, ResumeAfterAnOutputOnlyChange) {
     ASSERT_EQ(kept.exit_code, 0) << kept.out;
     const auto refused = run_cli(tmp, "run '" + csv + "' :cell_id --prior-segmentation-confidence 0.5"
                                            " -m 10 -s 3.5 --n-clusters 2 --count-matrix-format tsv --iters 60"
-                                           " -t 2 -p -c '" + smooth + "' --resume -o '" +
+                                           " -t 2 -p -c '" + strict + "' --resume -o '" +
                                            out2.string() + "'");
     EXPECT_EQ(refused.exit_code, 1) << refused.all();
     EXPECT_NE(refused.all().find("Cannot resume the chunked run"), std::string::npos) << refused.all();
@@ -310,7 +310,7 @@ TEST(CliResume, ResumeAfterAnOutputOnlyChange) {
     const auto interrupted = run_cli(tmp, base + " -c '" + compact + "' -o '" + out3.string() + "'",
                                         "BAYSOR_TEST=interrupt_at=chunk:1");
     ASSERT_EQ(interrupted.exit_code, 143) << interrupted.all();
-    const auto mid = run_cli(tmp, base + " -c '" + smooth + "' --resume -o '" + out3.string() + "'");
+    const auto mid = run_cli(tmp, base + " -c '" + strict + "' --resume -o '" + out3.string() + "'");
     ASSERT_EQ(mid.exit_code, 0) << mid.all();
     EXPECT_NE(mid.all().find("Output options changed ("), std::string::npos) << mid.all();
     EXPECT_EQ(read_text_file(out3 / "segmentation.csv"), seg);

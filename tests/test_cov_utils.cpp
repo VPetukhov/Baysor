@@ -470,7 +470,7 @@ TEST(Cov1Utils_Options, SaveParamsTomlRoundtripAndError) {
     opts.segmentation.n_cells_init = 60;
     opts.plotting.gene_composition_neighborhood = 33;
     opts.plotting.max_z_slices = 42;
-    opts.plotting.polygon_style = "legacy";
+    opts.plotting.polygon_style = "compact";
     opts.plotting.ncv_method = "no";
 
     TempDir dir("cov1_utils");
@@ -513,7 +513,7 @@ TEST(Cov1Utils_Options, SaveParamsTomlRoundtripAndError) {
     EXPECT_EQ(back.segmentation.iters, 250);
     EXPECT_FALSE(back.segmentation.iters_auto);
     EXPECT_EQ(back.plotting.max_z_slices, 42);
-    EXPECT_EQ(back.plotting.polygon_style, "legacy");
+    EXPECT_EQ(back.plotting.polygon_style, "compact");
     EXPECT_EQ(back.plotting.ncv_method, "no");
 
     // The prior-type switch in save_params_toml covers every enum value.

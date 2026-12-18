@@ -128,7 +128,7 @@ TEST(Cov165Consistency, CsvAndPolygonsCellSetsMatchAllFormats) {
 
     const auto joined = baysor::boundary_polygons_auto(
         data.position_matrix(), kAssignment, /*estimate_per_z=*/false, /*verbose=*/false,
-        /*max_z_slices=*/10, baysor::PolygonStyle::Smooth).front().second;
+        /*max_z_slices=*/10, baysor::PolygonStyle::Compact).front().second;
 
     const std::vector<std::pair<std::string, std::string>> formats = {
         {"FeatureCollection", "FeatureCollection"},
@@ -165,7 +165,7 @@ TEST(Cov165Consistency, CsvAndPolygonsCellSetsMatchIn3D) {
 
     auto stack = baysor::boundary_polygons_auto(
         data.position_matrix(), kAssignment, /*estimate_per_z=*/true, /*verbose=*/false,
-        /*max_z_slices=*/10, baysor::PolygonStyle::Smooth);
+        /*max_z_slices=*/10, baysor::PolygonStyle::Compact);
     const auto& joined = stack.front().second;
 
     baysor::OutputPaths paths;
@@ -188,7 +188,7 @@ TEST(Cov165Consistency, DegenerateCellGetsFallbackPolygon) {
             0.0,   0.0,   0.0,   0.0,   0.0;
     std::vector<int> labels(5, 1);
 
-    auto polys = baysor::boundary_polygons(pos, labels, 0.01, baysor::PolygonStyle::Smooth);
+    auto polys = baysor::boundary_polygons(pos, labels, 0.01, baysor::PolygonStyle::Compact);
     const baysor::CellPolygon* cell1 = baysor_test::find_cell_polygon(polys, 1);
     ASSERT_NE(cell1, nullptr);
     EXPECT_GE(cell1->polygon.cols(), 3);
@@ -204,7 +204,7 @@ TEST(Cov165Consistency, PolygonFilesUseTheCsvCellNames) {
            0.0, 0.0, 2.0, 2.0,  0.0,  0.0,  2.0,  2.0;
     std::vector<int> labels = {1, 1, 1, 1, 2, 2, 2, 2};
 
-    auto polys = baysor::boundary_polygons(pos, labels, 0.01, baysor::PolygonStyle::Smooth);
+    auto polys = baysor::boundary_polygons(pos, labels, 0.01, baysor::PolygonStyle::Compact);
     ASSERT_EQ(polys.size(), 2u);
     ASSERT_EQ(polys[0].cell, 1);
     ASSERT_EQ(polys[1].cell, 2);

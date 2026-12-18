@@ -17,7 +17,7 @@
 namespace baysor {
 
 // ============================================================================
-// normalize_points
+// duplicate jitter and point normalisation
 // ============================================================================
 
 namespace {
@@ -25,9 +25,6 @@ namespace {
 /// The jitter's half-width per dimension: a duplicate point moves by at most
 /// this, so a pair's distance changes by at most twice the vector's length.
 constexpr double kJitterAmplitude = 1e-5;
-
-/// The polygon stage's fixed local jitter seed (per call).
-constexpr std::uint64_t kPolygonJitterSeed = 1;
 
 void jitter_points_with_rng(Eigen::MatrixXd& points, const AdjacencyPreparation& preparation,
                             Xoshiro256pp& rng) {
@@ -81,20 +78,6 @@ void normalize_points_only(Eigen::MatrixXd& points, double* normalization_factor
 
 void jitter_points(Eigen::MatrixXd& points, const AdjacencyPreparation& preparation) {
     jitter_points_with_rng(points, preparation, global_xoshiro_rng());
-}
-
-Eigen::MatrixXd normalize_points(const Eigen::MatrixXd& points, double* normalization_factor,
-                                 double* mean_nn_distance) {
-    Eigen::MatrixXd out = points;
-    double factor = 1.0;
-    normalize_points_only(out, &factor);
-    if (normalization_factor != nullptr) *normalization_factor = factor;
-    double mean_normalized = 0.0;
-    const AdjacencyPreparation preparation = prepare_adjacency(out, &mean_normalized);
-    Xoshiro256pp rng(kPolygonJitterSeed);
-    jitter_points_with_rng(out, preparation, rng);
-    if (mean_nn_distance != nullptr) *mean_nn_distance = mean_normalized * factor;
-    return out;
 }
 
 // ============================================================================

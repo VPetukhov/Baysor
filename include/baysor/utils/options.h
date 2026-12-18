@@ -109,7 +109,7 @@ PriorInputType parse_prior_type(const std::string& name);
 struct PlottingOptions {
     int gene_composition_neighborhood = 0;
     int max_z_slices = 10;  ///< z-layers for 3D polygons; larger z-stacks are binned
-    std::string polygon_style = "legacy";  ///< smooth | compact | strict | legacy cell polygons
+    std::string polygon_style = "compact";  ///< compact | strict cell polygons
     /// NCV colours: "fast" (gene colours averaged over the molecule graph),
     /// "full" (per-molecule NCVs and a molecule UMAP) or "no" (no colours;
     /// `--skip-ncv-color`). See check_ncv_method().

@@ -23,22 +23,20 @@ using PolygonStack = std::vector<std::pair<std::string, PolygonCollection>>;
 /// How cell polygons are drawn from the molecules of a 2D slice.
 enum class PolygonStyle {
     /// Smoothed shared boundaries of one partition of the slice, so polygons
-    /// of different cells never overlap; single molecules deep in a
-    /// neighbouring cell may end up on its side of the boundary.
-    Smooth,
-    /// As Smooth, but each cell stays within its convex hull grown by half a
-    /// molecule spacing, does not reach into gaps or noise around it, and
-    /// noise molecules inside that envelope do not dent it.
-    Compact,
-    /// As Smooth, but every molecule stays on its own cell's side of the
+    /// of different cells never overlap; each cell stays within its convex
+    /// hull grown by half a molecule spacing, does not reach into gaps or
+    /// noise around it, and noise molecules inside that envelope do not dent
+    /// it. The default.
+    /// The values keep the numbers of the former four-style enum, so the
+    /// fingerprints of a chunk scratch written by an older binary still match.
+    Compact = 1,
+    /// As Compact, but every molecule stays on its own cell's side of the
     /// boundaries, which then bend around single molecules.
-    Strict,
-    /// Per-cell triangulation with admixture triangles removed (Baysor <= 0.9);
-    /// polygons can overlap.
-    Legacy
+    Strict = 2
 };
 
-/// Parses "smooth", "compact", "strict" or "legacy"; throws std::invalid_argument.
+/// Parses "compact" or "strict"; throws std::invalid_argument for "legacy",
+/// "smooth" and anything else, naming the two styles that exist.
 PolygonStyle parse_polygon_style(const std::string& name);
 
 namespace detail {
@@ -63,8 +61,9 @@ PolygonCollection boundary_polygons(
     const std::vector<int>& cell_labels,
     double offset_rel = 0.01,
     /// The style is the caller's: the output stages and the reports pass the
-    /// parsed `[plotting] polygon_style`; the default is the option's own.
-    PolygonStyle style = PolygonStyle::Legacy
+    /// parsed `[plotting] polygon_style`; the default is the option's own
+    /// (compact).
+    PolygonStyle style = PolygonStyle::Compact
 );
 
 /// Auto boundary estimation with optional per-z-slice polygons for 3D data.
@@ -82,7 +81,7 @@ PolygonStack boundary_polygons_auto(
     bool estimate_per_z = false,
     bool verbose = true,
     int max_z_slices = 10,
-    PolygonStyle style = PolygonStyle::Legacy,
+    PolygonStyle style = PolygonStyle::Compact,
     const std::vector<double>* z_breaks = nullptr
 );
 
