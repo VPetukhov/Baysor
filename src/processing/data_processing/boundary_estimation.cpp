@@ -18,6 +18,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bitset>
 #include <cmath>
 #include <mutex>
 #include <limits>
@@ -965,7 +966,7 @@ Mesh subdivide(const Mesh& base, double gap, const Envelopes* env) {
         if (void_idx[t] >= 0) {
             void_idx[t] = static_cast<int>(voids.size());
             voids.push_back(t);
-            cnt = 3 + __builtin_popcount(split[t]);
+            cnt = 3 + static_cast<int>(std::bitset<8>(split[t]).count());
         }
         offset[t + 1] = offset[t] + cnt;
     }
