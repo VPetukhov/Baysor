@@ -109,6 +109,17 @@ All notable changes to the C++ line of Baysor are documented here.
 
 ### Changed
 
+- **The default cell polygons are `compact`, not `legacy`.** Without
+  `[plotting] polygon_style`, the polygon files and the outlines in the HTML
+  reports now come from the non-overlapping partition algorithm with each
+  cell inside its convex hull grown by half a molecule spacing, instead of
+  the Baysor 0.9 per-cell triangulation hulls that could overlap (the
+  cpp-0.9.0 default). The polygon files grow a few times and the polygon
+  stage costs about 1.2-1.5x; segmentation, cell tables, counts and colours
+  do not change. `polygon_style = "compact"` reproduces the new default
+  exactly. See
+  [How the polygons are drawn](https://kharchenkolab.github.io/Baysor/latest/output_files/#how-the-polygons-are-drawn).
+
 - **One memory model: the monolith estimate is gone.** `--dry-run`, the early
   warnings, the whole-section `louvain`/`leiden` warning, `sections.json`
   (`predicted_peak_bytes_whole` and per-section `predicted_peak_bytes`) and
@@ -461,6 +472,13 @@ All notable changes to the C++ line of Baysor are documented here.
 
 ### Removed
 
+- **`polygon_style = "legacy"` and `polygon_style = "smooth"`, with the
+  Baysor 0.9 per-cell hull algorithm behind `legacy`.** The key accepts only
+  `"compact"` (the new default, see Changed) and `"strict"`; a config that
+  sets either removed value is refused with a message naming the two styles
+  that exist. `smooth`, `compact` and `strict` were the opt-in styles of
+  cpp-0.9.0, whose default was `legacy`, so the default polygons change
+  with this release.
 - The `nuclei_probs` input column is no longer read: it weighted the
   cell-centre estimate and the cell confidence, and a table that has it is
   segmented as if it did not.

@@ -145,7 +145,7 @@ Output options that are not part of the parameter dump never block a resume:
 turned out to be the wrong one is redone from the kept chunk results:
 
 ```bash
-baysor run -c smooth.toml --resume -o out molecules.parquet   # was: compact.toml
+baysor run -c strict.toml --resume -o out molecules.parquet   # was: compact.toml
 ```
 
 `--no-expected-counts` / `expected_counts` is **not** in that list: the

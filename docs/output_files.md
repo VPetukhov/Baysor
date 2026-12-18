@@ -193,11 +193,9 @@ across z. The cell set matches `segmentation.csv`.
 
 #### How the polygons are drawn
 
-By default (`[plotting] polygon_style = "legacy"`) the polygons are the
-per-cell triangulation hulls of Baysor 0.9 and earlier: each cell is traced on
-its own and the polygons can overlap. The non-overlapping partition style is
-`polygon_style = "smooth"` (see [Configuration](configuration.md#plotting));
-with it the polygons of a slice are one partition of the plane:
+The polygons of a slice are one partition of the plane (`[plotting]
+polygon_style`, see [Configuration](configuration.md#plotting)); the default
+is `"compact"`:
 
 - **They never overlap.** Each boundary between two cells runs halfway
   between their molecules and is shared by both polygons, so the polygons of
@@ -209,25 +207,31 @@ with it the polygons of a slice are one partition of the plane:
   polygon ends a short distance beyond the cell's outer molecules, and a cell
   does not bridge gaps much wider than its typical molecule spacing.
 - **They are smooth.** Boundaries are smoothed and rounded at their corners;
-  three cells meet at Y-shaped junctions. Expect roughly 15–60 vertices per
-  cell, a few times more than the per-cell hulls of earlier versions.
+  three cells meet at Y-shaped junctions. Expect a few tens of vertices per
+  cell.
 - **One ring per cell.** A cell split into separate pieces keeps the piece
   with most molecules; holes are filled. If a hole holds another cell, a
   narrow corridor opens it first, so the filled polygon cannot cover the
   other cell.
 
-To keep boundaries from zigzagging around single molecules, `smooth` treats a
-molecule that sits among another cell's molecules as that cell's for drawing
-only; about 0.5–3 % of the assigned molecules end up just outside their own
-polygon. `polygon_style = "compact"` keeps the same shared boundaries where
-cells touch, but holds each cell within its convex hull grown by half a
-molecule spacing. Cells then no longer fill the gaps between them or reach
-into surrounding noise, and noise molecules inside that envelope do not dent
-them. Their outlines resemble the earlier hulls, without overlaps.
-`polygon_style = "strict"` keeps every molecule on its own cell's
-side of each boundary (outside its polygon only when its cell is split into
-sections), with more wiggly boundaries. The `legacy` default draws Baysor 0.9
-per-cell hulls, which can overlap; the partition styles are opt-in.
+The two styles differ in how tightly a cell follows its molecules:
+
+- **`compact` (the default)** holds each cell within its convex hull grown by
+  half a molecule spacing: cells do not fill the gaps between them or reach
+  into surrounding noise, and noise molecules inside that envelope do not
+  dent them. Their outlines resemble the per-cell hulls of Baysor 0.9 and
+  earlier, without the overlaps. To keep boundaries from zigzagging around
+  single molecules, `compact` treats a molecule that sits among another
+  cell's molecules as that cell's for drawing only; about 0.5-3 % of the
+  assigned molecules end up just outside their own polygon.
+- **`strict`** keeps every molecule on its own cell's side of each boundary
+  (outside its polygon only when its cell is split into sections), with more
+  wiggly boundaries; it does not filter the vertex labels, so no molecule is
+  moved to a neighbour's side for drawing.
+
+The per-cell hulls of Baysor 0.9 and earlier, which could overlap, are gone:
+a config that sets `polygon_style = "legacy"` or `"smooth"` is refused with
+the two styles that exist.
 
 `--polygon-format` controls the GeoJSON schema:
 
@@ -240,10 +244,9 @@ per-cell hulls, which can overlap; the partition styles are opt-in.
 
 Coordinates use data units and one closed outer ring. Polygons are written in
 cell order, each ring starting at its lexicographically smallest vertex and
-following a fixed direction; duplicate-point jitter in the `legacy` style is
-seeded per call, so the files depend only on the molecule positions and cell
-labels (also across `--resume`). Format names are case-insensitive; unknown
-names are rejected.
+following a fixed direction, so the files depend only on the molecule
+positions and cell labels (also across `--resume`). Format names are
+case-insensitive; unknown names are rejected.
 
 ### `segmentation_polygons_3d.json`
 
