@@ -101,10 +101,19 @@ Eigen::MatrixXf read_chunk_ncv_average(const std::string& dir, int chunk_id,
 void write_chunk_ncv_average(const std::string& dir, int chunk_id,
                              const Eigen::MatrixXf& averaged);
 
+/// Columns of a one-chunk section's averaged coordinates (`chunk-<id>.ncvavg`,
+/// store row order) that make the fast Lab-map sample, in the monolith's
+/// processing (spatial) order. `core` and `store_row` are the chunk's `.nbr`
+/// row maps in processing order.
+std::vector<std::int64_t> one_chunk_lab_sample_columns(
+    std::int64_t core_rows, std::int64_t sample_rows,
+    const std::vector<std::uint8_t>& core, const std::vector<std::int32_t>& store_row);
+
 /// What the piece-wide colour stage of one piece measured. The Lab map is
-/// fitted on a deterministic sample of the piece's core rows (about
-/// kFastNcvLabSample of them, a stated approximation of the monolith's fit on
-/// every molecule); `sample_rows` is that sample's size.
+/// fitted on a deterministic sample of the piece's core rows (at most
+/// kFastNcvLabSample of them); a one-chunk single-section piece samples in the
+/// monolith's processing order, a cut piece in the chunks' store order.
+/// `sample_rows` is that sample's size.
 struct ChunkNcvColorsResult {
     bool skipped = false;      ///< every `.seg` of the piece already had its colours (--resume)
     std::int64_t core_rows = 0;

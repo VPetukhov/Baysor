@@ -228,6 +228,35 @@ TEST(ChunkNcv, FastModelRoundTripsThroughGlobalParams) {
     EXPECT_EQ(got.interp_anchor_emb.cols(), 0);
 }
 
+// The one-chunk Lab-map sample follows the monolith's processing (spatial)
+// order, mapped back to the averaged file's store-row columns.
+TEST(ChunkNcv, OneChunkLabSampleFollowsTheProcessingOrder) {
+    // Processing rows 0..5 map to store rows 3, 0, 5, 1, 4, 2. Three of the
+    // six positions are sampled: 0, 2, 4 (processing rows -> store rows 3, 5,
+    // 4); the averaged file is in store order, so its columns are those rows.
+    std::vector<std::uint8_t> core = {1, 1, 1, 1, 1, 1};
+    std::vector<std::int32_t> store_row = {3, 0, 5, 1, 4, 2};
+    auto columns = baysor::one_chunk_lab_sample_columns(6, 3, core, store_row);
+    EXPECT_EQ(columns, (std::vector<std::int64_t>{3, 5, 4}));
+
+    // With halo rows only the core rows are candidates, and their columns are
+    // the ranks of their store rows among the core rows.
+    core = {1, 0, 1, 1, 0, 1};
+    store_row = {2, 0, 5, 1, 3, 4};
+    columns = baysor::one_chunk_lab_sample_columns(4, 2, core, store_row);
+    EXPECT_EQ(columns, (std::vector<std::int64_t>{1, 0}));
+
+    // All rows sample in processing order; bad maps are refused.
+    core = {1, 1, 1, 1, 1, 1};
+    columns = baysor::one_chunk_lab_sample_columns(6, 6, core, {3, 0, 5, 1, 4, 2});
+    EXPECT_EQ(columns, (std::vector<std::int64_t>{3, 0, 5, 1, 4, 2}));
+    core = {1, 0, 1, 1, 0, 1};
+    EXPECT_THROW(baysor::one_chunk_lab_sample_columns(4, 2, core, {2, 0, 1, 1, 3, 4}),
+                 std::runtime_error);
+    EXPECT_THROW(baysor::one_chunk_lab_sample_columns(4, 2, core, {2, 0, 5, 1, 3, 4, 4}),
+                 std::invalid_argument);
+}
+
 // `chunk-<id>.ncvavg`: the averaged gene coordinates of the core rows.
 TEST(ChunkNcv, AveragedCoordinatesRoundTrip) {
     TempDir tmp("chunk_ncv_average");

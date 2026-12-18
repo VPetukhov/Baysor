@@ -688,6 +688,45 @@ Eigen::MatrixXf read_chunk_ncv_average(const std::string& dir, int chunk_id,
     return out;
 }
 
+std::vector<std::int64_t> one_chunk_lab_sample_columns(
+    std::int64_t core_rows, std::int64_t sample_rows,
+    const std::vector<std::uint8_t>& core, const std::vector<std::int32_t>& store_row) {
+    if (core_rows < 0 || sample_rows < 0 || sample_rows > core_rows ||
+        core.size() != store_row.size()) {
+        throw std::invalid_argument("chunk ncv: invalid one-chunk Lab-map sample arguments");
+    }
+    const std::int64_t n_rows = static_cast<std::int64_t>(core.size());
+    std::vector<std::int32_t> core_store_rows;
+    core_store_rows.reserve(static_cast<std::size_t>(core_rows));
+    std::vector<int> column_of_store(static_cast<std::size_t>(n_rows), -1);
+    for (std::int64_t i = 0; i < n_rows; ++i) {
+        if (!core[static_cast<std::size_t>(i)]) continue;
+        const int row = store_row[static_cast<std::size_t>(i)];
+        if (row < 0 || row >= n_rows || column_of_store[static_cast<std::size_t>(row)] >= 0) {
+            throw std::runtime_error("chunk ncv: the chunk's store rows are not a core-row map");
+        }
+        column_of_store[static_cast<std::size_t>(row)] = 0;
+        core_store_rows.push_back(row);
+    }
+    if (static_cast<std::int64_t>(core_store_rows.size()) != core_rows) {
+        throw std::runtime_error("chunk ncv: the chunk's core-row map has the wrong size");
+    }
+    std::vector<std::int32_t> sorted_rows = core_store_rows;
+    std::sort(sorted_rows.begin(), sorted_rows.end());
+    for (std::int64_t c = 0; c < core_rows; ++c) {
+        column_of_store[static_cast<std::size_t>(sorted_rows[static_cast<std::size_t>(c)])] =
+            static_cast<int>(c);
+    }
+    const std::vector<std::int64_t> positions = even_sample_ids(core_rows, sample_rows);
+    std::vector<std::int64_t> columns;
+    columns.reserve(positions.size());
+    for (std::int64_t position : positions) {
+        const std::int32_t row = core_store_rows[static_cast<std::size_t>(position)];
+        columns.push_back(column_of_store[static_cast<std::size_t>(row)]);
+    }
+    return columns;
+}
+
 ChunkNcvColorsResult apply_chunk_ncv_colors(const std::string& dir, int section,
                                               const NcvColorModel& model, bool log) {
     ChunkNcvColorsResult result;
@@ -727,21 +766,46 @@ ChunkNcvColorsResult apply_chunk_ncv_colors(const std::string& dir, int section,
 
     const auto t_fit = clock_type::now();
     result.sample_rows = std::min<std::int64_t>(result.core_rows, kFastNcvLabSample);
-    const std::vector<std::int64_t> sample_ids =
-        even_sample_ids(result.core_rows, result.sample_rows);
-    Eigen::MatrixXf sample(3, static_cast<Eigen::Index>(sample_ids.size()));
+    Eigen::MatrixXf sample;
     std::int64_t n_sample = 0;
-    std::int64_t global = 0;
-    for (std::size_t ci = 0; ci < chunks.size(); ++ci) {
+    // A one-chunk single-section piece is the old monolith's run: its Lab map
+    // sampled the averaged coordinates in the chunk's processing (spatial)
+    // order, before they were scattered to the store's row order. A cut or
+    // multi-section piece keeps the chunk line's store-order sample.
+    if (chunks.size() == 1 && store.meta().sections.size() == 1) {
+        const ChunkStoreChunk& chunk = chunks.front();
+        const ChunkProcessingRowOrder order = load_chunk_processing_row_order(
+            dir, chunk.id, chunk.core_rows + chunk.halo_rows, chunk.core_rows);
+        const std::vector<std::int64_t> columns = one_chunk_lab_sample_columns(
+            result.core_rows, result.sample_rows, order.core, order.store_row);
         const Eigen::MatrixXf averaged =
-            read_chunk_ncv_average(dir, chunks[ci].id, segments[ci].n_core);
-        for (Eigen::Index i = 0; i < averaged.cols(); ++i, ++global) {
-            if (n_sample >= static_cast<std::int64_t>(sample_ids.size()) ||
-                sample_ids[static_cast<std::size_t>(n_sample)] != global) {
-                continue;
+            read_chunk_ncv_average(dir, chunk.id, segments[0].n_core);
+        if (static_cast<std::int64_t>(averaged.cols()) != result.core_rows) {
+            throw std::runtime_error("chunk ncv: the averaged coordinates of chunk " +
+                                     std::to_string(chunk.id) + " do not match its core rows");
+        }
+        sample.resize(3, static_cast<Eigen::Index>(columns.size()));
+        for (std::size_t i = 0; i < columns.size(); ++i) {
+            sample.col(static_cast<Eigen::Index>(i)) =
+                averaged.col(static_cast<Eigen::Index>(columns[i]));
+        }
+        n_sample = static_cast<std::int64_t>(columns.size());
+    } else {
+        const std::vector<std::int64_t> sample_ids =
+            even_sample_ids(result.core_rows, result.sample_rows);
+        sample.resize(3, static_cast<Eigen::Index>(sample_ids.size()));
+        std::int64_t global = 0;
+        for (std::size_t ci = 0; ci < chunks.size(); ++ci) {
+            const Eigen::MatrixXf averaged =
+                read_chunk_ncv_average(dir, chunks[ci].id, segments[ci].n_core);
+            for (Eigen::Index i = 0; i < averaged.cols(); ++i, ++global) {
+                if (n_sample >= static_cast<std::int64_t>(sample_ids.size()) ||
+                    sample_ids[static_cast<std::size_t>(n_sample)] != global) {
+                    continue;
+                }
+                sample.col(static_cast<Eigen::Index>(n_sample)) = averaged.col(i);
+                ++n_sample;
             }
-            sample.col(static_cast<Eigen::Index>(n_sample)) = averaged.col(i);
-            ++n_sample;
         }
     }
     if (n_sample != result.sample_rows) sample.conservativeResize(3, n_sample);

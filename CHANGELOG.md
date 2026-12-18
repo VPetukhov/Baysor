@@ -428,6 +428,15 @@ All notable changes to the C++ line of Baysor are documented here.
 
 ### Fixed
 
+- **Fast NCV colours of a one-chunk section match the pre-chunk-line
+  palette again.** The chunk line's Lab map now samples a one-chunk,
+  one-section run's averaged coordinates in the monolith's spatial
+  processing order (as it did before every run went through the chunk line),
+  instead of the store's input row order. Above 2,000,000 molecules the two
+  orders chose different Lab-map samples, which shifted the palette on whole
+  slides (by one colour step on most datasets and to another rotation on
+  `whole_seqfish_embryo1`).
+
 - **`--memory-limit` is honoured when `-m` (`--min-molecules-per-cell`) is large.**
   The fast NCV colours' calibration held the neighbour table of its 20,000
   sample molecules (20,000 x k x 12 B, k from `-m`: 480 MiB at `-m 2000`), so a
