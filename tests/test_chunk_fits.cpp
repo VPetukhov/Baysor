@@ -1869,7 +1869,7 @@ TEST(MrfChunks, TheFillRuleFillsTheBudgetAndKeepsTheResults) {
         chunk_em_stream_model("EM streamed chunk (MRF)").bytes_per_row *
         static_cast<double>(largest_rows)));
     const auto limit_for_budget = [&](std::int64_t budget) {
-        return kChunkEmResidencyReserve + streamed + budget;
+        return kChunkEmResidencyReserve + chunk_em_retained_bytes(rows) + streamed + budget;
     };
 
     auto run = [&](std::int64_t memory_limit) {
@@ -1980,7 +1980,7 @@ TEST(ChunkFits, TheNoiseFillRuleFillsTheBudgetAndKeepsTheResults) {
         chunk_em_stream_model("EM streamed chunk (noise)").bytes_per_row *
         static_cast<double>(largest_rows)));
     const auto limit_for_budget = [&](std::int64_t budget) {
-        return kChunkEmResidencyReserve + streamed + budget;
+        return kChunkEmResidencyReserve + chunk_em_retained_bytes(rows) + streamed + budget;
     };
 
     auto run = [&](std::int64_t memory_limit) {

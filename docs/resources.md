@@ -77,7 +77,7 @@ CPU-time and wall-time estimates were removed with the monolith model; use the
 The dry run is a prediction, not a promise: it uses the model below. On the
 E3 ladder of the current code (2D and 3D, 130 k to 4.4 M molecules, chunked
 and one-chunk runs, NCV `fast`/`full`/`no`, `--plot`, `-m 2000` and graph
-clustering) the predicted/measured peak ratio is 0.92-1.18 for every run and
+clustering) the predicted/measured peak ratio is 0.90-1.22 for every run and
 none is below 0.90.
 
 ## The model
@@ -122,7 +122,7 @@ predicted initial cells):
 | NCV averaging (`--ncv-method fast`) | 102.2 MiB | 174 B | 785 B | fast colours |
 | NCV projection (`--ncv-method full`) | 157.3 MiB | 166 B | – | full colours |
 | `.seg` write | 113.6 MiB | 139 B | 66 B | always |
-| finalisation (cell stats, counts, polygons of one chunk) | 100.7 MiB | 170 B | 139 B | always |
+| finalisation (cell stats, counts, polygons of one chunk) | 100.7 MiB | 170 B (310 B whole-slide) | 139 B (2.8 kB without a prior on whole slides) | always |
 
 **Once-per-section stages** (evaluated once per section; the largest chunk's rows
 and the section's halo rows are used where the stage streams the chunks):
@@ -133,24 +133,29 @@ and the section's halo rows are used where the stage streams the chunks):
 | report | 153.3 MiB | 238 B per sample row | – | – | 101 B | – | `--plot` |
 | stitch | 91.0 MiB | – | – | – | 337 B | – | always |
 | cell stats | 114.2 MiB | – | 15.7 B | – | 127.6 B | – | always |
-| count matrices | 120.6 MiB | – | – | – | 540 B | – | always |
+| count matrices | 120.6 MiB | – | – | – | 80 B | – | always |
 | molecule table | 101.6 MiB | – | 21.7 B | – | – | – | always (+3.4 MiB per chunk stream) |
 | polygons | 114.2 MiB | – | 15.7 B | – | 127.6 B | – | always |
 | merge: sections | 120.0 MiB | – | – | – | 390 B | – | multi-section |
 | far distances | 107.2 MiB | – | 26.5 B | – | – | – | >1 chunk |
 | quantiles | 130.0 MiB | – | 80.8 B | – | – | – | always |
-| noise fit | 96.3 MiB | 2.0 B | 173 B | – | – | – | always |
+| noise fit (one-chunk piece) | 96.3 MiB | 2.0 B | 173 B | – | – | – | always |
+| noise fit (cut piece; EM residency) | 96.3 MiB + 20 B/largest row | 2.0 B | 80 B streamed (17.5 B all resident) | – | 48 B/row resident (56 B with a prior) | – | always |
 | confidence | 95.9 MiB | – | 88.8 B | – | – | – | always |
 | initial cells | 108.0 MiB | – | 46.3 B | – | – | – | >1 chunk |
-| MRF profile fit | 98.3 MiB | – | 202 B | – | – | 18.4 B x min(genes, 3000)² (dense only) | MRF |
+| MRF profile fit (one-chunk piece) | 98.3 MiB | – | 202 B | – | – | 18.4 B x min(genes, 3000)² (dense only) | MRF |
+| MRF profile fit (cut piece; EM residency) | 98.3 MiB | – | 88 B streamed (44 B all resident) | – | 50 B/row resident | 18.4 B x min(genes, 3000)² (dense only) | MRF |
 | NCV colour fit | 140.0 MiB + 34.0 MiB with a prior | 3.0 B | 184 B (capped at 10.1 M rows) | 72.6 B (capped at 668 k rows) | 293 B (capped at 197,742 cells) | 20.4 B x min(genes, 2500)² | colours on |
 | NCV calibration | 110.1 MiB | – | 10.4 B | – | – | – | fast colours |
 | NCV colours | 97.2 MiB | – | 32.7 B | – | – | 90.8 B x min(rows, 2,000,000) bounded Lab sample | fast colours |
 | graph clustering | – | 3.99 kB | – | – | – | 337 B x genes² (dense only, <= 3000 genes) | Louvain/Leiden |
 
 `store` stores its tables per prior label (STORE-15); `--dry-run` charges it
-with the plan's prior-label count. The large gene-panel terms apply only on
-the dense path (`genes <= 3000` for the MRF fit and graph clustering, and capped
+with the plan's prior-label count. Phase 1 also charges a run-wide 1 kB per
+prior label: the retained prior tables of a column or image prior stay resident
+when the first chunks are fitted (the whole-slide traces show 0.4-1.5 kB per
+label at the phase-1 floor). The large gene-panel terms apply only on the
+dense path (`genes <= 3000` for the MRF fit and graph clustering, and capped
 at 2,500 genes for the NCV fit), so a 17,533-gene panel does not grow
 quadratically; `-m 2000` is handled by the cell term and the same model. The
 graph-clustering stage is fitted to the two measured whole-section Louvain runs
@@ -158,32 +163,63 @@ graph-clustering stage is fitted to the two measured whole-section Louvain runs
 that size, and `louvain`/`leiden` on a very large one-chunk section should be
 measured before relying on the number.
 
+For a cut section (more than one chunk), the noise and MRF fits are predicted
+from the same fill rule the fits use at run time (plan_chunk_em_residency()):
+the limit's budget (limit - 0.5 GiB - retained baseline - one streamed chunk at
+the measured streamed working set) keeps whole-chunk caches resident in chunk
+order after the posteriors/probabilities; the peak is the floors plus the
+retained baseline plus the resident set plus the streamed working set of the
+largest chunk, or the all-resident scratch when every chunk fits. The retained
+baseline is 3 B per planned core+halo row of the cut piece: on the 120 M
+Xenium ovarian slide it is 0.41-0.43 GiB at the 55- and 67-chunk plans
+(0.38-0.42 GiB measured in the traces: phase 1's per-chunk prior counts and the
+allocator arenas the phase-1 chunks, quantiles and cache writes leave mapped),
+while a small E3 piece carries only a few MiB. The fill rule keeps that
+baseline free, so the resident caches shrink by it and a streamed fit's peak
+does not exceed the limit by the retained heap; a fully resident fit adds no
+peak term. The old single `bytes per largest-chunk row` rows remain the
+one-chunk fit (they include the phase-1 arrays a one-chunk section keeps for
+the noise fit). On the whole-slide traces the cut-piece fits were under-predicted
+by the one-chunk row: the 37 M CosMx lung section at twice its minimum peaked
+in the noise fit at 2.25 GiB and at 6 GiB in the MRF fit at 2.97 GiB, while the
+residency model predicts both within 5 %.
+
+A whole-slide finalisation also charges the compact partition polygons, whose
+memory grows with the chunk rows and the cells kept (the partition triangulation
+and cell envelopes): on a whole-slide piece (multi-section or more than 4.5 M
+rows) the finalisation row rises to 310 B and, without a prior, the cell term
+to 2.8 kB; the fitted 100.7 MiB + 170 B/row + 139 B/cell row remains the one
+for the 130 k-4.4 M ladder pieces. The whole-slide traces at 33 sections
+(whole_cosmx_colon_r1000) and at 4.4-120 M molecules (whole_xenium_ovarian_prime5k,
+whole_cosmx_lung_nsclc) set these coefficients.
+
 The row cap for `--memory-limit` uses the per-chunk stage rows:
 the row-cap helper in `include/baysor/chunked/chunks.h` finds the largest
 number of core + halo rows every enabled per-chunk stage holds within the
-limit. The **minimum workable limit** is the larger of that per-chunk
-minimum (a one-row chunk) and the section-wide stages charged on what they hold
-for the section: their fixed floors and gene blocks, the **store**'s per-prior-
-label tables, the output stages' per-cell state (cell statistics, polygons and
-the count matrices' cell names and attributes), and the bounded samples (the
-NCV colours' Lab map is fitted on at most 2 M rows; the NCV colour fit's
-anchor and streamed terms saturate at the measured whole-slide caps shown in
-the table). A streamed fit's working set is **not** charged on the section's
-rows: its largest-chunk-row term is paid on the smallest chunk the planner may
-make (one row) when the section has to be cut at that limit; a section that
-still fits one chunk pays its own rows in that chunk. Never are the per-chunk
-stages (phase 1, segmentation, NCV averaging/projection, `.seg` write and
-finalisation) charged on the whole section's rows. A limit below the minimum
-stops the run (and a dry run says so) with the smallest workable limit and the
-stage that sets it. With the default fast colours on the 130 k Xenium crop the
-smallest workable limit is still about **200 MiB** (the section-wide NCV fit
-stage: 209,929,627 B with the identity prior command; the one-row `.seg` write
-floor alone is 113.6 MiB). On the whole 37 M-molecule CosMx lung section with
-its 92,221 prior labels the minimum is **1,272,579,021 B (1,214 MiB)**, set by
-the count matrices' per-cell output state (121 MiB + 540 B per predicted initial
-cell), far below the one-chunk phase-1 prediction (10.27 GiB); the default
-6 GiB limit therefore plans 3 chunks instead of refusing the section. The old
-monolith/row-only floor was about 241 MiB.
+limit. **A plan whose predicted peak is above the limit is never run:** when
+the planned peak exceeds `--memory-limit`, the planner cuts the chunks finer
+(shrinking the row/core budget while the prediction falls) and accepts the
+finer plan only if its predicted peak is at or below the limit; if no finer
+plan fits, the run (and a dry run) is refused. The **minimum workable limit**
+is the smallest limit at which a plan exists and its predicted peak fits: the
+planner searches it from the model's per-chunk one-row floor upward when a run
+is below it. It accounts for the per-chunk floors, the run-wide sections'
+fixed blocks and gene panels, the **store**'s per-prior-label tables, the
+output stages' per-cell state, the whole-slide polygon terms, the bounded
+samples and the streamed EM residency (where the retained caches and the
+chunk streams must fit the limit); a streamed fit's working set is never
+charged on the whole section's rows. With the default fast colours on the
+130 k Xenium crop the smallest workable limit is still about **200 MiB** (the
+section-wide NCV fit stage: 209,929,627 B with the identity prior command; the
+one-row `.seg` write floor alone is 113.6 MiB). On the whole 37 M-molecule
+CosMx lung section the minimum is set by the stitch output's per-cell state
+(about 0.8 GiB), far below the one-chunk phase-1 prediction (10.27 GiB); the
+default 6 GiB limit therefore plans 3 chunks instead of refusing the section.
+On the 120 M-molecule Xenium ovarian slide with its 400,102 prior labels the
+minimum is **1,292,894,208 B (1,233 MiB)**, set by the store's per-prior-label
+tables; one MiB below it is refused and at it the dry run plans 67 chunks with a
+predicted peak at or below the minimum. The old monolith/row-only floor was
+about 241 MiB.
 
 ### How accurate is it?
 
@@ -197,8 +233,9 @@ On the E3 ladder of the current binary, predicted/measured peak RSS
 | chunked 2D and 3D (2-25 chunks, 2 G limit, explicit chunk sizes) | 15 | 0.92-1.18 |
 | held out from the stage trace fits (`xq-t1`, `sc-600M-m100`, `mf-one-m2000-410M`) | 3 | 1.05-1.18 |
 
-Every ladder row is inside 0.90-1.25 and none is below 0.90; the largest
-over-prediction is 1.18 and the largest under-prediction is 0.92. Peak memory
+Every ladder row is inside 0.90-1.25 and none is below 0.90 (re-checked
+with the whole-slide model: 0.90-1.22); the largest under-prediction is 0.90.
+Peak memory
 does not depend on the host load or the thread count (measured within ±5 %
 from 1 to 24 threads).
 

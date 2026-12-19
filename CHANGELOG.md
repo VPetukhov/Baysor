@@ -4,6 +4,25 @@ All notable changes to the C++ line of Baysor are documented here.
 
 ## [Unreleased]
 
+### Fixed
+
+- **The memory plan never runs above `--memory-limit`.** A plan whose predicted
+  peak is above the limit is cut finer (the planner lowers the row/core budget
+  while the prediction falls) or refused with the smallest workable limit; it
+  is no longer accepted with a warning. The named minimum is the smallest limit
+  at which a plan exists and fits, and includes the whole-slide store tables,
+  the compact polygon finalisation, the phase-1 prior tables and the EM fits'
+  residency fill. The molecule table's chunk-row term is charged on the largest
+  chunk (not the whole section), the count matrices' per-cell state is
+  corrected to 80 B/cell, the cut-piece noise and MRF fits predict the fill
+  rule's resident caches plus the streamed chunk (keeping a 3 B/planned-row
+  retained baseline free for the phase-1 heap of a cut piece, and charging it
+  to a streamed fit's peak), and whole-slide compact polygons are charged on
+  the finalisation stage. On the 120 M Xenium ovarian slide the minimum is
+  1,292,894,208 B (1,233 MiB, the store's prior-label tables), one MiB below
+  is refused, and the 37 M CosMx lung section's default and twice-minimum peaks
+  (phase 1, noise fit, MRF fit) are predicted within the 0.90-1.25 band.
+
 ### Added
 
 - **Resume from the chunk scratch and `--resume`.** Every run keeps its

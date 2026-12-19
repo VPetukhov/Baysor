@@ -227,6 +227,160 @@ void read_chunk_tables(const TissueSections& tissue, const std::string& coordina
                  "(h = 6 x scale = {:.2f}).", scale, 6.0 * scale);
 }
 
+
+namespace {
+
+/// One plan attempt for a limit: the same planning, graph-clustering one
+/// chunk fallback, halo check, prediction and finer-cut retry the normal path
+/// uses. `ok` is true only when a plan exists and its predicted peak is
+/// within the limit (a plan predicted above the limit is never accepted).
+struct AcceptedPlan {
+    bool ok = false;
+    ChunkPlan plan;
+    ChunkPlanPrediction prediction;
+    ChunkParams params;
+    bool graph_one_chunk = false;
+    std::vector<int> graph_cut;
+    std::int64_t row_cap = 0;
+    std::int64_t core_cap = 0;
+};
+
+AcceptedPlan plan_accepted_at_limit(
+    const TissueSections& tissue,
+    const RunOptions& opts,
+    const ChunkModelInputs& model_inputs,
+    const std::vector<std::int64_t>& masses,
+    const std::vector<int>& active,
+    double cells_per_row,
+    double scale,
+    const ChunkPriorInput* prior_input,
+    std::int64_t limit
+) {
+    AcceptedPlan out;
+    const bool graph_clustering = opts.segmentation.cluster_method == ClusterMethod::Louvain ||
+                                  opts.segmentation.cluster_method == ClusterMethod::Leiden;
+    const std::int64_t row_cap = chunk_row_cap(
+        static_cast<double>(limit), cells_per_row, tissue.n_dims, tissue.n_genes, &model_inputs);
+    if (row_cap < 1) return out;
+    std::int64_t core_cap = opts.chunks.molecules > 0
+        ? opts.chunks.molecules
+        : chunk_core_cap(static_cast<double>(limit), cells_per_row, tissue.n_dims,
+                         tissue.n_genes, &model_inputs);
+    std::vector<int> single_chunk_sections;
+    for (int c : active) {
+        if (masses[static_cast<std::size_t>(c)] <= core_cap) single_chunk_sections.push_back(c);
+    }
+    std::sort(single_chunk_sections.begin(), single_chunk_sections.end());
+    single_chunk_sections.erase(
+        std::unique(single_chunk_sections.begin(), single_chunk_sections.end()),
+        single_chunk_sections.end());
+    const std::int64_t target = std::max<std::int64_t>(
+        1, static_cast<std::int64_t>(std::llround(
+               kChunkSoftTarget * static_cast<double>(core_cap))));
+    ChunkParams params;
+    params.molecule_budget = core_cap;
+    params.target_molecules = target;
+    params.row_budget = row_cap;
+    params.chunk_every_section = true;
+    params.single_chunk_sections = single_chunk_sections;
+    params.halo_um = opts.chunks.halo > 0 ? opts.chunks.halo : -1.0;
+    ChunkPlan plan = plan_chunks(tissue.plan_grid, params, scale, prior_input);
+    bool graph_one_chunk = false;
+    std::vector<int> graph_cut;
+    if (graph_clustering) {
+        for (int c : active) {
+            if (plan.n_chunks_of_section(c) > 1) graph_cut.push_back(c);
+        }
+        if (!graph_cut.empty()) {
+            for (int c : graph_cut) params.single_chunk_sections.push_back(c);
+            std::sort(params.single_chunk_sections.begin(), params.single_chunk_sections.end());
+            params.single_chunk_sections.erase(
+                std::unique(params.single_chunk_sections.begin(),
+                            params.single_chunk_sections.end()),
+                params.single_chunk_sections.end());
+            plan = plan_chunks(tissue.plan_grid, params, scale, prior_input);
+            graph_one_chunk = true;
+        }
+    }
+    if (!graph_one_chunk && row_cap > 0 && plan.largest_chunk_molecules() > row_cap) {
+        return out;
+    }
+    ChunkPlanPrediction prediction = predict_chunk_peaks(plan, model_inputs, cells_per_row, limit);
+    if (prediction.whole.bytes > limit && !graph_one_chunk) {
+        ChunkPlan cur_plan = plan;
+        ChunkParams cur_params = params;
+        ChunkPlanPrediction cur_pred = prediction;
+        for (int step = 0; step < 24; ++step) {
+            if (cur_pred.whole.bytes <= limit) break;
+            const double ratio = static_cast<double>(limit) /
+                                 static_cast<double>(cur_pred.whole.bytes);
+            const std::int64_t largest = cur_plan.largest_chunk_molecules();
+            std::int64_t target_largest = static_cast<std::int64_t>(std::floor(
+                static_cast<double>(largest) * std::max(0.1, ratio) * 0.95));
+            target_largest = std::max<std::int64_t>(
+                1, std::min(largest > 1 ? largest - 1 : largest, target_largest));
+            const std::int64_t new_row_budget =
+                std::min<std::int64_t>(cur_params.row_budget, target_largest);
+            std::int64_t new_core = cur_params.molecule_budget;
+            if (opts.chunks.molecules <= 0) {
+                new_core = std::max<std::int64_t>(
+                    1, static_cast<std::int64_t>(std::floor(
+                           static_cast<double>(new_row_budget) /
+                           (1.0 + kChunkHaloReserve))));
+            } else {
+                new_core = std::max<std::int64_t>(
+                    1, static_cast<std::int64_t>(std::floor(
+                           static_cast<double>(cur_params.molecule_budget) *
+                           std::max(0.1, ratio) * 0.95)));
+            }
+            new_core = std::min(new_core, cur_params.molecule_budget);
+            if (new_core == cur_params.molecule_budget &&
+                new_row_budget == cur_params.row_budget)
+                break;
+            ChunkParams trial = cur_params;
+            trial.molecule_budget = new_core;
+            trial.target_molecules = std::max<std::int64_t>(
+                1, static_cast<std::int64_t>(std::llround(
+                       kChunkSoftTarget * static_cast<double>(new_core))));
+            trial.row_budget = new_row_budget;
+            trial.single_chunk_sections.clear();
+            for (int c : active) {
+                if (masses[static_cast<std::size_t>(c)] <= new_core)
+                    trial.single_chunk_sections.push_back(c);
+            }
+            std::sort(trial.single_chunk_sections.begin(), trial.single_chunk_sections.end());
+            trial.single_chunk_sections.erase(
+                std::unique(trial.single_chunk_sections.begin(),
+                            trial.single_chunk_sections.end()),
+                trial.single_chunk_sections.end());
+            ChunkPlan trial_plan = plan_chunks(tissue.plan_grid, trial, scale, prior_input);
+            if (trial_plan.largest_chunk_molecules() > new_row_budget) break;
+            ChunkPlanPrediction trial_pred =
+                predict_chunk_peaks(trial_plan, model_inputs, cells_per_row, limit);
+            if (trial_pred.whole.bytes >= cur_pred.whole.bytes) break;
+            cur_plan = std::move(trial_plan);
+            cur_params = trial;
+            cur_pred = trial_pred;
+            if (cur_pred.whole.bytes <= limit) break;
+        }
+        plan = std::move(cur_plan);
+        params = cur_params;
+        prediction = cur_pred;
+    }
+    if (prediction.whole.bytes > limit) return out;
+    out.ok = true;
+    out.plan = std::move(plan);
+    out.prediction = prediction;
+    out.params = params;
+    out.graph_one_chunk = graph_one_chunk;
+    out.graph_cut = std::move(graph_cut);
+    out.row_cap = row_cap;
+    out.core_cap = core_cap;
+    return out;
+}
+
+}  // namespace
+
 ChunkPreparation prepare_chunks(
     const TissueSections& tissue,
     const std::string& coordinates,
@@ -243,14 +397,9 @@ ChunkPreparation prepare_chunks(
     // state per initial cell), so it needs the piece's initial cells per
     // molecule. That comes from the tables pass (the same `piece_n_cells_init`
     // the fits use).
-    const ChunkModelInputs model_inputs =
+    ChunkModelInputs model_inputs =
         chunk_model_inputs(opts, tissue.n_genes, tissue.n_dims, plot);
-    const std::int64_t option_core_cap = opts.chunks.molecules > 0
-        ? opts.chunks.molecules
-        : chunk_core_cap(static_cast<double>(opts.chunks.memory_limit), 0.0, tissue.n_dims,
-                         tissue.n_genes, &model_inputs);
     const std::vector<std::int64_t> masses = tissue.plan_grid.section_masses();
-    const double memory_limit = static_cast<double>(opts.chunks.memory_limit);
     auto all_active = [&masses]() {
         std::vector<int> all;
         for (std::size_t c = 1; c < masses.size(); ++c) {
@@ -295,104 +444,18 @@ ChunkPreparation prepare_chunks(
     std::vector<std::int64_t> section_prior_labels;
     const double cells_per_row = chunk_cells_per_row(masses, active, out.tables, opts,
                                                      &section_prior_labels);
-    std::int64_t core_cap = option_core_cap;
-    const std::int64_t row_cap = chunk_row_cap(static_cast<double>(opts.chunks.memory_limit),
-                                               cells_per_row, tissue.n_dims, tissue.n_genes,
-                                               &model_inputs);
-    // The smallest workable limit is the largest of the per-chunk minimum
-    // and the section-wide stages charged on what they hold for the section:
-    // fixed blocks, prior-label tables, section cells, at most the bounded
-    // samples, and streamed work on the smallest chunk the planner may make
-    // at that limit. The per-chunk stages are never charged on the whole
-    // section's rows: a large section is cut into those chunks.
-    {
-        ChunkMinMemoryLimit need = chunk_min_memory_limit(
-            1, cells_per_row, tissue.n_dims, tissue.n_genes, &model_inputs);
-        for (int c : active) {
-            const std::int64_t mass = masses[static_cast<std::size_t>(c)];
-            if (mass <= 0) continue;
-            const std::int64_t labels =
-                static_cast<std::size_t>(c) < section_prior_labels.size()
-                    ? section_prior_labels[static_cast<std::size_t>(c)] : 0;
-            const ChunkMinMemoryLimit section_need = chunk_min_memory_limit_for_section(
-                mass, cells_per_row, tissue.n_dims, tissue.n_genes, labels, model_inputs);
-            if (section_need.stage != nullptr && section_need.bytes > need.bytes) need = section_need;
-        }
-        if (need.stage != nullptr &&
-            opts.chunks.memory_limit < static_cast<double>(need.bytes)) {
-            const std::int64_t mib = 1LL << 20;
-            throw std::runtime_error(
-                "--memory-limit " + format_bytes(static_cast<double>(opts.chunks.memory_limit)) +
-                " is below the smallest workable limit " + format_count(need.bytes) +
-                " B for this dataset (" + format_count(tissue.n_genes) + " genes, " +
-                std::to_string(tissue.n_dims) + "D): the " + need.stage->stage +
-                " stage needs " + format_bytes(need.fixed_bytes) +
-                " before the first row, then " +
-                format_count(static_cast<std::int64_t>(std::llround(need.row_bytes))) +
-                " B per row. Use --memory-limit " + std::to_string((need.bytes + mib - 1) / mib) +
-                "M or more.");
-        }
-    }
-    if (row_cap < 1) {
-        const std::int64_t mib = 1LL << 20;
-        const ChunkMinMemoryLimit need = chunk_min_memory_limit(
-            1, cells_per_row, tissue.n_dims, tissue.n_genes, &model_inputs);
-        throw std::runtime_error(
-            "--memory-limit " + format_bytes(static_cast<double>(opts.chunks.memory_limit)) +
-            " is below the smallest workable limit " + format_count(need.bytes) +
-            " B for this dataset (" + format_count(tissue.n_genes) + " genes, " +
-            std::to_string(tissue.n_dims) + "D): the " + need.stage->stage + " stage needs " +
-            format_bytes(need.fixed_bytes) + " before the first row, then " +
-            format_count(static_cast<std::int64_t>(std::llround(need.row_bytes))) +
-            " B per row. Use --memory-limit " + std::to_string((need.bytes + mib - 1) / mib) +
-            "M or more.");
-    }
-    std::vector<int> single_chunk_sections;
-    // An explicit [chunks] molecules is the user's core budget; otherwise the
-    // limit's cap, with the per-cell term, is.
-    if (opts.chunks.molecules <= 0) {
-        core_cap = chunk_core_cap(static_cast<double>(opts.chunks.memory_limit),
-                                  cells_per_row, tissue.n_dims, tissue.n_genes,
-                                  &model_inputs);
-    }
-    // A piece at or below the core cap is one chunk without halo.
+    std::int64_t total_prior_labels = 0;
+    std::int64_t largest_section_mass = 0;
     for (int c : active) {
-        if (masses[static_cast<std::size_t>(c)] <= core_cap)
-            single_chunk_sections.push_back(c);
+        if (static_cast<std::size_t>(c) < section_prior_labels.size())
+            total_prior_labels += std::max<std::int64_t>(0, section_prior_labels[c]);
+        largest_section_mass = std::max(largest_section_mass, masses[static_cast<std::size_t>(c)]);
     }
-    std::sort(single_chunk_sections.begin(), single_chunk_sections.end());
-    single_chunk_sections.erase(
-        std::unique(single_chunk_sections.begin(), single_chunk_sections.end()),
-        single_chunk_sections.end());
-    const std::int64_t target = std::max<std::int64_t>(
-        1, static_cast<std::int64_t>(std::llround(
-               kChunkSoftTarget * static_cast<double>(core_cap))));
-    const std::int64_t plan_target = target;
-    ChunkParams params;
-    params.molecule_budget = core_cap;
-    params.target_molecules = plan_target;
-    params.row_budget = row_cap;
-    // Every piece of the dataset goes through this path (the small ones as a
-    // single chunk), so that a run with one big and one small piece writes all
-    // of its outputs here.
-    params.chunk_every_section = true;
-    params.single_chunk_sections = std::move(single_chunk_sections);
-    params.halo_um = opts.chunks.halo > 0 ? opts.chunks.halo : -1.0;
-    {
-        const std::int64_t cap_cells = static_cast<std::int64_t>(
-            std::ceil(cells_per_row * static_cast<double>(row_cap)));
-        const ChunkStageModel& binding =
-            chunk_peak_stage_for(row_cap, cap_cells, model_inputs, tissue.n_genes);
-        spdlog::info(
-            "Chunk cap: memory limit {} -> {} rows of a chunk ({:.4f} initial cells per "
-            "molecule; the {} stage: {} + {:.0f} B per row + {:.0f} B per initial cell, the "
-            "largest per-chunk stage), core cap {} ({}% halo reserve){}.",
-            format_bytes(static_cast<double>(opts.chunks.memory_limit)),
-            format_count(row_cap), cells_per_row, binding.stage,
-            format_bytes(binding.base_bytes), binding.bytes_per_row, binding.bytes_per_cell,
-            format_count(core_cap), static_cast<int>(std::llround(100.0 * kChunkHaloReserve)),
-            ", soft target " + format_count(plan_target) + " molecules");
-    }
+    model_inputs.prior_labels = total_prior_labels;
+    // The compact polygon term is charged on whole-slide pieces: a
+    // multi-section run or a piece above the fitted 130 k-4.4 M ladder.
+    constexpr std::int64_t kSlideFinalisationMinRows = 4'500'000;
+    model_inputs.large_piece = multi_section || largest_section_mass > kSlideFinalisationMinRows;
     // The prior cells of the chunked pieces: the snapping reads them from the
     // table geometry of the same pass.
     ChunkPriorInput prior_input;
@@ -406,58 +469,144 @@ ChunkPreparation prepare_chunks(
             table.prior_geometry_set = false;
         }
     }
-    out.plan = plan_chunks(tissue.plan_grid, params, scale,
-                           prior_input.cells.empty() ? nullptr : &prior_input);
-    // E-32: a cut piece with Leiden/Louvain runs as one chunk (the whole piece
-    // in memory, as in D1) with a warning stating its estimated peak; it stops
-    // only when that estimate exceeds the host's memory. One rule for a single
-    // piece and a piece of a multi-piece run.
-    bool graph_one_chunk = false;
-    std::vector<int> graph_cut;
-    if (graph_clustering) {
-        for (int c : active) {
-            if (out.plan.n_chunks_of_section(c) > 1) graph_cut.push_back(c);
-        }
-        if (!graph_cut.empty()) {
-            for (int c : graph_cut) params.single_chunk_sections.push_back(c);
-            std::sort(params.single_chunk_sections.begin(),
-                      params.single_chunk_sections.end());
-            params.single_chunk_sections.erase(
-                std::unique(params.single_chunk_sections.begin(),
-                            params.single_chunk_sections.end()),
-                params.single_chunk_sections.end());
-            out.plan = plan_chunks(tissue.plan_grid, params, scale,
-                                   prior_input.cells.empty() ? nullptr : &prior_input);
-            graph_one_chunk = true;
-        }
+    const ChunkPriorInput* prior_ptr = prior_input.cells.empty() ? nullptr : &prior_input;
+
+    // The static lower bound of the limit (the one-row per-chunk floor and the
+    // section-wide stages charged on what they hold). A limit below it is
+    // refused with this bound; a limit whose actual plan does not fit is
+    // refused with the exact limit found by planning.
+    ChunkMinMemoryLimit quick_need = chunk_min_memory_limit(
+        1, cells_per_row, tissue.n_dims, tissue.n_genes, &model_inputs);
+    for (int c : active) {
+        const std::int64_t mass = masses[static_cast<std::size_t>(c)];
+        if (mass <= 0) continue;
+        const std::int64_t labels =
+            static_cast<std::size_t>(c) < section_prior_labels.size()
+                ? section_prior_labels[static_cast<std::size_t>(c)] : 0;
+        const ChunkMinMemoryLimit section_need = chunk_min_memory_limit_for_section(
+            mass, cells_per_row, tissue.n_dims, tissue.n_genes, labels, model_inputs);
+        if (section_need.stage != nullptr && section_need.bytes > quick_need.bytes)
+            quick_need = section_need;
     }
-    if (!graph_one_chunk && row_cap > 0 &&
-        out.plan.largest_chunk_molecules() > row_cap) {
-        // The core cap is not above the halo scale: after the post-halo splits a
-        // chunk still holds more rows than the limit allows, and every further
-        // split only adds halo.
-        const std::int64_t largest = out.plan.largest_chunk_molecules();
-        const ChunkMinMemoryLimit need = chunk_min_memory_limit(
-            largest, cells_per_row, tissue.n_dims, tissue.n_genes, &model_inputs);
+    auto find_min_limit = [&]() -> ChunkMinMemoryLimit {
+        auto accepts = [&](std::int64_t limit_bytes, AcceptedPlan* result) -> bool {
+            AcceptedPlan planned = plan_accepted_at_limit(
+                tissue, opts, model_inputs, masses, active, cells_per_row, scale,
+                prior_ptr, limit_bytes);
+            if (!planned.ok) return false;
+            if (result != nullptr) *result = std::move(planned);
+            return true;
+        };
+        std::int64_t lower = std::max<std::int64_t>(1, quick_need.bytes);
+        AcceptedPlan at_lower;
+        if (accepts(lower, &at_lower)) {
+            ChunkMinMemoryLimit min = quick_need;
+            min.bytes = lower;
+            if (min.stage == nullptr) {
+                for (const auto& stage : kChunkStageModels)
+                    if (at_lower.prediction.whole.stage == stage.stage) min.stage = &stage;
+                for (const auto& stage : kSectionWideStageModels)
+                    if (min.stage == nullptr &&
+                        at_lower.prediction.whole.stage == stage.stage) min.stage = &stage;
+            }
+            return min;
+        }
+        const std::int64_t mib = std::int64_t{1} << 20;
+        std::int64_t high = lower;
+        AcceptedPlan at_high;
+        for (int step = 0; step < 32 && !accepts(high, &at_high); ++step) {
+            if (high > (std::int64_t{1} << 59)) break;
+            high *= 2;
+        }
+        if (!at_high.ok) return quick_need;
+        std::int64_t lo_mib = (lower + mib - 1) / mib;
+        std::int64_t hi_mib = (high + mib - 1) / mib;
+        // Find the smallest whole MiB limit that accepts a plan.
+        while (lo_mib < hi_mib) {
+            const std::int64_t mid_mib = lo_mib + (hi_mib - lo_mib) / 2;
+            AcceptedPlan probe;
+            if (accepts(mid_mib * mib, &probe)) {
+                hi_mib = mid_mib;
+                at_high = std::move(probe);
+            } else {
+                lo_mib = mid_mib + 1;
+            }
+        }
+        ChunkMinMemoryLimit min;
+        min.bytes = hi_mib * mib;
+        min.rows = 1;
+        min.cells_per_row = cells_per_row;
+        const std::string binding = at_high.prediction.whole.stage;
+        const ChunkStageModel* model = nullptr;
+        for (const auto& stage : kChunkStageModels)
+            if (binding == stage.stage) model = &stage;
+        for (const auto& stage : kSectionWideStageModels)
+            if (model == nullptr && binding == stage.stage) model = &stage;
+        min.stage = model;
+        if (model != nullptr) {
+            min.fixed_bytes = chunk_stage_fixed_bytes(
+                *model, tissue.n_genes, model_inputs.prior, model_inputs.prior_labels);
+            min.row_bytes = model->bytes_per_row +
+                            model->bytes_per_cell * cells_per_row +
+                            (model_inputs.large_piece ? model->slide_bytes_per_row : 0.0) +
+                            (model_inputs.large_piece && !model_inputs.prior
+                                 ? model->slide_bytes_per_cell_no_prior * cells_per_row : 0.0);
+        } else {
+            min.fixed_bytes = quick_need.fixed_bytes;
+            min.row_bytes = quick_need.row_bytes;
+        }
+        return min;
+    };
+    auto throw_below_minimum = [&](const ChunkMinMemoryLimit& need) {
         const std::int64_t mib = 1LL << 20;
+        const std::string stage_name = need.stage != nullptr ? need.stage->stage : "chunk";
         throw std::runtime_error(
             "--memory-limit " + format_bytes(static_cast<double>(opts.chunks.memory_limit)) +
-            " is too small for this dataset: its row cap is " + format_count(row_cap) +
-            " molecules per chunk, but with a halo of " + format_count(
-                static_cast<std::int64_t>(std::llround(out.plan.halo_um))) +
-            " um the largest chunk of the plan (core + halo) holds " + format_count(largest) +
-            " (" + format_count(static_cast<std::int64_t>(out.plan.chunks.size())) +
-            " chunks). A limit of " + std::to_string((need.bytes + mib - 1) / mib) +
-            "M holds it; use that or more (a larger limit gives larger and fewer chunks).");
+            " is below the smallest workable limit " + format_count(need.bytes) +
+            " B for this dataset (" + format_count(tissue.n_genes) + " genes, " +
+            std::to_string(tissue.n_dims) + "D): the " + stage_name + " stage needs " +
+            format_bytes(need.fixed_bytes) + " before the first row, then " +
+            format_count(static_cast<std::int64_t>(std::llround(need.row_bytes))) +
+            " B per row. Use --memory-limit " + std::to_string((need.bytes + mib - 1) / mib) +
+            "M or more.");
+    };
+
+    const std::int64_t row_cap = chunk_row_cap(
+        static_cast<double>(opts.chunks.memory_limit), cells_per_row, tissue.n_dims,
+        tissue.n_genes, &model_inputs);
+    AcceptedPlan planned = plan_accepted_at_limit(
+        tissue, opts, model_inputs, masses, active, cells_per_row, scale, prior_ptr,
+        opts.chunks.memory_limit);
+    if (!planned.ok) {
+        const ChunkMinMemoryLimit need = find_min_limit();
+        throw_below_minimum(need);
+    }
+    out.plan = std::move(planned.plan);
+    out.prediction = planned.prediction;
+    ChunkParams params = planned.params;
+    const bool graph_one_chunk = planned.graph_one_chunk;
+    std::vector<int> graph_cut = planned.graph_cut;
+    {
+        std::int64_t log_row_cap = planned.row_cap > 0 ? planned.row_cap : row_cap;
+        if (log_row_cap < 1) log_row_cap = 1;
+        const std::int64_t log_core_cap = planned.params.molecule_budget;
+        const std::int64_t cap_cells = static_cast<std::int64_t>(
+            std::ceil(cells_per_row * static_cast<double>(log_row_cap)));
+        const ChunkStageModel& binding =
+            chunk_peak_stage_for(log_row_cap, cap_cells, model_inputs, tissue.n_genes);
+        spdlog::info(
+            "Chunk cap: memory limit {} -> {} rows of a chunk ({:.4f} initial cells per "
+            "molecule; the {} stage: {} + {:.0f} B per row + {:.0f} B per initial cell, the "
+            "largest per-chunk stage), core cap {} ({}% halo reserve){}.",
+            format_bytes(static_cast<double>(opts.chunks.memory_limit)),
+            format_count(log_row_cap), cells_per_row, binding.stage,
+            format_bytes(binding.base_bytes), binding.bytes_per_row, binding.bytes_per_cell,
+            format_count(log_core_cap), static_cast<int>(std::llround(100.0 * kChunkHaloReserve)),
+            ", soft target " + format_count(planned.params.target_molecules) + " molecules");
     }
     for (auto& t : out.tables.sections) {
         if (t.scale <= 0) t.scale = scale;
     }
-    // The peak of every chunk and every piece by the one chunk model: the
-    // chunk's share of the piece's initial cells and the binding stage, and the
-    // once-per-piece stages at the piece's rows.
-    out.prediction = predict_chunk_peaks(out.plan, model_inputs, cells_per_row,
-                                         opts.chunks.memory_limit);
     if (graph_clustering && !graph_cut.empty()) {
         const MemoryBudget budget = query_memory_budget();
         const std::string method = cluster_method_to_string(opts.segmentation.cluster_method);

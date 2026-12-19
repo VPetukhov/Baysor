@@ -1289,7 +1289,8 @@ TEST(ChunksEmResidency, TheDryRunPrintsThePlan) {
                   largest_rows)));
     for (const auto& loop : {mrf.mrf, mrf.noise}) {
         EXPECT_EQ(loop.budget_bytes,
-                  std::max<std::int64_t>(0, limit - kChunkEmResidencyReserve - loop.streamed_bytes));
+                  std::max<std::int64_t>(0, limit - kChunkEmResidencyReserve -
+                                             chunk_em_retained_bytes(total_rows) - loop.streamed_bytes));
         EXPECT_EQ(loop.chunk_resident.size(), plan.chunks.size());
         EXPECT_LE(loop.resident_bytes, loop.budget_bytes);
     }
@@ -1308,7 +1309,8 @@ TEST(ChunksEmResidency, TheDryRunPrintsThePlan) {
     EXPECT_EQ(huge.noise.resident_chunks, static_cast<int>(plan.chunks.size()));
     EXPECT_TRUE(huge.mrf.probabilities_in_memory);
     const ChunkEmResidencyPlan tiny =
-        chunk_em_residency_plan(plan, 0, n_clusters, kChunkEmResidencyReserve);
+        chunk_em_residency_plan(plan, 0, n_clusters,
+                                kChunkEmResidencyReserve + chunk_em_retained_bytes(total_rows));
     EXPECT_EQ(tiny.mrf.resident_chunks, 0);
     EXPECT_FALSE(tiny.mrf.probabilities_in_memory);
     EXPECT_TRUE(format_chunk_em_residency(plan, n_clusters, 0).empty());

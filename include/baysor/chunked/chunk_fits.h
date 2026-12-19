@@ -259,7 +259,8 @@ struct ChunkFitOptions {
     int noise_graphs_in_memory = -1;
     /// The run's `--memory-limit` (0 = none). The EM loops' residency is the
     /// fill rule of chunks.h: the probabilities first, then whole chunks'
-    /// graphs and inputs (or `.nzg` caches), within `limit - 0.5 GiB - one
+    /// graphs and inputs (or `.nzg` caches), within `limit - 0.5 GiB - the
+    /// retained baseline (3 B per planned core+halo row of a cut piece) - one
     /// streamed chunk`. It depends on the limit and the model alone, so the
     /// same plan chooses the same residency on every machine; without a limit
     /// the fill rule uses half of the memory available.

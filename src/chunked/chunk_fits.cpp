@@ -1247,13 +1247,13 @@ std::vector<int> section_chunks(const ChunkStore& store, int section) {
 namespace {
 
 /// The residency of one EM loop across its iterations: the fill rule of
-/// chunks.h (budget = limit - 0.5 GiB - W x the largest chunk, probabilities
+/// chunks.h (budget = limit - reserve - retained baseline - W x largest chunk, probabilities
 /// first, then whole chunks). A run without a --memory-limit fills half of the
 /// machine's available memory (2 GiB when it is unknown).
 /// `probabilities_mode` / `chunks_mode` force a class: 1 memory, 0 files, -1
 /// the decision of the fill rule.
 ChunkEmLoopResidency em_residency(const char* loop, std::int64_t memory_limit_bytes,
-                                  std::int64_t largest_rows,
+                                  std::int64_t largest_rows, std::int64_t total_rows,
                                   const std::vector<std::int64_t>& chunk_probability_bytes,
                                   const std::vector<std::int64_t>& chunk_resident_bytes,
                                   const std::vector<std::int64_t>& chunk_stream_bytes,
@@ -1266,6 +1266,9 @@ ChunkEmLoopResidency em_residency(const char* loop, std::int64_t memory_limit_by
             ? static_cast<std::int64_t>(0.5 * budget.available_bytes)
             : (std::int64_t{2} << 30);
     }
+    const std::int64_t retained =
+        chunk_probability_bytes.size() > 1 ? chunk_em_retained_bytes(total_rows) : 0;
+    limit = std::max<std::int64_t>(0, limit - retained);
     return plan_chunk_em_residency(limit, stream, largest_rows,
                                    chunk_probability_bytes, chunk_resident_bytes,
                                    chunk_stream_bytes, probabilities_mode, chunks_mode);
@@ -1828,7 +1831,7 @@ void log_em_residency(const char* loop, const char* probabilities, const char* c
                       int n_chunks, const ChunkEmLoopResidency& r) {
     if (!r.planned) return;
     spdlog::info("{}: {} in memory for {} of {} chunk(s) ({}), {} resident for {} of {} ({}); "
-                 "{} read per iteration; budget {} (limit - 0.5 GiB - one streamed chunk {}).",
+                 "{} read per iteration; budget {} (limit - 0.5 GiB - retained baseline - one streamed chunk {}).",
                  loop, probabilities, r.resident_probability_chunks, n_chunks,
                  format_bytes(static_cast<double>(r.resident_probability_bytes)),
                  chunks_name, r.resident_chunks, n_chunks,
@@ -1960,11 +1963,11 @@ ProfileFitResult fit_profile_chunks(const std::string& dir,
                                      static_cast<std::int64_t>(sizeof(float));
 
     // The residency of the two classes across the iterations: the fill rule
-    // (budget = limit - 0.5 GiB - W x the largest chunk, filled with the
+    // (budget = limit - 0.5 GiB - retained baseline - W x the largest chunk, filled with the
     // probabilities chunk by chunk first, then whole chunks' graphs and inputs;
     // the limit is half of the available memory without --memory-limit).
     const ChunkEmLoopResidency residency = em_residency(
-        "EM streamed chunk (MRF)", options.memory_limit_bytes, largest_rows,
+        "EM streamed chunk (MRF)", options.memory_limit_bytes, largest_rows, total_rows,
         chunk_probability_bytes, chunk_resident_bytes, chunk_stream_bytes,
         options.profile_probabilities_in_memory, options.profile_graphs_in_memory);
     const bool in_memory = residency.probabilities_in_memory;
@@ -3941,8 +3944,8 @@ ChunkSectionFit fit_chunk_section(const std::string& dir, int section,
         const std::vector<std::int64_t> probe_resident{noise_memory_resident};
         const std::vector<std::int64_t> probe_stream{0};
         const ChunkEmLoopResidency probe = em_residency(
-            "EM streamed chunk (noise)", opts.memory_limit_bytes, info.rows, probe_prob,
-            probe_resident, probe_stream, /*probabilities_mode=*/1,
+            "EM streamed chunk (noise)", opts.memory_limit_bytes, info.rows, /*total_rows=*/0,
+            probe_prob, probe_resident, probe_stream, /*probabilities_mode=*/1,
             opts.noise_graphs_in_memory);
         if (probe.probabilities_in_memory && probe.resident_chunks == 1) {
             noise_in_memory = true;
@@ -3995,8 +3998,10 @@ ChunkSectionFit fit_chunk_section(const std::string& dir, int section,
     noise_probability_chunk_bytes.reserve(sizes.size());
     for (std::int64_t rows : sizes)
         noise_probability_chunk_bytes.push_back(rows * static_cast<std::int64_t>(sizeof(std::uint16_t)));
+    std::int64_t noise_total_rows = 0;
+    for (const auto& info : phase1) noise_total_rows += info.rows;
     const ChunkEmLoopResidency residency = em_residency(
-        "EM streamed chunk (noise)", opts.memory_limit_bytes, largest_rows,
+        "EM streamed chunk (noise)", opts.memory_limit_bytes, largest_rows, noise_total_rows,
         noise_probability_chunk_bytes, chunk_cache_bytes, chunk_cache_stream,
         /*probabilities_mode=*/1, opts.noise_graphs_in_memory);
     const bool in_memory = residency.probabilities_in_memory;

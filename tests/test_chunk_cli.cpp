@@ -287,6 +287,25 @@ TEST(ChunkCli, ABelowSectionMinimumLimitIsRefusedAndTheMinimumPlans) {
         << at << "\n" << ok.all();
 }
 
+// PLAN-OVER-LIMIT: a plan whose predicted peak is above --memory-limit is
+// never accepted: with a core cap that forces many chunk streams the
+// molecule-table peak exceeds 200M, so the dry run refuses the plan (naming
+// the smallest workable limit) instead of printing a plan above the limit.
+TEST(ChunkCli, APlanPredictedAboveTheLimitIsNeverAccepted) {
+    TempDir tmp("chunk_plan_over_limit");
+    const std::string f = write_field(tmp, "field.csv", 20, 15, 14, 400);
+    const std::string cfg = tmp.write("small_chunks.toml",
+                                      "[chunks]\nmolecules = 100\n");
+    const std::string out = tmp.file("out_over");
+    const auto r = run_cli(tmp, "run '" + f + "' -m 5 -s 6 --iters 5 -t 1 "
+                                 "--skip-ncv-color -c '" + cfg + "' "
+                                 "--memory-limit 200M --dry-run -o '" + out + "'");
+    ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
+    const std::string text = r.out + r.err;
+    EXPECT_EQ(text.find("Chunk plan (dry run"), std::string::npos) << text;
+    EXPECT_NE(text.find("below the smallest workable limit"), std::string::npos) << text;
+}
+
 // FITSB-2: the scratch of an earlier run (`--keep-scratch`, or an interrupted
 // one) holds `chunk-<id>.labels` and the centres of its MRF fit. A later run
 // into the same scratch that fits without MRF clustering must not segment with

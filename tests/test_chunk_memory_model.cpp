@@ -526,6 +526,61 @@ TEST(ChunkMemoryModel, ReportSampleBudgetUsesTheCellTerm) {
     EXPECT_EQ(report_sample_row_budget(6.0 * kGiB, too_many), -1);
 }
 
+// Whole-slide terms: phase 1's retained prior tables (1 kB per prior label),
+// the cut-piece EM residency fields and the compact polygon finalisation
+// (row term on whole-slide pieces, larger cell term without a prior).
+TEST(ChunkMemoryModel, WholeSlideTermsChargePriorTablesCompactPolygonsAndEmResidency) {
+    const ChunkStageModel& phase1 = chunk_stage_model("phase 1 (2D)");
+    const std::int64_t no_prior =
+        chunk_stage_peak_bytes(phase1, 1'000'000, 0, 2, 300, -1, false, 0, 0, 0, false);
+    const std::int64_t with_prior =
+        chunk_stage_peak_bytes(phase1, 1'000'000, 0, 2, 300, -1, true, 0, 0, 50'000, false);
+    EXPECT_GE(with_prior - no_prior, 50'000'000);
+    const ChunkStageModel& fin = chunk_stage_model("finalisation");
+    const std::int64_t ladder =
+        chunk_stage_peak_bytes(fin, 1'000'000, 20'000, 2, 300, -1, false, 0, 1, 0, false);
+    const std::int64_t slide =
+        chunk_stage_peak_bytes(fin, 1'000'000, 20'000, 2, 300, -1, false, 0, 1, 0, true);
+    EXPECT_GT(slide, ladder);
+    const std::int64_t slide_prior =
+        chunk_stage_peak_bytes(fin, 1'000'000, 20'000, 2, 300, -1, true, 0, 1, 0, true);
+    EXPECT_GT(slide, slide_prior);   // the compact cell term is for no-prior pieces
+    const ChunkStageModel& noise = chunk_stage_model("noise fit");
+    const ChunkStageModel& mrf = chunk_stage_model("MRF fit");
+    EXPECT_GT(noise.em_resident_bytes, 0.0);
+    EXPECT_GT(noise.em_working_bytes, 0.0);
+    EXPECT_GT(noise.em_all_resident_working, 0.0);
+    EXPECT_GT(noise.em_floor_bytes_per_chunk_row, 0.0);
+    EXPECT_GT(mrf.em_resident_bytes, 0.0);
+    EXPECT_GT(mrf.em_working_bytes, 0.0);
+    EXPECT_GT(mrf.em_all_resident_working, 0.0);
+    // The streamed EM fits keep the phase-1 retained baseline (3 B per
+    // planned core+halo row) out of the cache budget and charge it in the
+    // streamed peak; an all-resident fit adds no retained peak term.
+    EXPECT_EQ(chunk_em_retained_bytes(0), 0);
+    EXPECT_EQ(chunk_em_retained_bytes(1'000'000), 3'000'000);
+    // A cut piece whose caches fit entirely is predicted with the
+    // all-resident working set, not the streamed one.
+    ChunkPlan plan;
+    for (int i = 0; i < 3; ++i) {
+        ChunkInfo c;
+        c.id = i + 1;
+        c.section = 1;
+        c.core_molecules = 50'000;
+        plan.chunks.push_back(c);
+    }
+    ChunkModelInputs inputs;
+    inputs.n_genes = 300;
+    inputs.dims = 2;
+    inputs.ncv_colors = false;
+    inputs.mrf_clustering = true;
+    inputs.n_clusters = 4;
+    const ChunkPlanPrediction roomy =
+        predict_chunk_peaks(plan, inputs, 0.03, std::int64_t{6} << 30);
+    EXPECT_GT(roomy.whole.bytes, 0);
+    EXPECT_FALSE(roomy.whole.stage.empty());
+}
+
 // R7: a run with one piece and one chunk is not capped at 6 million report
 // rows: only the report model's memory budget decides. Multi-chunk and
 // multi-piece runs keep the 6-million cap.
@@ -562,7 +617,7 @@ TEST(ChunkMemoryModel, OneSectionOneChunkReportIsSampledOnlyByTheModelBudget) {
 // section-wide stages are charged on what they hold for the section. For a
 // 40 M-row section in 2D and 3D the minimum is therefore far below the
 // one-chunk phase-1 prediction and equals the largest section-wide stage
-// (here the count matrices' per-cell output state).
+// (here the stitch output's per-cell state).
 TEST(ChunkMemoryModel, LargeSectionMinimumIsNotTheOneChunkPrediction) {
     constexpr std::int64_t rows = 40'000'000;
     constexpr double cpr = 0.03;
@@ -577,16 +632,15 @@ TEST(ChunkMemoryModel, LargeSectionMinimumIsNotTheOneChunkPrediction) {
             chunk_min_memory_limit_for_section(rows, cpr, dims, genes, 0, inputs);
         ASSERT_NE(section.stage, nullptr);
         EXPECT_GT(section.bytes, per_chunk.bytes);
-        EXPECT_STREQ(section.stage->stage, "count matrices");
+        EXPECT_STREQ(section.stage->stage, "stitch");
         const std::int64_t section_cells =
             static_cast<std::int64_t>(std::ceil(cpr * static_cast<double>(rows)));
-        // The count matrices output stream holds state per cell, not per
-        // section row: its peak is its floor plus the cell term.
-        const ChunkStageModel& count = chunk_stage_model("count matrices");
-        const std::int64_t expected =
-            chunk_stage_fixed_bytes(count, genes) +
-            static_cast<std::int64_t>(std::llround(count.bytes_per_cell *
-                                                   static_cast<double>(section_cells)));
+        // The stitch output stream holds state per cell, not per section row:
+        // its peak is its floor plus the cell term.
+        const ChunkStageModel& stitch = chunk_stage_model("stitch");
+        const std::int64_t expected = static_cast<std::int64_t>(std::ceil(
+            chunk_stage_fixed_bytes(stitch, genes) +
+            stitch.bytes_per_cell * static_cast<double>(section_cells)));
         EXPECT_EQ(section.bytes, expected);
         // The whole-section one-chunk plan is far above it (phase 1).
         ChunkPlan one;
