@@ -570,11 +570,11 @@ ChunkReportSummary read_chunk_report_summary(const std::string& path) {
     s.is_3d = in.get<std::int32_t>("a report summary") != 0;
     s.n_core = in.get<std::int64_t>("a report summary");
     const std::int32_t n_molecules = in.get<std::int32_t>("a report summary");
-    if (n_molecules < 0 || n_molecules > (1 << 28)) throw std::runtime_error("chunk report: a sample is invalid");
+    if (n_molecules < 0) throw std::runtime_error("chunk report: a sample is invalid");
     s.molecules = in.get_vector<ChunkReportMolecule>(
         static_cast<std::size_t>(n_molecules), "a report summary");
     const std::int32_t n_distances = in.get<std::int32_t>("a report summary");
-    if (n_distances < 0 || n_distances > (1 << 28)) throw std::runtime_error("chunk report: distances are invalid");
+    if (n_distances < 0) throw std::runtime_error("chunk report: distances are invalid");
     s.distances = in.get_vector<double>(static_cast<std::size_t>(n_distances), "a report summary");
     s.trace = read_trace(in);
     s.has_trace = (s.flags & kHasTrace) != 0;
