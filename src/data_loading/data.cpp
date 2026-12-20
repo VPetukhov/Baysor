@@ -519,6 +519,38 @@ bool column_is_numeric(const std::shared_ptr<arrow::Array>& arr) {
     return true;
 }
 
+/// Parse one text cell of a CSV optional column as an exact molecule id:
+/// UInt64, then Int64, then a finite double rounded (id_value's order); a
+/// null marker is the "no id" value. False when the text is not a number and
+/// not a null marker, so the whole column is text.
+bool parse_optional_id(std::string_view text, std::uint64_t& id) {
+    constexpr std::uint64_t kNoId = std::numeric_limits<std::uint64_t>::max();
+    id = kNoId;
+    if (is_text_null_marker(text)) return true;
+    int64_t signed_id = 0;
+    double value = 0.0;
+    if (arrow::internal::ParseValue<arrow::UInt64Type>(text.data(), text.size(), &id)) return true;
+    if (arrow::internal::ParseValue<arrow::Int64Type>(text.data(), text.size(), &signed_id)) {
+        id = static_cast<std::uint64_t>(signed_id);
+        return true;
+    }
+    if (arrow::internal::ParseValue<arrow::DoubleType>(text.data(), text.size(), &value)) {
+        if (std::isfinite(value)) id = static_cast<std::uint64_t>(std::llround(value));
+        return true;
+    }
+    return false;
+}
+
+/// Parse one text cell of a CSV optional column as a double: null markers
+/// become NaN; false when the text is neither a number nor a null marker.
+bool parse_optional_double(std::string_view text, double& value, bool& null_marker) {
+    value = std::numeric_limits<double>::quiet_NaN();
+    null_marker = is_text_null_marker(text);
+    if (arrow::internal::ParseValue<arrow::DoubleType>(text.data(), text.size(), &value)) return true;
+    value = std::numeric_limits<double>::quiet_NaN();
+    return null_marker;
+}
+
 /// Info line for an optional column that holds text: Baysor ignores it whole.
 void log_ignored_optional_column(const std::string& name) {
     if (name == "transcript_id") {
@@ -1224,25 +1256,73 @@ void MoleculeTable::for_each_row(const ScanColumns& columns,
     TableRow row;
     std::vector<int> dict_genes;
     std::string fov_buffer;
+    std::vector<std::uint64_t> csv_ids;
+    std::vector<double> csv_confidence, csv_cluster;
+    const bool csv = !t.fmt.parquet();
     std::shared_ptr<arrow::RecordBatch> batch;
     while (true) {
         arrow_unwrap(stream->ReadNext(&batch));
         if (!batch) break;
-        for (std::size_t c = 0; c < checked.size(); ++c) {
-            if (!checked[c] || !t.numeric[c]) continue;
-            if (column_is_numeric(p.column(*batch, kOptionalRoles[c]))) continue;
-            t.numeric[c] = false;
-            t.report_text_column(c);
+        if (csv) {
+            // CSV optional columns are text: check and parse each cell once;
+            // the row loop reads the vectors. A single non-number (not a null
+            // marker) makes the whole column text, as before.
+            const int64_t n = batch->num_rows();
+            const int64_t base = t.validator.total_rows;
+            for (std::size_t c = 0; c < checked.size(); ++c) {
+                if (!checked[c] || !t.numeric[c]) continue;
+                const StringArrayView view(p.column(*batch, kOptionalRoles[c]));
+                std::string buffer;
+                bool ok = true;
+                if (c == 0) csv_ids.resize(static_cast<std::size_t>(n));
+                else if (c == 1) csv_confidence.resize(static_cast<std::size_t>(n));
+                else csv_cluster.resize(static_cast<std::size_t>(n));
+                for (int64_t i = 0; i < n && ok; ++i) {
+                    const std::size_t k = static_cast<std::size_t>(i);
+                    if (c == 0) {
+                        if (!view.is_valid(i)) csv_ids[k] = std::numeric_limits<std::uint64_t>::max();
+                        else ok = parse_optional_id(view.view(i, buffer), csv_ids[k]);
+                    } else {
+                        double value = std::numeric_limits<double>::quiet_NaN();
+                        bool marker = false;
+                        if (view.is_valid(i)) {
+                            if (!parse_optional_double(view.view(i, buffer), value, marker)) {
+                                ok = false;
+                                break;
+                            }
+                        } else {
+                            marker = true;
+                        }
+                        (c == 1 ? csv_confidence : csv_cluster)[k] = value;
+                        if (c == 1 && !std::isfinite(value)) {
+                            t.validator.record("confidence",
+                                               marker ? ProblemKind::Null : ProblemKind::NonFinite,
+                                               base + i + 1);
+                        }
+                    }
+                }
+                if (!ok) {
+                    t.numeric[c] = false;
+                    t.report_text_column(c);
+                }
+            }
+        } else {
+            for (std::size_t c = 0; c < checked.size(); ++c) {
+                if (!checked[c] || !t.numeric[c]) continue;
+                if (column_is_numeric(p.column(*batch, kOptionalRoles[c]))) continue;
+                t.numeric[c] = false;
+                t.report_text_column(c);
+            }
         }
         // A confidence column known to be text is not validated either.
-        const RowViews views(*batch, p, t.numeric[1]);
-        NumericArrayView ids(t.numeric[0] ? p.column(*batch, kTranscriptId) : nullptr);
-        NumericArrayView cluster(t.numeric[2] ? p.column(*batch, kCluster) : nullptr);
+        const RowViews views(*batch, p, !csv && t.numeric[1]);
+        NumericArrayView ids(!csv && t.numeric[0] ? p.column(*batch, kTranscriptId) : nullptr);
+        NumericArrayView cluster(!csv && t.numeric[2] ? p.column(*batch, kCluster) : nullptr);
         StringArrayView fov(p.column(*batch, kPriorFov));
         row.has_prior = views.prior.arr != nullptr;
-        row.has_transcript_id = ids.arr != nullptr;
-        row.has_confidence = views.confidence.arr != nullptr;
-        row.has_cluster = cluster.arr != nullptr;
+        row.has_transcript_id = csv ? (p.has(kTranscriptId) && t.numeric[0]) : ids.arr != nullptr;
+        row.has_confidence = csv ? (p.has(kConfidence) && t.numeric[1]) : views.confidence.arr != nullptr;
+        row.has_cluster = csv ? (p.has(kCluster) && t.numeric[2]) : cluster.arr != nullptr;
         // Dictionary genes are interned once per dictionary entry.
         dict_genes.assign(views.gene.is_dictionary() ? static_cast<std::size_t>(views.gene.dictionary_length()) : 0, -1);
         for (int64_t i = 0; i < batch->num_rows(); ++i) {
@@ -1271,10 +1351,15 @@ void MoleculeTable::for_each_row(const ScanColumns& columns,
                     row.prior = views.prior.view(i, t.prior_buffer);
                 }
             }
-            if (row.has_transcript_id) row.transcript_id = ids.id_value(i);
-            if (row.has_confidence) row.confidence = v.confidence;
+            if (row.has_transcript_id) {
+                row.transcript_id = csv ? csv_ids[static_cast<std::size_t>(i)] : ids.id_value(i);
+            }
+            if (row.has_confidence) {
+                row.confidence = csv ? csv_confidence[static_cast<std::size_t>(i)] : v.confidence;
+            }
             if (row.has_cluster) {
-                const double c = cluster.value_or_nan(i);
+                const double c = csv ? csv_cluster[static_cast<std::size_t>(i)]
+                                     : cluster.value_or_nan(i);
                 row.cluster = std::isfinite(c) ? static_cast<int>(std::llround(c)) : 0;
             }
             callback(row);
