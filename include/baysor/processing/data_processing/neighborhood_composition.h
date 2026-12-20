@@ -6,6 +6,8 @@
 #include <Eigen/Dense>
 #include <Eigen/Sparse>
 
+#include "baysor/processing/models/molecule_index.h"
+
 namespace baysor {
 
 /// Build sparse neighborhood count matrix: n_genes x n_molecules
@@ -21,6 +23,7 @@ Eigen::SparseMatrix<float> neighborhood_count_matrix(
 /// The same for the molecules `query_ids` (molecule IDs, 64-bit). The caller
 /// passes the distance floor it fits the weights with (the NCV model's);
 /// a value <= 0 falls back to 1e-15.
+template<class IdxT = NarrowMoleculeIndex>
 Eigen::SparseMatrix<float> neighborhood_count_matrix_subset(
     const Eigen::MatrixXd& pos_data,
     const std::vector<int>& genes,
@@ -32,12 +35,14 @@ Eigen::SparseMatrix<float> neighborhood_count_matrix_subset(
 
 inline constexpr std::int64_t kNcvFloorSample = 100000;
 
+template<class IdxT = NarrowMoleculeIndex>
 std::vector<double> closest_nonzero_distances(
     const Eigen::MatrixXd& pos_data,
     const std::vector<std::int64_t>& query_ids);
 
 double median_closest_nonzero_distances(std::vector<double> distances);
 
+template<class IdxT = NarrowMoleculeIndex>
 double sampled_distance_floor(const Eigen::MatrixXd& pos_data);
 
 /// Dense x sparse product, one result column per sparse column.
@@ -57,6 +62,7 @@ Eigen::MatrixXf estimate_gene_vectors(
 
 /// Project every molecule onto the gene vectors: n_components x n_molecules,
 /// with the neighbourhood count matrix log-transformed.
+template<class IdxT = NarrowMoleculeIndex>
 Eigen::MatrixXf project_neighborhood_vectors(
     const Eigen::MatrixXd& pos_data,
     const std::vector<int>& genes,
@@ -69,6 +75,7 @@ Eigen::MatrixXf project_neighborhood_vectors(
 
 /// Stream the projected vectors: one block of queries at a time, the callback
 /// receives the block's first position, its query ids and its vectors.
+template<class IdxT = NarrowMoleculeIndex>
 void stream_projected_neighborhood_vectors(
     const Eigen::MatrixXd& pos_data,
     const std::vector<int>& genes,

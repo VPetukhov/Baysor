@@ -11,18 +11,6 @@
 
 namespace baysor {
 
-Eigen::MatrixXd pairwise_gene_spatial_cor(
-    const std::vector<int>& genes,
-    const std::vector<double>& confidence,
-    const MoleculeGraph& adj_list,
-    double confidence_threshold
-) {
-    Eigen::MatrixXd cor_mat = detail::dense_gene_pair_weights(
-        genes, confidence, adj_list, nullptr, confidence_threshold);
-    detail::normalize_gene_pair_weights(&cor_mat);
-    return cor_mat;
-}
-
 GeneStructureEmbedding estimate_gene_structure_embedding(
     const std::vector<int>& genes,
     const std::vector<std::string>& gene_names,

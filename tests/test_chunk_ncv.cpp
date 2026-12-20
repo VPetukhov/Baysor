@@ -93,7 +93,7 @@ TEST(ChunkNcv, FinalizedModelProjectsTheMonolithColors) {
     opts.seed = 7;
     opts.n_pca_dims = 3;
     const std::vector<std::uint32_t> reference = baysor::ncv_full_colors(
-        data.pos, data.genes, /*n_genes=*/3, data.confidence, /*k_neighbors=*/8, opts, &basis);
+        data.pos, data.genes, /*n_genes=*/3, data.confidence, /*k_neighbors=*/8, opts);
     EXPECT_EQ(ours, reference);
 
     // The report data is the sample of the model, in the basis' global ids.

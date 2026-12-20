@@ -21,7 +21,8 @@ namespace baysor {
 namespace {
 
 struct LouvainGraph {
-    AdjList<NarrowMoleculeIndex> adj;
+    const AdjList<NarrowMoleculeIndex>* adj = nullptr;
+    AdjList<NarrowMoleculeIndex> owned;  // aggregated levels only
     std::vector<double> degree;
     double total_weight_twice = 0.0;
 };
@@ -36,14 +37,13 @@ struct GraphStats {
 struct PartitionAttempt {
     double resolution = 1.0;
     std::vector<int> membership;
-    std::vector<double> move_fracs;
     int n_clusters = 0;
 };
 
-static LouvainGraph make_louvain_graph(const AdjList<NarrowMoleculeIndex>& graph) {
-    LouvainGraph out;
-    out.adj = graph;
-    out.degree.resize(graph.n_molecules(), 0.0);
+static void compute_degrees(LouvainGraph& out) {
+    const AdjList<NarrowMoleculeIndex>& graph = *out.adj;
+    out.degree.assign(static_cast<std::size_t>(graph.n_molecules()), 0.0);
+    out.total_weight_twice = 0.0;
     for (int i = 0; i < graph.n_molecules(); ++i) {
         double deg = 0.0;
         const std::int64_t nc = graph.neighbor_count(i);
@@ -52,6 +52,12 @@ static LouvainGraph make_louvain_graph(const AdjList<NarrowMoleculeIndex>& graph
         out.degree[i] = deg;
         out.total_weight_twice += deg;
     }
+}
+
+static LouvainGraph make_louvain_graph(const AdjList<NarrowMoleculeIndex>& graph) {
+    LouvainGraph out;
+    out.adj = &graph;
+    compute_degrees(out);
     return out;
 }
 
@@ -137,10 +143,9 @@ static bool louvain_one_level(
     const LouvainGraph& graph,
     double resolution,
     std::vector<int>& membership,
-    std::vector<double>* move_fracs = nullptr,
     int max_passes = 100
 ) {
-    const std::int64_t n = graph.adj.n_molecules();
+    const std::int64_t n = graph.adj->n_molecules();
     if (n == 0) return false;
 
     int n_comms = 0;
@@ -158,9 +163,9 @@ static bool louvain_one_level(
 
         for (int node = 0; node < n; ++node) {
             const int cur_comm = membership[node];
-            const std::int64_t nc = graph.adj.neighbor_count(node);
-            const int32_t* nb_ids = graph.adj.neighbor_ids(node);
-            const double* nb_wts = graph.adj.neighbor_weights(node);
+            const std::int64_t nc = graph.adj->neighbor_count(node);
+            const int32_t* nb_ids = graph.adj->neighbor_ids(node);
+            const double* nb_wts = graph.adj->neighbor_weights(node);
 
             touched.clear();
             for (int ai = 0; ai < nc; ++ai) {
@@ -195,7 +200,6 @@ static bool louvain_one_level(
             for (int comm : touched) neigh_w[comm] = 0.0;
         }
 
-        if (move_fracs) move_fracs->push_back(static_cast<double>(moved) / static_cast<double>(std::max<std::int64_t>(n, 1)));
         if (moved == 0) break;
     }
 
@@ -247,19 +251,20 @@ static AdjList<NarrowMoleculeIndex> aggregate_graph(
     const std::vector<int>& membership,
     int n_comms
 ) {
+    const AdjList<NarrowMoleculeIndex>& adj = *graph.adj;
     std::unordered_map<std::uint64_t, double> edge_weight;
-    edge_weight.reserve(static_cast<size_t>(graph.adj.nnz()));
+    edge_weight.reserve(static_cast<size_t>(adj.nnz()));
 
     auto key = [](int a, int b) -> std::uint64_t {
         return (static_cast<std::uint64_t>(static_cast<std::uint32_t>(a)) << 32) |
                static_cast<std::uint32_t>(b);
     };
 
-    for (int i = 0; i < graph.adj.n_molecules(); ++i) {
+    for (int i = 0; i < adj.n_molecules(); ++i) {
         const int ci = membership[i];
-        const std::int64_t nc = graph.adj.neighbor_count(i);
-        const int32_t* nb_ids = graph.adj.neighbor_ids(i);
-        const double* nb_wts = graph.adj.neighbor_weights(i);
+        const std::int64_t nc = adj.neighbor_count(i);
+        const int32_t* nb_ids = adj.neighbor_ids(i);
+        const double* nb_wts = adj.neighbor_weights(i);
 
         for (int ai = 0; ai < nc; ++ai) {
             const int j = nb_ids[ai];
@@ -325,20 +330,16 @@ static std::vector<int> run_partition_zero_based(
     const AdjList<NarrowMoleculeIndex>& input_graph,
     double resolution,
     int max_passes,
-    std::vector<double>* move_fracs,
     bool refine
 ) {
     LouvainGraph graph = make_louvain_graph(input_graph);
-    const std::int64_t n0 = graph.adj.n_molecules();
+    const std::int64_t n0 = graph.adj->n_molecules();
     std::vector<int> membership(static_cast<std::size_t>(n0));
     std::iota(membership.begin(), membership.end(), 0);
     std::vector<int> finest_to_current = membership;
 
     for (int level = 0; level < max_passes; ++level) {
-        std::vector<double> level_move_fracs;
-        bool moved = louvain_one_level(graph, resolution, membership,
-                                       move_fracs ? &level_move_fracs : nullptr,
-                                       max_passes);
+        bool moved = louvain_one_level(graph, resolution, membership, max_passes);
         int n_comms = 0;
         membership = reindex_membership_zero_based(membership, &n_comms);
 
@@ -346,20 +347,19 @@ static std::vector<int> run_partition_zero_based(
         const std::vector<int>* blocks = &membership;
         bool refined_changed = false;
         if (refine) {
-            refined = split_disconnected_communities_zero_based(graph.adj, membership);
+            refined = split_disconnected_communities_zero_based(*graph.adj, membership);
             refined_changed = refined != membership;
             refined = reindex_membership_zero_based(refined, &n_comms);
             blocks = &refined;
         }
 
         for (int& id : finest_to_current) id = (*blocks)[id];
-        if (move_fracs) {
-            move_fracs->insert(move_fracs->end(), level_move_fracs.begin(), level_move_fracs.end());
-        }
 
-        if ((!moved && !refined_changed) || n_comms == graph.adj.n_molecules()) break;
-        graph = make_louvain_graph(aggregate_graph(graph, *blocks, n_comms));
-        membership.resize(graph.adj.n_molecules());
+        if ((!moved && !refined_changed) || n_comms == graph.adj->n_molecules()) break;
+        graph.owned = aggregate_graph(graph, *blocks, n_comms);
+        graph.adj = &graph.owned;
+        compute_degrees(graph);
+        membership.resize(graph.adj->n_molecules());
         std::iota(membership.begin(), membership.end(), 0);
     }
 
@@ -536,7 +536,7 @@ static PartitionAttempt run_graph_partition_once(
     PartitionAttempt out;
     out.resolution = resolution;
     out.membership = run_partition_zero_based(
-        graph, resolution, max_passes, &out.move_fracs, method == ClusterMethod::Leiden);
+        graph, resolution, max_passes, method == ClusterMethod::Leiden);
     out.membership = reindex_membership_zero_based(out.membership, &out.n_clusters);
     return out;
 }
@@ -706,7 +706,6 @@ std::vector<int> graph_partition_to_target(
         summary->micro_clusters = chosen->n_clusters;
         summary->final_clusters = final_clusters;
         summary->chosen_resolution = chosen->resolution;
-        summary->move_fracs = chosen->move_fracs;
     }
     return merged;
 }
@@ -717,7 +716,7 @@ std::vector<int> louvain_partition(
     int max_passes
 ) {
     std::vector<int> membership =
-        run_partition_zero_based(graph, resolution, max_passes, nullptr, /*refine=*/false);
+        run_partition_zero_based(graph, resolution, max_passes, /*refine=*/false);
     for (int& m : membership) ++m;
     return membership;
 }
@@ -728,7 +727,7 @@ std::vector<int> leiden_partition(
     int max_passes
 ) {
     std::vector<int> membership =
-        run_partition_zero_based(graph, resolution, max_passes, nullptr, /*refine=*/true);
+        run_partition_zero_based(graph, resolution, max_passes, /*refine=*/true);
     for (int& m : membership) ++m;
     return membership;
 }
@@ -817,50 +816,30 @@ static ClusteringResult cluster_molecules_graph_backend(
         Eigen::MatrixXd(),
         std::move(membership),
         Eigen::MatrixXf(),
-        std::move(summary.move_fracs),
+        {},
         {},
         std::move(ncv_model)
     };
 }
 
-template<class IdxT>
 ClusteringResult cluster_molecules(
     const Eigen::MatrixXd& pos_data,
     const std::vector<int>& genes,
-    const MoleculeGraph& adj_list,
     const std::vector<double>& confidence,
     const ClusteringOptions& options,
     bool verbose
 ) {
     switch (options.method) {
-        case ClusterMethod::None:
-            return {};
-        case ClusterMethod::Mrf:
-            if (options.n_clusters <= 1) return {};
-            return cluster_molecules_ica<IdxT>(
-                genes, adj_list, confidence,
-                options.n_clusters, options.tolerance, options.mrf_weight,
-                options.max_iters, verbose, ica_dense_whitening_max_genes,
-                options.recorded_trajectory
-            );
         case ClusterMethod::Louvain:
         case ClusterMethod::Leiden:
-            // Graph clustering runs on the NCV basis anchors, not on the
-            // molecule graph, so it takes no molecule-ID-typed input.
             return cluster_molecules_graph_backend(
                 options.method, pos_data, genes, confidence, options.resolution,
                 options.graph_k, options.spatial_k, options.n_clusters, options.n_dims,
                 options.basis_sample_size, verbose
             );
+        default:
+            return {};
     }
-    return {};
 }
-
-template ClusteringResult cluster_molecules<NarrowMoleculeIndex>(
-    const Eigen::MatrixXd&, const std::vector<int>&, const MoleculeGraph&,
-    const std::vector<double>&, const ClusteringOptions&, bool);
-template ClusteringResult cluster_molecules<WideMoleculeIndex>(
-    const Eigen::MatrixXd&, const std::vector<int>&, const MoleculeGraph&,
-    const std::vector<double>&, const ClusteringOptions&, bool);
 
 } // namespace baysor

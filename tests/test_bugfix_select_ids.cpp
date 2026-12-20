@@ -45,7 +45,7 @@ TEST(Bug1_SelectIds, ApiZeroOrOneCenterDoesNotThrow) {
                                                  /*scale=*/1.0);
     EXPECT_EQ(one.centers.rows(), 1);
     EXPECT_EQ(one.centers.cols(), 2);
-    EXPECT_EQ(one.covs.size(), 1u);
+    EXPECT_EQ(one.centers.rows(), 1);
     ASSERT_EQ(one.assignment.size(), 6u);
     for (int a : one.assignment) EXPECT_EQ(a, 1);
 }
@@ -66,7 +66,7 @@ TEST(Bug1_SelectIds, SingleHighConfidenceMoleculeYieldsSingleCenter) {
     EXPECT_DOUBLE_EQ(init.centers(0, 1), pos(1, 0));
     ASSERT_EQ(init.assignment.size(), 5u);
     for (int a : init.assignment) EXPECT_EQ(a, 1);
-    EXPECT_EQ(init.covs.size(), 1u);
+    EXPECT_EQ(init.centers.rows(), 1);
 }
 
 #if !defined(_WIN32) && defined(BAYSOR_CLI_PATH)

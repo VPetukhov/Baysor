@@ -37,17 +37,6 @@ std::array<std::int64_t, 8> ncv_ladder_counts(const std::vector<double>& confide
     return counts;
 }
 
-std::vector<std::size_t> even_subsample(std::size_t n, std::int64_t m) {
-    std::vector<std::size_t> positions;
-    positions.reserve(static_cast<std::size_t>(std::max<std::int64_t>(m, 0)));
-    for (std::int64_t i = 0; i < m; ++i) {
-        positions.push_back(static_cast<std::size_t>(std::round(
-            static_cast<double>(i) * static_cast<double>(n - 1) /
-            static_cast<double>(std::max<std::int64_t>(1, m - 1)))));
-    }
-    return positions;
-}
-
 namespace {
 
 std::uint64_t splitmix64(std::uint64_t x) {
@@ -188,22 +177,6 @@ struct NcvSampleSelection {
     int anchor_count = 0;
 };
 
-struct LabNormalizationParams {
-    double l_min = 10.0;
-    double l_max = 90.0;
-    double trim_frac = 0.0125;
-    std::array<double, 3> row_q_lo{0.0, 0.0, 0.0};
-    double max_val = 1.0;
-};
-
-struct NcvInterpolationModel {
-    Eigen::VectorXf sample_mean;
-    Eigen::MatrixXf pca_basis;
-    Eigen::MatrixXd anchor_pca;
-    Eigen::MatrixXd anchor_emb;
-    int interp_k = 5;
-};
-
 NcvSampleSelection select_ncv_sample_ids(
     const Eigen::MatrixXf& mol_vecs,
     const std::vector<double>& confidence,
@@ -239,20 +212,17 @@ NcvSampleSelection select_ncv_sample_ids(
     }
 
     result.sample_ids.reserve(static_cast<std::size_t>(sample_size));
-    for (int i = 0; i < sample_size; ++i) {
-        const std::int64_t idx = static_cast<std::int64_t>(
-            std::round(static_cast<double>(i) * static_cast<double>(hc - 1) /
-                       static_cast<double>(sample_size - 1)));
-        result.sample_ids.push_back(high_conf_ids[static_cast<std::size_t>(idx)]);
+    for (std::size_t idx : even_subsample(static_cast<std::size_t>(hc), sample_size)) {
+        result.sample_ids.push_back(high_conf_ids[idx]);
     }
     return result;
 }
 
-LabNormalizationParams fit_lab_normalization_params(
+NcvLabParams fit_lab_normalization_params(
     const Eigen::MatrixXd& embedding,
     double l_min, double l_max, double trim_frac
 ) {
-    LabNormalizationParams params;
+    NcvLabParams params;
     params.l_min = l_min;
     params.l_max = l_max;
     params.trim_frac = trim_frac;
@@ -281,7 +251,7 @@ LabNormalizationParams fit_lab_normalization_params(
     return params;
 }
 
-void apply_lab_normalization_params(Eigen::MatrixXd& embedding, const LabNormalizationParams& params) {
+void apply_lab_normalization_params(Eigen::MatrixXd& embedding, const NcvLabParams& params) {
     const int n = static_cast<int>(embedding.cols());
     if (n == 0) return;
 
@@ -302,38 +272,39 @@ void apply_lab_normalization_params(Eigen::MatrixXd& embedding, const LabNormali
     embedding.row(2) *= 200.0;
 }
 
-NcvInterpolationModel fit_ncv_interpolation_model(
+void fit_ncv_interpolation_model(
     const Eigen::MatrixXf& anchor_vecs,
     const Eigen::MatrixXd& anchor_emb,
     int n_pca_dims,
-    int graph_k
+    int graph_k,
+    NcvColorModel& model
 ) {
     const int n_components = static_cast<int>(anchor_vecs.rows());
     const int n_anchors = static_cast<int>(anchor_vecs.cols());
     // Thin U has only min(n_components, n_anchors) columns.
     const int n_pca = std::min({n_pca_dims, n_components, n_anchors});
-    NcvInterpolationModel model;
-    model.sample_mean = anchor_vecs.rowwise().mean();
-    Eigen::MatrixXf centered = anchor_vecs.colwise() - model.sample_mean;
+    model.interp_sample_mean = anchor_vecs.rowwise().mean();
+    Eigen::MatrixXf centered = anchor_vecs.colwise() - model.interp_sample_mean;
     Eigen::BDCSVD<Eigen::MatrixXf> svd(centered, Eigen::ComputeThinU);
-    model.pca_basis = svd.matrixU().leftCols(n_pca);
-    model.anchor_pca = (model.pca_basis.transpose() * centered).cast<double>();
-    model.anchor_emb = anchor_emb;
+    model.interp_pca_basis = svd.matrixU().leftCols(n_pca);
+    model.interp_anchor_pca = (model.interp_pca_basis.transpose() * centered).cast<double>();
+    model.interp_anchor_emb = anchor_emb;
     model.interp_k = std::max(1, graph_k);
-    return model;
 }
 
 Eigen::MatrixXd interpolate_ncv_embedding(
-    const NcvInterpolationModel& model,
+    const NcvColorModel& model,
     const KnnIndex& anchor_index,
-    const Eigen::MatrixXf& query_vecs
+    const Eigen::MatrixXf& query_vecs,
+    const Eigen::MatrixXd* anchor_emb = nullptr
 ) {
+    const Eigen::MatrixXd& emb_source = anchor_emb ? *anchor_emb : model.interp_anchor_emb;
     const int n_query = static_cast<int>(query_vecs.cols());
-    const int n_out = static_cast<int>(model.anchor_emb.rows());
+    const int n_out = static_cast<int>(emb_source.rows());
     if (n_query == 0 || n_out == 0) return Eigen::MatrixXd(n_out, 0);
     Eigen::MatrixXd query_pca =
-        (model.pca_basis.transpose() * (query_vecs.colwise() - model.sample_mean)).cast<double>();
-    int k_interp = std::min(model.interp_k, static_cast<int>(model.anchor_pca.cols()) - 1);
+        (model.interp_pca_basis.transpose() * (query_vecs.colwise() - model.interp_sample_mean)).cast<double>();
+    int k_interp = std::min(model.interp_k, static_cast<int>(model.interp_anchor_pca.cols()) - 1);
     if (k_interp < 1) k_interp = 1;
     auto knn = anchor_index.knn(query_pca, k_interp);
     Eigen::MatrixXd emb(n_out, n_query);
@@ -345,7 +316,7 @@ Eigen::MatrixXd interpolate_ncv_embedding(
         const double* nn_distances = knn.dist_row(i);
         for (int j = 0; j < knn.k; ++j) {
             double w = 1.0 / (nn_distances[j] + dist_offset);
-            weighted += w * model.anchor_emb.col(nn_indices[j]);
+            weighted += w * emb_source.col(nn_indices[j]);
             w_sum += w;
         }
         emb.col(i) = weighted / w_sum;
@@ -354,33 +325,13 @@ Eigen::MatrixXd interpolate_ncv_embedding(
 }
 
 Eigen::MatrixXd interpolate_ncv_embedding(
-    const NcvInterpolationModel& model,
-    const Eigen::MatrixXf& query_vecs
+    const NcvColorModel& model,
+    const Eigen::MatrixXf& query_vecs,
+    const Eigen::MatrixXd* anchor_emb = nullptr
 ) {
-    // One query: the index is built for it.
-    const KnnIndex index(model.anchor_pca);
-    return interpolate_ncv_embedding(model, index, query_vecs);
-}
-
-/// The interpolation and the Lab ranges stored in a colour model.
-NcvInterpolationModel interpolation_of(const NcvColorModel& model) {
-    NcvInterpolationModel interp;
-    interp.sample_mean = model.interp_sample_mean;
-    interp.pca_basis = model.interp_pca_basis;
-    interp.anchor_pca = model.interp_anchor_pca;
-    interp.anchor_emb = model.interp_anchor_emb;
-    interp.interp_k = model.interp_k;
-    return interp;
-}
-
-LabNormalizationParams lab_of(const NcvColorModel& model) {
-    LabNormalizationParams lab;
-    lab.l_min = model.lab.l_min;
-    lab.l_max = model.lab.l_max;
-    lab.trim_frac = model.lab.trim_frac;
-    lab.row_q_lo = model.lab.row_q_lo;
-    lab.max_val = model.lab.max_val;
-    return lab;
+    // One query set: the index is built for it.
+    const KnnIndex index(model.interp_anchor_pca);
+    return interpolate_ncv_embedding(model, index, query_vecs, anchor_emb);
 }
 
 } // namespace
@@ -422,10 +373,11 @@ NcvColorModel finalize_ncv_color_model(
     for (int i = 0; i < n_sample; ++i) sample_vecs.col(i) = anchor_vecs.col(selection.sample_ids[i]);
     // UMAP with spread 2, which separates the colours better than umappp's 1.
     Eigen::MatrixXd sample_vecs_d = sample_vecs.cast<double>();
-    Eigen::MatrixXd sample_emb = umap_embed(sample_vecs_d, 3, graph_k, 200, seed, 2.0);
-
+    Eigen::MatrixXd sample_emb;
     if (include_report_umap) {
-        Eigen::MatrixXd sample_umap2d = umap_embed(sample_vecs_d, 2, graph_k, 200, seed, 2.0);
+        auto embeddings = umap_embeddings(sample_vecs_d, {3, 2}, graph_k, seed);
+        sample_emb = std::move(embeddings[0]);
+        const Eigen::MatrixXd& sample_umap2d = embeddings[1];
         model.sample_ids.resize(static_cast<std::size_t>(n_sample));
         model.sample_umap_x.resize(static_cast<std::size_t>(n_sample));
         model.sample_umap_y.resize(static_cast<std::size_t>(n_sample));
@@ -435,33 +387,21 @@ NcvColorModel finalize_ncv_color_model(
             model.sample_umap_x[static_cast<std::size_t>(i)] = sample_umap2d(0, i);
             model.sample_umap_y[static_cast<std::size_t>(i)] = sample_umap2d(1, i);
         }
+    } else {
+        sample_emb = umap_embed(sample_vecs_d, 3, graph_k, seed);
     }
 
-    NcvInterpolationModel sample_model = fit_ncv_interpolation_model(
-        sample_vecs, sample_emb, n_pca_dims, graph_k
-    );
-    Eigen::MatrixXd basis_emb = interpolate_ncv_embedding(sample_model, anchor_vecs);
-    LabNormalizationParams lab_params = fit_lab_normalization_params(
-        basis_emb, 10.0, 90.0, 0.0125
-    );
+    fit_ncv_interpolation_model(sample_vecs, sample_emb, n_pca_dims, graph_k, model);
+    Eigen::MatrixXd basis_emb = interpolate_ncv_embedding(model, anchor_vecs);
+    model.lab = fit_lab_normalization_params(basis_emb, 10.0, 90.0, 0.0125);
     if (anchor_lab) {
-        apply_lab_normalization_params(basis_emb, lab_params);
+        apply_lab_normalization_params(basis_emb, model.lab);
         *anchor_lab = std::move(basis_emb);
     }
-
-    model.interp_k = sample_model.interp_k;
-    model.interp_sample_mean = std::move(sample_model.sample_mean);
-    model.interp_pca_basis = std::move(sample_model.pca_basis);
-    model.interp_anchor_pca = std::move(sample_model.anchor_pca);
-    model.interp_anchor_emb = std::move(sample_model.anchor_emb);
-    model.lab.l_min = lab_params.l_min;
-    model.lab.l_max = lab_params.l_max;
-    model.lab.trim_frac = lab_params.trim_frac;
-    model.lab.row_q_lo = lab_params.row_q_lo;
-    model.lab.max_val = lab_params.max_val;
     return model;
 }
 
+template<class IdxT>
 void project_ncv_colors_streaming(
     const NcvColorModel& model,
     const Eigen::MatrixXd& pos_data,
@@ -491,20 +431,18 @@ void project_ncv_colors_streaming(
         return;
     }
 
-    const NcvInterpolationModel interp = interpolation_of(model);
-    const LabNormalizationParams lab = lab_of(model);
     // One block of query molecules at a time: the vectors, the embedding and
     // the colours of a molecule depend only on its own neighbourhood and the
     // fixed model. The anchor index is built once, not once per block.
-    const KnnIndex anchor_index(interp.anchor_pca);
-    stream_projected_neighborhood_vectors(
+    const KnnIndex anchor_index(model.interp_anchor_pca);
+    stream_projected_neighborhood_vectors<IdxT>(
         pos_data, genes, model.spatial_k, model.gene_emb_t, n_genes, query_ids,
         model.distance_floor, block_size > 0 ? block_size : knn_block_size(model.spatial_k),
         [&](std::int64_t block_start, const std::vector<std::int64_t>& block_ids,
             const Eigen::MatrixXf& block_vecs) {
             if (vecs_sink) vecs_sink(block_start, block_ids, block_vecs);
-            Eigen::MatrixXd emb = interpolate_ncv_embedding(interp, anchor_index, block_vecs);
-            apply_lab_normalization_params(emb, lab);
+            Eigen::MatrixXd emb = interpolate_ncv_embedding(model, anchor_index, block_vecs);
+            apply_lab_normalization_params(emb, model.lab);
             sink(block_start, embedding_to_rgb(emb));
         }
     );
@@ -519,18 +457,16 @@ void fill_gene_report_points(const NcvColorModel& model,
         gene_sum.cols() != static_cast<Eigen::Index>(n_genes)) {
         return;
     }
-    const NcvInterpolationModel colour = interpolation_of(model);
-    const Eigen::Index n_anchor = colour.anchor_emb.cols();
+    const Eigen::Index n_anchor = model.interp_anchor_emb.cols();
     if (n_anchor <= 1 || model.sample_umap_x.size() != static_cast<std::size_t>(n_anchor) ||
         model.sample_umap_y.size() != static_cast<std::size_t>(n_anchor)) {
         return;
     }
     // The 2D report UMAP of the same anchors places the genes.
-    NcvInterpolationModel position = colour;
-    position.anchor_emb.resize(2, n_anchor);
+    Eigen::MatrixXd position_emb(2, n_anchor);
     for (Eigen::Index i = 0; i < n_anchor; ++i) {
-        position.anchor_emb(0, i) = model.sample_umap_x[static_cast<std::size_t>(i)];
-        position.anchor_emb(1, i) = model.sample_umap_y[static_cast<std::size_t>(i)];
+        position_emb(0, i) = model.sample_umap_x[static_cast<std::size_t>(i)];
+        position_emb(1, i) = model.sample_umap_y[static_cast<std::size_t>(i)];
     }
 
     // One point per gene with molecules: the mean of its molecules' vectors,
@@ -546,10 +482,10 @@ void fill_gene_report_points(const NcvColorModel& model,
         mean_vecs.col(static_cast<Eigen::Index>(j)) =
             (gene_sum.col(g) / static_cast<double>(gene_molecules[static_cast<std::size_t>(g)])).cast<float>();
     }
-    Eigen::MatrixXd gene_emb = interpolate_ncv_embedding(colour, mean_vecs);
-    apply_lab_normalization_params(gene_emb, lab_of(model));
+    Eigen::MatrixXd gene_emb = interpolate_ncv_embedding(model, mean_vecs);
+    apply_lab_normalization_params(gene_emb, model.lab);
     report.gene_colors = embedding_to_rgb(gene_emb);
-    const Eigen::MatrixXd gene_xy = interpolate_ncv_embedding(position, mean_vecs);
+    const Eigen::MatrixXd gene_xy = interpolate_ncv_embedding(model, mean_vecs, &position_emb);
 
     report.gene_ids = std::move(ids);
     report.gene_molecules.resize(report.gene_ids.size());
@@ -562,78 +498,46 @@ void fill_gene_report_points(const NcvColorModel& model,
     }
 }
 
+template<class IdxT>
 std::vector<std::uint32_t> ncv_full_colors(
     const Eigen::MatrixXd& pos_data,
     const std::vector<int>& genes,
     int n_genes,
     const std::vector<double>& confidence,
     int k_neighbors,
-    const NcvFullOptions& opts,
-    const NcvBasisModel* shared_basis,
-    NcvReportEmbedding* report
+    const NcvFullOptions& opts
 ) {
     const std::int64_t n_mols = static_cast<std::int64_t>(genes.size());
     std::vector<std::uint32_t> colors(static_cast<std::size_t>(n_mols), kNcvFallbackColor);
     if (n_mols == 0 || n_genes <= 0) return colors;
 
-    // The basis: graph clustering's, when its neighbourhood is this one.
-    NcvBasisModel own_basis;
-    const NcvBasisModel* basis = shared_basis;
-    if (basis && (basis->spatial_k != k_neighbors || basis->basis_ids.size() <= 1)) {
-        if (basis->spatial_k != k_neighbors && basis->basis_ids.size() > 1) {
-            spdlog::info("Ignoring precomputed NCV model because spatial neighborhood k differs "
-                         "(model={}, requested={}).", basis->spatial_k, k_neighbors);
-        }
-        basis = nullptr;
-    }
-    if (!basis) {
-        own_basis = fit_ncv_basis_model(pos_data, genes, n_genes, confidence, k_neighbors,
-                                        opts.basis_sample_size, 20);
-        if (own_basis.basis_ids.size() <= 1) return colors;
-        basis = &own_basis;
-    }
+    NcvBasisModel basis = fit_ncv_basis_model<IdxT>(
+        pos_data, genes, n_genes, confidence, k_neighbors, opts.basis_sample_size, 20);
+    if (basis.basis_ids.size() <= 1) return colors;
 
-    std::vector<double> basis_conf(basis->basis_ids.size());
-    for (std::size_t i = 0; i < basis->basis_ids.size(); ++i) {
-        basis_conf[i] = confidence[static_cast<std::size_t>(basis->basis_ids[i])];
+    std::vector<double> basis_conf(basis.basis_ids.size());
+    for (std::size_t i = 0; i < basis.basis_ids.size(); ++i) {
+        basis_conf[i] = confidence[static_cast<std::size_t>(basis.basis_ids[i])];
     }
     NcvColorModel model = finalize_ncv_color_model(
-        basis->basis_ids, basis_conf, basis->basis_vecs, opts.sample_size, opts.seed,
-        opts.n_pca_dims, opts.graph_k, report != nullptr);
+        basis.basis_ids, basis_conf, basis.basis_vecs, opts.sample_size, opts.seed,
+        opts.n_pca_dims, opts.graph_k, /*include_report_umap=*/false);
     model.spatial_k = k_neighbors;
-    model.distance_floor = basis->distance_floor;
-    model.gene_emb_t = basis->gene_emb_t;
-    own_basis = NcvBasisModel();
+    model.distance_floor = basis.distance_floor;
+    model.gene_emb_t = basis.gene_emb_t;
     if (!model.usable()) {
         spdlog::warn("NCV color embedding fallback: insufficient sampled anchors after basis selection.");
         return colors;
     }
 
-    // Every molecule, in blocks; the report sums the vectors per gene.
     const int model_genes = static_cast<int>(model.gene_emb_t.cols());
-    Eigen::MatrixXd gene_sum;
-    std::vector<std::int64_t> gene_molecules;
-    if (report) {
-        gene_sum = Eigen::MatrixXd::Zero(model.n_components, model_genes);
-        gene_molecules.assign(static_cast<std::size_t>(model_genes), 0);
-    }
-    project_ncv_colors_streaming(
+    project_ncv_colors_streaming<IdxT>(
         model, pos_data, genes, model_genes, nullptr,
         [&](std::int64_t first, const std::vector<std::uint32_t>& block) {
             std::copy(block.begin(), block.end(),
                       colors.begin() + static_cast<std::ptrdiff_t>(first));
         },
-        report ? NcvVectorSink([&](std::int64_t, const std::vector<std::int64_t>& ids,
-                                   const Eigen::MatrixXf& vecs) {
-            for (std::size_t j = 0; j < ids.size(); ++j) {
-                const int g = genes[static_cast<std::size_t>(ids[j])] - 1;
-                if (g < 0 || g >= model_genes) continue;
-                gene_sum.col(g) += vecs.col(static_cast<Eigen::Index>(j)).cast<double>();
-                ++gene_molecules[static_cast<std::size_t>(g)];
-            }
-        }) : NcvVectorSink(),
-        /*block_size=*/32768);
-    if (report) fill_gene_report_points(model, gene_sum, gene_molecules, *report);
+        NcvVectorSink(), /*block_size=*/32768);
     return colors;
 }
 
@@ -661,6 +565,7 @@ std::vector<std::uint32_t> ncv_colors_of_vectors(
     return embedding_to_rgb(lab);
 }
 
+template<class IdxT>
 NcvBasisModel fit_ncv_basis_model(
     const Eigen::MatrixXd& pos_data,
     const std::vector<int>& genes,
@@ -718,8 +623,8 @@ NcvBasisModel fit_ncv_basis_model(
     if (static_cast<std::int64_t>(model.basis_ids.size()) <= 1) return model;
 
     spdlog::info("NCV basis anchors: selected {} molecules for basis learning.", model.basis_ids.size());
-    model.distance_floor = sampled_distance_floor(pos_data);
-    auto anchor_cm = neighborhood_count_matrix_subset(
+    model.distance_floor = sampled_distance_floor<IdxT>(pos_data);
+    auto anchor_cm = neighborhood_count_matrix_subset<IdxT>(
         pos_data, genes, model.basis_ids, k_neighbors, n_genes, model.distance_floor
     );
     for (int k = 0; k < anchor_cm.outerSize(); ++k) {
@@ -733,6 +638,7 @@ NcvBasisModel fit_ncv_basis_model(
     return model;
 }
 
+template<class IdxT>
 NcvProjectedModel fit_ncv_projected_model(
     const Eigen::MatrixXd& pos_data,
     const std::vector<int>& genes,
@@ -744,16 +650,35 @@ NcvProjectedModel fit_ncv_projected_model(
     bool include_full_projection
 ) {
     NcvProjectedModel model;
-    model.basis = fit_ncv_basis_model(
+    model.basis = fit_ncv_basis_model<IdxT>(
         pos_data, genes, n_genes, confidence, k_neighbors, basis_sample_size, n_components
     );
     if (!include_full_projection || model.basis.gene_emb_t.cols() == 0) return model;
 
-    model.mol_vecs = project_neighborhood_vectors(
+    model.mol_vecs = project_neighborhood_vectors<IdxT>(
         pos_data, genes, k_neighbors, model.basis.gene_emb_t, n_genes,
         nullptr, model.basis.distance_floor
     );
     return model;
 }
+
+#define BAYSOR_INSTANTIATE_COLOR(IDXT)                                                    \
+    template void project_ncv_colors_streaming<IDXT>(                                      \
+        const NcvColorModel&, const Eigen::MatrixXd&, const std::vector<int>&, int,        \
+        const std::vector<std::int64_t>*, const NcvColorSink&, const NcvVectorSink&, int); \
+    template std::vector<std::uint32_t> ncv_full_colors<IDXT>(                             \
+        const Eigen::MatrixXd&, const std::vector<int>&, int, const std::vector<double>&,  \
+        int, const NcvFullOptions&);                                                        \
+    template NcvBasisModel fit_ncv_basis_model<IDXT>(                                      \
+        const Eigen::MatrixXd&, const std::vector<int>&, int, const std::vector<double>&,  \
+        int, int, int, bool);                                                               \
+    template NcvProjectedModel fit_ncv_projected_model<IDXT>(                              \
+        const Eigen::MatrixXd&, const std::vector<int>&, int, const std::vector<double>&,  \
+        int, int, int, bool);
+
+BAYSOR_INSTANTIATE_COLOR(NarrowMoleculeIndex)
+BAYSOR_INSTANTIATE_COLOR(WideMoleculeIndex)
+
+#undef BAYSOR_INSTANTIATE_COLOR
 
 } // namespace baysor

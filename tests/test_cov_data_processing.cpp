@@ -15,6 +15,7 @@
 #include "baysor/processing/models/bmm_data.h"
 #include "baysor/processing/utils/convex_hull.h"
 #include "baysor/processing/utils/utils.h"
+#include "baysor/processing/utils/stats.h"
 
 #include "test_compare_helpers.h"
 #include "test_cov_helpers.h"
@@ -542,14 +543,7 @@ TEST(Cov3Data_Initialization, CellCenters2DUsesIsotropicCovarianceWithConfidence
 
     ASSERT_EQ(init.centers.rows(), 3);
     ASSERT_EQ(init.centers.cols(), 2);
-    EXPECT_EQ(init.covs.size(), 3u);
     ASSERT_EQ(init.assignment.size(), 10u);
-
-    // scale > 0 => every covariance is exactly scale^2 * I.
-    const Eigen::Matrix2d expected_cov = Eigen::Matrix2d::Identity() * scale * scale;
-    for (const auto& cov : init.covs) {
-        EXPECT_TRUE(cov.isApprox(expected_cov, 1e-15));
-    }
 
     // Centers: one low-sum molecule from group A, another A molecule, and the
     // max-sum molecule of group B (index 8 — index 9 has low confidence).
@@ -566,7 +560,6 @@ TEST(Cov3Data_Initialization, CellCentersUniformlyWithOneClusterReturnsOneCenter
     auto init = baysor::cell_centers_uniformly<2>(pos, /*n_clusters=*/1, nullptr, 1.0);
     EXPECT_EQ(init.centers.rows(), 1);
     EXPECT_EQ(init.centers.cols(), 2);
-    EXPECT_EQ(init.covs.size(), 1u);
     ASSERT_EQ(init.assignment.size(), 4u);
     for (int a : init.assignment) EXPECT_EQ(a, 1);
 }
@@ -584,7 +577,6 @@ TEST(Cov3Data_Initialization, CellCentersDegenerateWhenAllConfidencesAreLow) {
 
     EXPECT_EQ(init.centers.rows(), 0);
     EXPECT_EQ(init.centers.cols(), 2);
-    EXPECT_TRUE(init.covs.empty());
     ASSERT_EQ(init.assignment.size(), 4u);
     for (int a : init.assignment) EXPECT_EQ(a, 1);
 }
@@ -633,8 +625,9 @@ TEST(Cov3Data_Initialization, InitializeBmmData2DWithoutPriorAndDefaultConfidenc
     EXPECT_TRUE(bm.use_gene_smoothing);
     EXPECT_DOUBLE_EQ(bm.cluster_penalty_mult, 0.25);
 
-    // One molecule per initial cell, uniform gene prior, isotropic
-    // covariance, and a shape prior built from scale / scale_std.
+    // One molecule per initial cell, empty composition counts (uniform pdf
+    // until the first M-step), isotropic covariance, and a shape prior built
+    // from scale / scale_std.
     ASSERT_EQ(bm.components.size(), 6u);
     for (int ci = 0; ci < 6; ++ci) {
         const auto& comp = bm.components[ci];
@@ -643,7 +636,7 @@ TEST(Cov3Data_Initialization, InitializeBmmData2DWithoutPriorAndDefaultConfidenc
         EXPECT_EQ(comp.composition_params.size(), 2);
         const auto counts = baysor_test::dense_counts(comp.composition_params);
         ASSERT_EQ(counts.size(), 2u);
-        for (float c : counts) EXPECT_FLOAT_EQ(c, 1.0f);
+        for (float c : counts) EXPECT_FLOAT_EQ(c, 0.0f);
         ASSERT_TRUE(comp.shape_prior.has_value());
         EXPECT_DOUBLE_EQ(comp.shape_prior->std_values(0), 0.25);
         EXPECT_DOUBLE_EQ(comp.shape_prior->std_value_stds(0), 0.0625);  // 25% of 0.25
@@ -716,15 +709,15 @@ TEST(Cov3Data_Initialization, InitializeBmmData3DWithPriorSegmentationAndConfide
         EXPECT_EQ(comp.guid > 0, true);
         const auto counts = baysor_test::dense_counts(comp.composition_params);
         ASSERT_EQ(counts.size(), 3u);
-        for (float c : counts) EXPECT_FLOAT_EQ(c, 1.0f);
+        for (float c : counts) EXPECT_FLOAT_EQ(c, 0.0f);
     }
 }
 
 // initialize_bmm_data hands its placement matrix and the initial assignment
 // over instead of copying them: the loop's position matrix must still be
 // MoleculeData's coordinates, value for value, and the assignment that of
-// the initial placement (2D/3D, narrow and wide molecule IDs).
-template<int N, class IdxT>
+// the initial placement (2D and 3D).
+template<int N>
 void check_initialize_bmm_data_hand_over() {
     std::mt19937 rng(17);
     std::uniform_real_distribution<double> u(0.0, 50.0);
@@ -738,10 +731,10 @@ void check_initialize_bmm_data_hand_over() {
     }
     data.gene_names = {"A", "B", "C", "D"};
     const Eigen::MatrixXd pos = data.position_matrix();
-    const auto ref = baysor::cell_centers_uniformly<N, IdxT>(pos, /*n_clusters=*/25, &data.confidence, 4.0);
+    const auto ref = baysor::cell_centers_uniformly<N>(pos, /*n_clusters=*/25, &data.confidence, 4.0);
 
-    auto adj = baysor_test::build_graph_for_test<IdxT>(data);
-    auto bm = baysor::initialize_bmm_data<N, IdxT>(
+    auto adj = baysor_test::build_graph_for_test<baysor::NarrowMoleculeIndex>(data);
+    auto bm = baysor::initialize_bmm_data<N>(
         data, std::move(adj), /*n_cells_init=*/25, /*scale=*/4.0, /*scale_std=*/"25%",
         /*prior_seg_confidence=*/0.2, /*min_molecules_per_cell=*/5, /*verbose=*/false);
 
@@ -749,14 +742,12 @@ void check_initialize_bmm_data_hand_over() {
     ASSERT_EQ(bm.position_data.cols(), pos.cols());
     EXPECT_EQ(std::memcmp(bm.position_data.data(), pos.data(), sizeof(double) * pos.size()), 0);
     EXPECT_EQ(bm.assignment, ref.assignment);
-    EXPECT_EQ(bm.n_components(), static_cast<int>(ref.covs.size()));
+    EXPECT_EQ(bm.n_components(), static_cast<int>(ref.centers.rows()));
 }
 
 TEST(Cov3Data_Initialization, InitializeBmmDataHandsOverPositionsAndAssignment) {
-    check_initialize_bmm_data_hand_over<2, baysor::NarrowMoleculeIndex>();
-    check_initialize_bmm_data_hand_over<3, baysor::NarrowMoleculeIndex>();
-    check_initialize_bmm_data_hand_over<2, baysor::WideMoleculeIndex>();
-    check_initialize_bmm_data_hand_over<3, baysor::WideMoleculeIndex>();
+    check_initialize_bmm_data_hand_over<2>();
+    check_initialize_bmm_data_hand_over<3>();
 }
 
 // ============================================================================
@@ -793,8 +784,7 @@ TEST(Cov3Data_Boundary, AutoWithoutPerZReturnsSingleLayer) {
     std::vector<int> labels = {1, 1, 1, 1};
 
     auto stack = baysor::boundary_polygons_auto(
-        pos, labels, /*estimate_per_z=*/true, /*verbose=*/true,
-        /*max_z_slices=*/10, baysor::PolygonStyle::Compact);
+        pos, labels, /*estimate_per_z=*/true, baysor::PolygonStyle::Compact, {});
     const auto& joined = stack.front().second;
 
     ASSERT_EQ(stack.size(), 1u);
@@ -806,15 +796,20 @@ TEST(Cov3Data_Boundary, AutoWithoutPerZReturnsSingleLayer) {
 TEST(Cov3Data_Boundary, AutoBinnedZStackProducesTenLayers) {
     auto run = [](int n_mols) {
         Eigen::MatrixXd pos(3, n_mols);
+        std::vector<double> z_all(static_cast<std::size_t>(n_mols));
         for (int i = 0; i < n_mols; ++i) {
             pos(0, i) = static_cast<double>(i % 7);
             pos(1, i) = static_cast<double>(i / 7);
-            pos(2, i) = static_cast<double>(i % 15);   // 15 unique z > 10 slices
+            pos(2, i) = static_cast<double>(i % 15);   // 15 unique z
+            z_all[static_cast<std::size_t>(i)] = pos(2, i);
         }
+        // A binned z stack with explicit breaks (as finalization supplies them).
+        const auto [lo, hi] = baysor::quantiles(std::move(z_all), 0.025, 0.975);
+        std::vector<double> breaks(11, lo);
+        for (int i = 0; i <= 10; ++i) breaks[static_cast<std::size_t>(i)] = lo + (hi - lo) / 10.0 * i;
         std::vector<int> labels(n_mols, 1);
         return baysor::boundary_polygons_auto(
-            pos, labels, /*estimate_per_z=*/true, /*verbose=*/true,
-            /*max_z_slices=*/10, baysor::PolygonStyle::Compact);
+            pos, labels, /*estimate_per_z=*/true, baysor::PolygonStyle::Compact, breaks);
     };
 
     // 41 molecules: the 2.5% quantile index (0.025 * 40 = 1.0) is integral.
@@ -859,13 +854,14 @@ TEST(Cov3Data_Boundary, AutoBinnedZStackHonoursCustomSliceLimit) {
     }
     std::vector<int> labels(n_z * points_per_z, 1);
 
-    auto sink = std::make_shared<baysor_test::CapturingSink>();
-    baysor_test::LoggerGuard logger(sink);
-
     auto count_layers = [&](int max_z_slices) {
+        std::vector<double> breaks(static_cast<std::size_t>(max_z_slices) + 1, -0.25);
+        for (int i = 0; i <= max_z_slices; ++i) {
+            breaks[static_cast<std::size_t>(i)] =
+                -0.25 + 10.0 * static_cast<double>(i) / static_cast<double>(max_z_slices);
+        }
         auto stack = baysor::boundary_polygons_auto(
-            pos, labels, /*estimate_per_z=*/true, /*verbose=*/true,
-            max_z_slices, baysor::PolygonStyle::Compact);
+            pos, labels, /*estimate_per_z=*/true, baysor::PolygonStyle::Compact, breaks);
         const auto& joined = stack.front().second;
         EXPECT_EQ(joined.size(), 1u);
         EXPECT_EQ(joined[0].cell, 1);
@@ -880,15 +876,9 @@ TEST(Cov3Data_Boundary, AutoBinnedZStackHonoursCustomSliceLimit) {
         return static_cast<int>(stack.size()) - 1;
     };
 
-    // More z values (20) than either limit, and the two limits give different
-    // layer counts.
+    // Explicit breaks give the requested number of layers.
     EXPECT_EQ(count_layers(5), 5);
     EXPECT_EQ(count_layers(10), 10);
-
-    // The warning names the config option so users can find how to change it.
-    const std::string logged = sink->data();
-    EXPECT_NE(logged.find("Too many z values"), std::string::npos) << logged;
-    EXPECT_NE(logged.find("max_z_slices"), std::string::npos) << logged;
 }
 
 // ============================================================================
@@ -1026,16 +1016,14 @@ void check_confidence_details_against_steps(const baysor::MoleculeData& data, bo
     EXPECT_EQ(next, ref_next);
     EXPECT_EQ(details.edge_lengths, ref_dists);
     EXPECT_EQ(details.nn_id, nn_id);
-    EXPECT_EQ(details.adjacency.duplicates, ref_edges.duplicates);
     ASSERT_EQ(details.fit_result.signal_probs.size(), ref_fit.signal_probs.size());
     for (std::size_t i = 0; i < ref_fit.signal_probs.size(); ++i) {
         ASSERT_EQ(details.fit_result.signal_probs[i], ref_fit.signal_probs[i]) << i;
     }
     EXPECT_EQ(details.fit_result.params.signal_mu, ref_fit.params.signal_mu);
     EXPECT_EQ(details.fit_result.params.noise_mu, ref_fit.params.noise_mu);
-    EXPECT_EQ(details.adjacency.edge_src, ref_edges.edge_src);
-    EXPECT_EQ(details.adjacency.edge_dst, ref_edges.edge_dst);
-    EXPECT_EQ(details.adjacency.edge_dists, ref_edges.edge_dists);
+    baysor_test::expect_same_adj(details.graph.template to_adj_list<IdxT>(),
+                                 ref_adj.template to_adj_list<IdxT>());
 }
 
 TEST(Cov3Data_GraphReuse, ConfidenceDetailsMatchTheStepByStepComputation) {

@@ -30,7 +30,7 @@ using baysor::MvNormal;
 // Standard-normal component over two genes with one count each
 template<int N>
 Component<N> cov2_make_component(int guid) {
-    CategoricalSmoothed comp_params(2, 1.0);
+    CategoricalSmoothed comp_params(2);
     baysor_test::set_dense_counts(comp_params, {1.0f, 1.0f});
     return Component<N>(MvNormal<N>(), comp_params, std::nullopt, guid);
 }
@@ -108,7 +108,7 @@ TEST(Cov2Models, UpdateNMolsPerSegmentBreaksEqualFractionsBySmallerSegment) {
     // Equal partial fractions (1 of 2 each) also resolve to the smaller id.
     data.components[0].n_molecules_per_segment.clear();
     data.main_segment_per_cell.assign(1, 0);
-    baysor::IdsByComponent<> ids;
+    baysor::IdsByComponent ids;
     ids.offsets = {0, 2};
     ids.ids = {0, 1};
     data.update_n_mols_per_segment_of(0, ids);
@@ -264,19 +264,19 @@ TEST(Cov2Dist, AdjustCovMatrixRepairsIndefiniteMatrix) {
 // ============================================================================
 
 TEST(Cov2Dist, SmoothedCategoricalUninformedPriorIsUniform) {
-    CategoricalSmoothed fresh(5, 1.0);
+    CategoricalSmoothed fresh(5);
     EXPECT_EQ(fresh.size(), 5);
     EXPECT_DOUBLE_EQ(fresh.pdf(0), 0.2);
     EXPECT_DOUBLE_EQ(fresh.pdf(4), 0.2);
     EXPECT_DOUBLE_EQ(fresh.pdf(-1), 1.0);  // missing gene is uninformative
 
-    CategoricalSmoothed empty_panel(0, 1.0);
+    CategoricalSmoothed empty_panel(0);
     EXPECT_EQ(empty_panel.size(), 0);
     EXPECT_DOUBLE_EQ(empty_panel.pdf(0), 1.0);
 }
 
 TEST(Cov2Dist, SmoothedCategoricalPdfWithoutSmoothingUsesRawFractions) {
-    CategoricalSmoothed params(3, 1.0);
+    CategoricalSmoothed params(3);
     baysor_test::set_dense_counts(params, {2.0f, 0.0f, 1.0f});
 
     EXPECT_DOUBLE_EQ(params.pdf(0, /*use_smoothing=*/false), 2.0 / 3.0);
@@ -288,15 +288,4 @@ TEST(Cov2Dist, SmoothedCategoricalPdfWithoutSmoothingUsesRawFractions) {
     EXPECT_DOUBLE_EQ(params.pdf(0, /*use_smoothing=*/true), 2.0 / 4.0);
 }
 
-TEST(Cov2Dist, SmoothedCategoricalSetUniformZeroClearsCounts) {
-    CategoricalSmoothed params(4, 1.0);
-    baysor_test::set_dense_counts(params, {1.0f, 1.0f, 1.0f, 1.0f});
-    ASSERT_GT(params.sum_counts, 0.0);
-
-    params.set_uniform_counts(0.0f);
-    EXPECT_DOUBLE_EQ(params.sum_counts, 0.0);
-    EXPECT_EQ(params.n_genes, 0);
-    EXPECT_DOUBLE_EQ(params.base_count, 0.0);
-    EXPECT_DOUBLE_EQ(params.pdf(0), 0.25);  // back to the uniform prior
-}
 

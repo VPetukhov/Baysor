@@ -7,8 +7,8 @@ namespace baysor {
 // main_segment_per_cell[ci]: the segment with the highest fraction of its
 // molecules in component ci (0 if none). The selection is independent of the
 // map's iteration order: an exact tie goes to the smaller segment id.
-template<int N, class IdxT>
-static void update_main_segment(BmmData<N, IdxT>& data, int ci) {
+template<int N>
+static void update_main_segment(BmmData<N>& data, int ci) {
     int   best_seg   = 0;
     double best_frac = 0.0;
     int   best_size  = 0;
@@ -53,8 +53,8 @@ static void update_main_segment(BmmData<N, IdxT>& data, int ci) {
     data.main_segment_per_cell[ci] = best_seg;
 }
 
-template<int N, class IdxT>
-std::vector<int> BmmData<N, IdxT>::cell_of_guid() const {
+template<int N>
+std::vector<int> BmmData<N>::cell_of_guid() const {
     int max_guid = 0;
     for (const auto& c : components) max_guid = std::max(max_guid, c.guid);
     std::vector<int> out(static_cast<std::size_t>(max_guid) + 1, 0);
@@ -64,13 +64,8 @@ std::vector<int> BmmData<N, IdxT>::cell_of_guid() const {
     return out;
 }
 
-template<int N, class IdxT>
-void BmmData<N, IdxT>::assign(std::int64_t mol_id, int component_id) {
-    assignment[mol_id] = component_id;
-}
-
-template<int N, class IdxT>
-void BmmData<N, IdxT>::update_n_mols_per_segment() {
+template<int N>
+void BmmData<N>::update_n_mols_per_segment() {
     if (segment_per_molecule.empty()) return;
 
     // Clear per-component segment counts
@@ -93,12 +88,12 @@ void BmmData<N, IdxT>::update_n_mols_per_segment() {
     }
 }
 
-template<int N, class IdxT>
-void BmmData<N, IdxT>::update_n_mols_per_segment_of(
-    int ci, const IdsByComponent<IdxT>& ids_by_comp) {
+template<int N>
+void BmmData<N>::update_n_mols_per_segment_of(
+    int ci, const IdsByComponent& ids_by_comp) {
     auto& seg_map = components[ci].n_molecules_per_segment;
     seg_map.clear();
-    const IdxT* ids = ids_by_comp.begin(ci);
+    const NarrowMoleculeIndex* ids = ids_by_comp.begin(ci);
     const std::int64_t nm = ids_by_comp.size(ci);
     for (std::int64_t k = 0; k < nm; ++k) {
         int c_seg = segment_per_molecule[ids[k]];
@@ -108,14 +103,7 @@ void BmmData<N, IdxT>::update_n_mols_per_segment_of(
     update_main_segment(*this, ci);
 }
 
-template struct BmmData<2, NarrowMoleculeIndex>;
-template struct BmmData<3, NarrowMoleculeIndex>;
-template struct BmmData<2, WideMoleculeIndex>;
-template struct BmmData<3, WideMoleculeIndex>;
-
-template struct IdsByComponent<NarrowMoleculeIndex>;
-template struct IdsByComponent<WideMoleculeIndex>;
-template struct BmmWorkspace<NarrowMoleculeIndex>;
-template struct BmmWorkspace<WideMoleculeIndex>;
+template struct BmmData<2>;
+template struct BmmData<3>;
 
 } // namespace baysor

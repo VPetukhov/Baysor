@@ -43,6 +43,7 @@
 #include "baysor/utils/thread_pool.h"
 #include "test_chunk_helpers.h"
 #include "test_cov_helpers.h"
+#include "test_mrf_reference.h"
 #include "test_prior_helpers.h"
 
 namespace {
@@ -111,23 +112,21 @@ MonolithReference run_monolith(MoleculeData data, int nn_id, double psc, int n_c
     std::vector<NarrowMoleculeIndex> order = spatial_molecule_order<NarrowMoleculeIndex>(data);
     if (!order.empty()) permute_molecules(data, order);
     const std::int64_t n = data.n_molecules();
+    const auto saved_rng = global_xoshiro_rng().state();
+    auto ref_edges = adjacency_list<NarrowMoleculeIndex>(data.position_matrix(), /*filter=*/false);
+    global_xoshiro_rng().set_state(saved_rng);
     auto details = estimate_confidence_details<NarrowMoleculeIndex>(data, nn_id, psc);
     data.confidence = details.fit_result.signal_probs;
     GraphParams graph_params;
     MoleculeGraph graph = baysor_test::build_graph_for_test<NarrowMoleculeIndex>(
-        data, /*filter=*/true, std::move(details.adjacency),
-        nullptr, &graph_params);
+        data, /*filter=*/true, std::move(ref_edges), nullptr, &graph_params);
 
-    ClusteringOptions clustering_opts;
-    clustering_opts.method = ClusterMethod::Mrf;
-    clustering_opts.n_clusters = 4;
-    clustering_opts.tolerance = 0.01;
-    clustering_opts.mrf_weight = 1.0;
-    ClusteringResult clustering = cluster_molecules<NarrowMoleculeIndex>(
-        Eigen::MatrixXd(), data.gene, graph, data.confidence, clustering_opts, /*verbose=*/false);
+    ClusteringResult clustering = cluster_molecules_ica(
+        data.gene, graph, data.confidence, /*n_clusters=*/4, /*tolerance=*/0.01,
+        /*mrf_weight=*/1.0, /*max_iters=*/-1, /*verbose=*/false);
     if (clustering.assignment.empty()) throw std::runtime_error("the MRF clustering is empty");
 
-    BmmData<2, NarrowMoleculeIndex> bm_data = initialize_bmm_data<2, NarrowMoleculeIndex>(
+    BmmData<2> bm_data = initialize_bmm_data<2>(
         data, std::move(graph), n_cells, scale, scale_std, psc, min_mols, /*verbose=*/false);
     bm_data.cluster_per_molecule = clustering.assignment;
 
@@ -163,7 +162,7 @@ MonolithReference run_monolith(MoleculeData data, int nn_id, double psc, int n_c
         ? nullptr : &out.seg.assignment_confidence;
     const std::vector<std::vector<NarrowMoleculeIndex>> ids =
         split_ids<NarrowMoleculeIndex>(out.seg.assignment, out.seg.n_cells);
-    out.stats = compute_cell_stats_rows<NarrowMoleculeIndex>(
+    out.stats = compute_cell_stats_rows(
         data, ids, ac, clustering.assignment, out.seg.cluster_per_cell, out.seg.cell_lifespan);
     return out;
 }

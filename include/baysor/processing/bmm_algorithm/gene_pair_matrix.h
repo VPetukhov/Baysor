@@ -1,12 +1,12 @@
 #pragma once
 
 // The gene-pair matrix of the MRF ICA start, in the two forms the clustering
-// uses: the dense matrix (pairwise_gene_spatial_cor) and the sparse matrix
-// with only the gene pairs that are neighbours somewhere. The builders return
-// the raw summed edge weights; `normalize_*` divides every entry by
-// max(sqrt(sum_weight[row] x sum_weight[col]), 0.1), sum_weight being a gene's
-// row sum plus column sum. The chunked fit sums the raw matrices over the
-// chunks' core molecules and normalises the piece's sum once.
+// uses: the dense matrix and the sparse matrix with only the gene pairs that
+// are neighbours somewhere. The builders return the raw summed edge weights;
+// `normalize_*` divides every entry by max(sqrt(sum_weight[row] x
+// sum_weight[col]), 0.1), sum_weight being a gene's row sum plus column sum.
+// The chunked fit sums the raw matrices over the chunks' core molecules and
+// normalises the section's sum once.
 
 #include "baysor/processing/models/molecule_graph.h"
 

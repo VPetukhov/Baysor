@@ -760,12 +760,8 @@ ChunkPhase1Info phase1_one(const std::string& dir, const ChunkStore& store, int 
     Eigen::MatrixXd pos = data.position_matrix();
     std::vector<double> distances = knn_kth_distances<Idx>(pos, nn_id + 1, nn_id);
     reset_global_xoshiro_rng();
-    double normalization_factor = 1.0;
-    normalize_points_only(pos, &normalization_factor);
-    const AdjacencyPreparation preparation = prepare_adjacency(pos);
-    AdjacencyResult<Idx> edges = adjacency_list_normalized<Idx>(
-        pos, preparation, /*filter=*/false, normalization_factor);
-    info.jittered_points = static_cast<int>(preparation.duplicates.size());
+    AdjacencyResult<Idx> edges = adjacency_list<Idx>(std::move(pos), /*filter=*/false);
+    info.jittered_points = static_cast<int>(edges.duplicates.size());
 
     // The exact bounding box of the chunk: the union over the chunks is the
     // section's, which fixes the normalisation factor of the section's quantiles.
@@ -2273,7 +2269,6 @@ std::vector<ChunkFitChunk> section_chunks_entries(const std::vector<ChunkPhase1I
         // The section's density of initial cells over everything the chunk
         // runs (core and halo).
         chunk.n_cells_init = round_share(info.rows, n_core, section_cells);
-        chunk.jittered_points = info.jittered_points;
         chunk.nbr_digest = info.nbr_digest;
         chunk.normalization_factor = info.normalization_factor;
         out.push_back(chunk);
@@ -3909,12 +3904,9 @@ std::shared_ptr<NcvProjectedModel> cluster_section(
                                   static_cast<int>(inputs.gene_names.size()));
         clustering.n_dims = opts.cluster_n_dims;
         clustering.basis_sample_size = opts.cluster_basis_sample_size;
-        clustering.tolerance = opts.cluster_tolerance;
-        clustering.mrf_weight = opts.cluster_mrf_weight;
-        clustering.max_iters = opts.cluster_max_iters;
         const Eigen::MatrixXd pos = rows.data.position_matrix();
-        ClusteringResult result = cluster_molecules<NarrowMoleculeIndex>(
-            pos, rows.data.gene, MoleculeGraph{}, rows.confidence, clustering, opts.verbose);
+        ClusteringResult result = cluster_molecules(
+            pos, rows.data.gene, rows.confidence, clustering, opts.verbose);
         if (!result.assignment.empty()) {
             out->chunks.front().labels_digest = write_chunk_labels_from_assignment(
                 dir, info.chunk_id, n_rows, store_row, result.assignment);
@@ -4143,7 +4135,6 @@ void write_chunk_fits_json(const std::string& dir, const std::vector<ChunkSectio
             chunks.push_back({
                 {"id", chunk.chunk_id},
                 {"local_id", chunk.local_id},
-                {"jittered_points", chunk.jittered_points},
                 {"core_molecules", chunk.core_rows},
                 {"halo_molecules", chunk.rows - chunk.core_rows},
                 {"n_cells_init", chunk.n_cells_init},

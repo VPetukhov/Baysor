@@ -62,7 +62,6 @@ namespace baysor_test {
 inline void set_dense_counts(baysor::CategoricalSmoothed& p, const std::vector<float>& dense) {
     p.gene_ids.clear();
     p.counts.clear();
-    p.base_count = 0.0f;
     p.sum_counts = 0.0;
     for (int g = 0; g < static_cast<int>(dense.size()); ++g) {
         if (dense[g] < 1e-10f) continue;

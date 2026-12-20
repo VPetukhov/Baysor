@@ -99,6 +99,7 @@ struct FastNcvCalibrationCurve {
 /// The target spread of the molecules `sample` (indices into pos, dims x n):
 /// the sum over the sample of sum(w d^2) / sum(w) over the k nearest neighbours
 /// (self included), w = 1/max(d, dist_floor).
+template<class IdxT = NarrowMoleculeIndex>
 double fast_ncv_target_spread_sum(
     const Eigen::MatrixXd& pos,
     const std::vector<std::int64_t>& sample,
@@ -214,6 +215,7 @@ struct MoleculeData;
 /// gene coordinates, the calibration of T, T rounds of averaging over `graph`
 /// and the Lab map. `pos` is the position matrix of `data`, released on the
 /// way; `graph` is the molecule graph.
+template<class IdxT = NarrowMoleculeIndex>
 std::vector<std::uint32_t> fast_ncv_colors(
     const MoleculeData& data,
     Eigen::MatrixXd pos,

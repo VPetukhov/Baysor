@@ -1,6 +1,7 @@
 #pragma once
 
 #include "baysor/processing/ncv_model.h"
+#include "baysor/processing/models/molecule_index.h"
 
 #include <Eigen/Dense>
 #include <algorithm>
@@ -33,7 +34,7 @@ struct NcvProjectedModel {
 
 /// Options of the `--ncv-method full` colours.
 struct NcvFullOptions {
-    int basis_sample_size = 100000;  ///< basis anchors (when no shared basis is given)
+    int basis_sample_size = 100000;  ///< basis anchors
     int sample_size = 20000;         ///< anchors of the UMAP fit
     int seed = 42;
     int n_pca_dims = 10;             ///< PCA dimensions of the interpolation's kNN
@@ -42,8 +43,8 @@ struct NcvFullOptions {
 
 /// Fit the colour part of the NCV model on already computed anchor vectors:
 /// the UMAP of a confidence-ordered sample of the anchors, its interpolation
-/// and the Lab ranges of the interpolated anchors. A chunked piece fits it
-/// once from anchors of the whole piece; a monolith from its basis anchors.
+/// and the Lab ranges of the interpolated anchors. A chunked section fits it
+/// once from anchors of the whole section; the preview from its basis anchors.
 /// `anchor_ids` (the report's anchor identity) are only read with
 /// `include_report_umap`, which also fits the 2D report UMAP. `anchor_lab`
 /// (optional) receives the anchors' own Lab colours.
@@ -103,6 +104,7 @@ using NcvVectorSink = std::function<void(std::int64_t first,
 /// use the model's spatial k, gene embedding and distance floor, the colours
 /// its interpolation and Lab ranges. Without a usable model every molecule
 /// gets the fallback colour. `block_size` 0: knn_block_size(spatial k).
+template<class IdxT = NarrowMoleculeIndex>
 void project_ncv_colors_streaming(
     const NcvColorModel& model,
     const Eigen::MatrixXd& pos_data,
@@ -128,26 +130,23 @@ struct NcvReportEmbedding {
 
 /// Fills `report` from `gene_sum` (n_components x n_genes) and
 /// `gene_molecules`, summed over the molecules (in a chunked run over every
-/// chunk's core molecules), with the colour model of the piece.
+/// chunk's core molecules), with the colour model of the section.
 void fill_gene_report_points(const NcvColorModel& model,
                              const Eigen::MatrixXd& gene_sum,
                              const std::vector<std::int64_t>& gene_molecules,
                              NcvReportEmbedding& report);
 
 /// The `--ncv-method full` colours of every molecule, in `pos_data` order:
-/// the NCV basis (`shared_basis` when it has this `k_neighbors`, the basis of
-/// graph clustering; otherwise fitted here), the colour model on its anchors
-/// and the projection of every molecule. `report` (optional) receives the
-/// gene points.
+/// the NCV basis, the colour model on its anchors and the projection of every
+/// molecule.
+template<class IdxT = NarrowMoleculeIndex>
 std::vector<std::uint32_t> ncv_full_colors(
     const Eigen::MatrixXd& pos_data,
     const std::vector<int>& genes,
     int n_genes,
     const std::vector<double>& confidence,
     int k_neighbors,
-    const NcvFullOptions& opts = {},
-    const NcvBasisModel* shared_basis = nullptr,
-    NcvReportEmbedding* report = nullptr
+    const NcvFullOptions& opts = {}
 );
 
 /// The full colours of molecules whose NCV vectors are given (`segfree`):
@@ -172,9 +171,6 @@ int ncv_ladder_level(const std::array<std::int64_t, 8>& counts, std::int64_t tar
 
 /// The confidence counts of `ncv_ladder_level`, over all molecules.
 std::array<std::int64_t, 8> ncv_ladder_counts(const std::vector<double>& confidence);
-
-/// `m` evenly spaced positions round(i (n - 1) / (m - 1)), i < m, of n items.
-std::vector<std::size_t> even_subsample(std::size_t n, std::int64_t m);
 
 struct NcvAnchorGrid {
     double x_min = 0.0, y_min = 0.0, width = 1.0, height = 1.0;
@@ -238,6 +234,7 @@ private:
     std::vector<std::vector<NcvAnchorCandidate>> bins_;
 };
 
+template<class IdxT = NarrowMoleculeIndex>
 NcvBasisModel fit_ncv_basis_model(
     const Eigen::MatrixXd& pos_data,
     const std::vector<int>& genes,
@@ -251,6 +248,7 @@ NcvBasisModel fit_ncv_basis_model(
     bool project_basis = true
 );
 
+template<class IdxT = NarrowMoleculeIndex>
 NcvProjectedModel fit_ncv_projected_model(
     const Eigen::MatrixXd& pos_data,
     const std::vector<int>& genes,

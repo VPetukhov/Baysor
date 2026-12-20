@@ -12,15 +12,6 @@
 
 namespace baysor {
 
-/// Pairwise gene spatial co-occurrence matrix from the molecule adjacency graph.
-/// Returns n_genes x n_genes matrix normalized by sqrt of sum weights.
-Eigen::MatrixXd pairwise_gene_spatial_cor(
-    const std::vector<int>& genes,
-    const std::vector<double>& confidence,
-    const MoleculeGraph& adj_list,
-    double confidence_threshold = 0.95
-);
-
 /// 2D UMAP embedding of genes based on spatial co-occurrence.
 struct GeneStructureEmbedding {
     std::vector<double> x;

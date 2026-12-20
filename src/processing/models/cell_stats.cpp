@@ -27,10 +27,9 @@ struct CellMoleculeSums {
 
 /// Sums over `ids[0..n)`. `assignment_confidence` may be null (its sum stays
 /// 0); z is summed only when the data has it.
-template<class IdxT>
 CellMoleculeSums cell_molecule_sums(const MoleculeData& data,
                                     const std::vector<double>* assignment_confidence,
-                                    const IdxT* ids, std::int64_t n) {
+                                    const NarrowMoleculeIndex* ids, std::int64_t n) {
     CellMoleculeSums sums;
     const std::int64_t n_prior = static_cast<std::int64_t>(data.prior_segmentation.size());
     const bool has_z = !data.z.empty();
@@ -62,10 +61,9 @@ struct ClusterModeScratch {
 /// 0 for an empty cell. The counts of a cell are cleared as they are read, so
 /// the scratch holds no state after it and the order in which the touched
 /// clusters are visited does not change the two values.
-template<class IdxT>
 std::pair<std::int64_t, std::int64_t> cell_cluster_modes(
     ClusterModeScratch& scratch, int min_cluster,
-    const std::vector<int>& cluster_per_molecule, const IdxT* ids, std::int64_t n) {
+    const std::vector<int>& cluster_per_molecule, const NarrowMoleculeIndex* ids, std::int64_t n) {
     auto& counts = scratch.counts;
     auto& touched = scratch.touched;
     touched.clear();
@@ -91,10 +89,9 @@ std::pair<std::int64_t, std::int64_t> cell_cluster_modes(
 
 } // namespace
 
-template <class IdxT>
 std::vector<CellStatsRow> compute_cell_stats_rows(
     const MoleculeData& data,
-    const std::vector<std::vector<IdxT>>& ids_by_cell,
+    const std::vector<std::vector<NarrowMoleculeIndex>>& ids_by_cell,
     const std::vector<double>* assignment_confidence,
     const std::vector<int>& cluster_per_molecule,
     const std::vector<int>& cluster_per_cell,
@@ -126,7 +123,7 @@ std::vector<CellStatsRow> compute_cell_stats_rows(
         CellStatsRow& row = rows[static_cast<std::size_t>(ci)];
 
         // --- Position means and per-cell sums ---
-        const CellMoleculeSums sums = cell_molecule_sums<IdxT>(
+        const CellMoleculeSums sums = cell_molecule_sums(
             data, assignment_confidence, ids.data(), static_cast<std::int64_t>(ids.size()));
         const double sx = sums.sum_x, sy = sums.sum_y, sz = sums.sum_z;
         const double sum_conf = sums.sum_confidence;
@@ -177,7 +174,7 @@ std::vector<CellStatsRow> compute_cell_stats_rows(
 
         // max_cluster_frac (and the second cluster's share for QC)
         if (has_clmol && np > 0) {
-            const auto [mc, mc2] = cell_cluster_modes<IdxT>(
+            const auto [mc, mc2] = cell_cluster_modes(
                 mode_scratch[static_cast<std::size_t>(w)], min_cluster, cluster_per_molecule,
                 ids.data(), static_cast<std::int64_t>(ids.size()));
             row.max_cluster_frac = static_cast<double>(mc) / np;
@@ -188,15 +185,6 @@ std::vector<CellStatsRow> compute_cell_stats_rows(
     });
     return rows;
 }
-
-template std::vector<CellStatsRow> compute_cell_stats_rows<NarrowMoleculeIndex>(
-    const MoleculeData&, const std::vector<std::vector<NarrowMoleculeIndex>>&,
-    const std::vector<double>*, const std::vector<int>&, const std::vector<int>&,
-    const std::vector<int>&);
-template std::vector<CellStatsRow> compute_cell_stats_rows<WideMoleculeIndex>(
-    const MoleculeData&, const std::vector<std::vector<WideMoleculeIndex>>&,
-    const std::vector<double>*, const std::vector<int>&, const std::vector<int>&,
-    const std::vector<int>&);
 
 std::vector<std::string> CellStatsColumns::names() const {
     std::vector<std::string> names = {"x", "y"};
@@ -215,7 +203,7 @@ std::vector<std::string> CellStatsColumns::names() const {
 
 std::vector<double> cell_stats_values(const CellStatsRow& row, const CellStatsColumns& columns) {
     std::vector<double> values;
-    values.reserve(columns.names().size());
+    values.reserve(12);
     values.push_back(row.x);
     values.push_back(row.y);
     if (columns.is_3d) values.push_back(row.z);
@@ -235,7 +223,7 @@ std::vector<double> cell_stats_values(const CellStatsRow& row, const CellStatsCo
     values.push_back(row.avg_confidence);
     if (columns.assignment_confidence) values.push_back(row.avg_assignment_confidence);
     if (columns.molecule_clusters) {
-        // The monolith's rule: only a cell with molecules has a cluster fraction.
+        // Only a cell with molecules has a cluster fraction.
         values.push_back(row.n_transcripts > 0 ? row.max_cluster_frac
                                                : std::numeric_limits<double>::quiet_NaN());
     }

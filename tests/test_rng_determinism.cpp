@@ -28,7 +28,7 @@ baysor::Component<2> make_component(
     center << center_x, center_y;
     Eigen::Matrix2d sigma = Eigen::Matrix2d::Identity() * variance;
     baysor::MvNormal<2> pos_params(center, sigma);
-    baysor::CategoricalSmoothed comp_params(1, 1.0);
+    baysor::CategoricalSmoothed comp_params(1);
     baysor_test::set_dense_counts(comp_params, {1.0f});
     baysor::Component<2> comp(pos_params, comp_params, std::nullopt, guid);
     comp.prior_probability = 1.0;

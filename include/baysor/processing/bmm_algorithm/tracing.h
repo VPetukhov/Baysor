@@ -64,10 +64,9 @@ struct PlateauRule {
 bool plateau_reached(const std::vector<double>& change_fracs, const ComponentTrace& trace,
                      int iter, int min_molecules_display, const PlateauRule& rule = {});
 
-/// End-of-run stability of the BMM loop, estimated from the recorded
-/// assignment history and the cell-count trace. Diagnostics only: it does not
-/// affect the segmentation. All fields are NAN when the corresponding input is
-/// missing.
+/// End-of-run stability of the BMM loop, computed from the change-fraction
+/// series and the cell-count trace. Diagnostics only: it does not affect the
+/// segmentation. All fields are NAN when the corresponding input is missing.
 struct BmmStabilityStats {
     int history_window = 0;    ///< recorded iterations behind the final vote
     int change_iters = 0;      ///< iterations in the change average (multiple of kSplitPeriod)
@@ -122,7 +121,7 @@ BmmStabilityStats estimate_stability(
     int drift_lookback = 100
 );
 
-/// "per-iteration reassignment (sampling noise, averaged over 3-iteration
+/// "Per-iteration reassignment (sampling noise, averaged over 3-iteration
 /// periods): 18.3%". The per-iteration reassignment is the sampling noise of
 /// the stochastic E-step, not a convergence measure. Empty without a change
 /// statistic.

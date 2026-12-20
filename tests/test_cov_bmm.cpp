@@ -54,8 +54,7 @@ BmmData<2> cov2_make_disconnected_data() {
 
     for (int ci = 0; ci < 3; ++ci) {
         MvNormal<2> pos_params(centers[ci], sigma);
-        CategoricalSmoothed comp_params(2, 1.0);
-        comp_params.set_uniform_counts(1.0f);
+        CategoricalSmoothed comp_params(2);
         data.components.emplace_back(pos_params, comp_params, prior, ci + 1);
     }
 
@@ -93,7 +92,7 @@ BmmData<2> cov2_make_undersegmentation_data(bool with_prior_segmentation) {
     mu1 << 0.25, 0.18;
     mu2 << 0.10, 0.0;
     const Eigen::Matrix2d sigma = Eigen::Matrix2d::Identity() * 0.04;
-    CategoricalSmoothed comp_params(1, 1.0);
+    CategoricalSmoothed comp_params(1);
     baysor_test::set_dense_counts(comp_params, {1.0f});
     data.components.emplace_back(MvNormal<2>(mu1, sigma), comp_params, std::nullopt, 1);
     data.components.emplace_back(MvNormal<2>(mu2, sigma), comp_params, std::nullopt, 2);
@@ -156,7 +155,7 @@ BmmData<3> cov2_make_3d_data() {
     Eigen::Vector3d center_a, center_b;
     center_a << 0.0, 0.0, 0.0;
     center_b << 10.0, 0.0, 0.0;
-    CategoricalSmoothed comp_params(2, 1.0);
+    CategoricalSmoothed comp_params(2);
     baysor_test::set_dense_counts(comp_params, {1.0f, 1.0f});
     data.components.emplace_back(MvNormal<3>(center_a, sigma), comp_params, prior, 1);
     data.components.emplace_back(MvNormal<3>(center_b, sigma), comp_params, prior, 2);
@@ -227,7 +226,7 @@ TEST(Cov2Bmm, NonFiniteNoiseDensityIsWarnedAndResetToZero) {
     inf_data.confidence = {1.0, 1.0};
     inf_data.assignment = {1, 1};
     Eigen::Vector2d mu = Eigen::Vector2d::Zero();
-    CategoricalSmoothed comp_params(2, 1.0);
+    CategoricalSmoothed comp_params(2);
     baysor_test::set_dense_counts(comp_params, {1.0f, 1.0f});
     inf_data.components.emplace_back(MvNormal<2>(mu, Eigen::Matrix2d::Identity()),
                                      comp_params, std::nullopt, 1);

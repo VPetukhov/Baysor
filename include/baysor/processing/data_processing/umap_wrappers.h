@@ -1,24 +1,30 @@
 #pragma once
 
 #include <Eigen/Dense>
+#include <vector>
 
 namespace baysor {
 
-/// Run UMAP on a column-major data matrix.
+/// Run UMAP on a column-major data matrix (200 epochs, spread 2, min_dist 0.1).
 /// @param data       ndim x nobs matrix (column per observation)
 /// @param ndim_out   Output dimensionality (2 or 3)
 /// @param n_neighbors  Number of nearest neighbors for the UMAP graph
-/// @param n_epochs   Number of optimization epochs
 /// @param seed       Random seed
 /// @returns ndim_out x nobs embedding matrix
 Eigen::MatrixXd umap_embed(
     const Eigen::MatrixXd& data,
     int ndim_out,
     int n_neighbors = 15,
-    int n_epochs    = 200,
-    int seed        = 42,
-    double spread   = 1.0,
-    double min_dist = 0.1
+    int seed        = 42
+);
+
+/// Several UMAP embeddings of the same data (e.g. {3, 2}), built from one
+/// kNN graph.
+std::vector<Eigen::MatrixXd> umap_embeddings(
+    const Eigen::MatrixXd& data,
+    const std::vector<int>& ndim_outs,
+    int n_neighbors = 15,
+    int seed        = 42
 );
 
 /// Run UMAP on a precomputed symmetric distance matrix.

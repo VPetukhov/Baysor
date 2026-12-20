@@ -36,34 +36,23 @@ struct GraphClusteringSummary {
     int micro_clusters = 0;
     int final_clusters = 0;
     double chosen_resolution = 1.0;
-    std::vector<double> move_fracs;
 };
 
 struct ClusteringOptions {
-    ClusterMethod method = ClusterMethod::Mrf;
+    ClusterMethod method = ClusterMethod::Louvain;
     int n_clusters = 4;
     double resolution = 1.0;
     int graph_k = 15;
     int spatial_k = 0;
     int n_dims = 20;
     int basis_sample_size = 100000;
-    double tolerance = 0.01;
-    double mrf_weight = 1.0;
-    int max_iters = -1;
-    /// MRF only: receive the profile of every E-step (the tests compare it
-    /// with the chunked fit).
-    std::vector<Eigen::MatrixXd>* recorded_trajectory = nullptr;
 };
 
-/// Dispatcher of the molecule-clustering methods. Only the MRF method uses
-/// the molecule graph (and therefore its molecule-ID type); the graph
-/// clustering methods (louvain/leiden) run on the basis anchors and take the
-/// narrow graph type.
-template<class IdxT = NarrowMoleculeIndex>
+/// Dispatcher of the graph-based molecule-clustering methods (louvain/leiden):
+/// they run on the NCV basis anchors. Other methods are the caller's concern.
 ClusteringResult cluster_molecules(
     const Eigen::MatrixXd& pos_data,
     const std::vector<int>& genes,
-    const MoleculeGraph& adj_list,
     const std::vector<double>& confidence,
     const ClusteringOptions& options,
     bool verbose = true
@@ -139,11 +128,10 @@ Eigen::MatrixXd ica_initial_profiles(const Eigen::MatrixXd& cor_mat, int n_genes
 Eigen::MatrixXd ica_initial_profiles(const Eigen::SparseMatrix<double>& cor_mat, int n_genes,
                                     int n_clusters, bool verbose = true);
 
-/// The deterministic hash-perturbed gene-frequency initialisation of
-/// cluster_molecules_on_mrf() when no ICA start is available. `gene_counts`
-/// holds one count per gene of the panel (entry 0 = gene 1): the monolith counts
-/// the genes of every molecule, the chunk fit the core rows of its chunks, so
-/// both start from the same frequencies.
+/// The deterministic hash-perturbed gene-frequency initialisation of the MRF
+/// clustering when no ICA start is available. `gene_counts` holds one count per
+/// gene of the panel (entry 0 = gene 1): the chunked fit passes the core rows
+/// of its chunks, so the start follows the frequencies of the rows it sees.
 Eigen::MatrixXd hash_initial_profiles(const std::vector<std::int64_t>& gene_counts,
                                       int n_clusters);
 
@@ -158,7 +146,7 @@ bool mrf_quantile_stop_reached(const std::vector<std::int64_t>& above_tol_counts
 /// 1e-5 cut-off of the neighbour sum (level 1 is 1.53e-5).
 std::uint16_t mrf_quantise(float p);
 
-// The MRF EM kernel, shared by cluster_molecules_on_mrf() and the chunked fit
+// The MRF EM kernel, shared by the test reference and the chunked fit
 // (chunk_fits.cpp). `probs` is n_clusters x n with the cluster fastest (the
 // column-major `Eigen::MatrixXf(n_clusters, n)`), `genes` are 1-based (0: no
 // gene), `exprs` is n_clusters x n_genes.
@@ -206,47 +194,12 @@ inline int mrf_label(const float* probs, int n_clusters, std::int64_t i) {
 
 } // namespace detail
 
-/// Core MRF-based categorical EM for molecule clustering.
-/// exprs_init: optional pre-computed n_clusters × n_genes expression profiles
-///             (e.g. from ICA). Pass nullptr to use deterministic hash fallback.
-template<class IdxT = NarrowMoleculeIndex>
-ClusteringResult cluster_molecules_on_mrf(
-    const std::vector<int>& genes,      // 1-based gene IDs
-    const MoleculeGraph& adj_list,
-    const std::vector<double>& confidence,
-    int n_clusters,
-    double tolerance = 0.01,
-    double mrf_weight = 1.0,
-    int max_iters    = -1,              // -1 = auto (max(10000, n_mols/200))
-    bool verbose     = true,
-    const Eigen::MatrixXd* exprs_init = nullptr,  // nullptr → hash-based fallback
-    /// When non-null, receive the profile of every E-step.
-    std::vector<Eigen::MatrixXd>* recorded_trajectory = nullptr
-);
-
 /// Gene panels up to this size whiten the ICA input with the dense covariance
 /// eigen-decomposition (Julia's algorithm, O(genes^3)); larger panels use the
 /// top-k eigenpairs of a truncated SVD (irlba). Both give the same eigenpairs
 /// up to the eigenvector signs, which are arbitrary in the dense solver and
 /// change the FastICA start point.
 constexpr int ica_dense_whitening_max_genes = 3000;
-
-/// ICA-initialized molecule clustering (matches Julia's DataFrame wrapper).
-/// Computes pairwise gene spatial co-occurrence → FastICA → initializes EM.
-/// Falls back to hash initialization if ICA fails to converge.
-template<class IdxT = NarrowMoleculeIndex>
-ClusteringResult cluster_molecules_ica(
-    const std::vector<int>& genes,
-    const MoleculeGraph& adj_list,
-    const std::vector<double>& confidence,
-    int n_clusters,
-    double tolerance = 0.01,
-    double mrf_weight = 1.0,
-    int max_iters    = -1,
-    bool verbose     = true,
-    int dense_whitening_max_genes = ica_dense_whitening_max_genes,
-    std::vector<Eigen::MatrixXd>* recorded_trajectory = nullptr
-);
 
 namespace detail {
 
@@ -267,16 +220,6 @@ IcaWhitening dense_whitening_with_centred(const Eigen::MatrixXd& X, int k,
 /// largest-magnitude entry is positive.
 IcaWhitening ica_whitening_truncated(const Eigen::SparseMatrix<double>& X, int k);
 
-/// pairwise_gene_spatial_cor storing only the gene pairs that are neighbours
-/// somewhere. The normalising sums run over the non-zeros only, so values can
-/// differ from the dense matrix in the last bits.
-Eigen::SparseMatrix<double> sparse_gene_spatial_cor(
-    const std::vector<int>& genes,
-    const std::vector<double>& confidence,
-    const MoleculeGraph& adj_list,
-    double confidence_threshold = 0.95
-);
-
 } // namespace detail
 
 /// The NCV model that graph clustering (louvain/leiden) fits and shares with
@@ -291,28 +234,5 @@ std::shared_ptr<NcvProjectedModel> fit_graph_clustering_ncv_model(
     int basis_sample_size,
     bool include_full_projection = true
 );
-
-extern template ClusteringResult cluster_molecules<NarrowMoleculeIndex>(
-    const Eigen::MatrixXd&, const std::vector<int>&, const MoleculeGraph&,
-    const std::vector<double>&, const ClusteringOptions&, bool);
-extern template ClusteringResult cluster_molecules<WideMoleculeIndex>(
-    const Eigen::MatrixXd&, const std::vector<int>&, const MoleculeGraph&,
-    const std::vector<double>&, const ClusteringOptions&, bool);
-extern template ClusteringResult cluster_molecules_on_mrf<NarrowMoleculeIndex>(
-    const std::vector<int>&, const MoleculeGraph&,
-    const std::vector<double>&, int, double, double, int, bool, const Eigen::MatrixXd*,
-    std::vector<Eigen::MatrixXd>*);
-extern template ClusteringResult cluster_molecules_on_mrf<WideMoleculeIndex>(
-    const std::vector<int>&, const MoleculeGraph&,
-    const std::vector<double>&, int, double, double, int, bool, const Eigen::MatrixXd*,
-    std::vector<Eigen::MatrixXd>*);
-extern template ClusteringResult cluster_molecules_ica<NarrowMoleculeIndex>(
-    const std::vector<int>&, const MoleculeGraph&,
-    const std::vector<double>&, int, double, double, int, bool, int,
-    std::vector<Eigen::MatrixXd>*);
-extern template ClusteringResult cluster_molecules_ica<WideMoleculeIndex>(
-    const std::vector<int>&, const MoleculeGraph&,
-    const std::vector<double>&, int, double, double, int, bool, int,
-    std::vector<Eigen::MatrixXd>*);
 
 } // namespace baysor

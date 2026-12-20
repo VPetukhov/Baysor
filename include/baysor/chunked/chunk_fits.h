@@ -218,7 +218,6 @@ struct ChunkFitChunk {
     std::int64_t core_rows = 0;
     std::int64_t edges = 0;
     int n_cells_init = 0;
-    int jittered_points = 0;
     std::uint64_t nbr_digest = 0;
     std::uint64_t confidence_digest = 0;
     std::uint64_t labels_digest = 0;
@@ -374,7 +373,7 @@ struct ChunkSectionFit {
 
 /// The dense gene-pair matrix of the ICA start, summed over the core
 /// molecules of `chunks` and normalised exactly as today's
-/// pairwise_gene_spatial_cor() does. Throws when the section has more genes than
+/// the dense gene-pair builder does. Throws when the section has more genes than
 /// `dense_whitening_max_genes` (use the sparse path of the fit instead). This
 /// is the small-gene path of the fit and the single-chunk control's handle on
 /// the summed matrix.
@@ -384,7 +383,7 @@ Eigen::MatrixXd chunk_gene_pair_matrix_dense(
 
 /// The same matrix in today's sparse form (the path for more than
 /// `dense_whitening_max_genes` genes), normalised bitwise like
-/// sparse_gene_spatial_cor(). Used by the single-chunk control.
+/// the sparse gene-pair builder. Used by the single-chunk control.
 Eigen::SparseMatrix<double> chunk_gene_pair_matrix_sparse(
     const std::string& dir, const std::vector<ChunkPhase1Info>& chunks,
     const ChunkQuantiles& quantiles, int n_genes);

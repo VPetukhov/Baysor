@@ -11,6 +11,7 @@
 #include "baysor/processing/data_processing/initialization.h"
 #include "baysor/processing/data_processing/triangulation.h"
 #include "baysor/processing/ncv_fast.h"
+#include "baysor/processing/utils/stats.h"
 #include "baysor/utils/file_io.h"
 #include "baysor/utils/general.h"
 #include "baysor/utils/resource_estimate.h"
@@ -251,7 +252,7 @@ ChunkNcvFitResult fit_chunk_ncv_model(const std::string& dir, int section,
             calibrate && !ids.empty() ? calibration_sample(ids, calibration_core) : kNoIds;
         if (!shared_fast && !floor_sample.empty()) {
             const Eigen::MatrixXd pos = rows.data.position_matrix();
-            for (double d : closest_nonzero_distances(pos, floor_sample)) {
+            for (double d : closest_nonzero_distances<NarrowMoleculeIndex>(pos, floor_sample)) {
                 pooled_floor_distances.push_back(d);
             }
         }
@@ -290,7 +291,7 @@ ChunkNcvFitResult fit_chunk_ncv_model(const std::string& dir, int section,
                     : median_closest_nonzero_distances(pooled_floor_distances);
                 const Eigen::MatrixXd pos = rows.data.position_matrix();
                 const double target_sum =
-                    fast_ncv_target_spread_sum(pos, cal_sample, spatial_k, floor);
+                    fast_ncv_target_spread_sum<NarrowMoleculeIndex>(pos, cal_sample, spatial_k, floor);
                 curve.target_sum += target_sum;
                 stop_at = target_sum / static_cast<double>(cal_sample.size());
             }
@@ -468,7 +469,7 @@ ChunkNcvFitResult fit_chunk_ncv_model(const std::string& dir, int section,
         const Eigen::MatrixXd pos = rows.data.position_matrix();
         std::vector<std::int64_t> ids = core_ids(rows);
         if (!one_chunk && options.fast && calibration_selected[ci] != 0 && !ids.empty()) {
-            curve.target_sum += fast_ncv_target_spread_sum(
+            curve.target_sum += fast_ncv_target_spread_sum<NarrowMoleculeIndex>(
                 pos, calibration_sample(ids, calibration_core), spatial_k, distance_floor);
         }
         std::vector<std::int64_t> local_ids;

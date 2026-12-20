@@ -26,38 +26,14 @@ namespace {
 /// this, so a pair's distance changes by at most twice the vector's length.
 constexpr double kJitterAmplitude = 1e-5;
 
-void jitter_points_with_rng(Eigen::MatrixXd& points, const AdjacencyPreparation& preparation,
+void jitter_points_with_rng(Eigen::MatrixXd& points, const std::vector<std::int64_t>& duplicates,
                             Xoshiro256pp& rng) {
     const int dims = static_cast<int>(points.rows());
-    for (std::int64_t i : preparation.duplicates) {
+    for (std::int64_t i : duplicates) {
         for (int d = 0; d < dims; ++d) {
             points(d, i) += (rng.rand_float64() - 0.5) * (2.0 * kJitterAmplitude);
         }
     }
-}
-
-} // namespace
-
-AdjacencyPreparation prepare_adjacency(const Eigen::MatrixXd& normalized_points,
-                                       double* mean_nn_distance) {
-    AdjacencyPreparation out;
-    const std::int64_t n = static_cast<std::int64_t>(normalized_points.cols());
-    if (mean_nn_distance != nullptr) *mean_nn_distance = 0.0;
-    if (n <= 1) return out;
-    double sum = 0.0;
-    out.duplicates = with_molecule_index(n, [&](auto tag) {
-        using IdxT = typename decltype(tag)::type;
-        const std::vector<double> distances = knn_kth_distances<IdxT>(normalized_points, 2, 1);
-        std::vector<std::int64_t> duplicates;
-        for (std::int64_t i = 0; i < n; ++i) {
-            const double distance = distances[static_cast<std::size_t>(i)];
-            sum += distance;
-            if (distance < 1e-6) duplicates.push_back(i);
-        }
-        return duplicates;
-    });
-    if (mean_nn_distance != nullptr) *mean_nn_distance = sum / static_cast<double>(n);
-    return out;
 }
 
 void normalize_points_only(Eigen::MatrixXd& points, double* normalization_factor) {
@@ -76,9 +52,25 @@ void normalize_points_only(Eigen::MatrixXd& points, double* normalization_factor
     points.array() += 1.01;
 }
 
-void jitter_points(Eigen::MatrixXd& points, const AdjacencyPreparation& preparation) {
-    jitter_points_with_rng(points, preparation, global_xoshiro_rng());
+/// The duplicate points (second-neighbour distance < 1e-6 in normalized
+/// units), in ascending order.
+template<class IdxT>
+std::vector<std::int64_t> prepare_adjacency(const Eigen::MatrixXd& normalized_points) {
+    const std::int64_t n = static_cast<std::int64_t>(normalized_points.cols());
+    if (n <= 1) return {};
+    const std::vector<double> distances = knn_kth_distances<IdxT>(normalized_points, 2, 1);
+    std::vector<std::int64_t> duplicates;
+    for (std::int64_t i = 0; i < n; ++i) {
+        if (distances[static_cast<std::size_t>(i)] < 1e-6) duplicates.push_back(i);
+    }
+    return duplicates;
 }
+
+void jitter_points(Eigen::MatrixXd& points, const std::vector<std::int64_t>& duplicates) {
+    jitter_points_with_rng(points, duplicates, global_xoshiro_rng());
+}
+
+} // namespace
 
 // ============================================================================
 // filter_long_edges
@@ -283,16 +275,20 @@ AdjacencyResult<IdxT> adjacency_edges(Eigen::MatrixXd points, bool filter) {
 
 } // namespace
 
+namespace {
+
 template<class IdxT>
 AdjacencyResult<IdxT> adjacency_list_normalized(Eigen::MatrixXd points,
-                                                const AdjacencyPreparation& preparation,
+                                                const std::vector<std::int64_t>& duplicates,
                                                 bool filter, double normalization_factor) {
-    jitter_points(points, preparation);
+    jitter_points(points, duplicates);
     AdjacencyResult<IdxT> result = adjacency_edges<IdxT>(std::move(points), filter);
-    result.duplicates = preparation.duplicates;
+    result.duplicates = duplicates;
     result.normalization_factor = normalization_factor;
     return result;
 }
+
+} // namespace
 
 template<class IdxT>
 AdjacencyResult<IdxT> adjacency_list(Eigen::MatrixXd points, bool filter) {
@@ -302,8 +298,8 @@ AdjacencyResult<IdxT> adjacency_list(Eigen::MatrixXd points, bool filter) {
     // One normalization, one duplicate search and one jitter pass.
     double normalization_factor = 1.0;
     normalize_points_only(points, &normalization_factor);
-    const AdjacencyPreparation preparation = prepare_adjacency(points);
-    return adjacency_list_normalized<IdxT>(std::move(points), preparation, filter,
+    const std::vector<std::int64_t> duplicates = prepare_adjacency<IdxT>(points);
+    return adjacency_list_normalized<IdxT>(std::move(points), duplicates, filter,
                                            normalization_factor);
 }
 
@@ -311,10 +307,6 @@ template AdjacencyResult<NarrowMoleculeIndex> adjacency_list<NarrowMoleculeIndex
     Eigen::MatrixXd, bool);
 template AdjacencyResult<WideMoleculeIndex> adjacency_list<WideMoleculeIndex>(
     Eigen::MatrixXd, bool);
-template AdjacencyResult<NarrowMoleculeIndex> adjacency_list_normalized<NarrowMoleculeIndex>(
-    Eigen::MatrixXd, const AdjacencyPreparation&, bool, double);
-template AdjacencyResult<WideMoleculeIndex> adjacency_list_normalized<WideMoleculeIndex>(
-    Eigen::MatrixXd, const AdjacencyPreparation&, bool, double);
 template void filter_long_edges<NarrowMoleculeIndex>(
     AdjacencyResult<NarrowMoleculeIndex>&, double, const GraphParams*, double, GraphParams*);
 template void filter_long_edges<WideMoleculeIndex>(

@@ -27,8 +27,6 @@ enum class PolygonStyle {
     /// hull grown by half a molecule spacing, does not reach into gaps or
     /// noise around it, and noise molecules inside that envelope do not dent
     /// it. The default.
-    /// The values keep the numbers of the former four-style enum, so the
-    /// fingerprints of a chunk scratch written by an older binary still match.
     Compact = 1,
     /// As Compact, but every molecule stays on its own cell's side of the
     /// boundaries, which then bend around single molecules.
@@ -53,9 +51,7 @@ void check_partition_polygon_size(std::int64_t n_molecules, std::int64_t n_faces
 }  // namespace detail
 
 /// Estimate boundary polygons for all cells from molecule positions and
-/// assignments. IdxT is the run's molecule-ID type (the per-cell molecule-ID
-/// lists); the default is the narrow type.
-template<class IdxT = NarrowMoleculeIndex>
+/// assignments.
 PolygonCollection boundary_polygons(
     const Eigen::MatrixXd& pos_data,       // dims x n_molecules
     const std::vector<int>& cell_labels,
@@ -69,20 +65,14 @@ PolygonCollection boundary_polygons(
 /// Auto boundary estimation with optional per-z-slice polygons for 3D data.
 /// The stack's first entry is the joined collection ("2d"), which the callers
 /// read for the report outlines; a 2D run gets a stack of that entry alone.
-/// When the data has more distinct z values than `max_z_slices`, the z-stack
-/// is binned into `max_z_slices` layers (`max_z_slices` must be >= 1).
-/// `z_breaks` (`max_z_slices + 1` values): the layers of a whole piece, for a
-/// part of it (a chunk of a chunked piece); the rows are binned by them
-/// whatever their own z values are.
-template<class IdxT = NarrowMoleculeIndex>
+/// `z_breaks` are the layer breaks of the section; empty means one layer per
+/// distinct z value.
 PolygonStack boundary_polygons_auto(
     const Eigen::MatrixXd& pos_data,
     const std::vector<int>& assignment,
-    bool estimate_per_z = false,
-    bool verbose = true,
-    int max_z_slices = 10,
-    PolygonStyle style = PolygonStyle::Compact,
-    const std::vector<double>* z_breaks = nullptr
+    bool estimate_per_z,
+    PolygonStyle style,
+    const std::vector<double>& z_breaks
 );
 
 } // namespace baysor

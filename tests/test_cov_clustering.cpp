@@ -10,6 +10,7 @@
 
 #include "test_compare_helpers.h"
 #include "test_cov_helpers.h"
+#include "test_mrf_reference.h"
 
 #include <Eigen/Dense>
 #include <algorithm>
@@ -474,16 +475,6 @@ TEST(MrfNeighbourCopy, QuantiseRoundsToNearestLevel) {
     EXPECT_EQ(mrf_quantise(std::numeric_limits<float>::quiet_NaN()), 0);
 }
 
-namespace {
-baysor::AdjList<baysor::WideMoleculeIndex> widen(const AdjList& adj) {
-    baysor::AdjList<baysor::WideMoleculeIndex> wide;
-    wide.indptr = adj.indptr;
-    wide.indices.assign(adj.indices.begin(), adj.indices.end());
-    wide.weights = adj.weights;
-    return wide;
-}
-} // namespace
-
 // The E-step reads edge weight x neighbour confidence per visit. Run to
 // convergence, the EM must equal the serial reference (which keeps a per-edge
 // mirror of the weights) bit for bit at 1, 2, 3, 6 and 8 threads, with narrow
@@ -495,7 +486,6 @@ TEST(MrfClusteringIdentity, NeighbourWeightsOnTheFlyMatchTheMirrorReference) {
     const Case cases[] = {{80, 40, 17, 3, 1.0}, {40, 12, 5, 4, 1.3}};
     for (const auto& c : cases) {
         const GridInput in = make_mrf_grid(c.side, c.n_genes, c.seed);
-        const auto wide_adj = widen(in.adj);
         Eigen::MatrixXd init(c.n_clusters, c.n_genes);
         for (int k = 0; k < c.n_clusters; ++k)
             for (int g = 0; g < c.n_genes; ++g)
@@ -510,31 +500,21 @@ TEST(MrfClusteringIdentity, NeighbourWeightsOnTheFlyMatchTheMirrorReference) {
             const auto narrow = baysor::cluster_molecules_on_mrf(
                 in.genes, baysor_test::as_graph(in.adj), in.confidence, c.n_clusters, 0.01, c.mrf_weight, 400, false, &init);
             expect_reference_matches(reference, narrow);
-            const auto wide = baysor::cluster_molecules_on_mrf<baysor::WideMoleculeIndex>(
-                in.genes, baysor_test::as_graph(wide_adj), in.confidence, c.n_clusters, 0.01, c.mrf_weight, 400, false, &init);
-            expect_same_clustering(narrow, wide);
 
             const auto hash_narrow = baysor::cluster_molecules_on_mrf(
                 in.genes, baysor_test::as_graph(in.adj), in.confidence, c.n_clusters, 0.01, c.mrf_weight, 400, false);
-            const auto hash_wide = baysor::cluster_molecules_on_mrf<baysor::WideMoleculeIndex>(
-                in.genes, baysor_test::as_graph(wide_adj), in.confidence, c.n_clusters, 0.01, c.mrf_weight, 400, false);
-            expect_same_clustering(hash_narrow, hash_wide);
             if (!first_hash) first_hash = hash_narrow;
             expect_same_clustering(*first_hash, hash_narrow);
         }
     }
 
     const GridInput ica = make_ica_domains(40, 16, 3);
-    const auto ica_wide_adj = widen(ica.adj);
     std::optional<baysor::ClusteringResult> first_ica;
     for (int threads : {1, 2, 6}) {
         PoolSizeGuard pool(threads);
         SCOPED_TRACE("ICA, threads " + std::to_string(threads));
         const auto narrow = baysor::cluster_molecules_ica(
             ica.genes, baysor_test::as_graph(ica.adj), ica.confidence, 4, 0.01, 1.0, 400, false);
-        const auto wide = baysor::cluster_molecules_ica<baysor::WideMoleculeIndex>(
-            ica.genes, baysor_test::as_graph(ica_wide_adj), ica.confidence, 4, 0.01, 1.0, 400, false);
-        expect_same_clustering(narrow, wide);
         if (!first_ica) first_ica = narrow;
         expect_same_clustering(*first_ica, narrow);
         EXPECT_GT(assert_labels_in_range(narrow.assignment, 1, 4), 1);
@@ -765,19 +745,12 @@ TEST(Cov2Clust, DispatcherRoutesEveryMethodAndRejectsUnknownValues) {
         opts.method = method;
         opts.n_clusters = n_clusters;
         opts.graph_k = graph_k;
-        opts.tolerance = 0.5;
-        return baysor::cluster_molecules(data.pos, data.genes, baysor_test::as_graph(data.adj), data.confidence, opts, /*verbose=*/false);
+        return baysor::cluster_molecules(data.pos, data.genes, data.confidence, opts, /*verbose=*/false);
     };
 
-    // MRF / ICA path.
-    auto mrf = run(ClusterMethod::Mrf, 2);
-    ASSERT_EQ(mrf.assignment.size(), static_cast<size_t>(data.n));
-    assert_labels_in_range(mrf.assignment, 1, 2);
-
-    // n_clusters <= 1 short-circuits to an empty result.
-    auto mrf_trivial = run(ClusterMethod::Mrf, 1);
-    EXPECT_TRUE(mrf_trivial.assignment.empty());
-    EXPECT_EQ(mrf_trivial.exprs.size(), 0);
+    // A method the graph dispatcher does not serve gives an empty result.
+    auto none = run(ClusterMethod::None, 2);
+    EXPECT_TRUE(none.assignment.empty());
 
     for (ClusterMethod method : {ClusterMethod::Louvain, ClusterMethod::Leiden}) {
         auto graph = run(method, 3, /*graph_k=*/4);
@@ -804,13 +777,12 @@ TEST(Cov2Clust, LouvainBackendLogsAnchorDiagnostics) {
     options.basis_sample_size = 100000;
 
     auto result = baysor::cluster_molecules(
-        data.pos, data.genes, baysor::MoleculeGraph(),
-        data.confidence, options, /*verbose=*/true);
+        data.pos, data.genes, data.confidence, options, /*verbose=*/true);
 
     ASSERT_EQ(result.assignment.size(), static_cast<size_t>(data.n));
     assert_labels_in_range(result.assignment, 1, 3);
     ASSERT_NE(result.ncv_projected_model, nullptr);
-    EXPECT_FALSE(result.diffs.empty());  // per-level move fractions
+    EXPECT_TRUE(result.diffs.empty());
 
     EXPECT_NE(sink->data().find("Louvain clustering: using"), std::string::npos);
     EXPECT_NE(sink->data().find("Louvain clustering complete"), std::string::npos);
@@ -831,8 +803,7 @@ TEST(Cov2Clust, LeidenBackendWithZeroGraphKWarnsAboutIsolatedAnchors) {
     // graph_k = 0 makes build_knn_similarity_graph return an edgeless graph,
     // so every anchor is isolated and the backend logs its warning.
     auto result = baysor::cluster_molecules(
-        data.pos, data.genes, baysor::MoleculeGraph(),
-        data.confidence, options, /*verbose=*/true);
+        data.pos, data.genes, data.confidence, options, /*verbose=*/true);
 
     ASSERT_EQ(result.assignment.size(), static_cast<size_t>(data.n));
     assert_labels_in_range(result.assignment, 1, 3);

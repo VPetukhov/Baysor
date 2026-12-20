@@ -145,11 +145,11 @@ ConfidenceEstimationDetails<IdxT> estimate_confidence_details(
         return details;
     }
 
-    // Build molecule graph (unfiltered, matching Julia); the edges are
-    // returned for reuse by the segmentation graph, so build them from the
-    // matrix above, which is not read again.
+    // Build the unfiltered molecule graph (matching Julia) once and return it
+    // for reuse; the edges are released before the EM runs.
     auto adj_edges = adjacency_list<IdxT>(std::move(pos), /*filter=*/false);
-    auto adj_list = build_molecule_graph_compact_from_edges<IdxT>(adj_edges, n);
+    MoleculeGraph adj_list = build_molecule_graph_compact_from_edges<IdxT>(adj_edges, n);
+    adj_edges = AdjacencyResult<IdxT>();
 
     // Fit noise model
     auto result = fit_noise_probabilities(mean_dists, adj_list, min_conf_ptr,
@@ -163,20 +163,18 @@ ConfidenceEstimationDetails<IdxT> estimate_confidence_details(
     details.edge_lengths = std::move(mean_dists);
     details.fit_result = std::move(result);
     details.nn_id = nn_id;
-    details.adjacency = std::move(adj_edges);
+    details.graph = std::move(adj_list);
     return details;
 }
 
-template<class IdxT>
 void append_confidence(MoleculeData& data, int nn_id, double prior_confidence) {
-    auto details = estimate_confidence_details<IdxT>(data, nn_id, prior_confidence);
+    auto details = estimate_confidence_details<NarrowMoleculeIndex>(data, nn_id, prior_confidence);
     data.confidence = std::move(details.fit_result.signal_probs);
 }
 
 #define BAYSOR_INSTANTIATE_NOISE(IDXT)                                                  \
     template ConfidenceEstimationDetails<IDXT> estimate_confidence_details<IDXT>(        \
-        const MoleculeData&, int, double, const NoiseParams*);                           \
-    template void append_confidence<IDXT>(MoleculeData&, int, double);
+        const MoleculeData&, int, double, const NoiseParams*);
 
 BAYSOR_INSTANTIATE_NOISE(NarrowMoleculeIndex)
 BAYSOR_INSTANTIATE_NOISE(WideMoleculeIndex)

@@ -53,53 +53,6 @@ Eigen::MatrixXd grid_points(int side) {
     return pts;
 }
 
-/// Minimal BmmData with two well separated blobs and a path graph, the same
-/// fixture shape as the other BMM tests.
-template<class IdxT>
-baysor::BmmData<2, IdxT> make_blob_data() {
-    baysor::BmmData<2, IdxT> data;
-    constexpr int n = 12;
-    data.position_data.resize(2, n);
-    data.composition_data.assign(n, 0);
-    data.confidence.assign(n, 1.0);
-
-    std::vector<IdxT> src, dst;
-    std::vector<double> wt;
-    for (int i = 0; i < n; ++i) {
-        const double blob = (i < n / 2) ? 0.0 : 5.0;
-        data.position_data(0, i) = blob + 0.1 * (i % (n / 2));
-        data.position_data(1, i) = 0.05 * (i % 3);
-        data.composition_data[static_cast<std::size_t>(i)] = (i % 2);
-        if (i + 1 < n) {
-            src.push_back(static_cast<IdxT>(i));
-            dst.push_back(static_cast<IdxT>(i + 1));
-            wt.push_back(1.0);
-        }
-        if (i + 2 < n) {
-            src.push_back(static_cast<IdxT>(i));
-            dst.push_back(static_cast<IdxT>(i + 2));
-            wt.push_back(0.5);
-        }
-    }
-    data.adj_list = baysor_test::as_graph(baysor::AdjList<IdxT>::from_edge_list(
-        src.data(), dst.data(), wt.data(), static_cast<std::int64_t>(src.size()), n));
-    data.assignment.assign(n, 1);
-    data.noise_position_density = 1e-6;
-    data.noise_density = 1e-6;
-    data.prior_seg_confidence = 0.5;
-
-    baysor::ShapePrior<2> prior;
-    prior.std_values << 0.5, 0.5;
-    prior.std_value_stds << 0.1, 0.1;
-    prior.n_samples = 3;
-    const Eigen::Vector2d center(2.0, 0.1);
-    baysor::MvNormal<2> pos(center, Eigen::Matrix2d::Identity() * 0.25);
-    baysor::CategoricalSmoothed comp(2, 1.0);
-    comp.set_uniform_counts(1.0f);
-    data.components.emplace_back(pos, comp, prior, 1);
-    return data;
-}
-
 } // namespace
 
 // ============================================================================
@@ -137,65 +90,6 @@ TEST(MoleculeIdDispatch, ForceSwitchSelectsWide) {
         EXPECT_FALSE(baysor::force_wide_indices());
     }
 }
-
-// ============================================================================
-// Whole pipeline: identical segmentation with 64-bit molecule IDs
-// ============================================================================
-
-TEST(MoleculeIdDispatch, BmmMatchesNarrow) {
-    // The per-chunk streams make the loop independent of the thread count,
-    // including at one thread.
-    baysor_test::PoolSizeGuard pool(1);
-    auto narrow = make_blob_data<NarrowMoleculeIndex>();
-    auto wide = make_blob_data<WideMoleculeIndex>();
-
-    // Split into two cells first, then run the same loop on both.
-    baysor::expect_dirichlet_spatial<2, NarrowMoleculeIndex>(narrow, true, 1);
-    baysor::expect_dirichlet_spatial<2, WideMoleculeIndex>(wide, true, 1);
-    EXPECT_EQ(narrow.assignment, wide.assignment);
-
-    baysor::BmmOptions opts;
-    opts.n_iters = 6;
-    opts.assignment_history_depth = 3;
-    opts.verbose = false;
-    const auto narrow_summary = baysor::bmm(narrow, opts);
-    const auto wide_summary = baysor::bmm(wide, opts);
-
-    EXPECT_EQ(narrow.assignment, wide.assignment);
-    EXPECT_EQ(narrow.assignment_confidence, wide.assignment_confidence);
-    EXPECT_EQ(narrow.n_components(), wide.n_components());
-    // Everything bmm() derives from the vote window (released by now).
-    EXPECT_EQ(narrow_summary.cell_lifespan, wide_summary.cell_lifespan);
-    EXPECT_EQ(narrow_summary.stability.history_window, wide_summary.stability.history_window);
-    EXPECT_EQ(narrow_summary.stability.change_iters, wide_summary.stability.change_iters);
-    EXPECT_EQ(narrow_summary.stability.drift_iters, wide_summary.stability.drift_iters);
-    EXPECT_EQ(narrow_summary.stability.n_cells_end, wide_summary.stability.n_cells_end);
-    // NaN when the window is too short to estimate them: NaN equals NaN here.
-    EXPECT_EQ(narrow_summary.stability.change_frac == wide_summary.stability.change_frac,
-              !std::isnan(narrow_summary.stability.change_frac))
-        << narrow_summary.stability.change_frac << " vs " << wide_summary.stability.change_frac;
-    EXPECT_EQ(narrow_summary.stability.cell_drift == wide_summary.stability.cell_drift,
-              !std::isnan(narrow_summary.stability.cell_drift))
-        << narrow_summary.stability.cell_drift << " vs " << wide_summary.stability.cell_drift;
-    EXPECT_EQ(narrow.change_frac_trace, wide.change_frac_trace);
-    EXPECT_EQ(narrow.components[0].guid, wide.components[0].guid);
-
-    const auto narrow_result = baysor::make_segmentation_result(narrow, narrow_summary.cell_lifespan);
-    const auto wide_result = baysor::make_segmentation_result(wide, wide_summary.cell_lifespan);
-    EXPECT_EQ(narrow_result.assignment, wide_result.assignment);
-    EXPECT_EQ(narrow_result.n_cells, wide_result.n_cells);
-    EXPECT_EQ(narrow_result.cell_lifespan, wide_result.cell_lifespan);
-}
-
-// The per-cell grouping and the per-molecule scratch of the loop store
-// molecule IDs: their element type must follow the molecule-ID type.
-static_assert(sizeof(decltype(baysor::IdsByComponent<NarrowMoleculeIndex>::ids)::value_type) == 4,
-              "narrow grouping must stay 32-bit");
-static_assert(sizeof(decltype(baysor::IdsByComponent<WideMoleculeIndex>::ids)::value_type) == 8,
-              "wide grouping must be 64-bit");
-static_assert(std::is_same_v<decltype(baysor::BmmData<2, NarrowMoleculeIndex>::assignment_history),
-                             decltype(baysor::BmmData<2, WideMoleculeIndex>::assignment_history)>,
-              "the assignment history (vote table) stores no molecule IDs");
 
 // ============================================================================
 // Size arithmetic above 2^31 (nothing is allocated)
@@ -364,18 +258,16 @@ TEST(MoleculeIdDispatch, WideNcvMatchesNarrow) {
         for (int i = 0; i < 144; ++i) g[static_cast<std::size_t>(i)] = (i % 5) + 1;
         return g;
     }();
-    baysor_test::ScopedEnv narrow_default("BAYSOR_FORCE_WIDE_INDICES", nullptr);
-    const auto narrow_cm = baysor::neighborhood_count_matrix_subset(
+    const auto narrow_cm = baysor::neighborhood_count_matrix_subset<NarrowMoleculeIndex>(
         pts, genes, std::vector<std::int64_t>{0, 5, 130}, 6, 5);
-    const auto narrow_floor = baysor::sampled_distance_floor(pts);
-    const auto narrow_vecs = baysor::project_neighborhood_vectors(
+    const auto narrow_floor = baysor::sampled_distance_floor<NarrowMoleculeIndex>(pts);
+    const auto narrow_vecs = baysor::project_neighborhood_vectors<NarrowMoleculeIndex>(
         pts, genes, 6, Eigen::MatrixXf::Constant(3, 5, 0.5f), 5, nullptr, narrow_floor);
 
-    baysor_test::ScopedEnv guard("BAYSOR_FORCE_WIDE_INDICES", "1");   // restores narrow_default's state first
-    const auto wide_cm = baysor::neighborhood_count_matrix_subset(
+    const auto wide_cm = baysor::neighborhood_count_matrix_subset<WideMoleculeIndex>(
         pts, genes, std::vector<std::int64_t>{0, 5, 130}, 6, 5);
-    const auto wide_floor = baysor::sampled_distance_floor(pts);
-    const auto wide_vecs = baysor::project_neighborhood_vectors(
+    const auto wide_floor = baysor::sampled_distance_floor<WideMoleculeIndex>(pts);
+    const auto wide_vecs = baysor::project_neighborhood_vectors<WideMoleculeIndex>(
         pts, genes, 6, Eigen::MatrixXf::Constant(3, 5, 0.5f), 5, nullptr, wide_floor);
 
     ASSERT_EQ(narrow_cm.rows(), wide_cm.rows());

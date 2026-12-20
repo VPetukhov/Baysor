@@ -69,7 +69,7 @@ baysor::BmmData<2> make_overlapping_blobs(int n_per_blob) {
         Eigen::Vector2d center;
         center << 3.0 * b, 0.0;
         baysor::MvNormal<2> pos(center, Eigen::Matrix2d::Identity());
-        baysor::CategoricalSmoothed comp(2, 1.0);
+        baysor::CategoricalSmoothed comp(2);
         baysor_test::set_dense_counts(comp, {b == 0 ? 3.0f : 1.0f, b == 0 ? 1.0f : 3.0f});
         baysor::Component<2> c(pos, comp, std::nullopt, b + 1);
         c.prior_probability = 1.0;
@@ -226,7 +226,6 @@ TEST(ExpectedCounts, BmmAccumulationDoesNotChangeTheSegmentation) {
 
     EXPECT_EQ(with.assignment, plain.assignment);
     EXPECT_EQ(with.assignment_confidence, plain.assignment_confidence);
-    EXPECT_FALSE(with.expected_counts_active);
     ASSERT_EQ(acc.size(), with.n_molecules());
     // Every window iteration adds one normalised vector per molecule:
     // the sums are the window length (4 iterations; nothing is evicted

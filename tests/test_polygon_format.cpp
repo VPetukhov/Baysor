@@ -85,8 +85,8 @@ TEST(Cov165PolygonFormat, LegacyWritesIntegerCellIdsAndKeepsCellSetConsistent) {
     const auto csv_cells = csv_assigned_cells(csv_path);
 
     const auto joined = baysor::boundary_polygons_auto(
-        data.position_matrix(), assignment, /*estimate_per_z=*/false, /*verbose=*/false,
-        /*max_z_slices=*/10, baysor::PolygonStyle::Compact).front().second;
+        data.position_matrix(), assignment, /*estimate_per_z=*/false,
+        baysor::PolygonStyle::Compact, {}).front().second;
 
     for (const std::string format : {"FeatureCollection", "GeometryCollection", "GeometryCollectionLegacy"}) {
         const std::string json_path = tmp.file(format + ".json");

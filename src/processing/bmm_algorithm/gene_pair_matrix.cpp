@@ -28,22 +28,14 @@ Eigen::MatrixXd detail::dense_gene_pair_weights(
         : (n == 0 ? 0 : *std::max_element(genes.begin(), genes.begin() + n));  // 1-based max
 
     Eigen::MatrixXd cor_mat = Eigen::MatrixXd::Zero(n_genes, n_genes);
-    std::vector<int> counts_per_gene(n_genes, 0);
-    for (std::int64_t gi = 0; gi < n; ++gi) {
-        if (confidence[static_cast<std::size_t>(gi)] < confidence_threshold) continue;
-        if (core != nullptr && !(*core)[static_cast<std::size_t>(gi)]) continue;
-        const int g = genes[static_cast<std::size_t>(gi)] - 1;
-        if (g >= 0 && g < n_genes) counts_per_gene[g]++;
-    }
-
-    std::vector<std::vector<std::int64_t>> mols_by_gene(n_genes);
-    for (int g = 0; g < n_genes; ++g) mols_by_gene[g].reserve(counts_per_gene[g]);
-    for (std::int64_t gi = 0; gi < n; ++gi) {
-        if (confidence[static_cast<std::size_t>(gi)] < confidence_threshold) continue;
-        if (core != nullptr && !(*core)[static_cast<std::size_t>(gi)]) continue;
-        const int g = genes[static_cast<std::size_t>(gi)] - 1;
-        if (g >= 0 && g < n_genes) mols_by_gene[g].push_back(gi);
-    }
+    auto keep = [&](std::size_t gi) {
+        return confidence[gi] >= confidence_threshold &&
+               (core == nullptr || (*core)[gi]) &&
+               genes[gi] <= n_genes;
+    };
+    std::vector<std::int64_t> offsets;
+    const std::vector<std::int64_t> mols = detail::molecules_by_gene<std::int64_t>(
+        genes, n_genes, offsets, keep, n);
 
     // Build the correlation matrix row-by-row. This avoids keeping one dense
     // n_genes x n_genes accumulation matrix per worker.
@@ -51,7 +43,8 @@ Eigen::MatrixXd detail::dense_gene_pair_weights(
     parallel_for(0, n_genes, 1, [&](int g2, int ti) {
         auto& row = row_buf[ti];
         row.setZero();
-        for (std::int64_t gi : mols_by_gene[g2]) {
+        for (std::int64_t j = offsets[g2]; j < offsets[g2 + 1]; ++j) {
+            const std::int64_t gi = mols[static_cast<std::size_t>(j)];
             auto on_neighbor = [&](std::int64_t nbi, double w) {
                 const std::size_t nb = static_cast<std::size_t>(nbi);
                 if (confidence[nb] < confidence_threshold) return;

@@ -1,6 +1,7 @@
 #include "baysor/processing/data_processing/molecule_order.h"
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <cstdint>
 #include <utility>
@@ -127,7 +128,9 @@ std::vector<IdxT> spatial_molecule_order(const MoleculeData& data, MoleculeOrder
     constexpr int kBlockBits = 2 * 4;  // 4 bits per axis: 256 coarse cells
     constexpr std::int64_t n_blocks = std::int64_t{1} << kBlockBits;
     order.resize(static_cast<std::size_t>(n));
-    const int shift = 64 - kBlockBits;
+    const std::uint64_t max_key = *std::max_element(keys.begin(), keys.end());
+    const int bits = 64 - std::countl_zero(max_key | 1);
+    const int shift = std::max(0, bits - kBlockBits);
     std::vector<std::int64_t> block_start(static_cast<std::size_t>(n_blocks) + 1, 0);
     for (std::int64_t i = 0; i < n; ++i) {
         ++block_start[static_cast<std::size_t>(keys[static_cast<std::size_t>(i)] >> shift) + 1];

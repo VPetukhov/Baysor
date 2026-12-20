@@ -28,6 +28,7 @@
 #include <memory>
 #include <numeric>
 #include <random>
+#include <set>
 #include <string>
 #include <thread>
 #include <vector>
@@ -52,6 +53,7 @@
 #include "baysor/utils/thread_pool.h"
 #include "test_chunk_helpers.h"
 #include "test_cov_helpers.h"
+#include "test_mrf_reference.h"
 #include "test_prior_helpers.h"
 
 namespace {
@@ -149,14 +151,16 @@ MonolithRun run_monolith(MoleculeData data, int nn_id, double prior_confidence) 
     MonolithRun out;
     out.order = spatial_molecule_order<NarrowMoleculeIndex>(data);
     if (!out.order.empty()) permute_molecules(data, out.order);
+    const auto saved_rng = global_xoshiro_rng().state();
+    auto ref_edges = adjacency_list<NarrowMoleculeIndex>(data.position_matrix(), /*filter=*/false);
+    global_xoshiro_rng().set_state(saved_rng);
     auto details = estimate_confidence_details<NarrowMoleculeIndex>(
         data, nn_id, prior_confidence);
-    out.unfiltered_lengths = details.adjacency.edge_dists;
+    out.unfiltered_lengths = ref_edges.edge_dists;
     out.fit = std::move(details.fit_result);
     GraphParams graph;
     MoleculeGraph adj = baysor_test::build_graph_for_test<NarrowMoleculeIndex>(
-        data, /*filter=*/true, std::move(details.adjacency),
-        nullptr, &graph);
+        data, /*filter=*/true, std::move(ref_edges), nullptr, &graph);
     out.graph = graph;
     out.molecule_graph = std::move(adj);
     // What cmd_run() hands to the clustering: the posterior of the fit.
@@ -486,12 +490,23 @@ TEST(ChunkFits, SingleChunkWithDuplicatePointsUsesTheConfidenceAdjacencyThreshol
     const MoleculeInputOptions mol = fixture_molecule_options();
     const PriorInputOptions prior = fixture_prior_options();
     MoleculeData all = baysor_test::load_with_prior(fixture.csv, mol, prior);
+    bool has_duplicate = false;
+    {
+        std::set<std::pair<double, double>> seen;
+        for (std::int64_t i = 0; i < all.n_molecules(); ++i) {
+            if (!seen.emplace(all.x[static_cast<std::size_t>(i)],
+                              all.y[static_cast<std::size_t>(i)]).second) {
+                has_duplicate = true;
+                break;
+            }
+        }
+    }
+    EXPECT_TRUE(has_duplicate) << "the fixture has no duplicate point";
     const MonolithRun mono = run_monolith(std::move(all), /*nn_id=*/10, 0.2);
 
     const ChunkFitOptions opts = fit_options(10);
     const ChunkSectionFit fit = fit_chunk_section(fixture.store, 1, opts);
     ASSERT_EQ(fit.chunks.size(), 1u);
-    EXPECT_GT(fit.chunks.front().jittered_points, 0) << "the fixture has no duplicate point";
     EXPECT_FALSE(std::filesystem::exists(std::filesystem::path(fixture.store) / "chunk-1.mgraph"));
     const GlobalParams params = read_global_params(chunk_section_params_path(fixture.store, 1));
     ASSERT_TRUE(params.graph.has_value());
@@ -653,7 +668,7 @@ void expect_monolith_initial_cells(double quantum) {
     ASSERT_EQ(mono.n_molecules(), fit.n_molecules);
     const std::vector<NarrowMoleculeIndex> order = spatial_molecule_order<NarrowMoleculeIndex>(mono);
     if (!order.empty()) permute_molecules(mono, order);
-    const InitialParams<2> init = cell_centers_uniformly<2, NarrowMoleculeIndex>(
+    const InitialParams<2> init = cell_centers_uniformly<2>(
         mono.position_matrix(), fit.n_cells_init, &mono.confidence, opts.scale);
     ASSERT_EQ(static_cast<std::int64_t>(init.centers.rows()), fit.centres);
 
@@ -769,14 +784,11 @@ TEST(MrfChunks, SingleChunkMatchesMonolithTrajectoryLabelsAndMatrix) {
     MoleculeData all = baysor_test::load_with_prior(fixture.csv, mol, prior);
     const MonolithRun mono = run_monolith(std::move(all), /*nn_id=*/10, 0.2);
 
-    ClusteringOptions clustering;
-    clustering.method = ClusterMethod::Mrf;
-    clustering.n_clusters = 4;
     std::vector<Eigen::MatrixXd> monolith_trajectory;
-    clustering.recorded_trajectory = &monolith_trajectory;
-    const ClusteringResult expected = cluster_molecules(
-        Eigen::MatrixXd(), mono.data.gene, mono.molecule_graph, mono.data.confidence, clustering,
-        /*verbose=*/false);
+    const ClusteringResult expected = cluster_molecules_ica(
+        mono.data.gene, mono.molecule_graph, mono.data.confidence, /*n_clusters=*/4,
+        /*tolerance=*/0.01, /*mrf_weight=*/1.0, /*max_iters=*/-1, /*verbose=*/false,
+        ica_dense_whitening_max_genes, &monolith_trajectory);
     ASSERT_FALSE(expected.assignment.empty());
 
     // The summed gene-pair matrix of the single chunk is the monolith's own;
@@ -1659,84 +1671,6 @@ TEST(ChunkFits, StreamedQuantilesMatchFullSortOverSeeds) {
     }
 }
 
-// The prepared adjacency: the normalize + duplicate search is done once and
-// the graph is built with the jitter draws `adjacency_list` takes. The result
-// must stay bitwise the one `adjacency_list` builds, and the draws the same.
-TEST(ChunkFits, PreparedAdjacencyMatchesTheFullBuild) {
-    for (const bool duplicates : {false, true}) {
-        for (const bool three_d : {false, true}) {
-            std::mt19937 rng(duplicates ? 5 : 6);
-            std::uniform_real_distribution<double> coord(0.0, 100.0);
-            const int dims = three_d ? 3 : 2;
-            Eigen::MatrixXd points(dims, 2000);
-            for (int i = 0; i < points.cols(); ++i) {
-                for (int d = 0; d < dims; ++d) points(d, i) = coord(rng);
-            }
-            if (duplicates) {
-                // Duplicate points exactly: the jitter moves them.
-                for (int i = 0; i < 200; ++i) points.col(i) = points.col(2000 - 1 - i);
-            }
-            baysor_test::GlobalRngGuard guard;
-            const std::array<std::uint64_t, 4> saved = global_xoshiro_rng().state();
-
-            // The two builds as phase 1 makes them: the same draws, the same
-            // positions, the same edge order.
-            reset_global_xoshiro_rng();
-            AdjacencyResult<baysor::NarrowMoleculeIndex> first =
-                adjacency_list<baysor::NarrowMoleculeIndex>(points, /*filter=*/false);
-            const std::array<std::uint64_t, 4> after_first = global_xoshiro_rng().state();
-            AdjacencyResult<baysor::NarrowMoleculeIndex> second =
-                adjacency_list<baysor::NarrowMoleculeIndex>(points, /*filter=*/false);
-            global_xoshiro_rng().set_state(saved);
-
-            reset_global_xoshiro_rng();
-            Eigen::MatrixXd normalized = points;
-            double normalization_factor = 1.0;
-            normalize_points_only(normalized, &normalization_factor);
-            const AdjacencyPreparation preparation = prepare_adjacency(normalized);
-            Eigen::MatrixXd first_points = normalized;
-            AdjacencyResult<baysor::NarrowMoleculeIndex> prepared_first =
-                adjacency_list_normalized<baysor::NarrowMoleculeIndex>(
-                    std::move(first_points), preparation, /*filter=*/false, normalization_factor);
-            const std::array<std::uint64_t, 4> after_prepared_first =
-                global_xoshiro_rng().state();
-            Eigen::MatrixXd second_points = points;
-            normalize_points_only(second_points);
-            AdjacencyResult<baysor::NarrowMoleculeIndex> prepared_second =
-                adjacency_list_normalized<baysor::NarrowMoleculeIndex>(
-                    std::move(second_points), preparation, /*filter=*/false, normalization_factor);
-            global_xoshiro_rng().set_state(saved);
-
-            EXPECT_EQ(after_prepared_first, after_first);
-            EXPECT_DOUBLE_EQ(normalization_factor, first.normalization_factor);
-            // Both builds record the same normalization factor.
-            EXPECT_DOUBLE_EQ(prepared_first.normalization_factor, first.normalization_factor);
-            EXPECT_DOUBLE_EQ(prepared_second.normalization_factor, second.normalization_factor);
-            EXPECT_EQ(prepared_first.duplicates, first.duplicates);
-            EXPECT_EQ(preparation.duplicates, first.duplicates);
-            EXPECT_EQ(prepared_first.edge_src, first.edge_src);
-            EXPECT_EQ(prepared_first.edge_dst, first.edge_dst);
-            EXPECT_EQ(std::memcmp(prepared_first.edge_dists.data(), first.edge_dists.data(),
-                                  first.edge_dists.size() * sizeof(double)), 0);
-            EXPECT_EQ(prepared_second.edge_src, second.edge_src);
-            EXPECT_EQ(prepared_second.edge_dst, second.edge_dst);
-            EXPECT_EQ(std::memcmp(prepared_second.edge_dists.data(), second.edge_dists.data(),
-                                  second.edge_dists.size() * sizeof(double)), 0);
-            if (duplicates) {
-                EXPECT_FALSE(first.duplicates.empty());
-                // The second build is a different graph (fresh draws).
-                EXPECT_GT(second.edge_src.size(), 0u);
-                EXPECT_FALSE(second.edge_src == first.edge_src &&
-                             second.edge_dists == first.edge_dists);
-            } else {
-                EXPECT_TRUE(first.duplicates.empty());
-            }
-        }
-    }
-}
-
-// The quantiles of wide random streams with ties and clamped sentinels equal
-// the full sort bitwise, in two to four passes.
 TEST(ChunkFits, FastQuantilesEqualTheFullSortOverSeeds) {
     for (unsigned seed = 1; seed <= 16; ++seed) {
         TempDir dir("chunk_quant_fast");

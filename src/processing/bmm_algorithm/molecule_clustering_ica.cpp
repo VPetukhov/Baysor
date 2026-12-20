@@ -1,11 +1,9 @@
-// ICA initialisation of the MRF molecule clustering (cluster_molecules_ica):
+// ICA initialisation of the MRF molecule clustering:
 // gene co-occurrence matrix -> whitening -> FastICA -> initial expression
 // profiles. Kept apart from the MRF EM (molecule_clustering.cpp) so that the
 // irlba templates do not change how the EM loop is compiled.
 
 #include "baysor/processing/bmm_algorithm/molecule_clustering.h"
-#include "baysor/processing/bmm_algorithm/gene_pair_matrix.h"
-#include "baysor/processing/bmm_algorithm/gene_structure.h"
 #include "baysor/utils/general.h"
 #include "baysor/utils/thread_pool.h"
 
@@ -234,19 +232,6 @@ IcaWhitening ica_whitening_truncated(const SpMat& X, int k) {
     return out;
 }
 
-SpMat sparse_gene_spatial_cor(
-    const std::vector<int>& genes,
-    const std::vector<double>& confidence,
-    const MoleculeGraph& adj_list,
-    double confidence_threshold
-) {
-    SpMat x = detail::sparse_gene_pair_weights(
-        genes, confidence, adj_list, nullptr, confidence_threshold);
-    const std::vector<double> sum_weight = detail::sparse_gene_pair_sum_weight(x);
-    detail::normalize_gene_pair_weights(&x, sum_weight);
-    return x;
-}
-
 } // namespace detail
 
 namespace {
@@ -326,73 +311,5 @@ Eigen::MatrixXd ica_initial_profiles(const SpMat& cor_mat, int n_genes,
 }
 
 } // namespace detail
-
-// Port of Julia's DataFrame-based wrapper for cluster_molecules_on_mrf:
-// FastICA of the gene co-occurrence matrix initialises the EM, with the hash
-// initialisation as fallback if ICA throws.
-template<class IdxT>
-ClusteringResult cluster_molecules_ica(
-    const std::vector<int>& genes,
-    const MoleculeGraph& adj_list,
-    const std::vector<double>& confidence,
-    int n_clusters,
-    double tolerance,
-    double mrf_weight,
-    int max_iters,
-    bool verbose,
-    int dense_whitening_max_genes,
-    std::vector<Eigen::MatrixXd>* recorded_trajectory
-) {
-    if (n_clusters <= 1) return {};
-
-    int n_genes = 0;
-    for (int g : genes) if (g > n_genes) n_genes = g;
-
-    // Gene co-occurrence matrix (n_genes × n_genes, 0-based genes) and its
-    // FastICA unmixing matrix (n_genes × n_clusters). Large panels use a
-    // sparse matrix (on whole-transcriptome panels ~0.1 % of the gene pairs
-    // are neighbours) and the truncated whitening, as the dense one is cubic
-    // in the number of genes.
-    const bool truncated = n_genes > dense_whitening_max_genes;
-    Eigen::MatrixXd cor_mat;
-    SpMat sparse_cor_mat;
-    if (truncated) {
-        sparse_cor_mat = detail::sparse_gene_spatial_cor(genes, confidence, adj_list);
-        if (verbose)
-            spdlog::info("ICA whitening: truncated eigen-decomposition ({} genes > {}, {} non-zero co-occurrences).",
-                         n_genes, dense_whitening_max_genes, sparse_cor_mat.nonZeros());
-    } else {
-        cor_mat = pairwise_gene_spatial_cor(genes, confidence, adj_list);
-    }
-
-    Eigen::MatrixXd initial = truncated
-        ? detail::ica_initial_profiles(sparse_cor_mat, n_genes, n_clusters, verbose)
-        : detail::ica_initial_profiles(cor_mat, n_genes, n_clusters, verbose);
-    std::unique_ptr<Eigen::MatrixXd> exprs_init_ptr;
-    if (initial.size() > 0)
-        exprs_init_ptr = std::make_unique<Eigen::MatrixXd>(std::move(initial));
-
-    // The gene-pair matrices are not read by the EM: release them (and return
-    // the pages of their construction to the OS) before its arrays exist.
-    cor_mat = Eigen::MatrixXd();
-    SpMat().swap(sparse_cor_mat);
-    release_free_heap();
-
-    // Core EM with ICA init (or nullptr → hash fallback)
-    return cluster_molecules_on_mrf<IdxT>(
-        genes, adj_list, confidence,
-        n_clusters, tolerance, mrf_weight, max_iters, verbose,
-        exprs_init_ptr.get(), recorded_trajectory
-    );
-}
-
-template ClusteringResult cluster_molecules_ica<NarrowMoleculeIndex>(
-    const std::vector<int>&, const MoleculeGraph&,
-    const std::vector<double>&, int, double, double, int, bool, int,
-    std::vector<Eigen::MatrixXd>*);
-template ClusteringResult cluster_molecules_ica<WideMoleculeIndex>(
-    const std::vector<int>&, const MoleculeGraph&,
-    const std::vector<double>&, int, double, double, int, bool, int,
-    std::vector<Eigen::MatrixXd>*);
 
 } // namespace baysor

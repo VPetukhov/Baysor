@@ -18,12 +18,11 @@ namespace baysor {
 /// The ids are molecule IDs, so their element type is IdxT (32- or 64-bit by
 /// data size, see molecule_index.h); the offsets are always 64-bit and hold up
 /// to n_molecules entries.
-template<class IdxT = NarrowMoleculeIndex>
 struct IdsByComponent {
     std::vector<std::int64_t> offsets;  // size n_groups + 1
-    std::vector<IdxT> ids;
+    std::vector<NarrowMoleculeIndex> ids;
 
-    const IdxT* begin(int c) const { return ids.data() + offsets[c]; }
+    const NarrowMoleculeIndex* begin(int c) const { return ids.data() + offsets[c]; }
     std::int64_t size(int c) const { return offsets[c + 1] - offsets[c]; }
 };
 
@@ -57,7 +56,6 @@ constexpr std::size_t kCacheLine = 64;
 /// Scratch state of the BMM loop, kept across iterations so that the E-step,
 /// the M-step and the connected-component split do not allocate per call.
 /// Holds no algorithm state: every buffer is (re)initialized before use.
-template<class IdxT = NarrowMoleculeIndex>
 struct BmmWorkspace {
     // E-step: Jacobi target and per-worker candidate buffers.
     std::vector<int> new_assignment;
@@ -73,13 +71,13 @@ struct BmmWorkspace {
     // Grouping of molecules by component. After maximize() it is the M-step
     // grouping of the current assignment, which stays valid until the next
     // E-step changes the assignment.
-    IdsByComponent<IdxT> ids_by_comp;
+    IdsByComponent ids_by_comp;
     /// Per-block histograms of the counting sort, n_blocks x n_components.
     /// The cells first hold counters of one block (at most block_len
     /// molecules), then a write position relative to the group's start (at
     /// most the group's size, i.e. n for ids_by_comp), so the molecule-ID type
     /// is exact: 4 bytes per cell below 2^31 molecules.
-    std::vector<IdxT> group_hist;
+    std::vector<NarrowMoleculeIndex> group_hist;
 
 
     // O(n) loops run over n_blocks fixed molecule blocks of block_len
@@ -103,6 +101,13 @@ struct BmmWorkspace {
     int cluster_mode_span = 0;
     bool cluster_mode_ready = false;
 
+    // Hard prior consistency: per-worker dense component counts for one segment.
+    struct alignas(kCacheLine) PriorScratch {
+        std::vector<int> counts;
+        std::vector<int> touched;
+    };
+    std::vector<PriorScratch> prior_scratch;
+
     // drop_unused_components
     std::vector<int> id_map;
     bool dropping = false;
@@ -111,17 +116,12 @@ struct BmmWorkspace {
     // to reset to noise (the positions inside a cell's id list reuse
     // new_assignment).
     struct alignas(kCacheLine) SplitScratch {
-        std::vector<IdxT> label;
-        std::vector<IdxT> queue;
-        std::vector<IdxT> cc_size;
-        std::vector<IdxT> dropped;
+        std::vector<NarrowMoleculeIndex> label;
+        std::vector<NarrowMoleculeIndex> queue;
+        std::vector<NarrowMoleculeIndex> cc_size;
+        std::vector<NarrowMoleculeIndex> dropped;
     };
     std::vector<SplitScratch> split_scratch;
 };
-
-extern template struct IdsByComponent<NarrowMoleculeIndex>;
-extern template struct IdsByComponent<WideMoleculeIndex>;
-extern template struct BmmWorkspace<NarrowMoleculeIndex>;
-extern template struct BmmWorkspace<WideMoleculeIndex>;
 
 } // namespace baysor

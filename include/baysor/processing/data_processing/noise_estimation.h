@@ -32,9 +32,8 @@ struct ConfidenceEstimationDetails {
     std::vector<double> edge_lengths;
     NoiseFitResult fit_result;
     int nn_id = 0;
-    /// Unfiltered molecule-graph edges of the noise-model MRF, for reuse by
-    /// build_molecule_graph_compact_from_edges()
-    AdjacencyResult<IdxT> adjacency;
+    /// Unfiltered molecule graph of the noise-model MRF, for reuse.
+    MoleculeGraph graph;
 };
 
 /// Closed-form signal probability of the two-component noise model for
@@ -59,7 +58,6 @@ NoiseFitResult fit_noise_probabilities(
 );
 
 /// Estimate per-molecule confidence scores and append to MoleculeData
-template<class IdxT = NarrowMoleculeIndex>
 void append_confidence(
     MoleculeData& data,
     int nn_id,
@@ -83,7 +81,5 @@ estimate_confidence_details<NarrowMoleculeIndex>(const MoleculeData&, int, doubl
 extern template ConfidenceEstimationDetails<WideMoleculeIndex>
 estimate_confidence_details<WideMoleculeIndex>(const MoleculeData&, int, double,
                                                const NoiseParams*);
-extern template void append_confidence<NarrowMoleculeIndex>(MoleculeData&, int, double);
-extern template void append_confidence<WideMoleculeIndex>(MoleculeData&, int, double);
 
 } // namespace baysor

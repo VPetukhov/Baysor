@@ -14,7 +14,7 @@ namespace baysor {
 
 namespace {
 
-/// The monolith's stability lines (the chunk runner logs per chunk instead).
+/// The stability lines (the chunk runner logs per chunk instead).
 void log_stability(const BmmStabilityStats& stability) {
     if (stability.has_change() || stability.has_drift()) {
         std::string line = "Stability: " + format_reassignment(stability);
@@ -30,26 +30,21 @@ void log_stability(const BmmStabilityStats& stability) {
 
 }  // namespace
 
-template <int N, class IdxT>
+template <int N>
 SegmentationResult run_bmm_stage(
     MoleculeData& data, MoleculeGraph&& graph, const BmmStageParams& params,
-    const std::vector<IdxT>* initial_centres, std::vector<int>* borrowed_clusters,
-    const std::function<void(BmmOptions&, BmmData<N, IdxT>&)>& configure,
-    const std::function<void(const BmmOptions&)>& before_loop,
-    const std::function<void()>& after_loop
+    const std::vector<NarrowMoleculeIndex>* initial_centres, std::vector<int>& clusters
 ) {
     if (params.log) spdlog::info("Initializing BmmData ({}D)...", N);
-    BmmData<N, IdxT> bm_data = initialize_bmm_data<N, IdxT>(
+    BmmData<N> bm_data = initialize_bmm_data<N>(
         data, std::move(graph), params.n_cells, params.scale, params.scale_std,
         params.prior_confidence, params.min_molecules_per_cell, params.verbose,
         initial_centres);
 
     // The loop reads the molecule clusters of the BMM state: lend it the
     // caller's array (one copy alive) and take it back after the loop.
-    if (borrowed_clusters) {
-        std::vector<int>().swap(bm_data.cluster_per_molecule);
-        borrowed_clusters->swap(bm_data.cluster_per_molecule);
-    }
+    std::vector<int>().swap(bm_data.cluster_per_molecule);
+    clusters.swap(bm_data.cluster_per_molecule);
     // The BMM state owns the per-molecule inputs from here on (initialize
     // copied them): release the caller's copies so that only one of each is
     // alive through the loop. A defaulted input stays the loop's (the caller
@@ -70,22 +65,32 @@ SegmentationResult run_bmm_stage(
     bmm_options.verbose = params.verbose;
     bmm_options.min_molecules_display = params.min_molecules_per_cell;
     if (params.iters_auto) bmm_options.plateau = PlateauRule{};
-    if (configure) configure(bmm_options, bm_data);
+    if (params.after_iteration) {
+        const auto stop = params.after_iteration;
+        bmm_options.after_iteration = [stop](int, bool) { stop(); };
+    }
 
-    // The expected-count accumulator is allocated after the configure hook, so
-    // that a restored state does not sit under it.
     std::optional<ExpectedCountsAccumulator> expected_acc;
     if (params.expected_counts) {
         expected_acc.emplace();
         bm_data.expected_counts = &*expected_acc;
     }
-    if (before_loop) before_loop(bmm_options);
+    if (params.log) {
+        if (params.iters_auto) {
+            spdlog::info("Running segmentation (--iters auto: stop at a plateau, at most {} "
+                         "iters, history_depth={})...", params.iters,
+                         bmm_options.assignment_history_depth);
+        } else {
+            spdlog::info("Running segmentation ({} fixed iters, history_depth={})...",
+                         params.iters, bmm_options.assignment_history_depth);
+        }
+    }
 
     // bmm() releases the assignment history and the loop scratch before it
     // returns: the result stage would otherwise start on top of ~50 bytes per
     // molecule.
     const BmmHistorySummary history_summary = bmm(bm_data, bmm_options);
-    if (borrowed_clusters) borrowed_clusters->swap(bm_data.cluster_per_molecule);
+    clusters.swap(bm_data.cluster_per_molecule);
     {
         // The loop read its own position matrix; give the coordinates back to
         // the loaded molecules (the outputs and the NCV stage read them).
@@ -102,7 +107,6 @@ SegmentationResult run_bmm_stage(
         }
         bm_data.position_data = Eigen::MatrixXd();
     }
-    if (after_loop) after_loop();
     if (had_confidence) data.confidence = std::move(bm_data.confidence);
     if (had_prior) data.prior_segmentation = std::move(bm_data.segment_per_molecule);
     // The gene ids were the loop's (0-based) copy of composition_data; the
@@ -156,18 +160,14 @@ SegmentationResult run_bmm_stage(
     return seg;
 }
 
-#define BAYSOR_INSTANTIATE_BMM_STAGE(N, IDXT)                                             \
-    template SegmentationResult run_bmm_stage<N, IDXT>(                                   \
-        MoleculeData&, MoleculeGraph&&, const BmmStageParams&,                      \
-        const std::vector<IDXT>*, std::vector<int>*,                                      \
-        const std::function<void(BmmOptions&, BmmData<N, IDXT>&)>&,                       \
-        const std::function<void(const BmmOptions&)>&, const std::function<void()>&);
+#define BAYSOR_INSTANTIATE_BMM_STAGE(N)                                                   \
+    template SegmentationResult run_bmm_stage<N>(                                         \
+        MoleculeData&, MoleculeGraph&&, const BmmStageParams&,                            \
+        const std::vector<NarrowMoleculeIndex>*, std::vector<int>&);
 
-BAYSOR_INSTANTIATE_BMM_STAGE(2, NarrowMoleculeIndex)
-BAYSOR_INSTANTIATE_BMM_STAGE(3, NarrowMoleculeIndex)
-BAYSOR_INSTANTIATE_BMM_STAGE(2, WideMoleculeIndex)
-BAYSOR_INSTANTIATE_BMM_STAGE(3, WideMoleculeIndex)
+BAYSOR_INSTANTIATE_BMM_STAGE(2)
+BAYSOR_INSTANTIATE_BMM_STAGE(3)
 
 #undef BAYSOR_INSTANTIATE_BMM_STAGE
 
-}  // namespace baysor
+} // namespace baysor

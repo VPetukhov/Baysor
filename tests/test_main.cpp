@@ -44,6 +44,7 @@
 
 #include "test_arrow_helpers.h"
 #include "test_cov_helpers.h"
+#include "test_mrf_reference.h"
 #include "test_prior_helpers.h"
 #include "test_image_helpers.h"
 
@@ -86,8 +87,7 @@ static baysor::BmmData<2> make_disconnected_bmm_data() {
 
     for (int ci = 0; ci < 3; ++ci) {
         MvNormal<2> pos_params(centers[ci], sigma);
-        CategoricalSmoothed comp_params(2, 1.0);
-        comp_params.set_uniform_counts(1.0f);
+        CategoricalSmoothed comp_params(2);
         data.components.emplace_back(pos_params, comp_params, prior, ci + 1);
     }
 
@@ -259,7 +259,7 @@ static baysor::Component<2> make_one_gene_component(
     center << center_x, center_y;
     Eigen::Matrix2d sigma = Eigen::Matrix2d::Identity() * variance;
     baysor::MvNormal<2> pos_params(center, sigma);
-    baysor::CategoricalSmoothed comp_params(1, 1.0);
+    baysor::CategoricalSmoothed comp_params(1);
     baysor_test::set_dense_counts(comp_params, {1.0f});
     baysor::Component<2> comp(pos_params, comp_params, std::nullopt, guid);
     comp.prior_probability = prior_probability;
@@ -279,7 +279,7 @@ static baysor::Component<2> make_two_gene_component(
     center << center_x, center_y;
     Eigen::Matrix2d sigma = Eigen::Matrix2d::Identity() * variance;
     baysor::MvNormal<2> pos_params(center, sigma);
-    baysor::CategoricalSmoothed comp_params(2, 1.0);
+    baysor::CategoricalSmoothed comp_params(2);
     baysor_test::set_dense_counts(comp_params, {1.0f, 1.0f});
     baysor::Component<2> comp(pos_params, comp_params, std::nullopt, guid);
     comp.prior_probability = prior_probability;
@@ -514,7 +514,7 @@ TEST(Component, IndexedMaximizeMatchesTheSelectedMolecules) {
     prior.std_value_stds << 0.2, 0.2;
     prior.n_samples = 5;
 
-    baysor::CategoricalSmoothed comp_params(2, 1.0);
+    baysor::CategoricalSmoothed comp_params(2);
     baysor::Component<2> contiguous(
         baysor::MvNormal<2>(mu, sigma), comp_params, prior, /*guid=*/1);
     baysor::Component<2> indexed(
@@ -1350,8 +1350,7 @@ TEST(BoundaryEstimation, BoundaryPolygonsAuto3DPerZ) {
     std::vector<int> assignment = {1, 1, 1, 1, 2, 2, 2, 2};
 
     auto stack = baysor::boundary_polygons_auto(
-        pos, assignment, /*estimate_per_z=*/true, /*verbose=*/false,
-        /*max_z_slices=*/10, baysor::PolygonStyle::Compact);
+        pos, assignment, /*estimate_per_z=*/true, baysor::PolygonStyle::Compact, {});
     const auto& joined = stack.front().second;
 
     ASSERT_EQ(joined.size(), 2u);
@@ -1402,13 +1401,11 @@ TEST(BoundaryEstimation, BoundaryPolygonsAutoStableAcrossThreadCounts) {
 
     baysor_test::PoolSizeGuard pool(1);
     auto stack_1 = baysor::boundary_polygons_auto(
-        pos, assignment, /*estimate_per_z=*/true, /*verbose=*/false,
-        /*max_z_slices=*/10, baysor::PolygonStyle::Compact);
+        pos, assignment, /*estimate_per_z=*/true, baysor::PolygonStyle::Compact, {});
     const auto& joined_1 = stack_1.front().second;
     baysor::set_thread_pool_size(4);
     auto stack_4 = baysor::boundary_polygons_auto(
-        pos, assignment, /*estimate_per_z=*/true, /*verbose=*/false,
-        /*max_z_slices=*/10, baysor::PolygonStyle::Compact);
+        pos, assignment, /*estimate_per_z=*/true, baysor::PolygonStyle::Compact, {});
     const auto& joined_4 = stack_4.front().second;
 
     expect_polygon_collection_near(joined_4, joined_1);
@@ -2008,10 +2005,6 @@ TEST(MoleculeClustering, GraphPartitionToTargetStableAcrossThreadCounts) {
         EXPECT_EQ(summary_4.micro_clusters, summary_1.micro_clusters);
         EXPECT_EQ(summary_4.final_clusters, summary_1.final_clusters);
         EXPECT_DOUBLE_EQ(summary_4.chosen_resolution, summary_1.chosen_resolution);
-        ASSERT_EQ(summary_4.move_fracs.size(), summary_1.move_fracs.size());
-        for (size_t i = 0; i < summary_1.move_fracs.size(); ++i) {
-            EXPECT_DOUBLE_EQ(summary_4.move_fracs[i], summary_1.move_fracs[i]);
-        }
     }
 }
 
@@ -2030,8 +2023,7 @@ TEST(MoleculeClustering, DispatcherReturnsEmptyForNoneMethod) {
     baysor::ClusteringOptions opts;
     opts.method = baysor::ClusterMethod::None;
 
-    auto result = baysor::cluster_molecules(pos, genes, baysor_test::as_graph(adj), confidence, opts,
-                                            /*verbose=*/false);
+    auto result = baysor::cluster_molecules(pos, genes, confidence, opts, /*verbose=*/false);
     EXPECT_TRUE(result.assignment.empty());
     EXPECT_TRUE(result.diffs.empty());
 }
@@ -2238,45 +2230,6 @@ TEST(ColorUtils, GeneCompositionColorEmbeddingStreamingDoesNotCollapseToSingleCo
     }
 }
 
-TEST(ColorUtils, GeneCompositionColorEmbeddingStreamingMatchesPrecomputedModel) {
-    constexpr int groups = 3;
-    constexpr int per_group = 24;
-    constexpr int n = groups * per_group;
-
-    Eigen::MatrixXd pos(2, n);
-    std::vector<int> genes(n, 1);
-    std::vector<double> confidence(n, 0.99);
-
-    for (int g = 0; g < groups; ++g) {
-        for (int i = 0; i < per_group; ++i) {
-            const int idx = g * per_group + i;
-            pos(0, idx) = 30.0 * g + 0.5 * i;
-            pos(1, idx) = 5.0 * (i % 6);
-            genes[idx] = 1 + g;
-        }
-    }
-
-    baysor::NcvFullOptions opts;
-    opts.basis_sample_size = 48;
-    opts.sample_size = 24;
-    opts.seed = 7;
-    opts.n_pca_dims = 3;
-    auto expected = baysor::ncv_full_colors(pos, genes, /*n_genes=*/3, confidence,
-                                            /*k_neighbors=*/8, opts);
-
-    auto model = baysor::fit_ncv_projected_model(
-        pos, genes, /*n_genes=*/3, confidence,
-        /*k_neighbors=*/8,
-        /*basis_sample_size=*/48,
-        /*n_components=*/20,
-        /*include_full_projection=*/true
-    );
-
-    auto actual = baysor::ncv_full_colors(pos, genes, /*n_genes=*/3, confidence,
-                                          /*k_neighbors=*/8, opts, &model.basis);
-
-    EXPECT_EQ(actual, expected);
-}
 
 // ============================================================================
 // Main BMM loop

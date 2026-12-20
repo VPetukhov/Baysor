@@ -447,7 +447,7 @@ FinalChunkStats finalize_one_chunk(const std::string& dir, const ChunkStoreChunk
             has_lifespan ? static_cast<int>(std::llround(cell.lifespan)) : 0;
     }
     t_rows = timer.step();
-    std::vector<CellStatsRow> rows = compute_cell_stats_rows<NarrowMoleculeIndex>(
+    std::vector<CellStatsRow> rows = compute_cell_stats_rows(
         data, ids_by_cell, &ac, mol_cluster,
         has_cell_cluster ? cluster_per_cell : std::vector<int>(),
         has_lifespan ? lifespan : std::vector<int>());
@@ -595,16 +595,14 @@ FinalChunkStats finalize_one_chunk(const std::string& dir, const ChunkStoreChunk
                          "option to use more layers.",
                          options.max_z_slices, options.max_z_slices);
         }
+        if (n_chunks == 1) spdlog::info("Estimating boundary polygons...");
         // An optional stage: a failure is logged and the section's other
         // outputs are written; the marker then says so, and --resume traces the polygons of
         // the chunk again.
         const bool polygons_ok = run_optional_output_stage(
             "polygons", "cell polygons", "The polygon files are not written.", [&]() {
-        PolygonStack stack = boundary_polygons_auto<NarrowMoleculeIndex>(
-            pos, fin, /*estimate_per_z=*/is_3d,
-            /*verbose=*/n_chunks == 1,
-            options.max_z_slices, options.polygon_style,
-            z_breaks.empty() ? nullptr : &z_breaks);
+        PolygonStack stack = boundary_polygons_auto(
+            pos, fin, /*estimate_per_z=*/is_3d, options.polygon_style, z_breaks);
         const PolygonCollection& joined = stack.front().second;
         OutputPaths frag;
         frag.polygons_2d = polygon_fragment_path(dir, chunk.id, /*stack=*/false, parquet);
