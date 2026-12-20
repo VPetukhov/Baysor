@@ -289,15 +289,15 @@ struct OverviewLayer {
     std::string extra_attrs;  ///< extra HTML attributes of the images (e.g. data-sup)
     std::string meta;         ///< map read-out metadata (HTML), placed once in the viewer
 };
-std::string overview_viewer(const Context& c, const std::string& id, const RasterWindow& stage,
-                            const std::vector<OverviewLayer>& layers, const std::vector<Inset>& insets,
-                            const std::string& inset_id_prefix, int height_px);
-
 struct OutlineLayer {
     bool show = false, on = false;
     std::string uri;
 };
 OutlineLayer build_outline_layer(const PolygonSet* polygons, const RasterWindow& win);
+std::string overview_viewer(const Context& c, const std::string& id, const RasterWindow& stage,
+                            const OutlineLayer& outline,
+                            const std::vector<OverviewLayer>& layers, const std::vector<Inset>& insets,
+                            const std::string& inset_id_prefix, int height_px);
 
 /// Map section: a pan/zoom viewer of the layers (tiled, lazily decoded
 /// palette PNGs; tap or hover reads the value and its support back from the

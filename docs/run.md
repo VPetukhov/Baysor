@@ -10,7 +10,7 @@ baysor run -m 30 -s 8 molecules.csv
 | `-s` / `--scale` | Approximate cell radius, in coordinate units. Or pass a [prior](priors.md) as the second input to estimate it; `--prior-segmentation-confidence` controls trust in the prior (default `0.2`). |
 | `-c` | [TOML config](configuration.md); CLI flags override its values. |
 | `-o` | Output directory (default `segmentation`). |
-| `--threads` / `-t` | Worker threads; physical CPU cores by default. |
+| `--threads` / `-t` | Worker threads; the physical CPU cores the process may run on by default. |
 
 The input is a CSV / Parquet table with `x`, `y` and `gene` columns; optional
 `z` enables 3D segmentation. See [Input data](inputs.md) for other column
@@ -310,7 +310,7 @@ change between consecutive 3-iteration windows, and the stability summary.
 
 `run`, `preview` and `segfree` use the same `--threads` / `-t` option and
 `threads` config key. An explicit CLI value takes precedence over the config;
-auto (`0`) uses `OMP_NUM_THREADS`, then the number of physical CPU cores.
+auto (`0`) uses `OMP_NUM_THREADS`, then the number of physical CPU cores the process may run on.
 The effective count is logged at startup; some steps remain serial.
 
 Repeated runs are deterministic for the same data and parameters, and the

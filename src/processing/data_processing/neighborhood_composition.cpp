@@ -489,7 +489,8 @@ Eigen::SparseMatrix<float> neighborhood_count_matrix_impl(
                     throw std::length_error(
                         "neighborhood count matrix needs more than 2,147,483,647 "
                         "(2^31 - 1) non-zeros, the limit of its 32-bit sparse "
-                        "indices; use --crop to run on a window");
+                        "indices; restrict the input with "
+                        "--x-min/--x-max/--y-min/--y-max");
                 }
                 outer[query_idx + 1] = static_cast<Eigen::SparseMatrix<float>::StorageIndex>(nnz);
             }
@@ -508,16 +509,6 @@ Eigen::SparseMatrix<float> neighborhood_count_matrix(
 ) {
     const std::int64_t n = static_cast<std::int64_t>(pos_data.cols());
     if (n == 0) return Eigen::SparseMatrix<float>(n_genes, 0);
-    // The result is a 32-bit sparse matrix (n_genes x n_molecules); the
-    // streaming NCV colour path above handles whole slides, this dense-matrix
-    // builder does not.
-    if (n > kMaxNarrowMolecules) {
-        throw std::length_error(
-            "the neighbourhood count matrix has one column per molecule with "
-            "32-bit sparse indices, so it supports at most " +
-            std::to_string(kMaxNarrowMolecules) + " molecules; this input has " +
-            std::to_string(n) + " molecules. Use --crop to run on a window.");
-    }
     return neighborhood_count_matrix_impl(pos_data, genes, nullptr, k, n_genes,
                                           sampled_distance_floor(pos_data));
 }

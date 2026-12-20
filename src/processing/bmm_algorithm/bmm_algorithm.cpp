@@ -56,10 +56,6 @@ static void prepare_workspace(BmmData<N, IdxT>& data, bool estep_and_split = tru
     if (estep_and_split) {
         ws.new_assignment.resize(static_cast<std::size_t>(n));  // every molecule is written by the E-step
         ws.estep.resize(n_threads);
-        // Fresh 16-slot dictionaries per E-step call: the table size persists
-        // after a grow() and determines the slot order, so it must not leak
-        // from one E-step call into the next.
-        for (auto& sc : ws.estep) sc.component_weights.reset();
         ws.split_scratch.resize(n_threads);
     }
 
@@ -382,7 +378,7 @@ static void estep_phase(ParallelRegion& region, BmmData<N, IdxT>& data, bool sto
             data.adj_list.for_each_neighbor(mol_id, graph_cursor, on_neighbor);
             data.adj_list.advance(graph_cursor, mol_id);
             if (adj_classes.size() > 1) {
-                comp_weights.clear();
+                comp_weights.reset();
                 for (size_t j = 0; j < adj_classes.size(); ++j) {
                     comp_weights.add(adj_classes[j], adj_weights[j]);
                 }

@@ -101,6 +101,13 @@ TEST(ChunkCli, OneChunkSectionWritesTheMonolithsOutputs) {
     ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
     r = run_cli(tmp, "run '" + f + "'" + opts + " -o '" + chunk + "'");
     ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
+    {
+        const std::string log = r.out + r.err;
+        EXPECT_NE(log.find("); stitch "), std::string::npos) << log;
+        EXPECT_NE(log.find(" s, section "), std::string::npos) << log;
+        EXPECT_EQ(log.find("matched group(s) hold two cells"), std::string::npos) << log;
+        EXPECT_NE(log.find("Output files of 1 section(s) written in"), std::string::npos) << log;
+    }
     for (const char* file : {"segmentation.csv", "segmentation_cell_stats.csv",
                              "segmentation_polygons_2d.json"}) {
         EXPECT_EQ(read_text_file(fs::path(mono) / file), read_text_file(fs::path(chunk) / file))
@@ -268,9 +275,10 @@ TEST(ChunkCli, ABelowSectionMinimumLimitIsRefusedAndTheMinimumPlans) {
         const std::string out = tmp.file(std::string("out") + (mode[0] ? "_dry" : "_run"));
         const auto r = run_cli(tmp, "run '" + f + "' -m 5 -s 6 --iters 5 -t 1 --skip-ncv-color "
                                     "--memory-limit " + below + mode + " -o '" + out + "'");
-        // A dry run reports that the chunk plan is not available and exits 0;
-        // the run itself stops.
-        if (mode[0] == '\0') EXPECT_NE(r.exit_code, 0) << below << "\n" << r.out << r.err;
+        // CLI3-1: a refused dry-run plan exits 1 like the run itself.
+        EXPECT_EQ(r.exit_code, 1) << below << mode << "\n" << r.out << r.err;
+        if (mode[0] != '\0')
+            EXPECT_NE(r.err.find("Error:"), std::string::npos) << below << "\n" << r.err;
         EXPECT_NE((r.out + r.err).find("below the smallest workable limit"), std::string::npos)
             << below << mode << "\n" << r.out << r.err;
         EXPECT_NE((r.out + r.err).find(need.stage->stage), std::string::npos)
@@ -289,8 +297,8 @@ TEST(ChunkCli, ABelowSectionMinimumLimitIsRefusedAndTheMinimumPlans) {
 
 // PLAN-OVER-LIMIT: a plan whose predicted peak is above --memory-limit is
 // never accepted: with a core cap that forces many chunk streams the
-// molecule-table peak exceeds 200M, so the dry run refuses the plan (naming
-// the smallest workable limit) instead of printing a plan above the limit.
+// molecule-table peak exceeds 200M, so the dry run refuses the plan (exit 1,
+// naming the smallest workable limit) instead of printing a plan above the limit.
 TEST(ChunkCli, APlanPredictedAboveTheLimitIsNeverAccepted) {
     TempDir tmp("chunk_plan_over_limit");
     const std::string f = write_field(tmp, "field.csv", 20, 15, 14, 400);
@@ -300,7 +308,7 @@ TEST(ChunkCli, APlanPredictedAboveTheLimitIsNeverAccepted) {
     const auto r = run_cli(tmp, "run '" + f + "' -m 5 -s 6 --iters 5 -t 1 "
                                  "--skip-ncv-color -c '" + cfg + "' "
                                  "--memory-limit 200M --dry-run -o '" + out + "'");
-    ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
+    EXPECT_EQ(r.exit_code, 1) << r.out << r.err;
     const std::string text = r.out + r.err;
     EXPECT_EQ(text.find("Chunk plan (dry run"), std::string::npos) << text;
     EXPECT_NE(text.find("below the smallest workable limit"), std::string::npos) << text;
@@ -947,6 +955,10 @@ TEST(ChunkCli, EveryChunkedSectionHasItsOwnScaleFromItsPriorCells) {
                             line.substr(comma + std::string(", scale_std: ").size()));
     }
     ASSERT_GE(scales.size(), 2u) << log;
+    // OUT3-1: every piece with molecules has its plan line, including the
+    // second whose cells-per-molecule ratio is below the first's maximum.
+    EXPECT_NE(log.find("Chunk plan: section 1 has"), std::string::npos) << log;
+    EXPECT_NE(log.find("Chunk plan: section 2 has"), std::string::npos) << log;
     const auto section1 = scales.front();
     std::string section2_scale, section2_std;
     for (const auto& [scale, std] : scales) {
@@ -975,6 +987,24 @@ TEST(ChunkCli, TheMemoryTraceFollowsTheValueOfItsVariable) {
     r = run_cli(tmp, args, "BAYSOR_CHUNK_MEM_TRACE=1");
     ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
     EXPECT_NE((r.out + r.err).find("Memory stage"), std::string::npos);
+}
+
+// PLAN3-2: the store fingerprint covers the plan's geometry, not the memory
+// model's predictions, so changing only the plan prediction (--ncv-method on
+// resume) reuses the byte-identical store instead of rewriting it.
+TEST(ChunkCli, ResumeWithChangedNcvMethodReusesTheChunkStore) {
+    TempDir tmp("chunk_resume_ncv_store");
+    const std::string f = write_field(tmp, "field.csv", 20, 15, 21, 400);
+    const std::string out = tmp.file("out");
+    const std::string base = "run '" + f + "' -m 5 -s 4 --iters 8 -t 1 --n-clusters 2 "
+                             "--keep-scratch -o '" + out + "'";
+    auto r = run_cli(tmp, base);
+    ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
+    r = run_cli(tmp, base + " --ncv-method full --resume");
+    ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
+    const std::string log = r.out + r.err;
+    EXPECT_NE(log.find("Chunk store of the earlier attempt reused"), std::string::npos) << log;
+    EXPECT_EQ(log.find("Chunk store: writing the core and halo rows"), std::string::npos) << log;
 }
 
 TEST(ChunkCli, AResumeWithPlotFinalisesTheChunksThatHaveNoOutlines) {
@@ -1601,15 +1631,15 @@ TEST(ChunkCli, MultiSectionRunsGoThroughTheChunkStoreAndMergeDirectly) {
         EXPECT_EQ(read_text_file(nc / file), read_text_file(o / file)) << file;
     }
 
-    // PIECES-4: a run into a directory holding an older multi-piece run's
-    // components/<id>/ removes the numeric directories on a fresh run.
+    // OUT3-3: no build writes <output>/sections/<id>/; a fresh run leaves the
+    // user's numbered directories there.
     fs::create_directories(o / "sections" / "1");
     fs::create_directories(o / "sections" / "2");
     fs::create_directories(o / "sections" / "notes");
     r = run_cli(tmp, "run '" + f + "'" + opts + " -o '" + out + "'");
     ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
-    EXPECT_FALSE(fs::exists(o / "sections" / "1"));
-    EXPECT_FALSE(fs::exists(o / "sections" / "2"));
+    EXPECT_TRUE(fs::exists(o / "sections" / "1"));
+    EXPECT_TRUE(fs::exists(o / "sections" / "2"));
     EXPECT_TRUE(fs::exists(o / "sections" / "notes"));
 }
 

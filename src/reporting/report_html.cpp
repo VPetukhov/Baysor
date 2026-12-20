@@ -976,6 +976,7 @@ std::vector<std::pair<RasterWindow, std::string>> render_overview_tiles(const Co
 }
 
 std::string overview_viewer(const Context& c, const std::string& id, const RasterWindow& stage,
+                            const OutlineLayer& outline,
                             const std::vector<OverviewLayer>& layers, const std::vector<Inset>& insets,
                             const std::string& inset_id_prefix, int height_px) {
     std::string s = stage_open(id, "viewer", stage, "85vh", height_px);
@@ -1013,7 +1014,6 @@ std::string overview_viewer(const Context& c, const std::string& id, const Raste
     // Cell outlines of the whole view: one raster at this resolution, not one
     // SVG path per cell (a slide has up to millions of cells). Hidden layers
     // keep no src until they are switched on.
-    const OutlineLayer outline = build_outline_layer(&c.polys, stage);
     if (outline.show) {
         s += "<img class=\"poly big\" alt=\"\" decoding=\"async\" data-g=\"poly\" data-k=\"on\"" + boxattrs(stage) +
              " style=\"" + (outline.on ? "" : "display:none;") + place(stage) + "\" data-src=\"" + outline.uri + "\">";

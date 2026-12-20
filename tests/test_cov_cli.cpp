@@ -682,6 +682,25 @@ TEST(Cov5CliRun, InvalidInputStopsWithoutScratch) {
     EXPECT_EQ(r.err.find("--resume"), std::string::npos) << r.err;
 }
 
+TEST(Cov5CliRun, BoundaryPriorWithCellIdDoesNotLogUnassignedMolecules) {
+    // DATA3-2: boundary vertices have no unassigned label; the molecule-prior
+    // messages "No unassigned molecules found" and "0 unassigned molecules"
+    // must not be logged for a cell_id boundary table.
+    TempDir tmp("run_boundary_prior_cellid");
+    auto csv = write_2d_csv(tmp, 20);
+    const fs::path bounds = tmp.write(
+        "bounds.csv", "cell_id,vertex_x,vertex_y\n"
+                      "cell1,-10000,-10000\ncell1,-10000,10000\n"
+                      "cell1,10000,10000\ncell1,10000,-10000\n");
+    const fs::path out = tmp.path / "seg";
+    auto r = run_cli(tmp, "run '" + csv.string() + "' '" + bounds.string() +
+                          "' -m 10 -s 2.5 --iters 10 --skip-ncv-color -o '" + out.string() + "'");
+    ASSERT_TRUE(cli_success(r)) << r.out << r.err;
+    const std::string log = r.out + r.err;
+    EXPECT_EQ(log.find("No unassigned molecules"), std::string::npos) << log;
+    EXPECT_EQ(log.find("(0 unassigned molecules)"), std::string::npos) << log;
+}
+
 TEST(Cov5CliRun, PriorCoverageMismatchWithExplicitScaleStops) {
     TempDir tmp("run_prior_cov");
     auto csv = write_2d_csv(tmp, 20);

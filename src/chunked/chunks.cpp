@@ -2175,7 +2175,8 @@ namespace {
 // `.nzg` 30.4); the resident sizes are what the process holds: the compact
 // graph image (the record blocks, the entry words and the weight slots, 37.0
 // B/row for the MRF's graph and 39.0 for the noise graph), the core flags (1),
-// the MRF input in the E-step's form (12: a gene id and a confidence), and the
+// the MRF input in the E-step's form (12: a gene id and a confidence) plus the
+// resident gene index (4 B per core row), and the
 // noise cache's distances (8), prior bits (1) and prior floor (8). The
 // probabilities are 4 B per MRF cluster per row and 2 B per noise row. The
 // streamed files hold the image itself with the weights as table indices, so
@@ -2183,7 +2184,7 @@ namespace {
 // (see chunk_graph_cache.h).
 constexpr double kEmMrfImageBytesPerRow = 37.0;
 constexpr double kEmMrfCoreBytesPerRow = 1.0;
-constexpr double kEmMrfInputBytesPerRow = 12.0;
+constexpr double kEmMrfInputBytesPerRow = 16.0;  // 12 B input + 4 B gene index
 constexpr double kEmMrfGraphFileBytesPerRow = 26.1;
 constexpr double kEmMrfInputFileBytesPerRow = 4.1;
 constexpr double kEmNoiseImageBytesPerRow = 39.0;
@@ -3776,7 +3777,11 @@ std::string store_fingerprint(const ChunkPlan& plan, const ChunkScanSpec& spec,
                                  plan.params.chunk_every_section};
     h.update(ints, sizeof(ints));
     h.update_string(spec.sections.to_json());
-    h.update_string(chunk_block_json(plan, nullptr).dump());
+    h.update_string(plan.map.to_json());
+    for (const ChunkInfo& c : plan.chunks) {
+        const std::int64_t ids[] = {c.id, c.section, c.local_id};
+        h.update(ids, sizeof(ids));
+    }
     h.update_vector(plan.grid.mass);
     h.update_vector(plan.near_other_chunk);
     h.update_vector(plan.snapped_offsets);

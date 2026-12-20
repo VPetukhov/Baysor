@@ -116,8 +116,6 @@ static double chunk_cells_per_row(const std::vector<std::int64_t>& masses,
             ? section_n_cells_init(mass, prior_counts, opts.molecules.min_molecules_per_cell)
             : default_param_value("n_cells_init", opts.molecules.min_molecules_per_cell, mass);
         const double ratio = static_cast<double>(cells) / static_cast<double>(mass);
-        if (ratio <= cells_per_row) continue;
-        cells_per_row = ratio;
         const std::int64_t active = has_counts ? static_cast<std::int64_t>(std::count_if(
             prior_counts.begin() + 1, prior_counts.end(), [](std::int64_t n) { return n > 0; }))
             : 0;
@@ -127,6 +125,8 @@ static double chunk_cells_per_row(const std::vector<std::int64_t>& masses,
                      has_counts ? ", " + format_count(active) + " prior label(s), " +
                                       format_count(prior_counts[0]) + " unassigned molecules"
                                 : ", the CLI default without a prior column");
+        if (ratio <= cells_per_row) continue;
+        cells_per_row = ratio;
     }
     if (active_labels != nullptr) *active_labels = std::move(labels);
     return cells_per_row;
@@ -1240,8 +1240,6 @@ struct ChunkedRun {
             }
         } catch (const InputValidationError& e) {
             if (!split) throw;
-            run.summary.seconds = std::chrono::duration<double>(
-                std::chrono::steady_clock::now() - section_start).count();
             mark_failed(c, e.what());
             run.summary.seconds = std::chrono::duration<double>(
                 std::chrono::steady_clock::now() - section_start).count();
@@ -1263,14 +1261,15 @@ struct ChunkedRun {
             std::chrono::steady_clock::now() - section_start).count();
         spdlog::info("Section {}/{}: {} molecules, stitch: {} cells from {} versions ({} matched "
                      "pairs, {} translated, {} orphaned of which {} rescued, {} left unassigned); "
-                     "{}s.", c, n_sections, format_count(section.n_molecules),
+                     "stitch {:.1f} s, section {:.1f} s.", c, n_sections,
+                     format_count(section.n_molecules),
                      format_count(stitch.n_cells), format_count(stitch.diag.versions),
                      stitch.diag.matched_pairs,
                      format_count(stitch.diag.translated_molecules),
                      format_count(stitch.diag.orphaned_molecules),
                      format_count(stitch.diag.rescued_molecules),
                      format_count(stitch.diag.orphaned_molecules - stitch.diag.rescued_molecules),
-                     run.summary.seconds);
+                     stitch.seconds, run.summary.seconds);
         if (stitch.diag.far_molecules > 0) {
             spdlog::warn("Section {}: {} molecules take a cell of a chunk that did not process them; "
                          "their cell's numbers are those of the chunk that keeps it (a chunk's "
@@ -1326,8 +1325,8 @@ struct ChunkedRun {
             run.exit_code = fin.n_optional_failures > 0 ? kExitCompletedWithErrors : 0;
             total_cells += fin.n_cells;
         }
-        spdlog::info("Section {}/{}: output files written in {:.1f} s (process peak RSS {}).",
-                     runs.size(), runs.size(), seconds,
+        spdlog::info("Output files of {} section(s) written in {:.1f} s (process peak RSS {}).",
+                     runs.size(), seconds,
                      format_bytes(static_cast<double>(process_peak_rss_bytes())));
         return finalized.n_optional_failures > 0 ? kExitCompletedWithErrors : 0;
     }
@@ -1352,10 +1351,8 @@ struct ChunkedRun {
                 ri.input_path = coordinates;
                 ri.command = cli_cmd;
                 ri.stains = stain_specs;
-                // The report states one scale: the run's (--scale), else the first piece's.
+                // The report states one scale: the run's (--scale), else the largest piece's.
                 ri.scale = opts.segmentation.scale;
-                ri.scale_std = !fits.empty() && !fits.front().params.scale_std.empty()
-                    ? fits.front().params.scale_std : opts.segmentation.scale_std;
                 ri.min_molecules_per_cell = opts.molecules.min_molecules_per_cell;
                 ri.confidence_nn_id = opts.molecules.confidence_nn_id;
                 ri.memory_limit = opts.chunks.memory_limit;
@@ -1638,25 +1635,6 @@ int run_chunked_run(
     return run.run();
 }
 
-
-/// Removes <output>/components/<id> for every id above `n_pieces` (all of
-/// them for `n_pieces == 0`): what an earlier build's multi-piece run left in
-/// the output directory. Only directories named by a number.
-void remove_stale_section_dirs(const std::string& output, std::size_t n_sections) {
-    namespace fs = std::filesystem;
-    const fs::path dir = fs::path(output) / "sections";
-    std::error_code ec;
-    std::vector<fs::path> stale;
-    for (const auto& entry : fs::directory_iterator(dir, ec)) {
-        const std::string name = entry.path().filename().string();
-        if (!name.empty() && name.size() < 10 && name.find_first_not_of("0123456789") == std::string::npos &&
-            std::stoul(name) > n_sections && entry.is_directory(ec)) {
-            stale.push_back(entry.path());
-        }
-    }
-    for (const auto& path : stale) fs::remove_all(path, ec);
-    if (!stale.empty() && fs::is_empty(dir, ec)) fs::remove(dir, ec);
-}
 
 /// The `.mol` record `write_chunk_store` will write for this input: the
 /// columns the chunk tables pass finds, here from a schema peek (no scan). 72,

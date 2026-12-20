@@ -240,7 +240,10 @@ public:
     bool wants(double x, double y) const {
         for (std::size_t wi = 0; wi < windows_.size(); ++wi) {
             const BBox& w = windows_[wi];
-            if (x >= w.x_min && x <= w.x_max && y >= w.y_min && y <= w.y_max) return true;
+            if (x >= w.x_min && x <= w.x_max && y >= w.y_min && y <= w.y_max) {
+                if (out_->windows[wi].drawn < options_.window_cap) return true;
+                continue;
+            }
             const BBox& d = drawn_[wi];
             if (x >= d.x_min && x <= d.x_max && y >= d.y_min && y <= d.y_max) return true;
         }
@@ -248,13 +251,10 @@ public:
     }
 
     void add(double x, double y, int gene, int cluster, bool noise, std::uint32_t ncv) {
+        bool draw = false;
         for (std::size_t wi = 0; wi < windows_.size(); ++wi) {
             const BBox& w = windows_[wi];
             const bool exact = x >= w.x_min && x <= w.x_max && y >= w.y_min && y <= w.y_max;
-            if (!exact) {
-                const BBox& d = drawn_[wi];
-                if (x < d.x_min || x > d.x_max || y < d.y_min || y > d.y_max) continue;
-            }
             if (exact) {
                 InsetWindowStats& st = out_->windows[wi];
                 ++st.molecules;
@@ -265,18 +265,24 @@ public:
                 if (cluster >= 1 && cluster <= options_.n_clusters) {
                     ++st.cluster_counts[static_cast<std::size_t>(cluster - 1)];
                 }
-                if (st.drawn >= options_.window_cap) continue;
-                ++st.drawn;
+                if (st.drawn < options_.window_cap) {
+                    ++st.drawn;
+                    draw = true;
+                }
+                continue;
             }
-            out_->x.push_back(x);
-            out_->y.push_back(y);
-            if (options_.want_ncv) out_->ncv_rgb.push_back(ncv);
-            if (options_.want_clusters) {
-                out_->cluster_rgb.push_back(
-                    (noise || cluster <= 0)
-                        ? pack_rgb(Rgb{160, 160, 160})
-                        : pack_rgb(categorical_color(cluster - 1)));
-            }
+            const BBox& d = drawn_[wi];
+            if (x >= d.x_min && x <= d.x_max && y >= d.y_min && y <= d.y_max) draw = true;
+        }
+        if (!draw) return;
+        out_->x.push_back(x);
+        out_->y.push_back(y);
+        if (options_.want_ncv) out_->ncv_rgb.push_back(ncv);
+        if (options_.want_clusters) {
+            out_->cluster_rgb.push_back(
+                (noise || cluster <= 0)
+                    ? pack_rgb(Rgb{160, 160, 160})
+                    : pack_rgb(categorical_color(cluster - 1)));
         }
     }
 
@@ -564,11 +570,11 @@ ChunkReportSummary read_chunk_report_summary(const std::string& path) {
     s.is_3d = in.get<std::int32_t>("a report summary") != 0;
     s.n_core = in.get<std::int64_t>("a report summary");
     const std::int32_t n_molecules = in.get<std::int32_t>("a report summary");
-    if (n_molecules < 0 || n_molecules > (1 << 28)) throw std::runtime_error("chunk report: a sample is invalid");
+    if (n_molecules < 0) throw std::runtime_error("chunk report: a sample is invalid");
     s.molecules = in.get_vector<ChunkReportMolecule>(
         static_cast<std::size_t>(n_molecules), "a report summary");
     const std::int32_t n_distances = in.get<std::int32_t>("a report summary");
-    if (n_distances < 0 || n_distances > (1 << 28)) throw std::runtime_error("chunk report: distances are invalid");
+    if (n_distances < 0) throw std::runtime_error("chunk report: distances are invalid");
     s.distances = in.get_vector<double>(static_cast<std::size_t>(n_distances), "a report summary");
     s.trace = read_trace(in);
     s.has_trace = (s.flags & kHasTrace) != 0;
@@ -1276,7 +1282,7 @@ ChunkedReportOutputs generate_chunked_reports(const ChunkedReportInputs& inputs)
     ri.ncv_fast = main_fit != nullptr && main_fit->params.ncv && main_fit->params.ncv->fast;
     ri.scale = inputs.scale > 0 ? inputs.scale
                                 : (main_fit != nullptr ? main_fit->params.scale : 0.0);
-    ri.scale_std = inputs.scale_std;
+    ri.scale_std = main_fit != nullptr ? main_fit->params.scale_std : "";
     ri.min_molecules_per_cell = inputs.min_molecules_per_cell;
     ri.qc_flags = &qc;
     ri.stains = inputs.stains;

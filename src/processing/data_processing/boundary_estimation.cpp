@@ -34,13 +34,15 @@ namespace detail {
 
 void check_partition_polygon_size(std::int64_t n_molecules, std::int64_t n_faces) {
     constexpr std::int64_t k_max = std::numeric_limits<int>::max();
-    if (n_molecules > k_max || 6 * n_faces > k_max) {
+    const std::int64_t max_molecules = k_max / 12;
+    if (n_molecules > max_molecules || 6 * n_faces > k_max) {
         throw std::length_error(
             "the partition cell polygons (polygon_style compact or strict) keep vertex and "
             "triangle ids and their adjacency offsets in 32-bit integers: this call has " +
             std::to_string(n_molecules) + " molecules and " + std::to_string(n_faces) +
-            " triangles, more than the " + std::to_string(k_max / 6) +
-            " adjacency entries they can hold. Split the slide into smaller pieces.");
+            " triangles, more than the " + std::to_string(max_molecules) +
+            " molecules (about 2 triangles and 12 adjacency entries per molecule) they can "
+            "hold. Split the slide into smaller pieces.");
     }
 }
 
@@ -1313,7 +1315,9 @@ PolygonCollection build_partition_polygons(
     using namespace partition;
     const std::int64_t n = pos_data.cols();
     if (n == 0) return {};
-    detail::check_partition_polygon_size(n, 0);  // the triangulation's vertex ids
+    // A Delaunay triangulation has at most 2n triangles: check the real limit
+    // (6 * 2n adjacency entries) before the expensive triangulation.
+    detail::check_partition_polygon_size(n, 2 * n);
     const LabelSpace label_space = shift_labels(cell_labels);
     const std::vector<int>& labels = *label_space.labels;
     const int max_label = label_space.n_cells;
@@ -1322,8 +1326,6 @@ PolygonCollection build_partition_polygons(
     if (!compact) prm.label_iterations = 0;
     const Eigen::MatrixXd pos2d = pos_data.topRows(2);
     BaseTriangulation base = triangulate(pos2d, labels, prm.gap_factor);
-    // The subdivided mesh has up to 6 triangles per triangle of the base.
-    detail::check_partition_polygon_size(n, static_cast<std::int64_t>(base.mesh.tri.size()));
     const double edge_len = base.gap / prm.gap_factor;
     std::unique_ptr<Envelopes> env;
     if (compact) {

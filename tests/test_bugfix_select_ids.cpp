@@ -1,10 +1,6 @@
-// BUG-1: select_ids_uniformly divided by (n - 1) == 0 and read out of bounds
-// whenever it was asked for n <= 1 centers (cell_centers_uniformly with
-// n_clusters <= 1, --n-cells-init 1, tiny datasets where the inferred
-// n_cells_init is 0) or when one high-confidence molecule was left after the
-// n > high_conf clamp. Julia (initialization.jl, select_ids_uniformly) errors
-// with "n must be > 1" in the first case and returns the single id in the
-// second; the C++ port now does the same.
+// BUG-1 / GEOM3-1: select_ids_uniformly divided by (n - 1) == 0 and read out
+// of bounds when asked for n <= 1 centers. It now returns no center for n <= 0
+// and the single molecule for n == 1 (Julia's range(1, len, length=1) is [1]).
 
 #include <gtest/gtest.h>
 
@@ -31,21 +27,27 @@ Eigen::MatrixXd make_positions_2d(int n) {
 
 }  // namespace
 
-TEST(Bug1_SelectIds, ApiAtMostOneCenterThrowsJuliaError) {
-    // n_clusters = 0 is what tiny datasets infer (div(n, m) * 2); Julia passes
-    // it straight into select_ids_uniformly too.
+TEST(Bug1_SelectIds, ApiZeroOrOneCenterDoesNotThrow) {
+    // n_clusters = 0 is what tiny datasets infer (div(n, m) * 2); n_clusters = 1
+    // is an explicit --n-cells-init 1. Both are accepted now: zero centers
+    // keep the old empty-centre state and one center is that single molecule.
     const Eigen::MatrixXd pos = make_positions_2d(6);
-    for (int n_clusters : {0, 1}) {
-        try {
-            auto init = baysor::cell_centers_uniformly<2>(pos, n_clusters,
-                                                          /*confidences=*/nullptr,
-                                                          /*scale=*/1.0);
-            FAIL() << "n_clusters=" << n_clusters << ": expected an error, got "
-                   << init.centers.rows() << " centers";
-        } catch (const std::runtime_error& e) {
-            EXPECT_STREQ(e.what(), "n must be > 1");  // same message as Julia's error()
-        }
-    }
+    auto zero = baysor::cell_centers_uniformly<2>(pos, /*n_clusters=*/0,
+                                                  /*confidences=*/nullptr,
+                                                  /*scale=*/1.0);
+    EXPECT_EQ(zero.centers.rows(), 0);
+    EXPECT_EQ(zero.centers.cols(), 2);
+    ASSERT_EQ(zero.assignment.size(), 6u);
+    for (int a : zero.assignment) EXPECT_EQ(a, 1);
+
+    auto one = baysor::cell_centers_uniformly<2>(pos, /*n_clusters=*/1,
+                                                 /*confidences=*/nullptr,
+                                                 /*scale=*/1.0);
+    EXPECT_EQ(one.centers.rows(), 1);
+    EXPECT_EQ(one.centers.cols(), 2);
+    EXPECT_EQ(one.covs.size(), 1u);
+    ASSERT_EQ(one.assignment.size(), 6u);
+    for (int a : one.assignment) EXPECT_EQ(a, 1);
 }
 
 TEST(Bug1_SelectIds, SingleHighConfidenceMoleculeYieldsSingleCenter) {
@@ -82,17 +84,16 @@ TEST(Bug1_Cli, AtMostOneInitialCellExitsCleanly) {
 
     // 10 molecules with -m 100 infer n_cells_init = div(10, 100) * 2 = 0; the
     // second run asks for one cell. Both used to crash (exit 139 in release,
-    // 134 with debug assertions).
+    // 134 with debug assertions); now both run cleanly (GEOM3-1).
     for (const std::string args : {"-m 100 -s 2.5", "-m 10 -s 2.5 --n-cells-init 1"}) {
         auto r = baysor_test::cli::run_cli(
             tmp, "run '" + path + "' " + args + " -o '" + (tmp.path / "seg").string() + "'");
 
-        EXPECT_EQ(r.exit_code, 1) << args << ": expected a clean error exit, not a crash"
+        EXPECT_EQ(r.exit_code, 0) << args << ": expected a clean run, not a crash"
                                   << "\n--- stdout ---\n" << r.out
                                   << "\n--- stderr ---\n" << r.err;
-        EXPECT_NE(r.err.find("n must be > 1"), std::string::npos)
-            << args << ": expected Julia's error message on stderr"
-            << "\n--- stderr ---\n" << r.err;
+        EXPECT_EQ(r.err.find("n must be > 1"), std::string::npos)
+            << args << "\n--- stderr ---\n" << r.err;
     }
 }
 

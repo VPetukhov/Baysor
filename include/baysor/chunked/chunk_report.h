@@ -193,7 +193,6 @@ struct ChunkedReportInputs {
     std::string molecules;
     std::vector<StainImageSpec> stains;
     double scale = -1.0;
-    std::string scale_std;
     int min_molecules_per_cell = 3;
     int confidence_nn_id = 0;
     std::int64_t memory_limit = 0;

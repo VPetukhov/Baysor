@@ -316,6 +316,46 @@ TEST(ChunkReport, StoreInsetsReadTheChunkBoxesFromDisk) {
     const std::size_t sliver_expected = count_core_in_window(sliver);
     ASSERT_GT(sliver_expected, 0u);
     EXPECT_EQ(read(shrunk.meta(), sliver), sliver_expected);
+
+    // Two overlapping windows: a molecule in both is counted in each window's
+    // stats once, but its row is pushed once into the drawn set.
+    const BBox overlap_a{middle.x_min, middle.y_min, middle.x_max, middle.y_max};
+    const BBox overlap_b{middle.x_min + 8, middle.y_min, middle.x_max + 8, middle.y_max};
+    const auto count_core_in_union = [&](const BBox& a, const BBox& b) {
+        std::size_t n = 0;
+        for (const auto& chunk : meta.chunks) {
+            ChunkRowStream rows(store, chunk.id);
+            while (rows.next()) {
+                const ChunkStoreRow& row = rows.row();
+                if (!row.core) continue;
+                const bool in_a = row.x >= a.x_min && row.x <= a.x_max &&
+                                  row.y >= a.y_min && row.y <= a.y_max;
+                const bool in_b = row.x >= b.x_min && row.x <= b.x_max &&
+                                  row.y >= b.y_min && row.y <= b.y_max;
+                if (in_a || in_b) ++n;
+            }
+        }
+        return n;
+    };
+    const std::size_t in_a = count_core_in_window(overlap_a);
+    const std::size_t in_b = count_core_in_window(overlap_b);
+    const std::size_t in_union = count_core_in_union(overlap_a, overlap_b);
+    ASSERT_GT(in_union, 0u);
+    ASSERT_LT(in_union, in_a + in_b);  // the windows really overlap
+    InsetMolecules overlap_rows;
+    ChunkInsetMoleculeOptions overlap_options;
+    overlap_options.n_report_genes = 4;
+    overlap_options.n_clusters = 2;
+    ChunkInsetMoleculeSource overlap_source;
+    overlap_source.section = 1;
+    const std::vector<BBox> overlap_windows{overlap_a, overlap_b};
+    const std::size_t overlap_kept = read_inset_molecules(
+        scratch, meta, {overlap_source}, overlap_windows, overlap_windows, overlap_options,
+        &overlap_rows);
+    EXPECT_EQ(overlap_rows.x.size(), overlap_kept);
+    EXPECT_EQ(overlap_kept, in_union);
+    EXPECT_EQ(overlap_rows.windows[0].molecules, static_cast<std::int64_t>(in_a));
+    EXPECT_EQ(overlap_rows.windows[1].molecules, static_cast<std::int64_t>(in_b));
 }
 
 // One chunked piece against the monolith: with the full NCV colours both
@@ -478,6 +518,66 @@ TEST(ChunkReportCli, TwoSectionsWriteOneReportForTheWholeRun) {
     const int largest = per_section[2] > per_section[1] ? 2 : 1;
     const std::string charts = "Charts from</td><td>section " + std::to_string(largest);
     EXPECT_NE(html.find(charts, split), std::string::npos) << html.substr(split, 4000);
+}
+
+// REPORT3-4: the Summary's Scale row takes scale_std from the same section as
+// its scale (the "Charts from" largest section), not from the first section.
+TEST(ChunkReportCli, ScaleRowUsesTheLargestSectionsScaleStd) {
+    TempDir tmp("chunk_report_scale_std");
+    std::mt19937 rng(9);
+    std::normal_distribution<double> jitter(0.0, 1.5);
+    std::ofstream f(tmp.path / "two_prior.csv");
+    f.precision(10);
+    f << "x,y,gene,prior\n";
+    int cell = 0;
+    for (int blob = 0; blob < 2; ++blob) {
+        const double step = blob == 0 ? 12.0 : 24.0;
+        const int side = blob == 0 ? 6 : 8;
+        const int per_cell = blob == 0 ? 20 : 90;
+        for (int cj = 0; cj < side; ++cj) {
+            for (int ci = 0; ci < side; ++ci) {
+                ++cell;
+                const int g0 = (ci + cj) % 2 == 0 ? 1 : 3;
+                for (int m = 0; m < per_cell; ++m) {
+                    f << 400.0 * blob + ci * step + step / 2 + jitter(rng) << ','
+                      << cj * step + step / 2 + jitter(rng) << ",G" << g0 + m % 2 << ',' << cell
+                      << "\n";
+                }
+            }
+        }
+    }
+    f.close();
+    const std::string csv = tmp.file("two_prior.csv");
+    const std::string cfg = tmp.write("cfg.toml", "[sections]\ngap = 50\n");
+    const std::string out = tmp.file("out");
+    const std::string scratch = tmp.file("scratch");
+    auto r = run_cli(tmp, "run '" + csv + "' :prior --unassigned-prior-label 0 -m 5 --iters 8"
+                                " -t 1 --n-clusters 2 --skip-ncv-color -p -c '" + cfg +
+                                "' --chunk-scratch '" + scratch + "' --keep-scratch -o '" + out + "'");
+    ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
+    const std::string html = read_text_file(fs::path(out) / "report.html");
+    const std::size_t split = html.find("id=\"split\"");
+    ASSERT_NE(split, std::string::npos);
+    const std::size_t charts = html.find("Charts from</td><td>section ", split);
+    ASSERT_NE(charts, std::string::npos) << html.substr(split, 2000);
+    const std::string charts_prefix = "Charts from</td><td>section ";
+    const int largest = std::stoi(html.substr(charts + charts_prefix.size(), 1));
+    const nlohmann::json largest_params = nlohmann::json::parse(
+        read_text_file(fs::path(scratch) / ("global-params-" + std::to_string(largest) + ".json")));
+    const int other = largest == 1 ? 2 : 1;
+    const nlohmann::json other_params = nlohmann::json::parse(
+        read_text_file(fs::path(scratch) / ("global-params-" + std::to_string(other) + ".json")));
+    const std::string largest_std = largest_params.at("scale_std").get<std::string>();
+    const std::string other_std = other_params.at("scale_std").get<std::string>();
+    ASSERT_FALSE(largest_std.empty());
+    ASSERT_NE(largest_std, other_std);
+    const std::string scale_key = "Scale</td><td>";
+    const std::size_t row = html.find(scale_key);
+    ASSERT_NE(row, std::string::npos);
+    const std::size_t end = html.find("</td>", row + scale_key.size());
+    const std::string scale_row = html.substr(row, end - row);
+    EXPECT_NE(scale_row.find(largest_std), std::string::npos) << scale_row;
+    EXPECT_EQ(scale_row.find(other_std), std::string::npos) << scale_row;
 }
 
 TEST(ChunkReportCli, ResumeKeepsTheChunksOfTheFinishedSections) {

@@ -75,10 +75,6 @@ int run_chunked_run(
     const TissueSections& tissue,
     ChunkPreparation& chunk_work);
 
-/// Removes <output>/components/<id> for every id above `n_pieces` (all of them
-/// for `n_pieces == 0`): what an earlier build's multi-piece run left in the
-/// output directory. Only directories named by a number.
-void remove_stale_section_dirs(const std::string& output, std::size_t n_sections);
 
 /// Bytes per stored molecule the chunk store would write: the flags of its
 /// record layout. The optional columns follow the loader's rule (the #189 rule,

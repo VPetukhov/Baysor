@@ -8,6 +8,7 @@
 #include "baysor/processing/utils/stats.h"
 
 #include <nlohmann/json.hpp>
+#include <spdlog/spdlog.h>
 #include <tiffio.h>
 
 #include <algorithm>
@@ -356,6 +357,21 @@ PlatformPreset detect_atera(const fs::path& path) {
         fail(p.platform, "expected a bundle directory, experiment.spatial, or transcripts.zarr.zip: '" + path.string() + "'");
     // Validate the schema and feature count before setting any defaults.
     AteraReader reader(transcripts.string());
+    {
+        const auto& names = reader.genes();
+        const auto& is_gene = reader.is_gene();
+        std::string excluded;
+        for (std::size_t g = 0; g < names.size(); ++g) {
+            if (!is_gene[g]) excluded += (excluded.empty() ? "" : ",") + names[g];
+        }
+        spdlog::info("Atera: {} rows; transcript IDs {}; gene_category excludes {} features: {}",
+                     reader.n_rows(),
+                     reader.stored_ids() ? "stored (all tiles)"
+                                         : "generated in grid_keys order (all rows)",
+                     names.size() - static_cast<std::size_t>(
+                         std::count(is_gene.begin(), is_gene.end(), true)),
+                     excluded);
+    }
     p.bundle_dir = dir.string(); p.transcripts_path = transcripts.string();
     p.description = "10x Atera bundle" + (version.empty() ? std::string(" (no experiment.spatial)") : " (" + version + ")");
     p.x_col = "x_location"; p.y_col = "y_location"; p.z_col = "z_location"; p.gene_col = "feature_name";

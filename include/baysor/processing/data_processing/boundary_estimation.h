@@ -43,11 +43,11 @@ namespace detail {
 
 /// Refuses a partition polygon run whose molecule or triangle ids, or whose
 /// vertex-adjacency offsets, would not fit the 32-bit `int` the mesh uses. A
-/// Delaunay triangulation of n molecules has about 2n triangles and the
+/// Delaunay triangulation of n molecules has at most 2n triangles and the
 /// adjacency holds three offsets per triangle (six after the subdivision of a
-/// long triangle), so the limit is about 179 M molecules per call. Throws
-/// std::length_error with the numbers and the way out. `n_faces` is 0 before
-/// the triangulation exists.
+/// long triangle), so the limit is k_max / 12 (about 179 M) molecules per call.
+/// Throws std::length_error with the numbers and the way out. Call it once
+/// before triangulating with `n_faces = 2 * n`.
 void check_partition_polygon_size(std::int64_t n_molecules, std::int64_t n_faces);
 
 }  // namespace detail

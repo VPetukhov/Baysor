@@ -220,7 +220,8 @@ TEST(Atera, PresetResolvesManifestLogsAndCliCanRunIt) {
     auto r = baysor_test::cli::run_cli(tmp, "run --atera '" + input +
                                                 "' --dry-run --min-molecules-per-gene 1 --min-qv 20"
                                                 " -o '" + tmp.file("out") + "'");
-    ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
+    // CLI3-1: no plan fits (no scale from the remaining prior cells) -> exit 1.
+    ASSERT_EQ(r.exit_code, 1) << r.out << r.err;
     EXPECT_NE(r.out.find("Detected 10x Atera"), std::string::npos);
     EXPECT_NE(r.out.find("Equivalent explicit arguments: none:"), std::string::npos);
     r = baysor_test::cli::run_cli(tmp, "run --atera '" + input + "' --xenium nowhere");
@@ -230,6 +231,31 @@ TEST(Atera, PresetResolvesManifestLogsAndCliCanRunIt) {
         r = baysor_test::cli::run_cli(tmp, std::string(cmd) + " --atera '" + input + "' extra.csv");
         EXPECT_NE(r.exit_code, 0);
         EXPECT_NE((r.out + r.err).find("replaces the coordinates"), std::string::npos);
+    }
+}
+
+// DATA3-1: every command and pass enforces the fixed Atera fields and the one
+// native prior column, and the run logs the control-gene list.
+TEST(Atera, OverriddenFieldsAndOtherPriorColumnsAreRejected) {
+    TempDir tmp("atera_fixed_fields");
+    const auto input = (kData / "all.zip").string();
+    const std::string base = "run --atera '" + input + "' --dry-run --min-molecules-per-gene 1 -s 5 -o '" +
+                             tmp.file("out") + "'";
+    {
+        const auto r = baysor_test::cli::run_cli(tmp, base);
+        ASSERT_EQ(r.exit_code, 0) << r.all();
+        EXPECT_NE(r.all().find("Atera: 9 rows; transcript IDs"), std::string::npos) << r.all();
+        EXPECT_NE(r.all().find("gene_category excludes"), std::string::npos) << r.all();
+    }
+    for (const char* extra : {" -x foo", " :nucleus_id", " --prior-fov-column fov"}) {
+        SCOPED_TRACE(extra);
+        const auto r = baysor_test::cli::run_cli(tmp, base + extra);
+        EXPECT_NE(r.exit_code, 0) << r.all();
+        const std::string text = r.all();
+        const std::string want = std::string(extra) == " -x foo"
+                                     ? "fixed native fields"
+                                     : "only supported native prior column";
+        EXPECT_NE(text.find(want), std::string::npos) << text;
     }
 }
 

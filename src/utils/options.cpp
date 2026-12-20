@@ -182,22 +182,16 @@ std::int64_t parse_memory_size(const std::string& text_raw, const std::string& o
     return static_cast<std::int64_t>(std::llround(bytes));
 }
 
-/// The config dump's spelling of a memory size in GiB: "6G", "6.5G", "0.5G".
+/// The config dump's exact spelling of a memory size: the largest binary
+/// unit that divides the value, so the dump reproduces the run.
 std::string format_memory_size(std::int64_t bytes) {
-    constexpr double kGiB = 1024.0 * 1024.0 * 1024.0;
-    if (bytes >= static_cast<std::int64_t>(kGiB) && bytes % static_cast<std::int64_t>(kGiB) == 0) {
-        return std::to_string(bytes / static_cast<std::int64_t>(kGiB)) + "G";
-    }
-    std::ostringstream out;
-    out.precision(3);
-    out << std::fixed << (static_cast<double>(bytes) / kGiB) << "G";
-    std::string text = out.str();
-    const auto dot = text.find('.');
-    if (dot != std::string::npos) {
-        while (!text.empty() && text.back() == '0') text.pop_back();
-        if (!text.empty() && text.back() == '.') text.pop_back();
-    }
-    return text;
+    constexpr std::int64_t kKiB = 1024;
+    constexpr std::int64_t kMiB = kKiB * 1024;
+    constexpr std::int64_t kGiB = kMiB * 1024;
+    if (bytes % kGiB == 0) return std::to_string(bytes / kGiB) + "G";
+    if (bytes % kMiB == 0) return std::to_string(bytes / kMiB) + "M";
+    if (bytes % kKiB == 0) return std::to_string(bytes / kKiB) + "K";
+    return std::to_string(bytes) + "B";
 }
 
 int default_param_value(const std::string& param, int min_molecules_per_cell,
@@ -340,7 +334,10 @@ TomlDoc parse_toml_simple(const std::string& path) {
 
     std::string current_section;
     std::string line;
+    int line_no = 0;
     while (std::getline(f, line)) {
+        ++line_no;
+        const std::string raw_line = line;
         // Strip the comment: from the first '#' outside a quoted string.
         char quote = 0;
         for (std::size_t i = 0; i < line.size(); ++i) {
@@ -365,7 +362,10 @@ TomlDoc parse_toml_simple(const std::string& path) {
 
         // Key = value
         auto eq_pos = line.find('=');
-        if (eq_pos == std::string::npos) continue;
+        if (eq_pos == std::string::npos) {
+            throw std::runtime_error("Invalid config line " + std::to_string(line_no) + " '" +
+                                     raw_line + "': expected [table] or key = value");
+        }
 
         std::string key = strip(line.substr(0, eq_pos));
         std::string val = strip(line.substr(eq_pos + 1));

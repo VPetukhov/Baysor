@@ -195,6 +195,7 @@ BlockNoiseFitResult fit_noise_probabilities_blocks(
     // The core molecules' signal weight of the last E-step (the mixture
     // weight of the result), or of the initialisation when no step ran.
     double signal_count = n1;
+    auto last_info = std::chrono::steady_clock::now();
     for (int iter = 0; iter < options.max_iters; ++iter) {
         const auto iter_t0 = std::chrono::steady_clock::now();
         std::int64_t iter_read_bytes = 0;
@@ -265,11 +266,16 @@ BlockNoiseFitResult fit_noise_probabilities_blocks(
         });
         result.diffs.push_back(param_diff);
         if (options.log) {
-            const double iter_seconds = std::chrono::duration<double>(
-                std::chrono::steady_clock::now() - iter_t0).count();
-            spdlog::debug("Noise iteration {}: max_rel_change={:.4g}, {:.1f} s, {:.1f} MB read.",
-                         iter + 1, param_diff, iter_seconds,
-                         static_cast<double>(iter_read_bytes) / 1e6);
+            const auto log_now = std::chrono::steady_clock::now();
+            const double iter_seconds =
+                std::chrono::duration<double>(log_now - iter_t0).count();
+            const bool show_info =
+                std::chrono::duration<double>(log_now - last_info).count() >= 60.0;
+            if (show_info) last_info = log_now;
+            spdlog::log(show_info ? spdlog::level::info : spdlog::level::debug,
+                        "Noise iteration {}: max_rel_change={:.4g}, {:.1f} s, {:.1f} MB read.",
+                        iter + 1, param_diff, iter_seconds,
+                        static_cast<double>(iter_read_bytes) / 1e6);
         }
         mu1 = new_mu1;
         sigma1 = new_sigma1;

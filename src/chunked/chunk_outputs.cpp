@@ -343,6 +343,8 @@ FinalChunkStats finalize_one_chunk(const std::string& dir, const ChunkStoreChunk
                 }
                 out->n_kept = j.value("n_kept", 0);
                 out->first_cell = j.value("first_cell", std::int32_t{0});
+                out->report_sample_stride =
+                    j.value("report_sample_stride", std::int64_t{0});
                 out->counts = j.value("counts", std::int64_t{0});
                 out->expected = j.value("expected", std::int64_t{0});
                 FinalChunkStats stats;
@@ -599,6 +601,7 @@ FinalChunkStats finalize_one_chunk(const std::string& dir, const ChunkStoreChunk
         {"expected", out->expected},
         {"assigned_rows", stats.assigned_rows},
         {"noise_rows", stats.noise_rows},
+        {"report_sample_stride", options.report_sample_stride},
         {"seconds", std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count()},
         {"prior_totals", nlohmann::json::object()},
     };
@@ -1184,7 +1187,8 @@ ChunkFinalizeRunResult finalize_run_impl(const std::string& dir,
                 std::error_code ec;
                 // The summary of an earlier attempt holds the cell ids of an earlier stitch: it
                 // is kept only with the fragments of the chunk it was written for.
-                if (!final_chunk.skipped || !fs::exists(summary, ec)) {
+                if (!final_chunk.skipped || !fs::exists(summary, ec) ||
+                    final_chunk.report_sample_stride != options.report_sample_stride) {
                     try {
                         write_chunk_report_summary_from_files(
                             dir, meta, chunk, *info, options.report_sample_stride,

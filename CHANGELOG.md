@@ -23,6 +23,11 @@ All notable changes to the C++ line of Baysor are documented here.
   is refused, and the 37 M CosMx lung section's default and twice-minimum peaks
   (phase 1, noise fit, MRF fit) are predicted within the 0.90-1.25 band.
 
+- **The default thread count follows the process's CPU affinity mask.** A job
+  pinned to a few CPUs (SLURM cpusets, `taskset`, container cpusets) starts
+  its workers and Eigen's thread pool on the cores it may run on, not on the
+  whole node.
+
 ### Added
 
 - **Resume from the chunk scratch and `--resume`.** Every run keeps its
@@ -42,7 +47,8 @@ All notable changes to the C++ line of Baysor are documented here.
   the next safe point and exits with 130 or 143; the log gives the command to
   resume. See [Resume and scratch](https://kharchenkolab.github.io/Baysor/latest/resume/).
 - **`run --dry-run`** predicts peak memory from the chunk plan's one model for
-  the same arguments without segmenting and writes nothing. A run logs its
+  the same arguments without segmenting and writes nothing. It exits with code
+  1 when no plan fits the options, like the run itself. A run logs its
   chunk plan and warns when the predicted peak or --memory-limit does not fit
   the available memory or the cgroup limit. See
   [Large datasets and resources](https://kharchenkolab.github.io/Baysor/latest/resources/).

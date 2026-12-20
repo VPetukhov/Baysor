@@ -491,6 +491,42 @@ TEST(ChunkRunner, OneChunkSectionReportSummaryIsSampledWithTheRunsStride) {
     }
 }
 
+// OUT3-4: a resumed finalisation keeps the chunks but rewrites their report
+// summaries when the run's report sample stride changed (the marker records
+// the stride the summary was written with).
+TEST(ChunkRunner, ResumeRewritesReportSummariesWhenTheSampleStrideChanges) {
+    PoolSizeGuard guard(1);
+    TempDir dir("chunk_runner_sample_resume");
+    const StoreFixture fixture = build_store(dir, 3, 60.0, /*single_chunk=*/true,
+                                             /*halo_um=*/100.0, /*budget=*/1);
+    const ChunkSectionFit fit = fit_chunk_section(fixture.store, 1, mrf_fit_options());
+    write_chunk_fits_json(fixture.store, {fit});
+    segment_chunks(fixture.store, seg_options());
+    ChunkStitchOptions stitch;
+    stitch.verbose = false;
+    stitch_chunks(fixture.store, 1, stitch);
+
+    ChunkFinalizeOptions options;
+    options.plot = true;
+    options.log = false;
+    options.report_sample_stride = 1;
+    options.paths = get_output_paths(dir.file("out"), OutputStyle::Legacy, "");
+    std::filesystem::create_directories(dir.file("out"));
+    finalize_chunks(fixture.store, 1, options);
+    const ChunkReportSummary first =
+        read_chunk_report_summary(chunk_report_summary_path(fixture.store, 1));
+    ASSERT_GT(first.n_core, 0);
+
+    options.resume = true;
+    options.report_sample_stride = 10;
+    finalize_chunks(fixture.store, 1, options);
+    const ChunkReportSummary resumed =
+        read_chunk_report_summary(chunk_report_summary_path(fixture.store, 1));
+    EXPECT_EQ(static_cast<std::int64_t>(resumed.molecules.size()),
+              (resumed.n_core + 9) / 10);
+    EXPECT_LT(resumed.molecules.size(), first.molecules.size());
+}
+
 // The .seg format version at its boundary: this build reads its own file back
 // and refuses a file of the previous version (the cell table and the record
 // layout changed once, in wave B) instead of reading its bytes as the new

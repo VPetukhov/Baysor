@@ -421,20 +421,18 @@ std::string overview_section(const Context& c, const std::vector<Inset>& insets)
     // overview is on screen (see the .fig rule of the report CSS).
     h += section_start("ds-overview", "Overview");
     std::string overview_fig;
+    // A sampled chunked report has only its inset windows' outlines; the
+    // whole-tissue overview must not show them as if complete.
+    const OutlineLayer overview_outline = build_outline_layer(c.outlines(), c.overview);
     {
         std::string extra;
         if (!insets.empty()) extra += "<div class=\"grp\"><label><input type=\"checkbox\" data-g=\"boxes\" checked> inset boxes</label></div>";
-        // A sampled chunked report has only its inset windows' outlines;
-        // the whole-tissue overview must not show them as if complete.
-        bool outlines_on = false;
-        if (!c.in.polygon_loader && outline_layer_state(c.polys, c.overview, outlines_on)) {
-            extra += outline_toggle(outlines_on);
-        }
+        if (overview_outline.show) extra += outline_toggle(overview_outline.on);
         overview_fig = layer_controls(c, "#ds-ov, #ds-ov-leg", "ov", "Layer:", modes, false, extra);
     }
     {
         const int vh = std::clamp(static_cast<int>(1100.0 * c.overview.height / std::max(1, c.overview.width)), 420, 1000);
-        overview_fig += overview_viewer(c, "ds-ov", c.overview, layers, insets, "ds-inset-", vh);
+        overview_fig += overview_viewer(c, "ds-ov", c.overview, overview_outline, layers, insets, "ds-inset-", vh);
     }
     overview_fig += "<div id=\"ds-ov-leg\">" + legends + "</div>";
     // The first molecule layer decides what a dot means: NCV colours, molecule

@@ -970,7 +970,8 @@ ChunkStitchResult stitch_chunks(const std::string& dir, int section,
     }
     result.n_cells = labeling.n_cells;
     result.diag = labeling.diag;
-    if (options.verbose) {
+    if (options.verbose &&
+        (labeling.diag.groups_with_two_cells_of_one_chunk > 0 || chunks.size() > 1)) {
         spdlog::info("Chunks of section {}: {} matched group(s) hold two cells of one chunk.",
                      section, labeling.diag.groups_with_two_cells_of_one_chunk);
     }

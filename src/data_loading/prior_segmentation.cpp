@@ -115,7 +115,7 @@ std::vector<BoundaryPolygon> load_boundary_polygons(const std::string& path, boo
     const std::vector<double> vy = column_numbers(arrays[1], "vertex_y");
     const std::vector<int> labels = has_label_id
         ? number_label_ids(column_text(arrays[2]))
-        : encode_prior_labels(column_text(arrays[2]), "", 0, log);
+        : encode_prior_labels(column_text(arrays[2]), "", 0, /*log=*/false);
 
     if (vx.size() != vy.size() || vx.size() != labels.size()) {
         throw std::runtime_error("Boundary file columns have inconsistent lengths: " + path); // GCOVR_EXCL_LINE: unreachable

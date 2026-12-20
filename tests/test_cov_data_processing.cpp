@@ -559,11 +559,22 @@ TEST(Cov3Data_Initialization, CellCenters2DUsesIsotropicCovarianceWithConfidence
     for (int i = 0; i < 6; ++i) EXPECT_LE(init.assignment[i], 3);
 }
 
+TEST(Cov3Data_Initialization, CellCentersUniformlyWithOneClusterReturnsOneCenter) {
+    Eigen::MatrixXd pos(2, 4);
+    pos << 0.0, 1.0, 0.0, 1.0,
+           0.0, 0.0, 1.0, 1.0;
+    auto init = baysor::cell_centers_uniformly<2>(pos, /*n_clusters=*/1, nullptr, 1.0);
+    EXPECT_EQ(init.centers.rows(), 1);
+    EXPECT_EQ(init.centers.cols(), 2);
+    EXPECT_EQ(init.covs.size(), 1u);
+    ASSERT_EQ(init.assignment.size(), 4u);
+    for (int a : init.assignment) EXPECT_EQ(a, 1);
+}
+
 TEST(Cov3Data_Initialization, CellCentersDegenerateWhenAllConfidencesAreLow) {
-    // n_clusters <= 1 now raises Julia's "n must be > 1" error, so request 2
-    // centers: no molecule clears the 0.25 confidence threshold, the center
+    // No molecule clears the 0.25 confidence threshold, so the center
     // selection degenerates to an empty set and every molecule is assigned
-    // to cluster 1.
+    // to cluster 1 (today's behaviour kept for owner decision OD-8).
     Eigen::MatrixXd pos(2, 4);
     pos << 0.0, 1.0, 0.0, 1.0,
            0.0, 0.0, 1.0, 1.0;
