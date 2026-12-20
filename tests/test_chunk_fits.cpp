@@ -1353,8 +1353,9 @@ TEST(MrfChunks, SingleChunkSparseMatrixMatchesMonolith) {
     const ChunkSectionFit fit = fit_chunk_section(fixture.store, 1, opts);
     ASSERT_EQ(fit.chunks.size(), 1u);
 
+    const int n_genes = static_cast<int>(store.meta().sections.front().gene_names.size());
     const Eigen::SparseMatrix<double> chunk_matrix =
-        chunk_gene_pair_matrix_sparse(fixture.store, phase1, quantiles, 3500);
+        chunk_gene_pair_matrix_sparse(fixture.store, phase1, quantiles, n_genes);
     const Eigen::SparseMatrix<double> monolith_matrix = detail::sparse_gene_spatial_cor(
         mono.data.gene, mono.data.confidence, mono.molecule_graph);
     ASSERT_EQ(chunk_matrix.rows(), monolith_matrix.rows());
