@@ -220,7 +220,8 @@ TEST(Atera, PresetResolvesManifestLogsAndCliCanRunIt) {
     auto r = baysor_test::cli::run_cli(tmp, "run --atera '" + input +
                                                 "' --dry-run --min-molecules-per-gene 1 --min-qv 20"
                                                 " -o '" + tmp.file("out") + "'");
-    ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
+    // CLI3-1: no plan fits (no scale from the remaining prior cells) -> exit 1.
+    ASSERT_EQ(r.exit_code, 1) << r.out << r.err;
     EXPECT_NE(r.out.find("Detected 10x Atera"), std::string::npos);
     EXPECT_NE(r.out.find("Equivalent explicit arguments: none:"), std::string::npos);
     r = baysor_test::cli::run_cli(tmp, "run --atera '" + input + "' --xenium nowhere");

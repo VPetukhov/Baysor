@@ -649,7 +649,10 @@ TEST(PlatformCli, DryRunLogsDetectionAndEquivalentArguments) {
     TempDir tmp("platform_dry");
     const auto r = run_cli(tmp, "run --cosmx='" + (kData / "cosmx_atomx").string() + "' --dry-run -o '" +
                                     tmp.file("out") + "'");
-    ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
+    // CLI3-1: this fixture's dry-run plan is refused (no scale from its prior),
+    // which now exits 1 like the real run.
+    ASSERT_EQ(r.exit_code, 1) << r.out << r.err;
+    EXPECT_NE(r.err.find("Error:"), std::string::npos) << r.err;
     EXPECT_TRUE(contains(r.out, "Detected CosMx AtoMx flat-file export")) << r.out;
     EXPECT_TRUE(contains(r.out, "Equivalent explicit arguments:")) << r.out;
     EXPECT_TRUE(contains(r.out, "coordinate_scale = 0.12028")) << r.out;

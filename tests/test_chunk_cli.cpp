@@ -275,9 +275,10 @@ TEST(ChunkCli, ABelowSectionMinimumLimitIsRefusedAndTheMinimumPlans) {
         const std::string out = tmp.file(std::string("out") + (mode[0] ? "_dry" : "_run"));
         const auto r = run_cli(tmp, "run '" + f + "' -m 5 -s 6 --iters 5 -t 1 --skip-ncv-color "
                                     "--memory-limit " + below + mode + " -o '" + out + "'");
-        // A dry run reports that the chunk plan is not available and exits 0;
-        // the run itself stops.
-        if (mode[0] == '\0') EXPECT_NE(r.exit_code, 0) << below << "\n" << r.out << r.err;
+        // CLI3-1: a refused dry-run plan exits 1 like the run itself.
+        EXPECT_EQ(r.exit_code, 1) << below << mode << "\n" << r.out << r.err;
+        if (mode[0] != '\0')
+            EXPECT_NE(r.err.find("Error:"), std::string::npos) << below << "\n" << r.err;
         EXPECT_NE((r.out + r.err).find("below the smallest workable limit"), std::string::npos)
             << below << mode << "\n" << r.out << r.err;
         EXPECT_NE((r.out + r.err).find(need.stage->stage), std::string::npos)
@@ -296,8 +297,8 @@ TEST(ChunkCli, ABelowSectionMinimumLimitIsRefusedAndTheMinimumPlans) {
 
 // PLAN-OVER-LIMIT: a plan whose predicted peak is above --memory-limit is
 // never accepted: with a core cap that forces many chunk streams the
-// molecule-table peak exceeds 200M, so the dry run refuses the plan (naming
-// the smallest workable limit) instead of printing a plan above the limit.
+// molecule-table peak exceeds 200M, so the dry run refuses the plan (exit 1,
+// naming the smallest workable limit) instead of printing a plan above the limit.
 TEST(ChunkCli, APlanPredictedAboveTheLimitIsNeverAccepted) {
     TempDir tmp("chunk_plan_over_limit");
     const std::string f = write_field(tmp, "field.csv", 20, 15, 14, 400);
@@ -307,7 +308,7 @@ TEST(ChunkCli, APlanPredictedAboveTheLimitIsNeverAccepted) {
     const auto r = run_cli(tmp, "run '" + f + "' -m 5 -s 6 --iters 5 -t 1 "
                                  "--skip-ncv-color -c '" + cfg + "' "
                                  "--memory-limit 200M --dry-run -o '" + out + "'");
-    ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
+    EXPECT_EQ(r.exit_code, 1) << r.out << r.err;
     const std::string text = r.out + r.err;
     EXPECT_EQ(text.find("Chunk plan (dry run"), std::string::npos) << text;
     EXPECT_NE(text.find("below the smallest workable limit"), std::string::npos) << text;

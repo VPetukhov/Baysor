@@ -528,7 +528,8 @@ int dry_run(
                                           static_cast<double>(opts.chunks.memory_limit),
                                           budget);
     } catch (const std::exception& e) {
-        std::cerr << "warning: the chunk plan is not available: " << e.what() << "\n";
+        std::cerr << "Error: the chunk plan is not available: " << e.what() << "\n";
+        return 1;
     }
     return 0;
 }
