@@ -512,7 +512,8 @@ inline CliResult run_cli(const TempDir& tmp, const std::string& args,
     const fs::path err_p = tmp.path / ("cmd_" + id + ".err");
     {
         std::ofstream f(script);
-        f << setup << "\n"
+        f << "cd '" << tmp.path.string() << "' || exit 125\n"
+          << setup << "\n"
           << "exec env " << env << " '" << BAYSOR_CLI_PATH << "' " << args << " > '"
           << out_p.string() << "' 2> '" << err_p.string() << "'\n";
     }

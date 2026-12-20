@@ -333,6 +333,33 @@ TEST(CliResume, ResumeAfterAnOutputOnlyChange) {
     EXPECT_EQ(read_text_file(out3 / "segmentation_cell_stats.csv"), stats);
 }
 
+// TESTA3-1: a run with a relative output directory (and the default
+// `-o segmentation`) works end to end, including resume with a relative `-o`.
+TEST(CliResume, RelativeOutputDirectoryRunsAndResumes) {
+    TempDir tmp("cli_relative_output");
+    const auto csv = write_cells_csv(tmp, "mols.csv", 3, 3);
+    const std::string base =
+        "run '" + csv + "' :cell_id --prior-segmentation-confidence 0.5 -m 10 -s 3"
+        " --n-clusters 2 --iters 8 -t 1 -p";
+    auto r = run_cli(tmp, base + " -o out");
+    ASSERT_EQ(r.exit_code, 0) << r.all();
+    EXPECT_TRUE(fs::exists(tmp.path / "out" / "segmentation.csv"));
+    EXPECT_TRUE(fs::exists(tmp.path / "out" / "report.html"));
+
+    r = run_cli(tmp, base);
+    ASSERT_EQ(r.exit_code, 0) << r.all();
+    EXPECT_TRUE(fs::exists(tmp.path / "segmentation" / "segmentation.csv"));
+    EXPECT_TRUE(fs::exists(tmp.path / "segmentation" / "report.html"));
+
+    r = run_cli(tmp, base + " -o out2", "BAYSOR_TEST=interrupt_at=chunk:1");
+    ASSERT_EQ(r.exit_code, 143) << r.all();
+    EXPECT_NE(r.all().find("out2/chunks"), std::string::npos) << r.all();
+    r = run_cli(tmp, base + " -o out2 --resume");
+    ASSERT_EQ(r.exit_code, 0) << r.all();
+    EXPECT_TRUE(fs::exists(tmp.path / "out2" / "segmentation.csv"));
+    EXPECT_TRUE(fs::exists(tmp.path / "out2" / "report.html"));
+}
+
 TEST(CliResume, InterruptKeepsTheScratch) {
     TempDir tmp("cli_resume_interrupt");
     const auto csv = write_cells_csv(tmp, "mols.csv", 3, 3);
