@@ -37,6 +37,7 @@
 #include <Eigen/Sparse>
 
 #include <cstdint>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -300,23 +301,42 @@ struct SectionCentre {
 /// The centres of `centres-<component>.bin`, sorted by input row.
 std::vector<SectionCentre> read_section_centres(const std::string& path);
 
+/// Result of one profile fit over a list of chunks (shared section or one chunk).
+struct ProfileFitResult {
+    int iterations = 0;
+    bool probabilities_in_memory = true;
+    bool graphs_in_memory = true;
+    std::int64_t bytes_per_iteration = 0;
+    std::int64_t bytes_read = 0;
+    std::int64_t bytes_written = 0;
+    /// The residency of the loop's graph, input and probability classes (the
+    /// fill rule): the budget the limit left after the streamed chunk, how
+    /// many chunks' data stayed resident and their bytes (with the resident
+    /// probabilities).
+    std::int64_t em_budget_bytes = 0;
+    int resident_chunks = 0;
+    int resident_probability_chunks = 0;
+    std::int64_t resident_bytes = 0;
+    std::vector<double> max_diffs;
+    std::vector<double> change_fracs;
+    std::vector<double> above_tol_fracs;
+    Eigen::MatrixXd final_exprs;  ///< after the last M-step, no pseudocount
+    double tolerance = 0.01;
+    int stop_window = 21;
+    bool converged = false;
+    int iterations_run = 0;
+    bool stopped_at_max_iters = false;
+    std::map<int, std::uint64_t> labels_digests;
+};
+
 struct ChunkSectionFit {
     int section = 0;
-    bool probabilities_in_memory = true;
-    /// The noise fit's graph and distances stayed resident across its
-    /// iterations (otherwise one `.nzg` read per chunk per iteration).
-    bool noise_graphs_in_memory = true;
-    /// The noise fit's residency under the fill rule: the budget the limit
-    /// left after one streamed chunk, how many chunks' posteriors and `.nzg`
-    /// caches stayed resident and their bytes (with the posteriors).
-    std::int64_t noise_em_budget_bytes = 0;
-    int noise_resident_chunks = 0;
-    int noise_resident_probability_chunks = 0;
-    std::int64_t noise_resident_bytes = 0;
+    /// The noise fit's residency under the fill rule.
+    ChunkEmLoopResidency noise_residency;
     int noise_iterations = 0;
-    std::int64_t n_molecules = 0;  ///< core molecules of the piece
-    int n_cells_init = 0;          ///< the piece's
-    /// The piece's parameters, shared by its chunks.
+    std::int64_t n_molecules = 0;  ///< core molecules of the section
+    int n_cells_init = 0;          ///< the section's
+    /// The section's parameters, shared by its chunks.
     GlobalParams params;
     ChunkQuantiles quantiles;
     std::vector<ChunkFitChunk> chunks;
@@ -324,33 +344,8 @@ struct ChunkSectionFit {
     double quantiles_seconds = 0.0;
     double fit_seconds = 0.0;
     double profile_seconds = 0.0;
-    bool profile_probabilities_in_memory = true;
-    bool profile_graphs_in_memory = true;
-    int profile_iterations = 0;
-    /// The MRF fit's residency under the fill rule (see the noise fields).
-    std::int64_t profile_em_budget_bytes = 0;
-    int profile_resident_chunks = 0;
-    int profile_resident_probability_chunks = 0;
-    std::int64_t profile_resident_bytes = 0;
-    /// The MRF EM's convergence trace (max probability difference and the
-    /// fraction of molecules changed per iteration), for the HTML report.
-    std::vector<double> profile_max_diffs;
-    std::vector<double> profile_change_fracs;
-    /// Per MRF iteration: share of core molecules whose confidence-weighted
-    /// probability change reached `cluster_tolerance` (the stop statistic).
-    std::vector<double> profile_above_tol_fracs;
-    /// The stop rule of that loop, for the report's caption: the tolerance,
-    /// the 0.1 % / 21-iteration quantile window, whether the rule fired, the
-    /// iterations run and whether the iteration cap ended it.
-    double profile_stop_tolerance = 0.01;
-    int profile_stop_window = 21;
-    bool profile_converged = false;
-    int profile_stop_iteration = 0;
-    bool profile_stopped_at_max_iters = false;
-    /// The final P(gene | cluster) profiles (n_clusters x n_genes) of the
-    /// shared MRF fit: the gene manifold colours genes by their arg max.
-    Eigen::MatrixXd profile_final;
-    /// The piece's NCV colour fit (0 when the run skipped it).
+    ProfileFitResult profile;
+    /// The section's NCV colour fit (0 when the run skipped it).
     double ncv_seconds = 0.0;
     double ncv_anchor_seconds = 0.0;
     double ncv_basis_seconds = 0.0;
@@ -359,26 +354,20 @@ struct ChunkSectionFit {
     std::int64_t ncv_candidates = 0;
     bool ncv_fitted = false;
     /// The optional NCV stage failed (logged as the monolith's optional stage);
-    /// the piece is segmented without colours and the run exits with code 3.
+    /// the section is segmented without colours and the run exits with code 3.
     bool ncv_failed = false;
-    /// The MRF fit's I/O: bytes read and written in one pass over the chunks
-    /// (the graph, the inputs and the probabilities), and the totals.
-    std::int64_t profile_bytes_per_iteration = 0;
-    std::int64_t profile_bytes_read = 0;
-    std::int64_t profile_bytes_written = 0;
-    /// The noise fit's I/O: the same, over its graph caches, distances and
-    /// probabilities.
+    /// The noise fit's I/O: the graph caches, distances and probabilities.
     std::int64_t noise_bytes_per_iteration = 0;
     std::int64_t noise_bytes_read = 0;
     std::string params_path;
-    /// The piece's initial cell centres (several chunks, shared mode): their
+    /// The section's initial cell centres (several chunks, shared mode): their
     /// number, the candidates (core molecules with confidence >= 0.25) and the
     /// time of the selection; 0 centres when the chunks select their own.
     std::int64_t centres = 0;
     std::int64_t centre_candidates = 0;
     double centres_seconds = 0.0;
     /// Core molecules whose k-th neighbour distance was beyond their chunk's
-    /// halo and was recomputed over the piece, and the time it took.
+    /// halo and was recomputed over the section, and the time it took.
     std::int64_t far_distances = 0;
     double far_seconds = 0.0;
 };

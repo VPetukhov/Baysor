@@ -531,8 +531,10 @@ TEST(ChunkFits, NoiseCacheStorageModesAgreeAndReportTheirIo) {
     ASSERT_TRUE(file_noise.has_value());
     expect_noise_bitwise(*resident_noise, *file_noise, "noise cache storage");
     EXPECT_EQ(resident_fit.noise_iterations, file_fit.noise_iterations);
-    EXPECT_TRUE(resident_fit.noise_graphs_in_memory);
-    EXPECT_FALSE(file_fit.noise_graphs_in_memory);
+    EXPECT_EQ(resident_fit.noise_residency.resident_chunks,
+              static_cast<int>(resident_fit.chunks.size()));
+    EXPECT_LT(file_fit.noise_residency.resident_chunks,
+              static_cast<int>(file_fit.chunks.size()));
     EXPECT_EQ(resident_fit.noise_bytes_per_iteration, 0);
 
     std::int64_t rows = 0;
@@ -787,7 +789,7 @@ TEST(MrfChunks, SingleChunkMatchesMonolithTrajectoryLabelsAndMatrix) {
     const std::string params_path = chunk_section_params_path(fixture.store, 1);
     EXPECT_EQ(baysor_test::read_text_file(params_path).find("cluster_profiles"),
               std::string::npos);
-    EXPECT_EQ(fit.profile_iterations, static_cast<int>(monolith_trajectory.size()));
+    EXPECT_EQ(fit.profile.iterations, static_cast<int>(monolith_trajectory.size()));
     expect_labels_match(fixture.store, fit.chunks.front().chunk_id, mono.data,
                         expected.assignment);
 
@@ -819,11 +821,11 @@ TEST(MrfChunks, CutSectionStopRuleCountsCoreRowsOnly) {
     opts.cluster_max_iters = 300;
     const ChunkSectionFit fit = fit_chunk_section(fixture.store, 1, opts);
     ASSERT_GE(fit.chunks.size(), 2u);
-    ASSERT_FALSE(fit.profile_above_tol_fracs.empty());
+    ASSERT_FALSE(fit.profile.above_tol_fracs.empty());
     const std::int64_t n_core = fit.n_molecules;
-    const int window = fit.profile_stop_window;
+    const int window = fit.profile.stop_window;
     ASSERT_GT(window, 0);
-    const auto& fracs = fit.profile_above_tol_fracs;
+    const auto& fracs = fit.profile.above_tol_fracs;
     int core_stop = -1;
     for (std::size_t t = 0; t < fracs.size() && core_stop < 0; ++t) {
         if (t + 1 < static_cast<std::size_t>(window)) continue;
@@ -838,8 +840,8 @@ TEST(MrfChunks, CutSectionStopRuleCountsCoreRowsOnly) {
         }
         if (low) core_stop = static_cast<int>(t + 1);
     }
-    EXPECT_EQ(fit.profile_converged, core_stop > 0);
-    if (fit.profile_converged) EXPECT_EQ(fit.profile_iterations, core_stop);
+    EXPECT_EQ(fit.profile.converged, core_stop > 0);
+    if (fit.profile.converged) EXPECT_EQ(fit.profile.iterations, core_stop);
     else EXPECT_LT(core_stop, 0);
 }
 
@@ -910,8 +912,8 @@ TEST(MrfChunks, GraphStorageModesMatchAndReportTheirIo) {
     const auto [file_trajectory, file_labels, file_fit] = run(0, 0);
     expect_trajectory_bitwise(file_trajectory, resident_trajectory, "graph storage");
     EXPECT_EQ(file_labels, resident_labels);
-    EXPECT_TRUE(resident_fit.profile_graphs_in_memory);
-    EXPECT_FALSE(file_fit.profile_graphs_in_memory);
+    EXPECT_TRUE(resident_fit.profile.graphs_in_memory);
+    EXPECT_FALSE(file_fit.profile.graphs_in_memory);
 
     // The per-iteration read model of the fallback: the compact fit graph and
     // the MRF input once, plus the probability file read and write. It does
@@ -928,10 +930,10 @@ TEST(MrfChunks, GraphStorageModesMatchAndReportTheirIo) {
             chunk_mrf_input_path(fixture.store, chunk.chunk_id), ec));
     }
     const std::int64_t probs_bytes = rows * 4 * static_cast<std::int64_t>(sizeof(float));
-    EXPECT_EQ(file_fit.profile_bytes_per_iteration,
+    EXPECT_EQ(file_fit.profile.bytes_per_iteration,
               graph_bytes + input_bytes + 2 * probs_bytes);
     // Both the graphs and the probabilities stay resident: no EM-loop I/O.
-    EXPECT_EQ(resident_fit.profile_bytes_per_iteration, 0);
+    EXPECT_EQ(resident_fit.profile.bytes_per_iteration, 0);
 }
 
 TEST(MrfChunks, MrfInputStoresTheExactGenesAndConfidences) {
@@ -1239,26 +1241,26 @@ TEST(MrfChunks, ProfileAndNoiseLogEveryIterationWithoutVerbose) {
         }
         return n;
     };
-    ASSERT_GT(fit.profile_iterations, 0);
-    ASSERT_EQ(fit.profile_above_tol_fracs.size(),
-              static_cast<std::size_t>(fit.profile_iterations));
-    EXPECT_EQ(fit.profile_above_tol_fracs.size(), fit.profile_max_diffs.size());
-    EXPECT_EQ(fit.profile_above_tol_fracs.size(), fit.profile_change_fracs.size());
-    for (double frac : fit.profile_above_tol_fracs) {
+    ASSERT_GT(fit.profile.iterations, 0);
+    ASSERT_EQ(fit.profile.above_tol_fracs.size(),
+              static_cast<std::size_t>(fit.profile.iterations));
+    EXPECT_EQ(fit.profile.above_tol_fracs.size(), fit.profile.max_diffs.size());
+    EXPECT_EQ(fit.profile.above_tol_fracs.size(), fit.profile.change_fracs.size());
+    for (double frac : fit.profile.above_tol_fracs) {
         EXPECT_GE(frac, 0.0);
         EXPECT_LE(frac, 1.0);
     }
     // The change fraction counts core rows only, like its denominator: a
     // piece with halos repeats the halo's molecules, so counting them too made
     // the share exceed 1 on every iteration.
-    ASSERT_FALSE(fit.profile_change_fracs.empty());
-    for (double frac : fit.profile_change_fracs) {
+    ASSERT_FALSE(fit.profile.change_fracs.empty());
+    for (double frac : fit.profile.change_fracs) {
         EXPECT_GE(frac, 0.0);
         EXPECT_LE(frac, 1.0);
     }
     ASSERT_FALSE(fit.chunks.empty());
     ASSERT_GT(fit.noise_iterations, 0);
-    EXPECT_EQ(count("Profile iteration "), static_cast<std::size_t>(fit.profile_iterations));
+    EXPECT_EQ(count("Profile iteration "), static_cast<std::size_t>(fit.profile.iterations));
     EXPECT_EQ(count("Noise iteration "),
               static_cast<std::size_t>(fit.noise_iterations));
     EXPECT_NE(logs.find("MB read"), std::string::npos) << logs;
@@ -1922,46 +1924,46 @@ TEST(MrfChunks, TheFillRuleFillsTheBudgetAndKeepsTheResults) {
     EXPECT_EQ(files_out.profiles, resident_out.profiles);
 
     // Everything resident: the probabilities and every chunk, nothing read.
-    EXPECT_TRUE(all_resident.profile_probabilities_in_memory);
-    EXPECT_TRUE(all_resident.profile_graphs_in_memory);
-    EXPECT_EQ(all_resident.profile_resident_chunks, static_cast<int>(ids.size()));
-    EXPECT_EQ(all_resident.profile_resident_probability_chunks,
+    EXPECT_TRUE(all_resident.profile.probabilities_in_memory);
+    EXPECT_TRUE(all_resident.profile.graphs_in_memory);
+    EXPECT_EQ(all_resident.profile.resident_chunks, static_cast<int>(ids.size()));
+    EXPECT_EQ(all_resident.profile.resident_probability_chunks,
               static_cast<int>(ids.size()));
-    EXPECT_EQ(all_resident.profile_resident_bytes, probs_bytes + resident_total);
-    EXPECT_EQ(all_resident.profile_em_budget_bytes,
+    EXPECT_EQ(all_resident.profile.resident_bytes, probs_bytes + resident_total);
+    EXPECT_EQ(all_resident.profile.em_budget_bytes,
               probs_bytes + resident_total + 1024);
-    EXPECT_EQ(all_resident.profile_bytes_per_iteration, 0);
+    EXPECT_EQ(all_resident.profile.bytes_per_iteration, 0);
     // The probabilities and the first chunk; the second does not fit (and the
     // budget is exactly spent, so nothing else does either).
-    EXPECT_TRUE(partial.profile_probabilities_in_memory);
-    EXPECT_FALSE(partial.profile_graphs_in_memory);
-    EXPECT_EQ(partial.profile_resident_probability_chunks, static_cast<int>(ids.size()));
-    EXPECT_EQ(partial.profile_resident_chunks, 1);
-    EXPECT_EQ(partial.profile_resident_bytes, probs_bytes + chunk_resident.front());
-    EXPECT_EQ(partial.profile_em_budget_bytes, probs_bytes + chunk_resident.front());
+    EXPECT_TRUE(partial.profile.probabilities_in_memory);
+    EXPECT_FALSE(partial.profile.graphs_in_memory);
+    EXPECT_EQ(partial.profile.resident_probability_chunks, static_cast<int>(ids.size()));
+    EXPECT_EQ(partial.profile.resident_chunks, 1);
+    EXPECT_EQ(partial.profile.resident_bytes, probs_bytes + chunk_resident.front());
+    EXPECT_EQ(partial.profile.em_budget_bytes, probs_bytes + chunk_resident.front());
     // The probabilities are in memory (no read, no write); only the streamed
     // chunks' files are read.
-    EXPECT_EQ(partial.profile_bytes_per_iteration,
+    EXPECT_EQ(partial.profile.bytes_per_iteration,
               stream_total - mrf_fit_data_bytes(fixture.store, ids.front(),
                                                 first.chunks.front().core_rows,
                                                 static_cast<int>(fixture_gene_names)).stream_bytes);
     // Only the first chunk's probabilities: no graphs, and the rest of the
     // probabilities are read and written every pass.
-    EXPECT_FALSE(partial_probs.profile_probabilities_in_memory);
-    EXPECT_EQ(partial_probs.profile_resident_probability_chunks, 1);
-    EXPECT_EQ(partial_probs.profile_resident_chunks, 0);
-    EXPECT_EQ(partial_probs.profile_resident_bytes, chunk_probs[0]);
+    EXPECT_FALSE(partial_probs.profile.probabilities_in_memory);
+    EXPECT_EQ(partial_probs.profile.resident_probability_chunks, 1);
+    EXPECT_EQ(partial_probs.profile.resident_chunks, 0);
+    EXPECT_EQ(partial_probs.profile.resident_bytes, chunk_probs[0]);
     // The streamed probabilities are read and written every pass.
-    EXPECT_EQ(partial_probs.profile_bytes_per_iteration,
+    EXPECT_EQ(partial_probs.profile.bytes_per_iteration,
               stream_total + 2 * (probs_bytes - chunk_probs[0]));
     // Files: no residency; the probabilities are read and written every pass.
-    EXPECT_FALSE(files.profile_probabilities_in_memory);
-    EXPECT_FALSE(files.profile_graphs_in_memory);
-    EXPECT_EQ(files.profile_resident_chunks, 0);
-    EXPECT_EQ(files.profile_resident_probability_chunks, 0);
-    EXPECT_EQ(files.profile_resident_bytes, 0);
-    EXPECT_EQ(files.profile_em_budget_bytes, 0);
-    EXPECT_EQ(files.profile_bytes_per_iteration, stream_total + 2 * probs_bytes);
+    EXPECT_FALSE(files.profile.probabilities_in_memory);
+    EXPECT_FALSE(files.profile.graphs_in_memory);
+    EXPECT_EQ(files.profile.resident_chunks, 0);
+    EXPECT_EQ(files.profile.resident_probability_chunks, 0);
+    EXPECT_EQ(files.profile.resident_bytes, 0);
+    EXPECT_EQ(files.profile.em_budget_bytes, 0);
+    EXPECT_EQ(files.profile.bytes_per_iteration, stream_total + 2 * probs_bytes);
 }
 
 // The same for the noise fit: the posteriors (always in memory, E-14) and the
@@ -2034,33 +2036,34 @@ TEST(ChunkFits, TheNoiseFillRuleFillsTheBudgetAndKeepsTheResults) {
     same_noise(partial.params, all_resident.params);
     same_noise(files.params, all_resident.params);
 
-    EXPECT_TRUE(all_resident.probabilities_in_memory);
-    EXPECT_TRUE(all_resident.noise_graphs_in_memory);
-    EXPECT_EQ(all_resident.noise_resident_chunks, static_cast<int>(ids.size()));
-    EXPECT_EQ(all_resident.noise_resident_probability_chunks,
+    EXPECT_TRUE(all_resident.noise_residency.probabilities_in_memory);
+    EXPECT_EQ(all_resident.noise_residency.resident_chunks, static_cast<int>(ids.size()));
+    EXPECT_EQ(all_resident.noise_residency.resident_probability_chunks,
               static_cast<int>(ids.size()));
-    EXPECT_EQ(all_resident.noise_resident_bytes, probs_bytes + resident_total);
-    EXPECT_EQ(all_resident.noise_em_budget_bytes, probs_bytes + resident_total + 1024);
+    EXPECT_EQ(all_resident.noise_residency.resident_bytes, probs_bytes + resident_total);
+    EXPECT_EQ(all_resident.noise_residency.budget_bytes, probs_bytes + resident_total + 1024);
     EXPECT_EQ(all_resident.noise_bytes_per_iteration, 0);
-    EXPECT_TRUE(partial.probabilities_in_memory);
-    EXPECT_FALSE(partial.noise_graphs_in_memory);
-    EXPECT_EQ(partial.noise_resident_probability_chunks, static_cast<int>(ids.size()));
-    EXPECT_EQ(partial.noise_resident_chunks, 1);
-    EXPECT_EQ(partial.noise_resident_bytes, probs_bytes + chunk_resident.front());
-    EXPECT_EQ(partial.noise_em_budget_bytes, probs_bytes + chunk_resident.front());
+    EXPECT_TRUE(partial.noise_residency.probabilities_in_memory);
+    EXPECT_LT(partial.noise_residency.resident_chunks, static_cast<int>(ids.size()));
+    EXPECT_EQ(partial.noise_residency.resident_probability_chunks,
+              static_cast<int>(ids.size()));
+    EXPECT_EQ(partial.noise_residency.resident_chunks, 1);
+    EXPECT_EQ(partial.noise_residency.resident_bytes, probs_bytes + chunk_resident.front());
+    EXPECT_EQ(partial.noise_residency.budget_bytes, probs_bytes + chunk_resident.front());
     EXPECT_EQ(partial.noise_bytes_per_iteration,
               stream_total - noise_fit_data_bytes(fixture.store, ids.front()).stream_bytes);
     // A budget below the posteriors keeps them in memory anyway and streams
     // every cache.
     for (const ChunkSectionFit* fit : {&partial_probs, &files}) {
-        EXPECT_TRUE(fit->probabilities_in_memory);
-        EXPECT_FALSE(fit->noise_graphs_in_memory);
-        EXPECT_EQ(fit->noise_resident_probability_chunks, static_cast<int>(ids.size()));
-        EXPECT_EQ(fit->noise_resident_chunks, 0);
-        EXPECT_EQ(fit->noise_resident_bytes, probs_bytes);
+        EXPECT_TRUE(fit->noise_residency.probabilities_in_memory);
+        EXPECT_LT(fit->noise_residency.resident_chunks, static_cast<int>(fit->chunks.size()));
+        EXPECT_EQ(fit->noise_residency.resident_probability_chunks,
+                  static_cast<int>(ids.size()));
+        EXPECT_EQ(fit->noise_residency.resident_chunks, 0);
+        EXPECT_EQ(fit->noise_residency.resident_bytes, probs_bytes);
         EXPECT_EQ(fit->noise_bytes_per_iteration, stream_total);
     }
-    EXPECT_EQ(files.noise_em_budget_bytes, 0);
+    EXPECT_EQ(files.noise_residency.budget_bytes, 0);
 }
 
 // The resident `.nzg` cache holds the distances, the core flags, the prior
