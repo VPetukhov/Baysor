@@ -810,7 +810,7 @@ TEST(Cov2Clust, LouvainBackendLogsAnchorDiagnostics) {
     ASSERT_EQ(result.assignment.size(), static_cast<size_t>(data.n));
     assert_labels_in_range(result.assignment, 1, 3);
     ASSERT_NE(result.ncv_projected_model, nullptr);
-    EXPECT_FALSE(result.diffs.empty());  // per-level move fractions
+    EXPECT_TRUE(result.diffs.empty());
 
     EXPECT_NE(sink->data().find("Louvain clustering: using"), std::string::npos);
     EXPECT_NE(sink->data().find("Louvain clustering complete"), std::string::npos);

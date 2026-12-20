@@ -36,7 +36,6 @@ struct GraphClusteringSummary {
     int micro_clusters = 0;
     int final_clusters = 0;
     double chosen_resolution = 1.0;
-    std::vector<double> move_fracs;
 };
 
 struct ClusteringOptions {

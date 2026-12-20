@@ -2008,10 +2008,6 @@ TEST(MoleculeClustering, GraphPartitionToTargetStableAcrossThreadCounts) {
         EXPECT_EQ(summary_4.micro_clusters, summary_1.micro_clusters);
         EXPECT_EQ(summary_4.final_clusters, summary_1.final_clusters);
         EXPECT_DOUBLE_EQ(summary_4.chosen_resolution, summary_1.chosen_resolution);
-        ASSERT_EQ(summary_4.move_fracs.size(), summary_1.move_fracs.size());
-        for (size_t i = 0; i < summary_1.move_fracs.size(); ++i) {
-            EXPECT_DOUBLE_EQ(summary_4.move_fracs[i], summary_1.move_fracs[i]);
-        }
     }
 }
 
