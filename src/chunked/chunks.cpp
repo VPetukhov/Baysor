@@ -1419,11 +1419,13 @@ void apply_prior_cells(ChunkPlan& plan, const ChunkGrid& grid,
     results->assign(in.cells.size(), ChunkPriorCellResult{});
     std::vector<std::vector<std::int32_t>> sources(idx(n_chunks) + 1);
     std::vector<std::vector<ChunkHaloBox>> cell_boxes(idx(n_chunks) + 1);
+    // Only occupied bins are halo sources, as in finalize_plan and the store's
+    // probe: an empty territory bin holds no molecule to reach from.
     for (std::int64_t j = 0; j < grid.ny; ++j) {
         for (std::int64_t i = 0; i < grid.nx; ++i) {
             const std::size_t b = idx(j * grid.nx + i);
             const int label = plan.map.labels[b];
-            if (label > 0 && label <= n_chunks) {
+            if (label > 0 && label <= n_chunks && grid.mass[b] > 0) {
                 sources[idx(label)].push_back(static_cast<std::int32_t>(b));
             }
         }

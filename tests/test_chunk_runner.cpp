@@ -433,6 +433,56 @@ TEST(ChunkRunner, ResumeKeepsFinishedChunksAndRecomputesIdentically) {
     EXPECT_EQ(baysor_test::read_text_file(chunk_seg_path(fixture.store, missing)), first_by_id[missing]);
 }
 
+// FITS3-3: a chunk of a section with centres that holds none of them (no
+// confident molecule among its rows) starts from one cell of its own, not from
+// another chunk's count. The fixture's centres file loses the centres of the
+// first chunk's rows.
+TEST(ChunkRunner, AChunkWithoutCentresStartsFromOneCell) {
+    PoolSizeGuard guard(1);
+    TempDir dir("chunk_runner_no_centres");
+    const StoreFixture fixture = build_store(dir, 4, 60.0, /*single_chunk=*/false,
+                                             /*halo_um=*/40.0, /*budget=*/300);
+    ChunkStore store(fixture.store);
+    ASSERT_GE(store.meta().chunks.size(), 2u);
+    const ChunkSectionFit fit = fit_chunk_section(fixture.store, 1, mrf_fit_options());
+    write_chunk_fits_json(fixture.store, {fit});
+    const std::string path = chunk_section_centres_path(fixture.store, 1);
+    const std::vector<SectionCentre> centres = read_section_centres(path);
+    ASSERT_GT(centres.size(), 1u);
+
+    const int first = store.meta().chunks.front().id;
+    std::vector<std::int64_t> first_rows = store.load_chunk(first).input_row;
+    std::sort(first_rows.begin(), first_rows.end());
+    std::vector<SectionCentre> kept;
+    for (const auto& c : centres) {
+        if (!std::binary_search(first_rows.begin(), first_rows.end(), c.input_row)) {
+            kept.push_back(c);
+        }
+    }
+    ASSERT_LT(kept.size(), centres.size());
+    ASSERT_FALSE(kept.empty());
+    {
+        ScratchWriter out(path);
+        out.prefix(ScratchKind::SectionCentres);
+        out.put(static_cast<std::int64_t>(kept.size()));
+        for (const auto& c : kept) {
+            out.put(c.input_row);
+            out.put(c.rank);
+        }
+        out.set_expected_bytes(static_cast<std::int64_t>(sizeof(ScratchPrefix)) + 8 +
+                               static_cast<std::int64_t>(kept.size()) * 16);
+        out.commit();
+    }
+
+    const std::vector<ChunkSegResult> results = segment_chunks(fixture.store, seg_options());
+    ASSERT_EQ(results.size(), store.meta().chunks.size());
+    for (const auto& result : results) {
+        if (result.chunk_id == first) {
+            EXPECT_LE(result.n_cells, 1) << "chunk " << first << " has no centre";
+        }
+    }
+}
+
 TEST(ChunkRunner, ResumeRejectsResultsOfAnotherRun) {
     PoolSizeGuard guard(1);
     TempDir dir("chunk_runner_fingerprint");

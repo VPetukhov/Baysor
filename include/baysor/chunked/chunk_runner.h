@@ -15,7 +15,9 @@
 //   section's thresholds;
 // - the molecule clusters are the final MRF labels of the section's fit
 //   (`chunk-<id>.labels`); there is no ICA and no MRF EM;
-// - `n_cells_init` is the chunk's share of the section's count (`fits.json`).
+// - the initial cells are the section's centres among the chunk's rows (one
+//   cell when it holds none), or, for a section of one chunk, the section's
+//   `n_cells_init` (`fits.json`).
 //
 // Then run_bmm_stage() runs the same segmentation and result stage as the
 // monolith (initialize_bmm_data, bmm(), make_segmentation_result(),

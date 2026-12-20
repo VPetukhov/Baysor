@@ -323,6 +323,33 @@ TEST(NoiseBlocks, OneBlockEqualsTheMonolithFitBitwise) {
     }
 }
 
+// GEOM3-3: an EM that ends with its components crossed (the first one at the
+// higher mean) swaps them so that the signal is the lower mean; the mixture
+// weight moves with its component. 80 % of the molecules are at distance ~1,
+// 20 % at ~10, and both start quantiles lie at the high mode, so the first
+// component converges to the 20 % at ~10.
+TEST(NoiseBlocks, ASwappedFitKeepsEachWeightWithItsComponent) {
+    const BlockData block = make_block(3000, 31u, /*nn_id=*/5);
+    std::mt19937 rng(5);
+    std::normal_distribution<double> jitter(0.0, 0.1);
+    std::vector<double> distances(block.distances.size());
+    for (std::size_t i = 0; i < distances.size(); ++i) {
+        distances[i] = (i % 5 == 0 ? 10.0 : 1.0) + jitter(rng);
+    }
+    InMemoryNoiseBlock source(distances, block.graph, &block.min_confidence);
+    std::vector<NoiseFitBlock*> blocks{&source};
+    BlockNoiseFitOptions options;
+    options.q10 = 9.5;
+    options.q90 = 10.5;
+    const BlockNoiseFitResult hit = fit_noise_probabilities_blocks(blocks, options);
+    ASSERT_NEAR(hit.params.signal_mu, 1.0, 0.1);
+    ASSERT_NEAR(hit.params.noise_mu, 10.0, 0.1);
+    EXPECT_NEAR(hit.params.signal_count / hit.params.molecule_count, 0.8, 0.01);
+    // The signal posterior of a molecule at the signal mean is high.
+    const std::vector<double> at_mean = noise_posterior({1.0}, hit.params, nullptr);
+    EXPECT_GT(at_mean[0], 0.99);
+}
+
 TEST(NoiseBlocks, SeveralBlocksDoNotDependOnTheThreadCount) {
     std::vector<std::unique_ptr<BlockData>> data;
     for (int i = 0; i < 3; ++i) data.push_back(std::make_unique<BlockData>(make_block(
@@ -686,18 +713,21 @@ void expect_monolith_initial_cells(double quantum) {
         EXPECT_EQ(mono.y[i], init.centers(static_cast<Eigen::Index>(r), 1)) << "rank " << r;
     }
 
-    // Each chunk starts from the centres among its core and halo rows.
+    // Each chunk starts from the centres among its core and halo rows (the
+    // runner finds them): every centre is a core row of exactly one chunk.
+    std::map<std::int64_t, int> core_hits;
     for (const auto& chunk : fit.chunks) {
-        MoleculeData data = store.load_chunk(chunk.chunk_id);
-        int count = 0;
-        for (std::int64_t row : data.input_row) {
+        MoleculeData data = store.load_chunk(chunk.chunk_id, &core);
+        for (std::size_t k = 0; k < data.input_row.size(); ++k) {
+            const std::int64_t row = data.input_row[k];
             const auto it = std::lower_bound(
                 centres.begin(), centres.end(), row,
                 [](const SectionCentre& c, std::int64_t v) { return c.input_row < v; });
-            if (it != centres.end() && it->input_row == row) ++count;
+            if (it != centres.end() && it->input_row == row && core[k]) ++core_hits[row];
         }
-        EXPECT_EQ(chunk.n_cells_init, std::max(count, 1)) << "chunk " << chunk.chunk_id;
     }
+    EXPECT_EQ(core_hits.size(), centres.size());
+    for (const auto& [row, hits] : core_hits) EXPECT_EQ(hits, 1) << "centre row " << row;
 }
 
 }  // namespace

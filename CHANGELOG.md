@@ -28,6 +28,20 @@ All notable changes to the C++ line of Baysor are documented here.
   its workers and Eigen's thread pool on the cores it may run on, not on the
   whole node.
 
+- **A chunk plan with a prior counts the same halo as one without.** The
+  halo of each chunk grows from its occupied bins only, so a prior no longer
+  inflates the predicted halo rows and splits chunks that fit.
+
+- **A chunk without a confident molecule starts from one cell.** In a section
+  cut into several chunks, such a chunk started from another chunk's cell
+  count; the initial cells are no longer counted in an extra pass over the
+  section's rows.
+
+- **The noise model keeps each mixture weight with its component.** When the
+  noise fit ended with its two components crossed, the means were swapped but
+  the signal weight stayed with the old component, which skewed the molecule
+  confidences.
+
 ### Added
 
 - **Resume from the chunk scratch and `--resume`.** Every run keeps its

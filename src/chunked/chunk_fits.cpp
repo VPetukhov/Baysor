@@ -35,7 +35,6 @@
 #include <filesystem>
 #include <fstream>
 #include <limits>
-#include <map>
 #include <memory>
 #include <numeric>
 #include <optional>
@@ -2635,15 +2634,14 @@ private:
 /// confidence of at least 0.25, sorts them by the sum of their coordinates
 /// (ties: the processing order) and picks `n_cells_init` evenly spaced ranks.
 /// The chunks' sorted candidates are merged, so no chunk holds another one's.
-/// Writes `centres-<section>.bin` and returns, per chunk, the centres among
-/// its rows (core and halo): the chunk's n_cells_init.
-std::map<int, int> write_section_centres(const std::string& dir, int section,
-                                       const std::vector<ChunkPhase1Info>& phase1,
-                                       int n_cells_init, std::int64_t* n_candidates) {
+/// Writes `centres-<section>.bin` and returns the number of candidates. Each
+/// chunk starts from the centres among its rows (the runner counts them).
+std::int64_t write_section_centres(const std::string& dir, int section,
+                                   const std::vector<ChunkPhase1Info>& phase1,
+                                   int n_cells_init) {
     const MoleculeOrderGrid grid = section_order_grid(phase1);
     std::int64_t hc = 0;
     for (const auto& info : phase1) hc += write_chunk_centre_keys(dir, info, grid);
-    if (n_candidates) *n_candidates = hc;
 
     // The ranks of select_ids_uniformly(): round(i (hc - 1) / (n - 1)).
     std::int64_t n = n_cells_init;
@@ -2707,23 +2705,7 @@ std::map<int, int> write_section_centres(const std::string& dir, int section,
                                count * 16);
         out.commit();
     }
-
-    // Each chunk's share: the centres among its core and halo rows, which is
-    // the one-chunk section's density of initial cells over everything the chunk runs.
-    std::map<int, int> per_chunk;
-    const ChunkStore centre_store(dir);
-    for (const auto& info : phase1) {
-        ChunkRowStream rows(centre_store, info.chunk_id);
-        int count = 0;
-        while (rows.next()) {
-            const auto it = std::lower_bound(
-                centres.begin(), centres.end(), std::make_pair(rows.row().input_row,
-                                                               std::int64_t{0}));
-            if (it != centres.end() && it->first == rows.row().input_row) ++count;
-        }
-        per_chunk[info.chunk_id] = count;
-    }
-    return per_chunk;
+    return hc;
 }
 
 }  // namespace
@@ -3836,14 +3818,7 @@ void select_section_centres(const std::string& dir, int section, int section_cel
     if (phase1.size() > 1 && section_cells > 1) {
         const auto tcen = clock_type::now();
         const MemoryStage centre_stage("initial cells", section, 0, largest_rows);
-        const std::map<int, int> per_chunk = write_section_centres(
-            dir, section, phase1, section_cells, &out->centre_candidates);
-        for (auto& chunk : out->chunks) {
-            const auto it = per_chunk.find(chunk.chunk_id);
-            // A chunk without a centre (no confident molecule) starts from one
-            // cell of its own.
-            if (it != per_chunk.end()) chunk.n_cells_init = std::max(it->second, 1);
-        }
+        out->centre_candidates = write_section_centres(dir, section, phase1, section_cells);
         out->centres = std::min<std::int64_t>(section_cells, out->centre_candidates);
         out->centres_seconds = seconds_since(tcen);
         if (log) {
