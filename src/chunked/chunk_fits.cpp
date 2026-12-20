@@ -18,6 +18,7 @@
 #include "baysor/utils/general.h"
 #include "baysor/utils/xoshiro.h"
 #include "baysor/utils/options.h"
+#include "baysor/utils/progress.h"
 #include "baysor/utils/resource_estimate.h"
 #include "baysor/utils/run_control.h"
 #include "baysor/utils/thread_pool.h"
@@ -1909,7 +1910,6 @@ ProfileFitResult fit_profile_chunks(const std::string& dir,
                                     const ChunkQuantiles& quantiles,
                                     const std::vector<std::string>& gene_names,
                                     const ChunkFitOptions& options) {
-    const auto profile_t0 = clock_type::now();
     ProfileFitResult result;
     const int n_clusters = options.n_clusters;
     const int n_genes = static_cast<int>(gene_names.size());
@@ -2144,6 +2144,9 @@ ProfileFitResult fit_profile_chunks(const std::string& dir,
         }
     };
 
+    std::unique_ptr<progress::Bar> progress_bar;
+    if (options.log) progress_bar = std::make_unique<progress::Bar>("Molecule clustering", max_iters);
+    auto last_info = clock_type::now();
     for (int iter = 0; iter < max_iters; ++iter) {
         const auto iter_t0 = clock_type::now();
         if (options.recorded_trajectory != nullptr)
@@ -2212,15 +2215,28 @@ ProfileFitResult fit_profile_chunks(const std::string& dir,
         above_tol_counts.push_back(total.above_tol_counted);
         if (options.log) {
             const double iter_seconds = seconds_since(iter_t0);
-            spdlog::debug("Profile iteration {}: max_diff={:.4f}, share_above_tol={:.2e}, "
-                          "change_frac={:.4f}, {:.1f} s, {:.3f} GB read{}.",
-                          iter + 1, total.max_diff, above_tol_frac,
-                          static_cast<double>(total.changed) / static_cast<double>(n_core),
-                          iter_seconds, static_cast<double>(iter_read_bytes) / 1e9,
-                          residency.resident_chunks == static_cast<int>(chunks.size()) &&
-                                  in_memory
-                              ? " (graphs, inputs and probabilities resident)"
-                              : "");
+            const auto log_now = clock_type::now();
+            const bool show_info =
+                std::chrono::duration<double>(log_now - last_info).count() >= 60.0;
+            if (show_info) last_info = log_now;
+            spdlog::log(show_info ? spdlog::level::info : spdlog::level::debug,
+                        "Profile iteration {}: max_diff={:.4f}, share_above_tol={:.2e}, "
+                        "change_frac={:.4f}, {:.1f} s, {:.3f} GB read{}.",
+                        iter + 1, total.max_diff, above_tol_frac,
+                        static_cast<double>(total.changed) / static_cast<double>(n_core),
+                        iter_seconds, static_cast<double>(iter_read_bytes) / 1e9,
+                        residency.resident_chunks == static_cast<int>(chunks.size()) &&
+                                in_memory
+                            ? " (graphs, inputs and probabilities resident)"
+                            : "");
+            if (progress_bar) {
+                progress_bar->set_values(fmt::format(
+                    "max_diff={:.4f} share_above_tol={:.2e} change_frac={:.4f}",
+                    total.max_diff, above_tol_frac,
+                    static_cast<double>(total.changed) / static_cast<double>(n_core)));
+                progress_bar->set_total(iter + 1 + stop_window);
+                progress_bar->update(iter + 1);
+            }
         }
         if (detail::mrf_quantile_stop_reached(above_tol_counts, n_core, stop_window)) {
             converged = true;
@@ -2233,31 +2249,19 @@ ProfileFitResult fit_profile_chunks(const std::string& dir,
             break;
         }
     }
+    if (progress_bar) {
+        progress_bar->finish(result.iterations,
+            result.max_diffs.empty()
+                ? std::string()
+                : fmt::format("max_diff={:.4f} share_above_tol={:.2e} change_frac={:.4f}",
+                              result.max_diffs.back(), result.above_tol_fracs.back(),
+                              result.change_fracs.back()));
+    }
     if (!converged && options.log)
         spdlog::info("Chunk profile fit stopped at the iteration cap ({}). Share changed by >= {}: "
                      "{:.2e}.", result.iterations, options.cluster_tolerance,
                      above_tol_counts.empty() ? 0.0 :
                      static_cast<double>(above_tol_counts.back()) / static_cast<double>(n_core));
-    const bool monolith_log = options.log && chunks.size() == 1 && options.verbose;
-    if (monolith_log && !result.max_diffs.empty()) {
-        if (converged) {
-            spdlog::info("Clustering converged after {} iterations. Max diff: {:.4f}. "
-                         "Share changed by >= {}: {:.2e}",
-                         result.iterations, result.max_diffs.back(),
-                         options.cluster_tolerance, result.above_tol_fracs.back());
-        }
-        const int total_iters = converged ? result.iterations + stop_window : max_iters;
-        spdlog::info("Molecule clustering finished: {}/{} iterations in {}; "
-                     "max_diff={:.4f} share_above_tol={:.2e} change_frac={:.4f}",
-                     result.iterations, total_iters,
-                     format_clock_duration(seconds_since(profile_t0)),
-                     result.max_diffs.back(), result.above_tol_fracs.back(),
-                     result.change_fracs.back());
-        spdlog::info("Clustering stopped after {} iterations. Max diff: {:.4f}. "
-                     "Share changed by >= {}: {:.2e}. Converged: {}",
-                     result.iterations, result.max_diffs.back(), options.cluster_tolerance,
-                     result.above_tol_fracs.back(), converged ? "true" : "false");
-    }
     // The final profiles without the pseudocount, exactly as the monolith.
     exprs = sums;
     detail::mrf_normalise_profiles(&exprs, /*pseudocount=*/false);

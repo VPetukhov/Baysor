@@ -1253,6 +1253,9 @@ TEST(MrfChunks, ProfileAndNoiseLogEveryIterationWithoutVerbose) {
               static_cast<std::size_t>(fit.chunks.front().iterations));
     EXPECT_NE(logs.find("MB read"), std::string::npos) << logs;
     EXPECT_NE(logs.find("GB read"), std::string::npos) << logs;
+    // The MRF loop now finishes through the progress bar, which logs the
+    // stage summary even without a terminal or --verbose.
+    EXPECT_EQ(count("Molecule clustering finished: "), 1u) << logs;
 }
 
 #if defined(__linux__)
