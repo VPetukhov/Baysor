@@ -861,9 +861,7 @@ ChunkStitchResult stitch_chunks(const std::string& dir, int section,
         }
         ChunkStitchChunk info;
         info.chunk_id = id;
-        info.local_id = chunks[c].local_id;
         info.rows = seg_meta.n_rows;
-        info.core_rows = chunks[c].core_rows;
         info.n_cells = seg_meta.n_cells;
         info.seg_fingerprint = seg_meta.fingerprint;
         result.chunks.push_back(info);
@@ -957,16 +955,12 @@ ChunkStitchResult stitch_chunks(const std::string& dir, int section,
     }
 
     // Pass A: the matching statistics over the molecules the runs share.
-    const auto t_read = std::chrono::steady_clock::now();
     StitchLabeling labeling;
     {
-        const auto t_match = std::chrono::steady_clock::now();
         ChunkRowMerger merger(dir, chunk_ids);
         labeling = stitch_labeling(versions, static_cast<int>(chunks.size()), merger, chunk_of,
                                    options.rules);
         result.molecules = labeling.diag.molecules;
-        result.match_seconds =
-            std::chrono::duration<double>(std::chrono::steady_clock::now() - t_match).count();
     }
     result.n_cells = labeling.n_cells;
     result.diag = labeling.diag;
@@ -979,13 +973,8 @@ ChunkStitchResult stitch_chunks(const std::string& dir, int section,
         spdlog::info("Chunks of section {}: {} kept cell(s) hold no molecule of their chunk after the "
                      "stitch and get no number.", section, labeling.diag.empty_cells);
     }
-    result.read_seconds =
-        std::chrono::duration<double>(std::chrono::steady_clock::now() - t_read).count() -
-        result.match_seconds;
-
     // Pass B: the final label of every row, written per chunk. The labels of
     // the rows are those of their molecule (the same in every chunk's row).
-    const auto t_write = std::chrono::steady_clock::now();
     {
         std::vector<std::unique_ptr<LabelWriter>> fin_writers(chunks.size());
         for (std::size_t c = 0; c < chunks.size(); ++c) {
@@ -1044,8 +1033,6 @@ ChunkStitchResult stitch_chunks(const std::string& dir, int section,
         result.diag.rescued_molecules = n_rescued;
         result.diag.far_molecules = n_far;
     }
-    result.write_seconds =
-        std::chrono::duration<double>(std::chrono::steady_clock::now() - t_write).count();
     result.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
 
     // stitch.json: this piece's record (the others are kept).

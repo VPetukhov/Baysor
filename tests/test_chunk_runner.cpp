@@ -477,11 +477,10 @@ TEST(ChunkRunner, OneChunkSectionReportSummaryIsSampledWithTheRunsStride) {
         ChunkFinalizeOptions options;
         options.plot = true;
         options.report_sample_stride = stride;
-        options.log = false;
         options.paths = get_output_paths(dir.file("out_" + std::to_string(stride)),
                                          OutputStyle::Legacy, "");
         std::filesystem::create_directories(dir.file("out_" + std::to_string(stride)));
-        finalize_chunks(fixture.store, 1, options);
+        finalize_chunk_run(fixture.store, {1}, options);
         const ChunkReportSummary summary =
             read_chunk_report_summary(chunk_report_summary_path(fixture.store, 1));
         ASSERT_GT(summary.n_core, 0);
@@ -509,18 +508,17 @@ TEST(ChunkRunner, ResumeRewritesReportSummariesWhenTheSampleStrideChanges) {
 
     ChunkFinalizeOptions options;
     options.plot = true;
-    options.log = false;
     options.report_sample_stride = 1;
     options.paths = get_output_paths(dir.file("out"), OutputStyle::Legacy, "");
     std::filesystem::create_directories(dir.file("out"));
-    finalize_chunks(fixture.store, 1, options);
+    finalize_chunk_run(fixture.store, {1}, options);
     const ChunkReportSummary first =
         read_chunk_report_summary(chunk_report_summary_path(fixture.store, 1));
     ASSERT_GT(first.n_core, 0);
 
     options.resume = true;
     options.report_sample_stride = 10;
-    finalize_chunks(fixture.store, 1, options);
+    finalize_chunk_run(fixture.store, {1}, options);
     const ChunkReportSummary resumed =
         read_chunk_report_summary(chunk_report_summary_path(fixture.store, 1));
     EXPECT_EQ(static_cast<std::int64_t>(resumed.molecules.size()),

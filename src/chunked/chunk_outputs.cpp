@@ -337,10 +337,8 @@ FinalChunkStats finalize_one_chunk(const std::string& dir, const ChunkStoreChunk
                 fs::exists(chunk_final_cells_path(dir, chunk.id)) && j.value("polygons", true) &&
                 (!options.plot || fs::exists(chunk_outline_path(dir, chunk.id)))) {
                 out->skipped = true;
-                if (options.log) {
-                    spdlog::info("Chunk {}/{}: finalised by an earlier run ({} cells), kept.",
-                                 chunk.local_id, n_chunks, j.value("n_kept", 0));
-                }
+                spdlog::info("Chunk {}/{}: finalised by an earlier run ({} cells), kept.",
+                             chunk.local_id, n_chunks, j.value("n_kept", 0));
                 out->n_kept = j.value("n_kept", 0);
                 out->first_cell = j.value("first_cell", std::int32_t{0});
                 out->report_sample_stride =
@@ -358,17 +356,13 @@ FinalChunkStats finalize_one_chunk(const std::string& dir, const ChunkStoreChunk
                 return stats;
             }
         } catch (const std::exception& e) {
-            if (options.log) {
-                spdlog::warn("Chunk {}/{}: the finalisation marker cannot be kept ({}); the chunk "
-                             "is finalised again.", chunk.local_id, n_chunks, e.what());
-            }
+            spdlog::warn("Chunk {}/{}: the finalisation marker cannot be kept ({}); the chunk "
+                         "is finalised again.", chunk.local_id, n_chunks, e.what());
         }
     }
     run_control::test_interrupt_point("finalize:" + std::to_string(chunk.id));
-    if (options.log) {
-        spdlog::info("Chunk {}/{} of section {}: finalising {} rows ({} cells)...", chunk.local_id,
-                     n_chunks, chunk.section, format_count(seg_meta.n_rows), seg_meta.n_cells);
-    }
+    spdlog::info("Chunk {}/{} of section {}: finalising {} rows ({} cells)...", chunk.local_id,
+                 n_chunks, chunk.section, format_count(seg_meta.n_rows), seg_meta.n_cells);
     // What the per-chunk finalisation cost, step by step: the log line below is
     // the only place the split of a chunk's seconds is visible.
     struct StepTimer {
@@ -461,9 +455,6 @@ FinalChunkStats finalize_one_chunk(const std::string& dir, const ChunkStoreChunk
         FinalCell& cell = cells[static_cast<std::size_t>(i)];
         cell.global = g_first + i;
         cell.set(row);
-        cell.cluster = has_cell_cluster
-            ? seg.cells[static_cast<std::size_t>(kept_local[static_cast<std::size_t>(i)] - 1)].cluster
-            : 0;
         for (const auto& [label, count] : row.prior_counts) {
             cell.prior_counts.emplace_back(static_cast<std::int32_t>(label),
                                            static_cast<std::int32_t>(count));
@@ -545,7 +536,7 @@ FinalChunkStats finalize_one_chunk(const std::string& dir, const ChunkStoreChunk
     }
     const bool parquet = options.output_style == OutputStyle::Parquet;
     if (parquet || options.polygon_format != PolygonFormat::None || options.plot) {
-        if (options.log && n_chunks == 1 && !z_breaks.empty()) {
+        if (n_chunks == 1 && !z_breaks.empty()) {
             spdlog::warn("Too many z values (more than {}). Binning z-stack into {} layers "
                          "for polygon estimation. Increase the [plotting] max_z_slices "
                          "option to use more layers.",
@@ -609,15 +600,13 @@ FinalChunkStats finalize_one_chunk(const std::string& dir, const ChunkStoreChunk
         marker_json["prior_totals"][std::to_string(label)] = count;
     }
     write_text_file_atomically(marker, marker_json.dump(2) + "\n");
-    if (options.log) {
-        spdlog::info("Chunk {}/{}: kept {} cells, {} count entries, {} expected entries ({:.1f} s: "
-                     "load {:.1f}, rows {:.1f}, cells {:.1f}, counts {:.1f}, expected {:.1f}, "
-                     "polygons {:.1f}).",
-                     chunk.local_id, n_chunks, m, format_count(out->counts),
-                     format_count(out->expected),
-                     std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(),
-                     t_load, t_rows, t_cells, t_counts, t_expected, t_polygons);
-    }
+    spdlog::info("Chunk {}/{}: kept {} cells, {} count entries, {} expected entries ({:.1f} s: "
+                 "load {:.1f}, rows {:.1f}, cells {:.1f}, counts {:.1f}, expected {:.1f}, "
+                 "polygons {:.1f}).",
+                 chunk.local_id, n_chunks, m, format_count(out->counts),
+                 format_count(out->expected),
+                 std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(),
+                 t_load, t_rows, t_cells, t_counts, t_expected, t_polygons);
     return stats;
 }
 
@@ -1136,12 +1125,14 @@ struct FinalizeSectionState {
     std::vector<std::string> qc_flags;
 };
 
-/// Finalise the chunks of every stitched piece, then write the run's output
+}  // namespace
+
+/// Finalise the chunks of every stitched section, then write the run's output
 /// files once from the fragments: molecule table, cell stats, polygons (when
 /// requested) and the count matrices last.
-ChunkFinalizeRunResult finalize_run_impl(const std::string& dir,
-                                         const std::vector<int>& section_ids,
-                                         const ChunkFinalizeOptions& options) {
+ChunkFinalizeRunResult finalize_chunk_run(const std::string& dir,
+                                          const std::vector<int>& section_ids,
+                                          const ChunkFinalizeOptions& options) {
     const auto t0 = std::chrono::steady_clock::now();
     ChunkStore store(dir);
     const ChunkStoreMeta& meta = store.meta();
@@ -1151,7 +1142,6 @@ ChunkFinalizeRunResult finalize_run_impl(const std::string& dir,
     ChunkFinalizeRunResult run_result;
 
     for (int section_id : section_ids) {
-        const auto section_start = std::chrono::steady_clock::now();
         std::vector<ChunkStoreChunk> chunks;
         for (const auto& c : meta.chunks) {
             if (c.section == section_id) chunks.push_back(c);
@@ -1174,7 +1164,6 @@ ChunkFinalizeRunResult finalize_run_impl(const std::string& dir,
         }
         const std::uint64_t stitch_fingerprint = stitch->fingerprint;
         const int n_cells = stitch->n_cells;
-        const StitchDiagnostics stitch_diag = stitch->diag;
 
         std::vector<double> z_breaks;
         if (info->is_3d && (options.output_style == OutputStyle::Parquet ||
@@ -1192,7 +1181,6 @@ ChunkFinalizeRunResult finalize_run_impl(const std::string& dir,
         p.is_3d = info->is_3d;
         p.result.section = section_id;
         p.result.n_cells = n_cells;
-        p.result.far_molecules = stitch_diag.far_molecules;
         p.first_seg = read_chunk_seg_meta(chunk_seg_path(dir, chunks.front().id));
         p.seg_cluster = (p.first_seg.flags & kSegHasCluster) != 0;
         p.molecule_columns.transcript_id = (meta.flags & kChunkHasTranscriptId) != 0;
@@ -1257,9 +1245,6 @@ ChunkFinalizeRunResult finalize_run_impl(const std::string& dir,
         p.noise = prior_noise;
         p.molecules = molecules;
         p.result.molecules = molecules;
-        p.result.noise_molecules = p.noise;
-        // The piece's summary line is written after the outputs (the old per-piece merge time).
-        (void)section_start;
         states.push_back(std::move(p));
     }
     if (states.empty()) throw std::runtime_error("chunk finalize: no sections to write");
@@ -1304,7 +1289,7 @@ ChunkFinalizeRunResult finalize_run_impl(const std::string& dir,
         std::optional<MemoryStage> stage;
         stage.emplace("molecule table", states.front().section, 0, total_molecules);
         run_control::set_stage("writing the molecule table");
-        if (options.log) spdlog::info("Saving segmented molecule table...");
+        spdlog::info("Saving segmented molecule table...");
         run_control::test_fail_point("molecule_table");
         MoleculeTableColumns columns = states.front().molecule_columns;
         for (const auto& p : states) {
@@ -1359,7 +1344,7 @@ ChunkFinalizeRunResult finalize_run_impl(const std::string& dir,
         std::optional<MemoryStage> stage;
         stage.emplace("cell stats", states.front().section, 0, total_molecules);
         run_control::set_stage("writing the cell stats");
-        if (options.log) spdlog::info("Saving cell stats...");
+        spdlog::info("Saving cell stats...");
         run_control::test_fail_point("cell_stats");
         CellStatsColumns columns = states.front().cell_columns;
         for (const auto& p : states) {
@@ -1407,7 +1392,7 @@ ChunkFinalizeRunResult finalize_run_impl(const std::string& dir,
         const bool parquet = options.output_style == OutputStyle::Parquet;
         const bool want_polygons = parquet || options.polygon_format != PolygonFormat::None;
         if (want_polygons) {
-            if (options.log) spdlog::info("Saving cell polygons...");
+            spdlog::info("Saving cell polygons...");
             std::optional<MemoryStage> stage;
             stage.emplace("polygons", states.front().section, 0, total_molecules);
             std::vector<SectionFile> files_2d, files_3d;
@@ -1461,7 +1446,7 @@ ChunkFinalizeRunResult finalize_run_impl(const std::string& dir,
         std::optional<MemoryStage> stage;
         stage.emplace("count matrices", states.front().section, 0, total_molecules);
         run_control::set_stage("writing the count matrix");
-        if (options.log) spdlog::info("Saving count matrix...");
+        spdlog::info("Saving count matrix...");
         run_control::test_fail_point("counts");
         const bool loom_flags =
             options.output_style != OutputStyle::Parquet && options.count_matrix_format != "tsv";
@@ -1570,8 +1555,6 @@ ChunkFinalizeRunResult finalize_run_impl(const std::string& dir,
     return run_result;
 }
 
-}  // namespace
-
 // ============================================================================
 // Public entry points
 // ============================================================================
@@ -1635,24 +1618,6 @@ std::string chunk_final_cells_path(const std::string& dir, int chunk_id) {
 }
 std::string chunk_final_marker_path(const std::string& dir, int chunk_id) {
     return scratch_path(dir, ScratchKind::ChunkFinalMarker, chunk_id);
-}
-
-ChunkFinalizeRunResult finalize_chunk_run(const std::string& dir,
-                                          const std::vector<int>& section_ids,
-                                          const ChunkFinalizeOptions& options) {
-    return finalize_run_impl(dir, section_ids, options);
-}
-
-ChunkFinalizeResult finalize_chunks(const std::string& dir, int section,
-                                    const ChunkFinalizeOptions& options) {
-    ChunkFinalizeRunResult run = finalize_chunk_run(dir, {section}, options);
-    if (run.sections.empty()) {
-        throw std::runtime_error("chunk finalize: no result of tissue section " +
-                                 std::to_string(section));
-    }
-    ChunkFinalizeResult result = std::move(run.sections.front());
-    result.n_optional_failures = run.n_optional_failures;
-    return result;
 }
 
 }  // namespace baysor

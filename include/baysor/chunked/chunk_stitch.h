@@ -161,9 +161,7 @@ struct ChunkStitchOptions {
 
 struct ChunkStitchChunk {
     int chunk_id = 0;
-    int local_id = 0;
     std::int64_t rows = 0;
-    std::int64_t core_rows = 0;
     int n_cells = 0;
     std::uint64_t seg_fingerprint = 0;
 };
@@ -175,9 +173,6 @@ struct ChunkStitchResult {
     int n_cells = 0;
     bool skipped = false;
     double seconds = 0.0;
-    double read_seconds = 0.0;
-    double match_seconds = 0.0;
-    double write_seconds = 0.0;
     std::uint64_t fingerprint = 0;
     std::vector<ChunkStitchChunk> chunks;
     StitchDiagnostics diag;
