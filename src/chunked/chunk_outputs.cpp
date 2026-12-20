@@ -556,7 +556,6 @@ FinalChunkStats finalize_one_chunk(const std::string& dir, const ChunkStoreChunk
                 m.cell = fin[i];
                 m.ncv_rgb = packed_hex_color(
                     std::string_view(mol.ncv_color.data(), mol.ncv_color.size()));
-                m.input_row = data.input_row[i];
                 report->molecules.push_back(m);
                 if (i < distances.size()) report->distances.push_back(distances[i]);
             }

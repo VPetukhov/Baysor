@@ -1,7 +1,7 @@
 #pragma once
 
 // One file layer for the scratch files of a chunked run: one magic per file
-// kind, one format version (1: nothing after cpp-0.9.0 was released), checked
+// kind, one format version (2: nothing after cpp-0.9.0 was released), checked
 // headers, temp-and-rename writers, the path table and the clean-up.
 //
 // Every binary scratch file starts with the same 16-byte prefix:
@@ -20,7 +20,7 @@
 
 namespace baysor {
 
-inline constexpr std::int32_t kScratchVersion = 1;
+inline constexpr std::int32_t kScratchVersion = 2;
 
 /// Every kind of file a chunked run writes into its scratch directory.
 enum class ScratchKind : int {

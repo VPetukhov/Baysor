@@ -40,7 +40,6 @@ namespace baysor {
 /// struct has no implicit padding and the sample is written as one block.
 struct ChunkReportMolecule {
     double x = 0, y = 0, z = 0;
-    std::int64_t input_row = 0;
     std::int32_t gene = 0;
     std::int32_t cluster = 0;
     std::int32_t prior = 0;

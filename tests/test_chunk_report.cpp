@@ -117,7 +117,7 @@ TEST(ChunkReport, SummaryRoundTrip) {
     ChunkReportMolecule m;
     m.x = 1.5; m.y = 2.5; m.z = 3.5; m.gene = 1; m.confidence = 0.25f;
     m.cluster = 2; m.assignment_confidence = 0.75f; m.prior = 9; m.cell = 4;
-    m.ncv_rgb = 0x112233; m.input_row = 42;
+    m.ncv_rgb = 0x112233;
     s.molecules.push_back(m);
     s.distances = {0.5, 1.5};
     s.trace.n_components = {{10, 50}, {3, 1, 4, 1}};
@@ -143,7 +143,7 @@ TEST(ChunkReport, SummaryRoundTrip) {
     EXPECT_TRUE(r.has_trace);
 }
 
-// The scratch prefix carries the format version (1): the current one is read
+// The scratch prefix carries the format version: the current one is read
 // back, another one is refused with the one message.
 TEST(ChunkReport, FormatVersionIsChecked) {
     TempDir tmp("chunk_report_version");
@@ -158,9 +158,9 @@ TEST(ChunkReport, FormatVersionIsChecked) {
     // The version is a little-endian int32 right after the 12-byte magic.
     const std::string bytes = read_text_file(path);
     ASSERT_GE(bytes.size(), 16u);
-    EXPECT_EQ(static_cast<unsigned char>(bytes[12]), 1u);
+    EXPECT_EQ(static_cast<unsigned char>(bytes[12]), static_cast<unsigned char>(kScratchVersion));
     EXPECT_EQ(bytes[13] | bytes[14] | bytes[15], 0);
-    for (int version : {2, 4}) {
+    for (int version : {kScratchVersion - 1, kScratchVersion + 1}) {
         std::string other = bytes;
         other[12] = static_cast<char>(version);
         const std::string vpath = tmp.file("chunk-v" + std::to_string(version) + ".report");

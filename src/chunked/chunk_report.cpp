@@ -72,8 +72,8 @@ ChunkReportTrace read_trace(ScratchReader& in) {
 
 void write_summary(const std::string& path, const ChunkReportSummary& s) {
     static_assert(std::is_trivially_copyable_v<ChunkReportMolecule>);
-    static_assert(sizeof(ChunkReportMolecule) == 64,
-                  "the sample record is one 64-byte block, padding included");
+    static_assert(sizeof(ChunkReportMolecule) == 56,
+                  "the sample record is one 56-byte block, padding included");
     ScratchWriter out(path, std::size_t{1} << 20);
     out.prefix(ScratchKind::ChunkReport);
     out.put(s.chunk_id);
@@ -830,9 +830,7 @@ ChunkedReportOutputs generate_chunked_reports(const ChunkedReportInputs& inputs)
         data.y.reserve(data.y.size() + n);
         data.gene.reserve(data.gene.size() + n);
         data.confidence.reserve(data.confidence.size() + n);
-        data.cluster.reserve(data.cluster.size() + n);
         data.prior_segmentation.reserve(data.prior_segmentation.size() + n);
-        data.input_row.reserve(data.input_row.size() + n);
         assignment.reserve(assignment.size() + n);
         ac.reserve(ac.size() + n);
         clusters.reserve(clusters.size() + n);
@@ -849,9 +847,7 @@ ChunkedReportOutputs generate_chunked_reports(const ChunkedReportInputs& inputs)
                                  ? mapping[static_cast<std::size_t>(m.gene - 1)] : 0;
             data.gene.push_back(gene);
             data.confidence.push_back(m.confidence);
-            data.cluster.push_back(m.cluster);
             data.prior_segmentation.push_back(m.prior);
-            data.input_row.push_back(m.input_row);
             assignment.push_back(static_cast<int>(m.cell + off));
             ac.push_back(m.assignment_confidence);
             clusters.push_back(m.cluster);

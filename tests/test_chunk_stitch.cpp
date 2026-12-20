@@ -21,6 +21,7 @@
 #include <vector>
 
 #include "baysor/chunked/chunk_stitch.h"
+#include "baysor/utils/scratch_file.h"
 #include "baysor/utils/thread_pool.h"
 #include "test_cov_helpers.h"
 
@@ -753,7 +754,7 @@ TEST(ChunkStitch, FinStreamReadsLabelsRowByRow) {
         std::ofstream out(path, std::ios::binary);
         ASSERT_TRUE(out);
         const char magic[12] = {'B', 'A', 'Y', 'S', 'O', 'R', 'L', 'A', 'B', 'E', 'L', '\0'};
-        const std::int32_t version = 1;
+        const std::int32_t version = kScratchVersion;
         const std::int64_t count = static_cast<std::int64_t>(labels.size());
         const std::uint64_t fingerprint = 42;
         out.write(magic, sizeof magic);
