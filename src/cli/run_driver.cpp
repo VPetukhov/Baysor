@@ -365,7 +365,7 @@ int cmd_run(
     const bool composition_k_auto = opts.plotting.gene_composition_neighborhood <= 0;
     // Resolve the plotting options and their checks before the chunk plan and
     // the store (the params dump records the resolved values), with the
-    // monolith's error wording for an invalid value.
+    // one-chunk section's error wording for an invalid value.
     set_stage("loading data");
     fill_and_check_plotting_options(opts.plotting, opts.molecules.min_molecules_per_cell,
                                     sections.n_genes);

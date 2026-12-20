@@ -51,7 +51,7 @@ bool reset_process_high_water_rss();
 /// (`/proc/self/clear_refs`) and logs it when it ends, so every stage of the
 /// run gets its own peak:
 ///
-///     Memory stage '<name>' (piece <p>, chunk <c>, <rows> rows): peak RSS <bytes> B
+///     Memory stage '<name>' (section <p>, chunk <c>, <rows> rows): peak RSS <bytes> B
 ///     (...), start RSS <bytes> B, peak before the stage <bytes> B
 ///
 /// (the start RSS is the high-water mark right after the reset, i.e. the RSS
@@ -82,7 +82,7 @@ private:
 };
 
 /// The "Chunk verdict ..." lines of the dry-run report: `peak_bytes` is the
-/// chunk plan's predicted peak of the run (the largest chunk or a piece-wide
+/// chunk plan's predicted peak of the run (the largest chunk or a section-wide
 /// stage) against `--memory-limit` (`limit_bytes` > 0) and `budget`'s available
 /// memory. Empty when the available memory is unknown and no limit applies.
 std::string format_chunk_verdict(double peak_bytes, double limit_bytes,

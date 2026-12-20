@@ -11,7 +11,7 @@
 // with its edge lengths, in the chunk's processing (spatial) order, written to
 // `chunk-<id>.nbr` next to the chunk so that the EM passes -- and later the
 // segmentation -- do not recompute it. The lengths are in the chunk's
-// normalised coordinates (the divisor `normalize_points_inplace` applied),
+// normalised coordinates (the divisor `normalize_points_only` applied),
 // i.e. bitwise what the one-chunk section's graph has, together with the factor itself
 // so that a reader can put the section's chunks on one scale.
 //
@@ -53,7 +53,7 @@ struct ChunkPhase1Info {
     std::int64_t edges = 0;       ///< unfiltered undirected edges
     std::int64_t counted_edges = 0;  ///< canonical edges (smaller input row is core)
     int nn_id = 0;
-    double normalization_factor = 1.0;  ///< divisor normalize_points_inplace applied
+    double normalization_factor = 1.0;  ///< divisor normalize_points_only applied
     BBox box;
     double z_min = 0, z_max = 0;
     bool has_z = false;
@@ -86,7 +86,7 @@ std::string chunk_mrf_probabilities_path(const std::string& dir, int chunk_id);
 std::string chunk_labels_path(const std::string& dir, int chunk_id);
 /// `centres-<section>.bin` of a shared section with several chunks: the
 /// initial cell centres a one-chunk section run of the section places (see
-/// `PieceCentre`). A section of one chunk has none (it selects them itself, as
+/// `SectionCentre`). A section of one chunk has none (it selects them itself, as
 /// a one-chunk section does).
 std::string chunk_section_centres_path(const std::string& dir, int section);
 /// `<store>/global-params-<section>.json` (the section's parameters).
@@ -148,7 +148,7 @@ std::vector<ChunkPhase1Info> write_chunk_phase1(const std::string& dir,
                                                 int nn_id);
 
 /// The section's normalisation factor from the chunks' bounding boxes: the
-/// divisor the one-chunk section's `normalize_points_inplace` would apply to the whole
+/// divisor the one-chunk section's `normalize_points_only` would apply to the whole
 /// section (`1.1 x` the largest side of its bounding box, 1.0 for a point).
 double section_normalization_factor(const std::vector<ChunkPhase1Info>& chunks);
 
@@ -174,7 +174,7 @@ struct ChunkQuantiles {
 
 /// Build the histograms of the phase-1 files and refine every quantile to full
 /// precision. Only the core molecules' distances and the canonical edges (each
-/// section edge once) count. `piece_factor` is the normalisation factor the
+/// section edge once) count. `section_factor` is the normalisation factor the
 /// quantiles are expressed in; the chunk values are multiplied by (chunk
 /// factor / section factor), which is exactly 1.0 for a section that fits one
 /// chunk.

@@ -112,7 +112,7 @@ ChunkReportSummary read_chunk_report_summary(const std::string& path);
 void write_chunk_convergence(const std::string& path, const ChunkReportTrace& trace);
 bool read_chunk_convergence(const std::string& path, ChunkReportTrace* trace);
 
-/// The options of `read_chunk_molecules_in_windows`.
+/// The options of `read_inset_molecules`.
 struct ChunkInsetMoleculeOptions {
     /// Maps a chunk's 1-based gene of `section` to the report's 1-based gene
     /// (0 when the report's table does not hold it); the store fallback.

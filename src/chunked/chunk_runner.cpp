@@ -129,7 +129,7 @@ void check_expected_entries(const std::string& path, const ChunkSegMeta& h,
 /// the confidence stage's jitter moved (the BMM loop consumes their draws). A
 /// chunk of several chunks starts from the section's centres and its own count
 /// replaces `n_cells_init` (see segment_one); a section of one chunk selects its
-/// cells itself, exactly as the monolith does, and this is its count.
+/// cells itself, exactly as a one-chunk section does, and this is its count.
 struct ChunkFitsFields {
     int n_cells_init = 0;
     std::uint64_t nbr_digest = 0;
@@ -375,8 +375,8 @@ ChunkInputs load_chunk_inputs(const std::string& dir, const ChunkStore& store,
     result->core_rows = static_cast<std::int64_t>(std::count_if(
         in.core.begin(), in.core.end(), [](std::uint8_t c) { return c != 0; }));
     // The section's initial cells (a section of several chunks): the chunk's rows
-    // that are centres of the monolith's selection, by input row, with their
-    // rank (the order of the monolith's initial cells).
+    // that are centres of the one-chunk section's selection, by input row, with
+    // their rank (the order of the one-chunk section's initial cells).
     std::vector<std::int64_t> centre_rank;
     if (!centres.empty()) {
         centre_rank.assign(static_cast<std::size_t>(n), -1);
@@ -407,9 +407,9 @@ ChunkInputs load_chunk_inputs(const std::string& dir, const ChunkStore& store,
     }
 
     // The chunk's processing order, the order phase 1 used: the .nbr graph and
-    // the .seg's per-molecule arrays are indexed in it, and the monolith's
-    // segmentation sees its molecules in it. The core flags of the .nbr are
-    // already in it.
+    // the .seg's per-molecule arrays are indexed in it, and a one-chunk
+    // section's segmentation sees its molecules in it. The core flags of the .nbr
+    // are already in it.
     in.order = spatial_molecule_order<IdxT>(in.data);
     if (!in.order.empty()) permute_molecules(in.data, in.order);
     if (!centre_rank.empty()) {
@@ -426,7 +426,7 @@ ChunkInputs load_chunk_inputs(const std::string& dir, const ChunkStore& store,
 
     // The graph: the unfiltered phase-1 edges, filtered and weighted with the
     // section's thresholds in the chunk's normalised units (ratio 1 for a section
-    // that fits one chunk, so that case is the monolith's graph bitwise).
+    // that fits one chunk, so that case is the one-chunk section's graph bitwise).
     AdjacencyResult<IdxT> edges;
     edges.edge_src = std::move(edge_file.src);
     edges.edge_dst = std::move(edge_file.dst);
@@ -549,8 +549,8 @@ std::vector<NcvHex> project_full_ncv(const std::string& dir, const ChunkStoreChu
 }
 
 /// Step 4: the `.seg` file: the cell table and one record per row. The cell
-/// centroid is summed in the same per-cell order as the monolith's cell stats,
-/// so the stitch's home decisions are the monolith's.
+/// centroid is summed in the same per-cell order as the one-chunk section's cell
+/// stats, so the stitch's home decisions are the one-chunk section's.
 void write_chunk_seg(const std::string& dir, const ChunkStoreChunk& chunk, const ChunkInputs& in,
                      const SegmentationResult& seg, const std::vector<NcvHex>& ncv_colors,
                      std::uint64_t fingerprint, ChunkSegResult* result) {
@@ -669,16 +669,16 @@ ChunkSegResult segment_one(const std::string& dir, const ChunkStore& store,
         release_free_heap();
     }
 
-    // The segmentation stage, exactly the calls of the monolith after its
+    // The segmentation stage, exactly the calls of a one-chunk section after its
     // graph stage; the parameters the section fitted replace the estimates. The
     // chunk's random stream starts where a separate run's does, so a .seg does
     // not depend on the chunks before it: reset it after the state is built
-    // and consume the duplicate-point jitter draws the monolith's confidence
-    // stage made before its loop.
+    // and consume the duplicate-point jitter draws a one-chunk section's
+    // confidence stage made before its loop.
     BmmStageParams stage_params;
     // The chunk's initial cells: the section's centres among its rows (their
     // count is the chunk's `n_cells_init`), or the section's own count for a
-    // section that selected no centres (one chunk, exactly as the monolith).
+    // section that selected no centres (one chunk, exactly as a one-chunk section).
     stage_params.n_cells = in.centre_ids.empty() ? params.n_cells
                                                  : static_cast<int>(in.centre_ids.size());
     stage_params.scale = params.scale;
@@ -689,7 +689,7 @@ ChunkSegResult segment_one(const std::string& dir, const ChunkStore& store,
     stage_params.iters_auto = options.iters_auto;
     stage_params.expected_counts = options.expected_counts;
     stage_params.verbose = options.verbose;
-    // A one-chunk section logs the monolith's stage lines; a cut section logs the
+    // A one-chunk section logs its own stage lines; a cut section logs the
     // runner's per-chunk lines instead.
     stage_params.log = one_chunk_log;
     stage_params.after_iteration = []() { run_control::throw_if_stopped(); };
@@ -705,7 +705,7 @@ ChunkSegResult segment_one(const std::string& dir, const ChunkStore& store,
             "Stopping before writing the segmentation outputs.");
     }
     // The per-chunk convergence trace of the HTML report (the report sums the
-    // chunks' traces; a one-chunk section gets the monolith's trace exactly).
+    // chunks' traces; a one-chunk section gets the one-chunk section's trace exactly).
     try {
         ChunkReportTrace trace;
         trace.n_components = seg.n_components_trace;
@@ -717,7 +717,7 @@ ChunkSegResult segment_one(const std::string& dir, const ChunkStore& store,
 
     // The shared NCV colour of the section, projected for this chunk's core
     // molecules with the section's fixed model (`--ncv-method full`). It runs
-    // after the loop, as in the monolith (the loop owns the position matrix
+    // after the loop, as in a one-chunk section (the loop owns the position matrix
     // and hands it back); the fast colours averaged the gene coordinates
     // before the loop and take the section-wide Lab map later.
     std::vector<NcvHex> ncv_colors;
@@ -731,7 +731,7 @@ ChunkSegResult segment_one(const std::string& dir, const ChunkStore& store,
         seconds_since(t_seg) - result.ncv_seconds - result.ncv_average_seconds;
 
     // Back to the store's row order: the .seg is written in it and the
-    // colours are the rows' (the monolith restores the input order before its
+    // colours are the rows' (a one-chunk section restores the input order before its
     // outputs too).
     if (!in.order.empty()) {
         restore_segmentation_order(in.data, seg, in.order);

@@ -713,7 +713,7 @@ RunOptions load_config(const std::string& path, const RunOptions& base) {
         opts.plotting.image_origin_y = toml_get_double(sec, "image_origin_y", opts.plotting.image_origin_y);
     }
 
-    // [components]
+    // [sections]
     {
         auto& sec = section("sections");
         opts.sections.independent = toml_get_bool(sec, "independent", opts.sections.independent);
@@ -863,7 +863,7 @@ std::string params_toml_string(const RunOptions& opts, const std::string& cli_cm
         f.precision(old_precision);
     }
 
-    // The same for the tissue-piece detection, which does not change the
+    // The same for the tissue-section detection, which does not change the
     // segmentation.
     if (!section_options_are_default(opts.sections)) {
         f << "\n[sections]\n";
