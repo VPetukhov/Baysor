@@ -53,9 +53,7 @@ void check_partition_polygon_size(std::int64_t n_molecules, std::int64_t n_faces
 }  // namespace detail
 
 /// Estimate boundary polygons for all cells from molecule positions and
-/// assignments. IdxT is the run's molecule-ID type (the per-cell molecule-ID
-/// lists); the default is the narrow type.
-template<class IdxT = NarrowMoleculeIndex>
+/// assignments.
 PolygonCollection boundary_polygons(
     const Eigen::MatrixXd& pos_data,       // dims x n_molecules
     const std::vector<int>& cell_labels,
@@ -71,7 +69,6 @@ PolygonCollection boundary_polygons(
 /// read for the report outlines; a 2D run gets a stack of that entry alone.
 /// `z_breaks` are the layer breaks of the section; empty means one layer per
 /// distinct z value.
-template<class IdxT = NarrowMoleculeIndex>
 PolygonStack boundary_polygons_auto(
     const Eigen::MatrixXd& pos_data,
     const std::vector<int>& assignment,

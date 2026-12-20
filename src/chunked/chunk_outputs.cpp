@@ -611,7 +611,7 @@ FinalChunkStats finalize_one_chunk(const std::string& dir, const ChunkStoreChunk
         // the chunk again.
         const bool polygons_ok = run_optional_output_stage(
             "polygons", "cell polygons", "The polygon files are not written.", [&]() {
-        PolygonStack stack = boundary_polygons_auto<NarrowMoleculeIndex>(
+        PolygonStack stack = boundary_polygons_auto(
             pos, poly_assign, /*estimate_per_z=*/is_3d, options.polygon_style, z_breaks);
         const PolygonCollection& joined = stack.front().second;
         OutputPaths frag;

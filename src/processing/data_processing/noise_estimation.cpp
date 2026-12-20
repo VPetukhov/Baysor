@@ -167,16 +167,14 @@ ConfidenceEstimationDetails<IdxT> estimate_confidence_details(
     return details;
 }
 
-template<class IdxT>
 void append_confidence(MoleculeData& data, int nn_id, double prior_confidence) {
-    auto details = estimate_confidence_details<IdxT>(data, nn_id, prior_confidence);
+    auto details = estimate_confidence_details<NarrowMoleculeIndex>(data, nn_id, prior_confidence);
     data.confidence = std::move(details.fit_result.signal_probs);
 }
 
 #define BAYSOR_INSTANTIATE_NOISE(IDXT)                                                  \
     template ConfidenceEstimationDetails<IDXT> estimate_confidence_details<IDXT>(        \
-        const MoleculeData&, int, double, const NoiseParams*);                           \
-    template void append_confidence<IDXT>(MoleculeData&, int, double);
+        const MoleculeData&, int, double, const NoiseParams*);
 
 BAYSOR_INSTANTIATE_NOISE(NarrowMoleculeIndex)
 BAYSOR_INSTANTIATE_NOISE(WideMoleculeIndex)

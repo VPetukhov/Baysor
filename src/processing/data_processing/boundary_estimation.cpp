@@ -113,9 +113,8 @@ Eigen::MatrixXd padded_bbox_polygon(Eigen::Vector2d lo, Eigen::Vector2d hi, doub
 
 /// `offset_rel` times the mean nearest-neighbour distance of the rows: the
 /// padding of a cell's fallback polygon. Computed only when a cell needs it.
-template<class IdxT = NarrowMoleculeIndex>
 double mean_nn_offset(const Eigen::MatrixXd& pos2d, double offset_rel) {
-    const std::vector<double> nn_dists = knn_kth_distances<IdxT>(pos2d, 2, 1);
+    const std::vector<double> nn_dists = knn_kth_distances<NarrowMoleculeIndex>(pos2d, 2, 1);
     return std::accumulate(nn_dists.begin(), nn_dists.end(), 0.0) /
            static_cast<double>(pos2d.cols()) * offset_rel;
 }
@@ -1462,7 +1461,6 @@ PolygonStyle parse_polygon_style(const std::string& name) {
                                 ": the styles are \"compact\" (the default) and \"strict\".");
 }
 
-template<class IdxT>
 PolygonCollection boundary_polygons(
     const Eigen::MatrixXd& pos_data,
     const std::vector<int>& cell_labels,
@@ -1477,7 +1475,6 @@ PolygonCollection boundary_polygons(
                                     /*compact=*/style == PolygonStyle::Compact);
 }
 
-template<class IdxT>
 PolygonStack boundary_polygons_auto(
     const Eigen::MatrixXd& pos_data,
     const std::vector<int>& assignment,
@@ -1486,7 +1483,7 @@ PolygonStack boundary_polygons_auto(
     const std::vector<double>& z_breaks
 ) {
     PolygonCollection poly_joined =
-        boundary_polygons<IdxT>(pos_data, assignment, 0.01, style);
+        boundary_polygons(pos_data, assignment, 0.01, style);
 
     // The joined collection is the stack's first entry: a 2D run reads it
     // alone, a 3D run writes the stack - one copy less of the collection.
@@ -1531,9 +1528,10 @@ PolygonStack boundary_polygons_auto(
     }
 
     const int n_layers = static_cast<int>(layer_names.size());
-    std::vector<std::vector<IdxT>> layer_ids(static_cast<std::size_t>(n_layers));
+    std::vector<std::vector<NarrowMoleculeIndex>> layer_ids(static_cast<std::size_t>(n_layers));
     for (std::int64_t i = 0; i < n_molecules; ++i) {
-        layer_ids[static_cast<std::size_t>(z_bins[static_cast<std::size_t>(i)])].push_back(static_cast<IdxT>(i));
+        layer_ids[static_cast<std::size_t>(z_bins[static_cast<std::size_t>(i)])].push_back(
+            static_cast<NarrowMoleculeIndex>(i));
     }
     // One layer per pool task (a single layer keeps the full pool itself).
     std::vector<PolygonCollection> layer_polygons(static_cast<std::size_t>(n_layers));
@@ -1547,7 +1545,7 @@ PolygonStack boundary_polygons_auto(
                 assignment[static_cast<std::size_t>(ids[static_cast<std::size_t>(i)])];
         }
         layer_polygons[static_cast<std::size_t>(layer)] =
-            boundary_polygons<IdxT>(pos_layer, ass_layer, 0.01, style);
+            boundary_polygons(pos_layer, ass_layer, 0.01, style);
     };
     if (n_layers == 1) build_layer(0);
     else parallel_for(0, n_layers, 1, build_layer);
@@ -1559,18 +1557,5 @@ PolygonStack boundary_polygons_auto(
 
     return poly_stack;
 }
-
-template PolygonCollection boundary_polygons<NarrowMoleculeIndex>(
-    const Eigen::MatrixXd&, const std::vector<int>&, double, PolygonStyle);
-template PolygonCollection boundary_polygons<WideMoleculeIndex>(
-    const Eigen::MatrixXd&, const std::vector<int>&, double, PolygonStyle);
-template PolygonStack
-boundary_polygons_auto<NarrowMoleculeIndex>(
-    const Eigen::MatrixXd&, const std::vector<int>&, bool, PolygonStyle,
-    const std::vector<double>&);
-template PolygonStack
-boundary_polygons_auto<WideMoleculeIndex>(
-    const Eigen::MatrixXd&, const std::vector<int>&, bool, PolygonStyle,
-    const std::vector<double>&);
 
 } // namespace baysor

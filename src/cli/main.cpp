@@ -270,7 +270,7 @@ int cmd_segfree(
 
     // Per-molecule confidence (noise model)
     spdlog::info("Estimating molecule confidences...");
-    append_confidence<NarrowMoleculeIndex>(data, opts.molecules.confidence_nn_id);
+    append_confidence(data, opts.molecules.confidence_nn_id);
 
     // Gene vectors via randomized indexing, then UMAP color embedding. The
     // per-molecule vectors are not read after the colours: release them before
