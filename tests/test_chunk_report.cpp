@@ -316,6 +316,46 @@ TEST(ChunkReport, StoreInsetsReadTheChunkBoxesFromDisk) {
     const std::size_t sliver_expected = count_core_in_window(sliver);
     ASSERT_GT(sliver_expected, 0u);
     EXPECT_EQ(read(shrunk.meta(), sliver), sliver_expected);
+
+    // Two overlapping windows: a molecule in both is counted in each window's
+    // stats once, but its row is pushed once into the drawn set.
+    const BBox overlap_a{middle.x_min, middle.y_min, middle.x_max, middle.y_max};
+    const BBox overlap_b{middle.x_min + 8, middle.y_min, middle.x_max + 8, middle.y_max};
+    const auto count_core_in_union = [&](const BBox& a, const BBox& b) {
+        std::size_t n = 0;
+        for (const auto& chunk : meta.chunks) {
+            ChunkRowStream rows(store, chunk.id);
+            while (rows.next()) {
+                const ChunkStoreRow& row = rows.row();
+                if (!row.core) continue;
+                const bool in_a = row.x >= a.x_min && row.x <= a.x_max &&
+                                  row.y >= a.y_min && row.y <= a.y_max;
+                const bool in_b = row.x >= b.x_min && row.x <= b.x_max &&
+                                  row.y >= b.y_min && row.y <= b.y_max;
+                if (in_a || in_b) ++n;
+            }
+        }
+        return n;
+    };
+    const std::size_t in_a = count_core_in_window(overlap_a);
+    const std::size_t in_b = count_core_in_window(overlap_b);
+    const std::size_t in_union = count_core_in_union(overlap_a, overlap_b);
+    ASSERT_GT(in_union, 0u);
+    ASSERT_LT(in_union, in_a + in_b);  // the windows really overlap
+    InsetMolecules overlap_rows;
+    ChunkInsetMoleculeOptions overlap_options;
+    overlap_options.n_report_genes = 4;
+    overlap_options.n_clusters = 2;
+    ChunkInsetMoleculeSource overlap_source;
+    overlap_source.section = 1;
+    const std::vector<BBox> overlap_windows{overlap_a, overlap_b};
+    const std::size_t overlap_kept = read_inset_molecules(
+        scratch, meta, {overlap_source}, overlap_windows, overlap_windows, overlap_options,
+        &overlap_rows);
+    EXPECT_EQ(overlap_rows.x.size(), overlap_kept);
+    EXPECT_EQ(overlap_kept, in_union);
+    EXPECT_EQ(overlap_rows.windows[0].molecules, static_cast<std::int64_t>(in_a));
+    EXPECT_EQ(overlap_rows.windows[1].molecules, static_cast<std::int64_t>(in_b));
 }
 
 // One chunked piece against the monolith: with the full NCV colours both

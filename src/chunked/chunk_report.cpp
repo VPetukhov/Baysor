@@ -240,7 +240,10 @@ public:
     bool wants(double x, double y) const {
         for (std::size_t wi = 0; wi < windows_.size(); ++wi) {
             const BBox& w = windows_[wi];
-            if (x >= w.x_min && x <= w.x_max && y >= w.y_min && y <= w.y_max) return true;
+            if (x >= w.x_min && x <= w.x_max && y >= w.y_min && y <= w.y_max) {
+                if (out_->windows[wi].drawn < options_.window_cap) return true;
+                continue;
+            }
             const BBox& d = drawn_[wi];
             if (x >= d.x_min && x <= d.x_max && y >= d.y_min && y <= d.y_max) return true;
         }
@@ -248,13 +251,10 @@ public:
     }
 
     void add(double x, double y, int gene, int cluster, bool noise, std::uint32_t ncv) {
+        bool draw = false;
         for (std::size_t wi = 0; wi < windows_.size(); ++wi) {
             const BBox& w = windows_[wi];
             const bool exact = x >= w.x_min && x <= w.x_max && y >= w.y_min && y <= w.y_max;
-            if (!exact) {
-                const BBox& d = drawn_[wi];
-                if (x < d.x_min || x > d.x_max || y < d.y_min || y > d.y_max) continue;
-            }
             if (exact) {
                 InsetWindowStats& st = out_->windows[wi];
                 ++st.molecules;
@@ -265,18 +265,24 @@ public:
                 if (cluster >= 1 && cluster <= options_.n_clusters) {
                     ++st.cluster_counts[static_cast<std::size_t>(cluster - 1)];
                 }
-                if (st.drawn >= options_.window_cap) continue;
-                ++st.drawn;
+                if (st.drawn < options_.window_cap) {
+                    ++st.drawn;
+                    draw = true;
+                }
+                continue;
             }
-            out_->x.push_back(x);
-            out_->y.push_back(y);
-            if (options_.want_ncv) out_->ncv_rgb.push_back(ncv);
-            if (options_.want_clusters) {
-                out_->cluster_rgb.push_back(
-                    (noise || cluster <= 0)
-                        ? pack_rgb(Rgb{160, 160, 160})
-                        : pack_rgb(categorical_color(cluster - 1)));
-            }
+            const BBox& d = drawn_[wi];
+            if (x >= d.x_min && x <= d.x_max && y >= d.y_min && y <= d.y_max) draw = true;
+        }
+        if (!draw) return;
+        out_->x.push_back(x);
+        out_->y.push_back(y);
+        if (options_.want_ncv) out_->ncv_rgb.push_back(ncv);
+        if (options_.want_clusters) {
+            out_->cluster_rgb.push_back(
+                (noise || cluster <= 0)
+                    ? pack_rgb(Rgb{160, 160, 160})
+                    : pack_rgb(categorical_color(cluster - 1)));
         }
     }
 
