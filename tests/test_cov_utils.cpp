@@ -312,7 +312,6 @@ TEST(Cov1Utils_Options, LoadConfigDataSectionAndTypedValues) {
     const auto path = dir.write("cfg.toml",
         "# comment line\n"
         "\n"
-        "line_without_equals\n"
         "[DATA]\n"
         "x = 'pos_x'\n"
         "y = \"pos_y\"\n"
@@ -699,6 +698,26 @@ TEST(Cov1Utils_Config, UnknownKeyAndSectionAreErrors) {
         baysor_test::LoggerGuard guard(valid_sink);
         EXPECT_NO_THROW(baysor::load_config(valid));
         EXPECT_EQ(valid_sink->data(), "") << valid_sink->data();
+    }
+}
+
+TEST(Cov1Utils_Config, MalformedLinesAreRejected) {
+    TempDir dir("config_malformed");
+    const struct {
+        std::string text;
+        std::string expect;
+    } cases[] = {
+        {"[molecules]\nexclude_genes \"Blank*\"\n",
+         "Invalid config line 2 'exclude_genes \"Blank*\"': expected [table] or key = value"},
+        {"[molecules]\nmin_molecules_per_gene: 5\n",
+         "Invalid config line 2 'min_molecules_per_gene: 5': expected [table] or key = value"},
+        {"[molecules\nscale = 4\n",
+         "Invalid config line 1 '[molecules': expected [table] or key = value"},
+    };
+    int i = 0;
+    for (const auto& c : cases) {
+        const std::string path = dir.write("bad" + std::to_string(i++) + ".toml", c.text);
+        EXPECT_THROW_MSG(baysor::load_config(path), std::runtime_error, c.expect);
     }
 }
 

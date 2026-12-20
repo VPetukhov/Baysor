@@ -340,7 +340,10 @@ TomlDoc parse_toml_simple(const std::string& path) {
 
     std::string current_section;
     std::string line;
+    int line_no = 0;
     while (std::getline(f, line)) {
+        ++line_no;
+        const std::string raw_line = line;
         // Strip the comment: from the first '#' outside a quoted string.
         char quote = 0;
         for (std::size_t i = 0; i < line.size(); ++i) {
@@ -365,7 +368,10 @@ TomlDoc parse_toml_simple(const std::string& path) {
 
         // Key = value
         auto eq_pos = line.find('=');
-        if (eq_pos == std::string::npos) continue;
+        if (eq_pos == std::string::npos) {
+            throw std::runtime_error("Invalid config line " + std::to_string(line_no) + " '" +
+                                     raw_line + "': expected [table] or key = value");
+        }
 
         std::string key = strip(line.substr(0, eq_pos));
         std::string val = strip(line.substr(eq_pos + 1));
