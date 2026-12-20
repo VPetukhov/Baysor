@@ -66,7 +66,6 @@ struct BmmData {
     /// When set, bmm() sums the E-step posterior over the history window into
     /// it. Read-only with respect to the algorithm: the result does not change.
     ExpectedCountsAccumulator* expected_counts = nullptr;
-    bool expected_counts_active = false;   ///< set by bmm() for window iterations
 
     // --- Scratch buffers of the BMM loop (no algorithm state) ---
     BmmWorkspace workspace;
@@ -80,10 +79,6 @@ struct BmmData {
     /// GUID -> 1-based component index, indexed by GUID (0: no component;
     /// GUIDs are 1..n_cells_init).
     std::vector<int> cell_of_guid() const;
-
-    /// Assign molecule to component (a plain store; the per-segment maps are
-    /// refreshed from the grouping by update_n_mols_per_segment*()).
-    void assign(std::int64_t mol_id, int component_id);
 
     /// Update n_molecules_per_segment and main_segment_per_cell
     void update_n_mols_per_segment();

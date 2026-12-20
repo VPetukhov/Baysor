@@ -226,7 +226,6 @@ TEST(ExpectedCounts, BmmAccumulationDoesNotChangeTheSegmentation) {
 
     EXPECT_EQ(with.assignment, plain.assignment);
     EXPECT_EQ(with.assignment_confidence, plain.assignment_confidence);
-    EXPECT_FALSE(with.expected_counts_active);
     ASSERT_EQ(acc.size(), with.n_molecules());
     // Every window iteration adds one normalised vector per molecule:
     // the sums are the window length (4 iterations; nothing is evicted

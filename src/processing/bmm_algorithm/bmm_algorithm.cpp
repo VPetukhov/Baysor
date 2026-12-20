@@ -310,8 +310,9 @@ static constexpr std::int64_t kEstepChunkSize = 256;
 template<int N>
 static void add_expected_counts(const BmmData<N>& data, std::int64_t mol_id,
                                 const std::vector<int>& classes,
-                                const std::vector<double>& denses, double sum_d) {
-    ExpectedCountsAccumulator& acc = *data.expected_counts;
+                                const std::vector<double>& denses, double sum_d,
+                                ExpectedCountsAccumulator* acc_ptr) {
+    ExpectedCountsAccumulator& acc = *acc_ptr;
     if (classes.empty() || !(sum_d >= 1e-100)) {
         acc.add_noise(mol_id, 1.0f);
         return;
@@ -328,7 +329,7 @@ static void add_expected_counts(const BmmData<N>& data, std::int64_t mol_id,
 // every participant of the region must call it.
 template<int N>
 static void estep_phase(ParallelRegion& region, BmmData<N>& data, bool stochastic,
-                        std::uint64_t rng_salt) {
+                        std::uint64_t rng_salt, ExpectedCountsAccumulator* expected_acc) {
     const std::int64_t n = data.n_molecules();
     bool has_segments = !data.segment_per_molecule.empty();
     bool has_clusters  = !data.cluster_per_molecule.empty();
@@ -400,8 +401,8 @@ static void estep_phase(ParallelRegion& region, BmmData<N>& data, bool stochasti
             if (n_adj == 0 && data.confidence[mol_id] >= 1.0) {
                 // No adjacent cells and high confidence → stays noise
                 new_assignment[mol_id] = 0;
-                if (data.expected_counts_active) {
-                    data.expected_counts->add_noise(mol_id, 1.0f);
+                if (expected_acc) {
+                    expected_acc->add_noise(mol_id, 1.0f);
                 }
                 continue;
             }
@@ -484,8 +485,8 @@ static void estep_phase(ParallelRegion& region, BmmData<N>& data, bool stochasti
             double sum_d = 0.0;
             for (double d : denses) sum_d += d;
 
-            if (data.expected_counts_active) {
-                add_expected_counts<N>(data, mol_id, adj_classes, denses, sum_d);
+            if (expected_acc) {
+                add_expected_counts<N>(data, mol_id, adj_classes, denses, sum_d, expected_acc);
             }
 
             if (sum_d < 1e-100) {
@@ -540,7 +541,7 @@ EstepStats expect_dirichlet_spatial(BmmData<N>& data, bool stochastic,
     // provides it.
     if (!data.segment_per_molecule.empty()) data.main_segment_per_cell.resize(data.n_components());
     parallel_region([&](ParallelRegion& region) {
-        estep_phase(region, data, stochastic, rng_salt);
+        estep_phase(region, data, stochastic, rng_salt, nullptr);
         const std::int64_t c = apply_phase(region, data);
         if (region.is_master()) n_changed = c;
     });
@@ -1029,7 +1030,8 @@ BmmHistorySummary bmm(BmmData<N>& data, BmmOptions& options)
                 comp.prior_probability = static_cast<double>(comp.n_samples);
             }
         }
-        if (expected) data.expected_counts_active = record_history;
+        ExpectedCountsAccumulator* const window_acc =
+            (expected && record_history) ? expected : nullptr;
         if (record_history) {
             data.assignment_history.begin_push(data.n_molecules(),
                                                static_cast<size_t>(options.assignment_history_depth));
@@ -1051,7 +1053,8 @@ BmmHistorySummary bmm(BmmData<N>& data, BmmOptions& options)
             }
 
             // E-step — track assignment changes for convergence
-            estep_phase(region, data, /*stochastic=*/true, /*rng_salt=*/static_cast<std::uint64_t>(iter));
+            estep_phase(region, data, /*stochastic=*/true,
+                        /*rng_salt=*/static_cast<std::uint64_t>(iter), window_acc);
             const std::int64_t changed = apply_phase(region, data);
             if (region.is_master()) n_changed = changed;
 
@@ -1086,7 +1089,6 @@ BmmHistorySummary bmm(BmmData<N>& data, BmmOptions& options)
         });
         update_noise_density(data);
         if (record_history) data.assignment_history.end_push();
-        data.expected_counts_active = false;
 
         // Tracing
         trace_n_components(data.n_components_trace, ws.ids_by_comp.offsets, disp_thresh);
@@ -1153,8 +1155,6 @@ BmmHistorySummary bmm(BmmData<N>& data, BmmOptions& options)
         lifespans = data.assignment_history.lifespans();
         data.assignment_history = decltype(data.assignment_history)();
 
-        // Prior bookkeeping of the new assignment, for the enforcement below
-        data.update_n_mols_per_segment();
     }
 
     drop_unused_components(data, 1);  // keep any cell with >= 1 molecule (matches Julia)

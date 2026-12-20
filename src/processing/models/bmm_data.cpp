@@ -65,11 +65,6 @@ std::vector<int> BmmData<N>::cell_of_guid() const {
 }
 
 template<int N>
-void BmmData<N>::assign(std::int64_t mol_id, int component_id) {
-    assignment[mol_id] = component_id;
-}
-
-template<int N>
 void BmmData<N>::update_n_mols_per_segment() {
     if (segment_per_molecule.empty()) return;
 
