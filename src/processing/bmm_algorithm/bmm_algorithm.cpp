@@ -72,6 +72,12 @@ static void prepare_workspace(BmmData<N, IdxT>& data, bool estep_and_split = tru
         ws.cluster_mode_ready = true;
     }
 
+    ws.prior_scratch.resize(static_cast<std::size_t>(n_threads));
+    for (auto& sc : ws.prior_scratch) {
+        if (static_cast<int>(sc.counts.size()) < nc + 1)
+            sc.counts.resize(static_cast<std::size_t>(nc) + 1, 0);
+    }
+
     // O(n) loops run over fixed molecule blocks claimed dynamically (a
     // preempted worker then delays a barrier by one small block at most):
     // up to 4 per thread and at least 4096 molecules each, but no more than
@@ -719,52 +725,85 @@ static void split_phase(ParallelRegion& region, BmmData<N, IdxT>& data) {
 // enforce_prior_consistency
 // ============================================================================
 
-// With prior_seg_confidence == 1 the prior is a hard constraint: every prior
-// segment must end up in exactly one component. The E-step decides per
-// molecule, so a segment can get spread over several components or partly
-// into noise (issue #117). This pass counts the molecules of every
-// (segment, component) pair itself, moves all molecules of every prior
-// segment to the component holding most of them (ties: lowest component
-// index); a segment with no molecule in any component goes to noise. Serial,
-// so the result does not depend on the thread count. No-op at psc < 1 or
-// without a prior.
+// The prior segments grouped by segment id (CSR): segment s (1..n_segs) owns
+// the molecules in [offsets[s - 1], offsets[s]), in ascending molecule order.
+// Molecules with seg > n_segs are listed separately; seg <= 0 is untouched.
+template<class IdxT>
+struct PriorConsistency {
+    std::vector<std::int64_t> offsets;
+    std::vector<IdxT> mols;
+    std::vector<IdxT> out_of_range;
+};
+
 template<int N, class IdxT>
-static void enforce_prior_consistency(BmmData<N, IdxT>& data) {
-    if (data.prior_seg_confidence < 1.0 || data.segment_per_molecule.empty()) return;
-
+static PriorConsistency<IdxT> build_prior_consistency(const BmmData<N, IdxT>& data) {
+    PriorConsistency<IdxT> out;
     const std::size_t n_segs = data.n_molecules_per_segment.size();
-    std::vector<int> best_comp(n_segs + 1, 0);
-    std::vector<int> best_count(n_segs + 1, 0);
-
+    out.offsets.assign(n_segs + 1, 0);
     const std::int64_t n_mols = data.n_molecules();
-    std::unordered_map<std::uint64_t, int> pair_counts;
-    for (std::int64_t i = 0; i < n_mols; ++i) {
-        const int seg = data.segment_per_molecule[static_cast<std::size_t>(i)];
-        const int comp = data.assignment[static_cast<std::size_t>(i)];
-        if (seg <= 0 || comp <= 0 || static_cast<std::size_t>(seg) > n_segs) continue;
-        const std::uint64_t key =
-            (static_cast<std::uint64_t>(static_cast<std::uint32_t>(seg)) << 32) |
-            static_cast<std::uint32_t>(comp);
-        ++pair_counts[key];
-    }
-    for (const auto& [key, count] : pair_counts) {
-        const int seg = static_cast<int>(key >> 32);
-        const int comp = static_cast<int>(key & 0xffffffffu);
-        if (count > best_count[static_cast<std::size_t>(seg)] ||
-            (count == best_count[static_cast<std::size_t>(seg)] &&
-             (best_comp[static_cast<std::size_t>(seg)] == 0 ||
-              comp < best_comp[static_cast<std::size_t>(seg)]))) {
-            best_comp[static_cast<std::size_t>(seg)] = comp;
-            best_count[static_cast<std::size_t>(seg)] = count;
-        }
-    }
-
     for (std::int64_t i = 0; i < n_mols; ++i) {
         const int seg = data.segment_per_molecule[static_cast<std::size_t>(i)];
         if (seg <= 0) continue;
-        data.assign(i, static_cast<std::size_t>(seg) <= n_segs
-                           ? best_comp[static_cast<std::size_t>(seg)]
-                           : 0);
+        if (static_cast<std::size_t>(seg) <= n_segs) ++out.offsets[static_cast<std::size_t>(seg)];
+        else out.out_of_range.push_back(static_cast<IdxT>(i));
+    }
+    for (std::size_t s = 1; s <= n_segs; ++s) out.offsets[s] += out.offsets[s - 1];
+    out.mols.resize(static_cast<std::size_t>(out.offsets[n_segs]));
+    std::vector<std::int64_t> next(out.offsets.begin(), out.offsets.end() - 1);
+    for (std::int64_t i = 0; i < n_mols; ++i) {
+        const int seg = data.segment_per_molecule[static_cast<std::size_t>(i)];
+        if (seg <= 0 || static_cast<std::size_t>(seg) > n_segs) continue;
+        out.mols[static_cast<std::size_t>(next[static_cast<std::size_t>(seg - 1)]++)] =
+            static_cast<IdxT>(i);
+    }
+    return out;
+}
+
+// With prior_seg_confidence == 1 the prior is a hard constraint: every prior
+// segment must end up in exactly one component. The E-step decides per
+// molecule, so a segment can get spread over several components or partly
+// into noise (issue #117). This pass counts the molecules of every prior
+// segment per component in a per-worker dense array, moves all molecules of
+// the segment to the component holding most of them (ties: lowest component
+// index); a segment with no molecule in any component goes to noise.
+// Work-shared; writes are disjoint because each molecule has one segment.
+template<int N, class IdxT>
+static void enforce_prior_consistency(ParallelRegion& region, BmmData<N, IdxT>& data,
+                                      const PriorConsistency<IdxT>& csr) {
+    const int nc = data.n_components();
+    const std::int64_t n_segs = static_cast<std::int64_t>(data.n_molecules_per_segment.size());
+    auto& ws = data.workspace;
+    region.for_each(0, n_segs, 2, [&](std::int64_t seg0, int w) {
+        auto& scratch = ws.prior_scratch[static_cast<std::size_t>(w)];
+        auto& counts = scratch.counts;
+        auto& touched = scratch.touched;
+        touched.clear();
+        const std::int64_t b = csr.offsets[static_cast<std::size_t>(seg0)];
+        const std::int64_t e = csr.offsets[static_cast<std::size_t>(seg0) + 1];
+        for (std::int64_t k = b; k < e; ++k) {
+            const int comp = data.assignment[static_cast<std::size_t>(csr.mols[static_cast<std::size_t>(k)])];
+            if (comp <= 0 || comp > nc) continue;
+            if (counts[static_cast<std::size_t>(comp)] == 0) touched.push_back(comp);
+            ++counts[static_cast<std::size_t>(comp)];
+        }
+        int best_comp = 0, best_count = 0;
+        for (int comp : touched) {
+            const int count = counts[static_cast<std::size_t>(comp)];
+            if (count > best_count ||
+                (count == best_count && (best_comp == 0 || comp < best_comp))) {
+                best_count = count;
+                best_comp = comp;
+            }
+            counts[static_cast<std::size_t>(comp)] = 0;
+        }
+        for (std::int64_t k = b; k < e; ++k) {
+            data.assignment[static_cast<std::size_t>(csr.mols[static_cast<std::size_t>(k)])] = best_comp;
+        }
+    });
+    if (!csr.out_of_range.empty()) {
+        region.for_each(0, static_cast<std::int64_t>(csr.out_of_range.size()), 1, [&](std::int64_t k) {
+            data.assignment[static_cast<std::size_t>(csr.out_of_range[static_cast<std::size_t>(k)])] = 0;
+        });
     }
 }
 
@@ -924,6 +963,10 @@ BmmHistorySummary bmm(BmmData<N, IdxT>& data, BmmOptions& options)
     trace_n_components(data.n_components_trace, ws.ids_by_comp.offsets, disp_thresh);
 
     const bool has_segments = !data.segment_per_molecule.empty();
+    std::optional<PriorConsistency<IdxT>> prior_consistency;
+    if (has_segments && data.prior_seg_confidence >= 1.0) {
+        prior_consistency = build_prior_consistency(data);
+    }
 
     // Expected counts accumulate over the iterations of the history window.
     // This is the last assignment_history_depth iterations, after the
@@ -1022,8 +1065,8 @@ BmmHistorySummary bmm(BmmData<N, IdxT>& data, BmmOptions& options)
             // Hard prior constraint at confidence 1, after the E-step and the
             // split, so that the dropped, recorded and maximized assignment is
             // consistent.
-            if (has_segments && data.prior_seg_confidence >= 1.0) {
-                region.single([&]() { enforce_prior_consistency(data); });
+            if (prior_consistency) {
+                enforce_prior_consistency(region, data, *prior_consistency);
             }
 
             // Drop components with fewer than kDropThreshold molecules. The
@@ -1118,7 +1161,11 @@ BmmHistorySummary bmm(BmmData<N, IdxT>& data, BmmOptions& options)
     drop_unused_components(data, 1);  // keep any cell with >= 1 molecule (matches Julia)
     // The history vote and the connectivity heuristic are not aware of
     // the hard prior constraint; re-apply it to the final assignment.
-    enforce_prior_consistency(data);
+    if (prior_consistency) {
+        parallel_region([&](ParallelRegion& region) {
+            enforce_prior_consistency(region, data, *prior_consistency);
+        });
+    }
     maximize(data);
 
     if (!lifespans.empty()) {

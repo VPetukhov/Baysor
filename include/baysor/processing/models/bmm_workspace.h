@@ -103,6 +103,13 @@ struct BmmWorkspace {
     int cluster_mode_span = 0;
     bool cluster_mode_ready = false;
 
+    // Hard prior consistency: per-worker dense component counts for one segment.
+    struct alignas(kCacheLine) PriorScratch {
+        std::vector<int> counts;
+        std::vector<int> touched;
+    };
+    std::vector<PriorScratch> prior_scratch;
+
     // drop_unused_components
     std::vector<int> id_map;
     bool dropping = false;
