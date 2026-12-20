@@ -530,7 +530,7 @@ void read_graph_image(std::ifstream& in, const std::string& path, const EncodedG
 // Exact quantiles of the phase-1 values
 // ============================================================================
 //
-// A piece's quantiles are exact order statistics of up to billions of values
+// A section's quantiles are exact order statistics of up to billions of values
 // in the phase-1 files. Pass 1 counts every value into a fine histogram of its
 // log10 (2^20 bins over [-30, 30]); the next pass collects the exact values of
 // the bins the answers need, and a rank's value is read from its bin's sorted
@@ -548,7 +548,7 @@ constexpr std::int64_t kHistogramBins = 1 << 20;
 constexpr double kLogLo = -30.0;
 constexpr double kLogHi = 30.0;
 /// A bin with more values than this is collected as distinct values with
-/// counts. One with more distinct values than this is not supported (a piece
+/// counts. One with more distinct values than this is not supported (a section
 /// of more than ~10^10 values of a continuous stream).
 constexpr std::int64_t kCollectCap = 4'000'000;
 constexpr std::int64_t kReadBlock = 1 << 20;
@@ -580,7 +580,7 @@ double bin_log_hi(std::int64_t bin) {
 ///  - `on_distance(log10(max(d, 1e-30)), d)` for the k-th neighbour distances
 ///    of the core molecules;
 ///  - `on_edge(log10(max(v, 1e-30)), v)` for the length `v` of every canonical
-///    edge in the piece's normalised units.
+///    edge in the section's normalised units.
 template <class DistSink, class EdgeSink>
 void walk_chunk_values(const std::string& dir, const std::vector<ChunkPhase1Info>& chunks,
                        double section_factor,
@@ -697,7 +697,7 @@ ChunkProcessingRowOrder load_chunk_processing_row_order(const std::string& dir, 
 
 namespace {
 
-/// The phase-1 arrays a one-chunk piece keeps for its noise fit: they are the
+/// The phase-1 arrays a one-chunk section keeps for its noise fit: they are the
 /// same values the `.nbr` file holds, so the fit needs no cache file.
 struct Phase1Memory {
     std::vector<double> distances;
@@ -738,8 +738,8 @@ ChunkPhase1Info phase1_one(const std::string& dir, const ChunkStore& store, int 
     info.core_rows = count_ones(core);
     info.has_z = data.is_3d();
 
-    // The monolith's processing order, so that a piece that fits one chunk
-    // reproduces the monolith's confidence stage bitwise.
+    // The one-chunk section's processing order, so that a section that fits one chunk
+    // reproduces the one-chunk section's confidence stage bitwise.
     std::vector<Idx> order = spatial_molecule_order<Idx>(data);
     if (!order.empty()) {
         permute_molecules(data, order);
@@ -754,8 +754,8 @@ ChunkPhase1Info phase1_one(const std::string& dir, const ChunkStore& store, int 
     // Today's confidence stage: the k-th neighbour distances and the
     // unfiltered graph. The graph's duplicate-point jitter draws from the
     // global RNG; phase 1 starts it from the process's initial seed, so a
-    // chunk's graph is a function of the chunk's molecules only. A piece that
-    // fits one chunk then gets exactly the monolith's graph, and the order the
+    // chunk's graph is a function of the chunk's molecules only. A section that
+    // fits one chunk then gets exactly the one-chunk section's graph, and the order the
     // chunks are processed in does not matter.
     Eigen::MatrixXd pos = data.position_matrix();
     std::vector<double> distances = knn_kth_distances<Idx>(pos, nn_id + 1, nn_id);
@@ -768,7 +768,7 @@ ChunkPhase1Info phase1_one(const std::string& dir, const ChunkStore& store, int 
     info.jittered_points = static_cast<int>(preparation.duplicates.size());
 
     // The exact bounding box of the chunk: the union over the chunks is the
-    // piece's, which fixes the normalisation factor of the piece's quantiles.
+    // section's, which fixes the normalisation factor of the section's quantiles.
     {
         const auto [x0, x1] = std::minmax_element(data.x.begin(), data.x.end());
         const auto [y0, y1] = std::minmax_element(data.y.begin(), data.y.end());
@@ -782,7 +782,7 @@ ChunkPhase1Info phase1_one(const std::string& dir, const ChunkStore& store, int 
     info.normalization_factor = edges.normalization_factor;
 
     // The canonical edges: an edge is counted by the chunk that owns its
-    // smaller input row, so every edge of the piece is counted exactly once
+    // smaller input row, so every edge of the section is counted exactly once
     // and an edge between two chunks is not counted twice.
     const std::int64_t n_edges = static_cast<std::int64_t>(edges.edge_src.size());
     std::vector<std::uint8_t> counted(static_cast<std::size_t>(n_edges), 0);
@@ -800,7 +800,7 @@ ChunkPhase1Info phase1_one(const std::string& dir, const ChunkStore& store, int 
     info.counted_edges = n_counted;
 
     // The prior labels (for the confidence floor) and the core molecules'
-    // per-label counts (for the piece's prior-aware n_cells_init).
+    // per-label counts (for the section's prior-aware n_cells_init).
     std::vector<std::int32_t> prior(static_cast<std::size_t>(n), 0);
     if (!data.prior_segmentation.empty()) {
         int max_label = 0;
@@ -1244,7 +1244,7 @@ std::uint64_t write_chunk_confidence(const std::string& dir, int chunk_id,
 }
 
 // ============================================================================
-// Piece inputs and helpers
+// Section inputs and helpers
 // ============================================================================
 
 struct SectionInputs {
@@ -1591,7 +1591,7 @@ void read_unfiltered_edges(const std::string& dir, int chunk_id, ChunkEdgeFile* 
 // ---------------------------------------------------------------------------
 //
 // The fit needs the same graph on every iteration: the phase-1 edges filtered
-// by the piece's long-edge threshold, then weighted by the piece's
+// by the section's long-edge threshold, then weighted by the section's
 // min_edge_length. The cache written once after the quantiles fix the
 // thresholds holds the compact graph image the E-step reads (see the encoded
 // adjacency section): the core flags as a bitmap, the record blocks with their
@@ -1744,7 +1744,7 @@ MrfChunkGraph read_mrf_fit_graph(const std::string& dir, const ChunkPhase1Info& 
 }
 
 /// The core molecules of one chunk grouped by gene in increasing molecule
-/// order (the CSR of the monolith's M-step): each gene's sums therefore see
+/// order (the CSR of the one-chunk section's M-step): each gene's sums therefore see
 /// its molecules in the same order at any thread count, and one worker owns a
 /// gene's sum, so no atomics and no bit change.
 struct ProfileGeneIndex {
@@ -1760,10 +1760,10 @@ void build_profile_gene_index(const MrfInput& input, const std::vector<std::uint
 }
 
 /// Add the core molecules' confidence-weighted probabilities to the profile
-/// sums, in gene-wise molecule order (the order of the monolith's M-step).
+/// sums, in gene-wise molecule order (the order of the one-chunk section's M-step).
 /// Workers own disjoint genes, so every (cluster, gene) sum adds its molecules
 /// in the same order at any thread count and the result is bitwise the
-/// monolith's. The old row scan had every worker walk the whole chunk.
+/// one-chunk section's. The old row scan had every worker walk the whole chunk.
 void accumulate_profile_sums(const MrfInput& input, const ProfileGeneIndex& index,
                              const float* probs, int n_clusters, Eigen::MatrixXd* sums) {
     const int n_genes = static_cast<int>(index.offsets.size()) - 1;
@@ -1861,7 +1861,7 @@ std::uint64_t write_chunk_labels_from_assignment(const std::string& dir, int chu
 }
 
 
-/// The synchronous EM over `chunks`, with the piece's `quantiles`.
+/// The synchronous EM over `chunks`, with the section's `quantiles`.
 ProfileFitResult fit_profile_chunks(const std::string& dir,
                                     const std::vector<ChunkPhase1Info>& chunks,
                                     const ChunkQuantiles& quantiles,
@@ -1993,7 +1993,7 @@ ProfileFitResult fit_profile_chunks(const std::string& dir,
         }
         const std::vector<std::uint8_t>* core = &chunk->core;
         // The gene frequencies of the rows the fit sees: the hash start below
-        // must be the monolith's, which counts its molecules' genes.
+        // must be the one-chunk section's, which counts its molecules' genes.
         for (std::int64_t i = 0; i < info.rows; ++i) {
             if (core != nullptr && (*core)[static_cast<std::size_t>(i)] == 0) continue;
             const int g = input->genes[static_cast<std::size_t>(i)];
@@ -2160,7 +2160,7 @@ ProfileFitResult fit_profile_chunks(const std::string& dir,
         result.change_fracs.push_back(static_cast<double>(total.changed) /
                                       static_cast<double>(std::max<std::int64_t>(1, n_core)));
         // The stop rule and the reported share count the core rows only (the
-        // monolith's rule on the piece's core molecules).
+        // one-chunk section's rule on the section's core molecules).
         const double above_tol_frac = static_cast<double>(total.above_tol_counted) /
                                       static_cast<double>(std::max<std::int64_t>(1, n_core));
         result.above_tol_fracs.push_back(above_tol_frac);
@@ -2214,7 +2214,7 @@ ProfileFitResult fit_profile_chunks(const std::string& dir,
                      "{:.2e}.", result.iterations, options.cluster_tolerance,
                      above_tol_counts.empty() ? 0.0 :
                      static_cast<double>(above_tol_counts.back()) / static_cast<double>(n_core));
-    // The final profiles without the pseudocount, exactly as the monolith.
+    // The final profiles without the pseudocount, exactly as a one-chunk section.
     exprs = sums;
     detail::mrf_normalise_profiles(&exprs, /*pseudocount=*/false);
     result.final_exprs = exprs;
@@ -2249,7 +2249,7 @@ ProfileFitResult fit_profile_chunks(const std::string& dir,
             write_chunk_labels(dir, info.chunk_id, info.rows, store_row, probs, n_clusters);
         if (!options.keep_probabilities) {
             std::error_code ec;
-            // The probabilities are EM scratch; the labels are the piece's
+            // The probabilities are EM scratch; the labels are the section's
             // clustering result, which the chunk segmentation replays, so they
             // stay next to the store.
             fs::remove(chunk_mrf_probabilities_path(dir, info.chunk_id), ec);
@@ -2259,7 +2259,7 @@ ProfileFitResult fit_profile_chunks(const std::string& dir,
 }
 
 
-/// The piece's dense gene-pair matrix, for the single-chunk control.
+/// The section's dense gene-pair matrix, for the single-chunk control.
 Eigen::MatrixXd chunk_gene_pair_matrix_dense(
     const std::string& dir, const std::vector<ChunkPhase1Info>& chunks,
     const ChunkQuantiles&, int n_genes, int dense_whitening_max_genes) {
@@ -2377,15 +2377,15 @@ void log_noise(const std::string& prefix, const NoiseParams& noise, int iteratio
 // ============================================================================
 
 /// Phase 1 computes a molecule's k-th neighbour distance among its chunk's
-/// core and halo rows. The halo holds every molecule of the piece within `h`
+/// core and halo rows. The halo holds every molecule of the section within `h`
 /// (in x/y) of the chunk's territory, so a core molecule whose distance is at
 /// most `h` has its exact distance. A larger one (an isolated molecule, e.g.
 /// on the glass, whose neighbourhood reaches beyond the halo) may be too
 /// large: its neighbours beyond the halo are missing. These molecules are
-/// few, but their distances are the far tail of the noise component, and the
+/// few, but their distances are the far tail of the noise section, and the
 /// noise fit's M-step sums d²: on the ovarian slide 146 of 120 M molecules
 /// moved the noise sigma by 1 %. Their exact distance is the k-th smallest
-/// over the core rows of every chunk of the piece (the piece's molecules,
+/// over the core rows of every chunk of the section (the section's molecules,
 /// each once); it replaces the phase-1 value in every `.nbr` that holds the
 /// molecule (its own chunk and the halos that repeat it). Returns their
 /// number.
@@ -2552,15 +2552,15 @@ std::int64_t exact_far_distances(const std::string& dir, const std::vector<Chunk
 }
 
 // ============================================================================
-// The piece's initial cell centres (several chunks, shared parameters)
+// The section's initial cell centres (several chunks, shared parameters)
 // ============================================================================
 
 /// The confidence a molecule needs to be a candidate centre: the threshold of
 /// cell_centers_uniformly()'s selection (select_ids_uniformly).
 constexpr double kCentreConfidence = 0.25;
 
-/// The sort key of the monolith's selection: the coordinate sum, then the
-/// position in the monolith's processing order (the piece's Morton key, then
+/// The sort key of the one-chunk section's selection: the coordinate sum, then the
+/// position in the one-chunk section's processing order (the section's Morton key, then
 /// the input row). Every molecule's key is unique (the input row).
 struct CentreKey {
     double sum = 0.0;
@@ -2573,8 +2573,8 @@ struct CentreKey {
     }
 };
 
-/// The piece's processing-order grid: the monolith's spatial_molecule_order()
-/// on the piece (its bounding box is the union of the chunks' boxes, its
+/// The section's processing-order grid: the one-chunk section's spatial_molecule_order()
+/// on the section (its bounding box is the union of the chunks' boxes, its
 /// molecules the chunks' core rows).
 MoleculeOrderGrid section_order_grid(const std::vector<ChunkPhase1Info>& phase1) {
     if (phase1.empty()) return {};
@@ -2608,7 +2608,7 @@ std::int64_t write_chunk_centre_keys(const std::string& dir, const ChunkPhase1In
         const double conf = confidence[i++];
         if (!r.core || !(conf >= kCentreConfidence)) continue;
         CentreKey key;
-        // The monolith sums the molecule's column of the position matrix.
+        // The one-chunk section sums the molecule's column of the position matrix.
         key.sum = info.has_z ? (r.x + r.y) + r.z : r.x + r.y;
         key.morton = grid.cell > 0.0
             ? molecule_order_key(r.x, r.y, grid.min_x, grid.min_y, grid.cell) : 0;
@@ -2683,12 +2683,12 @@ private:
     CentreKey key_;
 };
 
-/// The piece's initial cell centres, exactly the ones a monolith run of the
-/// piece places: cell_centers_uniformly() takes the molecules with a
+/// The section's initial cell centres, exactly the ones a one-chunk section run of the
+/// section places: cell_centers_uniformly() takes the molecules with a
 /// confidence of at least 0.25, sorts them by the sum of their coordinates
 /// (ties: the processing order) and picks `n_cells_init` evenly spaced ranks.
 /// The chunks' sorted candidates are merged, so no chunk holds another one's.
-/// Writes `centres-<component>.bin` and returns, per chunk, the centres among
+/// Writes `centres-<section>.bin` and returns, per chunk, the centres among
 /// its rows (core and halo): the chunk's n_cells_init.
 std::map<int, int> write_section_centres(const std::string& dir, int section,
                                        const std::vector<ChunkPhase1Info>& phase1,
@@ -2762,7 +2762,7 @@ std::map<int, int> write_section_centres(const std::string& dir, int section,
     }
 
     // Each chunk's share: the centres among its core and halo rows, which is
-    // the monolith's density of initial cells over everything the chunk runs.
+    // the one-chunk section's density of initial cells over everything the chunk runs.
     std::map<int, int> per_chunk;
     const ChunkStore centre_store(dir);
     for (const auto& info : phase1) {
@@ -3677,7 +3677,7 @@ namespace {
 void fit_section_noise(const std::string& dir, int section, const SectionInputs& inputs,
                        const std::vector<ChunkPhase1Info>& phase1, const ChunkFitOptions& opts,
                        int n_core, int section_cells, double section_factor, bool p1mem_ok,
-                       Phase1Memory* p1mem, bool monolith_log, std::int64_t largest_rows,
+                       Phase1Memory* p1mem, bool one_chunk_log, std::int64_t largest_rows,
                        ChunkSectionFit* out) {
     std::vector<std::int64_t> sizes;
     sizes.reserve(phase1.size());
@@ -3816,7 +3816,7 @@ void fit_section_noise(const std::string& dir, int section, const SectionInputs&
     out->noise_bytes_read = fit.bytes_read;
     out->fit_seconds = seconds_since(t3);
     stage.reset();
-    if (monolith_log) {
+    if (one_chunk_log) {
         spdlog::info("Noise estimation: signal mu={:.4g}, sigma={:.4g}; noise mu={:.4g}, "
                      "sigma={:.4g}", fit.params.signal_mu, fit.params.signal_sigma,
                      fit.params.noise_mu, fit.params.noise_sigma);
@@ -3880,12 +3880,12 @@ void select_section_centres(const std::string& dir, int section, int section_cel
 /// The graph clustering or the SHARED MRF profile fit of the section.
 std::shared_ptr<NcvProjectedModel> cluster_section(
     const std::string& dir, const ChunkStore& store, int section, const SectionInputs& inputs,
-    const std::vector<ChunkPhase1Info>& phase1, const ChunkFitOptions& opts, bool monolith_log,
+    const std::vector<ChunkPhase1Info>& phase1, const ChunkFitOptions& opts, bool one_chunk_log,
     std::int64_t largest_rows, ChunkSectionFit* out) {
     std::shared_ptr<NcvProjectedModel> clustering_projected;
     const bool graph_clustering = opts.cluster_method == ClusterMethod::Louvain ||
                                   opts.cluster_method == ClusterMethod::Leiden;
-    if (monolith_log) {
+    if (one_chunk_log) {
         spdlog::info("Building molecule graph...");
         if (graph_clustering) {
             spdlog::info("Clustering molecules with {} on NCV kNN graph (k={})...",
@@ -3938,7 +3938,7 @@ std::shared_ptr<NcvProjectedModel> cluster_section(
         }
         clustering_projected = std::move(result.ncv_projected_model);
         out->profile_seconds = seconds_since(tp);
-        if (monolith_log && !result.assignment.empty()) {
+        if (one_chunk_log && !result.assignment.empty()) {
             spdlog::info("Molecule clustering complete.");
         }
     } else if (opts.cluster_method == ClusterMethod::Mrf && opts.n_clusters > 1) {
@@ -3950,7 +3950,7 @@ std::shared_ptr<NcvProjectedModel> cluster_section(
             const auto it = out->profile.labels_digests.find(chunk.chunk_id);
             if (it != out->profile.labels_digests.end()) chunk.labels_digest = it->second;
         }
-        if (monolith_log && out->profile.iterations > 0) {
+        if (one_chunk_log && out->profile.iterations > 0) {
             spdlog::info("Molecule clustering complete.");
         }
     }
@@ -3963,8 +3963,8 @@ void fit_section_ncv(const std::string& dir, int section, const SectionInputs& i
                      const std::shared_ptr<NcvProjectedModel>& clustering_projected,
                      std::int64_t largest_rows, ChunkSectionFit* out) {
     if (!opts.ncv) return;
-    // The NCV stage is optional, as in the monolith: a failure is logged with
-    // the monolith's wording and the run goes on without the colours (exit
+    // The NCV stage is optional, as in a one-chunk section: a failure is logged with
+    // the one-chunk section's wording and the run goes on without the colours (exit
     // code 3).
     run_control::set_stage("neighborhood composition colors");
     try {
@@ -4032,8 +4032,8 @@ ChunkSectionFit fit_chunk_section(const std::string& dir, int section,
     // ------------------------------------------------------------- phase 1
     const auto t1 = clock_type::now();
     const bool one_chunk = ids.size() == 1;
-    const bool monolith_log = opts.log && opts.verbose && one_chunk;
-    if (monolith_log) {
+    const bool one_chunk_log = opts.log && opts.verbose && one_chunk;
+    if (one_chunk_log) {
         if (opts.scale > 0)
             spdlog::info("Using scale={:.2f}, scale_std={}", opts.scale, opts.scale_std);
         spdlog::info("Estimating confidence...");
@@ -4045,7 +4045,7 @@ ChunkSectionFit fit_chunk_section(const std::string& dir, int section,
     const bool p1mem_ok = one_chunk;
     if (p1mem_ok && !inputs.has_prior) std::vector<std::int32_t>().swap(p1mem.prior);
     out.phase1_seconds = seconds_since(t1);
-    if (monolith_log) {
+    if (one_chunk_log) {
         BBox bounds = phase1.front().box;
         std::int64_t n_mols = 0;
         for (const auto& info : phase1) {
@@ -4101,7 +4101,7 @@ ChunkSectionFit fit_chunk_section(const std::string& dir, int section,
         ? opts.n_cells_init
         : section_n_cells_init(n_core, prior_counts, opts.min_molecules_per_cell);
     out.n_cells_init = section_cells;
-    if (monolith_log && opts.n_cells_init <= 0 && prior_counts.size() > 1) {
+    if (one_chunk_log && opts.n_cells_init <= 0 && prior_counts.size() > 1) {
         int active = 0;
         for (std::size_t label = 1; label < prior_counts.size(); ++label) {
             if (prior_counts[label] > 0) ++active;
@@ -4132,10 +4132,10 @@ ChunkSectionFit fit_chunk_section(const std::string& dir, int section,
     if (opts.log) log_quantiles(out.quantiles);
 
     fit_section_noise(dir, section, inputs, phase1, opts, n_core, section_cells,
-                      section_factor, p1mem_ok, &p1mem, monolith_log, largest_rows, &out);
+                      section_factor, p1mem_ok, &p1mem, one_chunk_log, largest_rows, &out);
     select_section_centres(dir, section, section_cells, phase1, opts.log, largest_rows, &out);
     const std::shared_ptr<NcvProjectedModel> clustering_projected =
-        cluster_section(dir, store, section, inputs, phase1, opts, monolith_log, largest_rows,
+        cluster_section(dir, store, section, inputs, phase1, opts, one_chunk_log, largest_rows,
                         &out);
     fit_section_ncv(dir, section, inputs, phase1, opts, clustering_projected, largest_rows,
                     &out);

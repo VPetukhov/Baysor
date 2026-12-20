@@ -1,4 +1,4 @@
-// The shared NCV colour model of a chunked tissue piece (see chunk_ncv.h).
+// The shared NCV colour model of a chunked tissue section (see chunk_ncv.h).
 
 #include "baysor/chunked/chunk_ncv.h"
 
@@ -70,8 +70,8 @@ MoleculeGraph chunk_filtered_graph(const std::string& dir, int chunk_id,
                                                                        nullptr);
 }
 
-/// The chunk's share of the piece's calibration sample: evenly spaced core
-/// rows, round(kFastNcvCalibrationSample x core / piece core) of them.
+/// The chunk's share of the section's calibration sample: evenly spaced core
+/// rows, round(kFastNcvCalibrationSample x core / section core) of them.
 std::vector<std::int64_t> calibration_sample(const std::vector<std::int64_t>& ids,
                                              std::int64_t section_core) {
     const std::int64_t want = std::max<std::int64_t>(
@@ -113,8 +113,8 @@ ChunkNcvFitResult fit_chunk_ncv_model(const std::string& dir, int section,
     for (const auto& c : store.meta().sections) {
         if (c.id == section) section_is_3d = c.is_3d;
     }
-    const bool monolith_log = options.log && phase1.size() == 1;
-    if (monolith_log) spdlog::info("Computing neighborhood composition colors...");
+    const bool one_chunk_log = options.log && phase1.size() == 1;
+    if (one_chunk_log) spdlog::info("Computing neighborhood composition colors...");
     if (n_core <= 1) {
         spdlog::warn("Chunk NCV: section {} has {} core molecule(s); no colour model is fitted.",
                      section, n_core);
@@ -123,7 +123,7 @@ ChunkNcvFitResult fit_chunk_ncv_model(const std::string& dir, int section,
     std::int64_t basis_sample_size = options.basis_sample_size;
     if (options.fast) {
         basis_sample_size = fast_ncv_basis_anchors(n_core, spatial_k);
-        if (monolith_log && !shared_fast) {
+        if (one_chunk_log && !shared_fast) {
             const int gene_k = std::max(spatial_k, 1);
             const int anchors = fast_ncv_basis_anchors(n_core, gene_k);
             spdlog::info("NCV colours (fast): gene vectors from k_g={} neighbours (NCV k={}); "
@@ -169,7 +169,7 @@ ChunkNcvFitResult fit_chunk_ncv_model(const std::string& dir, int section,
     // chunk.
     if (!options.fast && shared_full) {
         // The graph clustering's NCV model (one chunk): its basis anchors,
-        // gene vectors and distance floor are the monolith's colour basis.
+        // gene vectors and distance floor are the one-chunk section's colour basis.
         const auto t_basis = clock_type::now();
         ChunkProcessingRows rows = load_chunk_processing_rows(store, dir, phase1.front().chunk_id,
                                  /*processing_order=*/true);
@@ -273,15 +273,15 @@ ChunkNcvFitResult fit_chunk_ncv_model(const std::string& dir, int section,
         }
         if (calibrate && !ids.empty()) {
             const auto t_cal = clock_type::now();
-            if (monolith_log)
+            if (one_chunk_log)
                 spdlog::info("NCV colours (fast): building the molecule graph...");
             const MoleculeGraph graph =
                 chunk_filtered_graph(dir, info.chunk_id, rows.data.n_molecules(), options.graph);
-            if (monolith_log)
+            if (one_chunk_log)
                 spdlog::info("NCV colours (fast): calibrating the number of averaging rounds...");
-            // A one-chunk piece's calibration sample is the whole curve, so its
+            // A one-chunk section's calibration sample is the whole curve, so its
             // target spread is known before the rounds and they stop at it
-            // (the monolith's stop); a cut piece adds the chunks' per-round
+            // (the one-chunk section's stop); a cut section adds the chunks' per-round
             // sums, so every chunk runs all the rounds.
             double stop_at = -1.0;
             if (one_chunk) {
@@ -311,11 +311,11 @@ ChunkNcvFitResult fit_chunk_ncv_model(const std::string& dir, int section,
 
     auto finish_fast = [&](Eigen::MatrixXf gene_emb_t, const FastNcvCalibration& cal) {
         const auto t_coords = clock_type::now();
-        if (monolith_log)
+        if (one_chunk_log)
             spdlog::info("NCV colours (fast): embedding the gene vectors into 3-D...");
         FastNcvGeneCoordinates gene_coords =
             fast_ncv_gene_coordinates(gene_emb_t, gene_counts, 42);
-        if (monolith_log) {
+        if (one_chunk_log) {
             spdlog::info("NCV colours (fast): {} gene coordinates from {} ({} genes without a "
                          "vector).", gene_coords.n_used,
                          gene_coords.pca ? "PCA" : "UMAP", n_genes - gene_coords.n_used);
@@ -359,7 +359,7 @@ ChunkNcvFitResult fit_chunk_ncv_model(const std::string& dir, int section,
                          "{:.3f}); {:.1f} s.", section, cal.rounds, cal.sample_size,
                          calibration_chunks, cal.graph_spread, cal.target_spread, ratio,
                          calibration_seconds);
-            if (monolith_log) {
+            if (one_chunk_log) {
                 spdlog::info("NCV colours (fast): T={} averaging rounds; mean squared spread "
                              "{:.4g} (averaging) vs {:.4g} (k={} neighbourhood), ratio {:.3f}, "
                              "over {} molecules.", cal.rounds, cal.graph_spread,
@@ -370,8 +370,8 @@ ChunkNcvFitResult fit_chunk_ncv_model(const std::string& dir, int section,
 
     if (options.fast && shared_fast) {
         // The graph clustering's gene vectors and distance floor: the
-        // monolith's `fast_ncv_colors()` with its shared NCV basis.
-        if (monolith_log)
+        // one-chunk section's `fast_ncv_colors()` with its shared NCV basis.
+        if (one_chunk_log)
             spdlog::info("NCV colours (fast): using the gene vectors of the molecule clustering.");
         result.n_anchors = static_cast<int>(shared_basis->basis_ids.size());
         result.n_candidates = static_cast<std::int64_t>(result.n_anchors);
@@ -432,7 +432,7 @@ ChunkNcvFitResult fit_chunk_ncv_model(const std::string& dir, int section,
                      "spatial k={}, distance floor {:.6g}.", section, n_candidates, threshold,
                      anchors.size(), spatial_k, distance_floor);
     }
-    if (monolith_log) {
+    if (one_chunk_log) {
         spdlog::info("NCV basis anchors: selected {} molecules for basis learning.",
                      anchors.size());
     }
@@ -448,7 +448,7 @@ ChunkNcvFitResult fit_chunk_ncv_model(const std::string& dir, int section,
         return static_cast<std::size_t>(it - anchors.begin());
     };
 
-    // A one-chunk piece builds its anchor matrix directly in anchor order:
+    // A one-chunk section builds its anchor matrix directly in anchor order:
     // the general path's per-anchor column lists and the rebuilt matrix would
     // otherwise hold two extra copies of it.
     std::vector<std::vector<int>> column_genes;
@@ -573,7 +573,7 @@ ChunkNcvFitResult fit_chunk_ncv_model(const std::string& dir, int section,
     if (options.fast) {
         // The fast colours need only the anchor matrix from here: release the
         // candidate list and anchor rows before the dense projection so a
-        // one-chunk piece does not peak above the full piece.
+        // one-chunk section does not peak above the full section.
         std::vector<NcvAnchorCandidate>().swap(anchors);
         std::vector<double>().swap(anchor_confidence);
         std::vector<std::int64_t>().swap(one_chunk_anchor_rows);
@@ -609,7 +609,7 @@ ChunkNcvFitResult fit_chunk_ncv_model(const std::string& dir, int section,
 }
 
 // ============================================================================
-// The fast colours of a chunked piece
+// The fast colours of a chunked section
 // ============================================================================
 
 namespace {
@@ -752,10 +752,10 @@ ChunkNcvColorsResult apply_chunk_ncv_colors(const std::string& dir, int section,
     result.sample_rows = std::min<std::int64_t>(result.core_rows, kFastNcvLabSample);
     Eigen::MatrixXf sample;
     std::int64_t n_sample = 0;
-    // A one-chunk single-section piece is the old monolith's run: its Lab map
+    // A one-chunk section has: its Lab map
     // sampled the averaged coordinates in the chunk's processing (spatial)
     // order, before they were scattered to the store's row order. A cut or
-    // multi-section piece keeps the chunk line's store-order sample.
+    // multi-section section keeps the chunk line's store-order sample.
     if (chunks.size() == 1 && store.meta().sections.size() == 1) {
         const ChunkStoreChunk& chunk = chunks.front();
         const ChunkProcessingRowOrder order = load_chunk_processing_row_order(

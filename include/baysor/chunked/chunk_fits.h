@@ -1,10 +1,10 @@
 #pragma once
 
-// Phase 1 of a chunked piece and the shared fits: the k-th neighbour
+// Phase 1 of a chunked section and the shared fits: the k-th neighbour
 // distances and the unfiltered graph of every chunk, the exact global
 // quantiles from their histograms, the synchronous noise EM over the chunks,
-// the piece's initial-cell centres, the MRF profile fit, the NCV colour fit
-// and the piece's shared parameters.
+// the section's initial-cell centres, the MRF profile fit, the NCV colour fit
+// and the section's shared parameters.
 //
 // Phase 1 is today's confidence stage up to the fit: for every chunk, the
 // k-th neighbour distance of every molecule and the unfiltered neighbour graph
@@ -12,20 +12,20 @@
 // `chunk-<id>.nbr` next to the chunk so that the EM passes -- and later the
 // segmentation -- do not recompute it. The lengths are in the chunk's
 // normalised coordinates (the divisor `normalize_points_inplace` applied),
-// i.e. bitwise what the monolith's graph has, together with the factor itself
-// so that a reader can put the piece's chunks on one scale.
+// i.e. bitwise what the one-chunk section's graph has, together with the factor itself
+// so that a reader can put the section's chunks on one scale.
 //
 // The graph thresholds and the noise model's start quantiles are exact: the
 // histograms over the core molecules' distances and the canonical edges' log
-// lengths (each undirected edge of the piece once: the edge is counted by the
+// lengths (each undirected edge of the section once: the edge is counted by the
 // chunk that owns its smaller input row) are refined to full precision by a
 // second look at the bins that hold the quantiles.
 //
 // The noise model is today's two-component EM over a list of blocks
 // (noise_blocks.h): one pass over the chunks per iteration, one global
-// M-step. The graph thresholds of the GlobalParams file are the monolith's:
+// M-step. The graph thresholds of the GlobalParams file are the one-chunk section's:
 // the long-edge threshold (median + 2 MAD of the log lengths) and the 30 %
-// quantile of the kept lengths, in the normalised units of the piece's
+// quantile of the kept lengths, in the normalised units of the section's
 // `normalization_factor`, so that an injecting run gets the same length in
 // micrometres (see global_params.h).
 
@@ -58,7 +58,7 @@ struct ChunkPhase1Info {
     double z_min = 0, z_max = 0;
     bool has_z = false;
     /// Core molecules per prior label (index = label, 0 = unassigned), for the
-    /// piece's prior-aware n_cells_init.
+    /// section's prior-aware n_cells_init.
     std::vector<std::int64_t> prior_counts;
     double seconds = 0;
     /// The duplicate points the confidence stage's jitter moved.
@@ -84,18 +84,18 @@ std::string chunk_mrf_fit_graph_path(const std::string& dir, int chunk_id);
 std::string chunk_noise_cache_path(const std::string& dir, int chunk_id);
 std::string chunk_mrf_probabilities_path(const std::string& dir, int chunk_id);
 std::string chunk_labels_path(const std::string& dir, int chunk_id);
-/// `centres-<component>.bin` of a shared piece with several chunks: the
-/// initial cell centres a monolith run of the piece places (see
-/// `PieceCentre`). A piece of one chunk has none (it selects them itself, as
-/// the monolith does).
+/// `centres-<section>.bin` of a shared section with several chunks: the
+/// initial cell centres a one-chunk section run of the section places (see
+/// `PieceCentre`). A section of one chunk has none (it selects them itself, as
+/// a one-chunk section does).
 std::string chunk_section_centres_path(const std::string& dir, int section);
-/// `<store>/global-params-<component>.json` (the piece's parameters).
+/// `<store>/global-params-<section>.json` (the section's parameters).
 std::string chunk_section_params_path(const std::string& dir, int section);
 
 /// The chunk's unfiltered graph as phase 1 wrote it, in the chunk's processing
 /// order: the confidence adjacency (the one graph stage the run builds). The
 /// lengths are in the chunk's normalised units and `normalization_factor` is
-/// the divisor they refer to, so a reader applies the piece's `GraphParams`
+/// the divisor they refer to, so a reader applies the section's `GraphParams`
 /// with the same ratio the fits use.
 struct ChunkEdgeFile {
     std::int64_t n_rows = 0;
@@ -147,24 +147,24 @@ std::vector<ChunkPhase1Info> write_chunk_phase1(const std::string& dir,
                                                 const std::vector<int>& chunk_ids,
                                                 int nn_id);
 
-/// The piece's normalisation factor from the chunks' bounding boxes: the
-/// divisor the monolith's `normalize_points_inplace` would apply to the whole
-/// piece (`1.1 x` the largest side of its bounding box, 1.0 for a point).
+/// The section's normalisation factor from the chunks' bounding boxes: the
+/// divisor the one-chunk section's `normalize_points_inplace` would apply to the whole
+/// section (`1.1 x` the largest side of its bounding box, 1.0 for a point).
 double section_normalization_factor(const std::vector<ChunkPhase1Info>& chunks);
 
 /// The exact global quantiles the fits need.
 struct ChunkQuantiles {
     double q10 = 0.0;  ///< 10 % of the core molecules' k-th neighbour distances
     double q90 = 0.0;
-    /// Long-edge filter threshold (log10 of the piece-normalised length).
+    /// Long-edge filter threshold (log10 of the section-normalised length).
     double long_edge_threshold_log = 0.0;
-    /// 30 % quantile of the kept edges (piece-normalised), the segmentation
+    /// 30 % quantile of the kept edges (section-normalised), the segmentation
     /// graph's min_edge_length.
     double min_edge_length = 0.0;
-    /// 30 % quantile of the unfiltered edges (piece-normalised), the noise
+    /// 30 % quantile of the unfiltered edges (section-normalised), the noise
     /// model's graph weight scale.
     double noise_min_edge_length = 0.0;
-    double normalization_factor = 1.0;  ///< the piece's
+    double normalization_factor = 1.0;  ///< the section's
     std::int64_t n_distances = 0;
     std::int64_t n_edges = 0;
     std::int64_t n_kept_edges = 0;
@@ -174,9 +174,9 @@ struct ChunkQuantiles {
 
 /// Build the histograms of the phase-1 files and refine every quantile to full
 /// precision. Only the core molecules' distances and the canonical edges (each
-/// piece edge once) count. `piece_factor` is the normalisation factor the
+/// section edge once) count. `piece_factor` is the normalisation factor the
 /// quantiles are expressed in; the chunk values are multiplied by (chunk
-/// factor / piece factor), which is exactly 1.0 for a piece that fits one
+/// factor / section factor), which is exactly 1.0 for a section that fits one
 /// chunk.
 ChunkQuantiles compute_chunk_quantiles(const std::string& dir,
                                        const std::vector<ChunkPhase1Info>& chunks,
@@ -232,9 +232,9 @@ struct ChunkFitOptions {
     double tolerance = 0.005;
     int min_molecules_per_cell = 50;   ///< for n_cells_init
     int min_molecules_per_gene = 1;    ///< recorded in the parameters
-    double scale = -1.0;               ///< the piece's scale (store / options)
+    double scale = -1.0;               ///< the section's scale (store / options)
     std::string scale_std;             ///< the run's scale_std spelling
-    int n_cells_init = 0;              ///< --n-cells-init; 0 = infer per piece
+    int n_cells_init = 0;              ///< --n-cells-init; 0 = infer per section
     /// The MRF cluster fit: method, cluster count and EM controls. A
     /// method other than MRF, or n_clusters <= 1, fits no profiles.
     ClusterMethod cluster_method = ClusterMethod::Mrf;
@@ -242,8 +242,8 @@ struct ChunkFitOptions {
     double cluster_tolerance = 0.01;
     double cluster_mrf_weight = 1.0;
     int cluster_max_iters = -1;
-    /// The graph clustering options (Louvain/Leiden); one-chunk pieces run the
-    /// monolith's clustering on the loaded chunk and share its NCV basis.
+    /// The graph clustering options (Louvain/Leiden); one-chunk sections run the
+    /// one-chunk section's clustering on the loaded chunk and share its NCV basis.
     double cluster_resolution = 1.0;
     int cluster_graph_k = 15;
     int cluster_spatial_k = 0;
@@ -266,17 +266,17 @@ struct ChunkFitOptions {
     /// EM loops' residency is the fill rule of chunks.h: the probabilities
     /// first, then whole chunks' graphs and inputs (or `.nzg` caches), within
     /// `limit - 0.5 GiB - the retained baseline (3 B per planned core+halo row
-    /// of a cut piece) - one streamed chunk`. It depends on the limit and the
+    /// of a cut section) - one streamed chunk`. It depends on the limit and the
     /// model alone, so the same plan chooses the same residency on every
     /// machine.
     std::int64_t memory_limit_bytes = std::int64_t{6} << 30;
     /// Keep the MRF probability files after the fit (they are scratch).
     bool keep_probabilities = false;
-    /// Fit and store the piece's shared NCV colour model (the run did not ask
+    /// Fit and store the section's shared NCV colour model (the run did not ask
     /// for --skip-ncv-color).
     bool ncv = true;
     /// `--ncv-method fast`: fit the fast colours' gene vectors, gene
-    /// coordinates and the piece-wide calibration of T (no anchor UMAP).
+    /// coordinates and the section-wide calibration of T (no anchor UMAP).
     bool ncv_fast = false;
     int ncv_spatial_k = 0;          ///< 0 = the automatic k
     int ncv_basis_sample_size = 100000;
@@ -286,19 +286,19 @@ struct ChunkFitOptions {
     bool verbose = false;
     bool log = true;
     /// Test-only: when set, the MRF fit appends the profiles it enters every
-    /// iteration with (the monolith's `recorded_trajectory`). The fit does
+    /// iteration with (the one-chunk section's `recorded_trajectory`). The fit does
     /// not record or store a trajectory otherwise.
     std::vector<Eigen::MatrixXd>* recorded_trajectory = nullptr;
 };
 
-/// One initial cell centre of a piece: the molecule's input row and its
-/// rank in the monolith's selection (the order of the initial cells).
+/// One initial cell centre of a section: the molecule's input row and its
+/// rank in the one-chunk section's selection (the order of the initial cells).
 struct SectionCentre {
     std::int64_t input_row = 0;
     std::int64_t rank = 0;
 };
 
-/// The centres of `centres-<component>.bin`, sorted by input row.
+/// The centres of `centres-<section>.bin`, sorted by input row.
 std::vector<SectionCentre> read_section_centres(const std::string& path);
 
 /// Result of one profile fit over a list of chunks (shared section or one chunk).
@@ -353,7 +353,7 @@ struct ChunkSectionFit {
     int ncv_anchors = 0;
     std::int64_t ncv_candidates = 0;
     bool ncv_fitted = false;
-    /// The optional NCV stage failed (logged as the monolith's optional stage);
+    /// The optional NCV stage failed (logged as the one-chunk section's optional stage);
     /// the section is segmented without colours and the run exits with code 3.
     bool ncv_failed = false;
     /// The noise fit's I/O: the graph caches, distances and probabilities.
@@ -374,7 +374,7 @@ struct ChunkSectionFit {
 
 /// The dense gene-pair matrix of the ICA start, summed over the core
 /// molecules of `chunks` and normalised exactly as today's
-/// pairwise_gene_spatial_cor() does. Throws when the piece has more genes than
+/// pairwise_gene_spatial_cor() does. Throws when the section has more genes than
 /// `dense_whitening_max_genes` (use the sparse path of the fit instead). This
 /// is the small-gene path of the fit and the single-chunk control's handle on
 /// the summed matrix.
@@ -391,22 +391,22 @@ Eigen::SparseMatrix<double> chunk_gene_pair_matrix_sparse(
 
 /// Phase 1, the far distances, the exact quantiles, the noise EM, the
 /// confidence, the initial cell centres, the MRF profile fit, the NCV colour
-/// fit and the parameters of one chunked component. Writes the piece's
-/// `global-params-<component>.json` into `dir` and the final confidence of every
+/// fit and the parameters of one chunked section. Writes the section's
+/// `global-params-<section>.json` into `dir` and the final confidence of every
 /// row to `chunk-<id>.conf`.
 ChunkSectionFit fit_chunk_section(const std::string& dir, int section,
                                       const ChunkFitOptions& options);
 
-/// `<store>/fits.json`: every piece and chunk the fits measured (the fitted
+/// `<store>/fits.json`: every section and chunk the fits measured (the fitted
 /// model, the quantiles, n_cells_init, the per-chunk core/halo counts and the
 /// phase timings).
 void write_chunk_fits_json(const std::string& dir, const std::vector<ChunkSectionFit>& fits);
 
 
-/// The n_cells_init a run computes for a piece: the default from the molecule
-/// count, then the prior-aware cap of the monolith (2.25 x active prior
+/// The n_cells_init a run computes for a section: the default from the molecule
+/// count, then the prior-aware cap of a one-chunk section (2.25 x active prior
 /// segments + 2 x unassigned / -m, never below the active segments). Exposed
-/// so that a single-chunk control can be compared with the monolith exactly.
+/// so that a single-chunk control can be compared with a one-chunk section exactly.
 int section_n_cells_init(std::int64_t n_molecules,
                        const std::vector<std::int64_t>& prior_counts,
                        int min_molecules_per_cell);

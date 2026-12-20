@@ -1,8 +1,8 @@
 #pragma once
 
-// The NCV colour model of a tissue piece: the anchor basis, the UMAP
+// The NCV colour model of a tissue section: the anchor basis, the UMAP
 // interpolation fitted on its anchors, the LAB normalisation and the report
-// anchors. A chunked piece fits it once from anchors sampled over the whole
+// anchors. A chunked section fits it once from anchors sampled over the whole
 // section (fit_chunk_ncv_model()) and every chunk projects its core molecules
 // with it (project_ncv_colors()).
 //
@@ -26,7 +26,7 @@ inline float ncv_log_transform(float value) {
 
 /// The LAB normalisation of `fit_lab_normalization_params` /
 /// `apply_lab_normalization_params`, stored so that a chunk applies the
-/// piece's ranges instead of fitting its own.
+/// section's ranges instead of fitting its own.
 struct NcvLabParams {
     double l_min = 10.0;
     double l_max = 90.0;
@@ -36,7 +36,7 @@ struct NcvLabParams {
 };
 
 /// Everything a run needs to turn neighbourhood composition vectors into the
-/// piece's colours. `anchor_ids` are stable per-molecule keys (the input row
+/// section's colours. `anchor_ids` are stable per-molecule keys (the input row
 /// is not unique in every format, so the key hashes the row, coordinates and
 /// gene), in the order of the columns of `anchor_confidence`, `basis_vecs`
 /// and the fitting order. `sample_ids` are the input rows of the sampled
@@ -47,7 +47,7 @@ struct NcvColorModel {
     /// Randomized-index dimensions of the gene embedding.
     int n_components = 0;
     /// Distance floor of the neighbourhood weights, the median closest
-    /// non-zero distance of the piece's core molecules.
+    /// non-zero distance of the section's core molecules.
     double distance_floor = -1.0;
 
     /// Basis anchors and their vectors (`n_components` x `anchor_ids.size()`).
@@ -82,11 +82,11 @@ struct NcvColorModel {
     Eigen::MatrixXd interp_anchor_emb;
     NcvLabParams lab;
 
-    /// The fast colours of a chunked piece (--ncv-method fast): the gene
+    /// The fast colours of a chunked section (--ncv-method fast): the gene
     /// coordinates (3 x genes, a UMAP or PCA of the gene vectors), which genes
-    /// they hold, the calibrated number of averaging rounds, and the piece's
+    /// they hold, the calibrated number of averaging rounds, and the section's
     /// calibrated spreads. The averaging itself runs per chunk (over core +
-    /// halo); the Lab map is fitted once over the piece after the chunks'
+    /// halo); the Lab map is fitted once over the section after the chunks'
     /// averaged coordinates are written (see chunk_ncv.h). `gene_emb_t` holds
     /// the fast gene vectors (k_g = spatial_k).
     bool fast = false;
