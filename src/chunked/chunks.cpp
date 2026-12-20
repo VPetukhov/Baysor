@@ -3593,9 +3593,7 @@ std::int64_t estimated_scratch_bytes(const ChunkPlan& plan, std::int64_t record_
     // the count matrices are written straight into the piece's output, not
     // into the scratch). A file-mode fit's probability files are smaller than
     // the caches and are released before the segmentation.
-    // The store is charged the records plus the historical 4 B/row gene side
-    // file and header, so the estimate (a quoted output) stays as it was.
-    std::int64_t bytes = rows * (record_bytes + 4);
+    std::int64_t bytes = rows * record_bytes;
     bytes += (rows + edges) * 17;                     // .nbr: 17 B per row and per edge
     // The half lists of the two caches (.nzg, .mrfg): a 4 B id per half-edge,
     // one unit-weight bit per 64 of them and a double for the quarter of the
@@ -4147,12 +4145,7 @@ ChunkStoreMeta write_chunk_store(const ChunkPlan& plan, const ChunkScanSpec& spe
     for (int k = 1; k <= n_chunks; ++k) {
         OutChunk& o = out[idx(k)];
         o.file->commit();
-        // The run_info figure of a chunk keeps its old charged size (the store
-        // header and the removed gene side file included), so that the
-        // outputs of a resumed or fresh run stay byte-identical; the files on
-        // disk hold the records only and are smaller.
-        const std::int64_t chunk_scratch =
-            128 + o.n_rows * meta.record_bytes + 24 + o.n_rows * 4;
+        const std::int64_t chunk_scratch = o.n_rows * meta.record_bytes;
         scratch += chunk_scratch;
         meta.chunks[idx(k - 1)].core_rows = o.n_core;
         meta.chunks[idx(k - 1)].halo_rows = o.n_rows - o.n_core;
@@ -4542,7 +4535,6 @@ nlohmann::ordered_json chunk_block_json(const ChunkPlan& plan, const ChunkStoreM
         sections.push_back({{"id", cid}, {"chunks", chunks}});
     }
     nlohmann::ordered_json block = {
-        {"enabled", true},
         {"molecule_budget", plan.params.molecule_budget},
         {"target_molecules", plan.params.target_molecules},
         {"row_budget", plan.params.row_budget},

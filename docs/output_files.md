@@ -401,7 +401,7 @@ top-level `chunks` block before `map`. A single one-chunk section (every section
 holds one chunk) has no `chunks` block and no plan notes.
 
 ```json
-"chunks": {"enabled":true, "molecule_budget":16000000, "target_molecules":14400000,
+"chunks": {"molecule_budget":16000000, "target_molecules":14400000,
   "row_budget":19685266, "split_chunks":0, "split_rounds":0,
   "bin_um":16.0, "halo_um":20.3,
   "halo_bins":3, "margin_bins":6, "n_chunks":78,
@@ -460,7 +460,7 @@ model and printed by `--dry-run` and stored as `predicted_peak_bytes_whole` in
 `sections.json`):
 
 ```json
-"chunks": {"enabled":true, "molecule_budget":16000000, "bin_um":16.0,
+"chunks": {"molecule_budget":16000000, "bin_um":16.0,
   "halo_um":20.3, "sections":[{"id":1,"chunks":[{"id":1,"local_id":1,
   "core_molecules":15989566,"halo_molecules":3301164,...}]}], "notes":[]}
 ```
