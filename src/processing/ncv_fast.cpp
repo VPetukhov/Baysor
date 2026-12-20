@@ -214,7 +214,7 @@ FastNcvGeneCoordinates fast_ncv_gene_coordinates(
 
     Eigen::MatrixXd emb = Eigen::MatrixXd::Zero(3, result.n_used);
     if (result.n_used >= kFastNcvMinUmapGenes) {
-        emb = umap_embed(unit, 3, /*n_neighbors=*/15, /*n_epochs=*/200, seed, /*spread=*/2.0);
+        emb = umap_embed(unit, 3, /*n_neighbors=*/15, seed);
     } else if (result.n_used > 1) {
         result.pca = true;
         const Eigen::VectorXd mean = unit.rowwise().mean();

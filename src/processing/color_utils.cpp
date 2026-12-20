@@ -373,10 +373,11 @@ NcvColorModel finalize_ncv_color_model(
     for (int i = 0; i < n_sample; ++i) sample_vecs.col(i) = anchor_vecs.col(selection.sample_ids[i]);
     // UMAP with spread 2, which separates the colours better than umappp's 1.
     Eigen::MatrixXd sample_vecs_d = sample_vecs.cast<double>();
-    Eigen::MatrixXd sample_emb = umap_embed(sample_vecs_d, 3, graph_k, 200, seed, 2.0);
-
+    Eigen::MatrixXd sample_emb;
     if (include_report_umap) {
-        Eigen::MatrixXd sample_umap2d = umap_embed(sample_vecs_d, 2, graph_k, 200, seed, 2.0);
+        auto embeddings = umap_embeddings(sample_vecs_d, {3, 2}, graph_k, seed);
+        sample_emb = std::move(embeddings[0]);
+        const Eigen::MatrixXd& sample_umap2d = embeddings[1];
         model.sample_ids.resize(static_cast<std::size_t>(n_sample));
         model.sample_umap_x.resize(static_cast<std::size_t>(n_sample));
         model.sample_umap_y.resize(static_cast<std::size_t>(n_sample));
@@ -386,6 +387,8 @@ NcvColorModel finalize_ncv_color_model(
             model.sample_umap_x[static_cast<std::size_t>(i)] = sample_umap2d(0, i);
             model.sample_umap_y[static_cast<std::size_t>(i)] = sample_umap2d(1, i);
         }
+    } else {
+        sample_emb = umap_embed(sample_vecs_d, 3, graph_k, seed);
     }
 
     fit_ncv_interpolation_model(sample_vecs, sample_emb, n_pca_dims, graph_k, model);
