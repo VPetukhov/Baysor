@@ -671,18 +671,21 @@ void expect_monolith_initial_cells(double quantum) {
         EXPECT_EQ(mono.y[i], init.centers(static_cast<Eigen::Index>(r), 1)) << "rank " << r;
     }
 
-    // Each chunk starts from the centres among its core and halo rows.
+    // Each chunk starts from the centres among its core and halo rows (the
+    // runner finds them): every centre is a core row of exactly one chunk.
+    std::map<std::int64_t, int> core_hits;
     for (const auto& chunk : fit.chunks) {
-        MoleculeData data = store.load_chunk(chunk.chunk_id);
-        int count = 0;
-        for (std::int64_t row : data.input_row) {
+        MoleculeData data = store.load_chunk(chunk.chunk_id, &core);
+        for (std::size_t k = 0; k < data.input_row.size(); ++k) {
+            const std::int64_t row = data.input_row[k];
             const auto it = std::lower_bound(
                 centres.begin(), centres.end(), row,
                 [](const SectionCentre& c, std::int64_t v) { return c.input_row < v; });
-            if (it != centres.end() && it->input_row == row) ++count;
+            if (it != centres.end() && it->input_row == row && core[k]) ++core_hits[row];
         }
-        EXPECT_EQ(chunk.n_cells_init, std::max(count, 1)) << "chunk " << chunk.chunk_id;
     }
+    EXPECT_EQ(core_hits.size(), centres.size());
+    for (const auto& [row, hits] : core_hits) EXPECT_EQ(hits, 1) << "centre row " << row;
 }
 
 }  // namespace

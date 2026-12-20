@@ -32,6 +32,11 @@ All notable changes to the C++ line of Baysor are documented here.
   halo of each chunk grows from its occupied bins only, so a prior no longer
   inflates the predicted halo rows and splits chunks that fit.
 
+- **A chunk without a confident molecule starts from one cell.** In a section
+  cut into several chunks, such a chunk started from another chunk's cell
+  count; the initial cells are no longer counted in an extra pass over the
+  section's rows.
+
 ### Added
 
 - **Resume from the chunk scratch and `--resume`.** Every run keeps its

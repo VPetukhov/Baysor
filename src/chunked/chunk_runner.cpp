@@ -127,9 +127,9 @@ void check_expected_entries(const std::string& path, const ChunkSegMeta& h,
 
 /// The per-chunk fields of fits.json: `n_cells_init` and the duplicate points
 /// the confidence stage's jitter moved (the BMM loop consumes their draws). A
-/// chunk of several chunks starts from the section's centres and its own count
-/// replaces `n_cells_init` (see segment_one); a section of one chunk selects its
-/// cells itself, exactly as the monolith does, and this is its count.
+/// chunk of a section with centres starts from the centres among its rows (see
+/// segment_one); a section of one chunk selects its cells itself, exactly as
+/// the monolith does, and `n_cells_init` is its count.
 struct ChunkFitsFields {
     int n_cells_init = 0;
     int jittered_points = 0;
@@ -225,12 +225,16 @@ public:
             throw std::runtime_error("chunk runner: section " + std::to_string(section) +
                                      " has no n_cells_init in fits.json");
         }
-        params.n_cells = n_cells;
         params.scale = params.params.scale > 0 ? params.params.scale : options.scale;
         params.scale_std = !params.params.scale_std.empty() ? params.params.scale_std
                                                           : options.scale_std;
         const std::string centres_path = chunk_section_centres_path(dir, section);
-        if (has_file(centres_path)) centres = read_section_centres(centres_path);
+        const bool has_centres = has_file(centres_path);
+        centres = has_centres ? read_section_centres(centres_path)
+                              : std::vector<SectionCentre>{};
+        // A chunk of a section with centres that holds none of them starts
+        // from one cell of its own.
+        params.n_cells = has_centres ? 1 : n_cells;
         for (const auto& c : meta.sections) {
             if (c.id == section) is_3d_ = c.is_3d;
         }
@@ -678,9 +682,9 @@ ChunkSegResult segment_one(const std::string& dir, const ChunkStore& store,
     // and consume the duplicate-point jitter draws the monolith's confidence
     // stage made before its loop.
     BmmStageParams stage_params;
-    // The chunk's initial cells: the section's centres among its rows (their
-    // count is the chunk's `n_cells_init`), or the section's own count for a
-    // section that selected no centres (one chunk, exactly as the monolith).
+    // The chunk's initial cells: the section's centres among its rows, one cell
+    // for a chunk without any, or the section's own count for a section that
+    // selected no centres (one chunk, exactly as the monolith).
     stage_params.n_cells = in.centre_ids.empty() ? params.n_cells
                                                  : static_cast<int>(in.centre_ids.size());
     stage_params.scale = params.scale;
