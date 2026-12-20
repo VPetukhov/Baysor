@@ -221,10 +221,7 @@ struct ChunkFitChunk {
     std::uint64_t nbr_digest = 0;
     std::uint64_t confidence_digest = 0;
     std::uint64_t labels_digest = 0;
-    int iterations = 0;
-    int profile_iterations = 0;  ///< MRF EM iterations of the piece/chunk
     double normalization_factor = 1.0;
-    NoiseParams noise;
 };
 
 struct ChunkFitOptions {
@@ -264,14 +261,14 @@ struct ChunkFitOptions {
     /// The same decision for the noise fit's graph and distances: -1
     /// automatic, 0 files, 1 resident across the noise EM iterations.
     int noise_graphs_in_memory = -1;
-    /// The run's `--memory-limit` (0 = none). The EM loops' residency is the
-    /// fill rule of chunks.h: the probabilities first, then whole chunks'
-    /// graphs and inputs (or `.nzg` caches), within `limit - 0.5 GiB - the
-    /// retained baseline (3 B per planned core+halo row of a cut piece) - one
-    /// streamed chunk`. It depends on the limit and the model alone, so the
-    /// same plan chooses the same residency on every machine; without a limit
-    /// the fill rule uses half of the memory available.
-    std::int64_t memory_limit_bytes = 0;
+    /// The run's `--memory-limit` (the default 6 GiB; must be positive). The
+    /// EM loops' residency is the fill rule of chunks.h: the probabilities
+    /// first, then whole chunks' graphs and inputs (or `.nzg` caches), within
+    /// `limit - 0.5 GiB - the retained baseline (3 B per planned core+halo row
+    /// of a cut piece) - one streamed chunk`. It depends on the limit and the
+    /// model alone, so the same plan chooses the same residency on every
+    /// machine.
+    std::int64_t memory_limit_bytes = std::int64_t{6} << 30;
     /// Keep the MRF probability files after the fit (they are scratch).
     bool keep_probabilities = false;
     /// Fit and store the piece's shared NCV colour model (the run did not ask
@@ -316,6 +313,7 @@ struct ChunkSectionFit {
     int noise_resident_chunks = 0;
     int noise_resident_probability_chunks = 0;
     std::int64_t noise_resident_bytes = 0;
+    int noise_iterations = 0;
     std::int64_t n_molecules = 0;  ///< core molecules of the piece
     int n_cells_init = 0;          ///< the piece's
     /// The piece's parameters, shared by its chunks.

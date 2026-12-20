@@ -407,6 +407,17 @@ TEST(ChunkFits, ExactQuantilesMatchTheMonolith) {
     EXPECT_EQ(q.n_edges, static_cast<std::int64_t>(mono.unfiltered_lengths.size()));
 }
 
+TEST(ChunkFits, ANonPositiveMemoryLimitIsRejected) {
+    TempDir dir("chunk_zero_limit");
+    const StoreFixture fixture = build_store(dir, 3, 60.0, /*single_chunk=*/true,
+                                             /*halo_um=*/100.0, /*budget=*/1);
+    ChunkFitOptions opts = fit_options(10);
+    opts.memory_limit_bytes = 0;
+    EXPECT_THROW(fit_chunk_section(fixture.store, 1, opts), std::invalid_argument);
+    opts.memory_limit_bytes = -1;
+    EXPECT_THROW(fit_chunk_section(fixture.store, 1, opts), std::invalid_argument);
+}
+
 TEST(ChunkFits, SingleChunkReproducesTheMonolithParamsAndConfidences) {
     TempDir dir("chunk_single");
     const StoreFixture fixture = build_store(dir, 3, 60.0, /*single_chunk=*/true,
@@ -519,7 +530,7 @@ TEST(ChunkFits, NoiseCacheStorageModesAgreeAndReportTheirIo) {
     ASSERT_TRUE(resident_noise.has_value());
     ASSERT_TRUE(file_noise.has_value());
     expect_noise_bitwise(*resident_noise, *file_noise, "noise cache storage");
-    EXPECT_EQ(resident_fit.chunks.front().iterations, file_fit.chunks.front().iterations);
+    EXPECT_EQ(resident_fit.noise_iterations, file_fit.noise_iterations);
     EXPECT_TRUE(resident_fit.noise_graphs_in_memory);
     EXPECT_FALSE(file_fit.noise_graphs_in_memory);
     EXPECT_EQ(resident_fit.noise_bytes_per_iteration, 0);
@@ -532,7 +543,7 @@ TEST(ChunkFits, NoiseCacheStorageModesAgreeAndReportTheirIo) {
         cache_bytes += static_cast<std::int64_t>(
             std::filesystem::file_size(chunk_noise_cache_path(fixture.store, chunk.chunk_id), ec));
     }
-    const std::int64_t iterations = file_fit.chunks.front().iterations;
+    const std::int64_t iterations = file_fit.noise_iterations;
     EXPECT_EQ(file_fit.noise_bytes_per_iteration, cache_bytes)
         << "rows=" << rows << " blocks=" << file_fit.chunks.size() << " iters=" << iterations;
     EXPECT_EQ(file_fit.noise_bytes_read, cache_bytes * iterations);
@@ -573,9 +584,8 @@ TEST(ChunkFits, SharedSectionCellsAreSplitOverTheChunks) {
         core_sum += chunk.core_rows;
         cells_sum += chunk.n_cells_init;
         EXPECT_GE(chunk.n_cells_init, 1);
-        // Every chunk has the piece's model in the shared mode.
-        expect_noise_bitwise(chunk.noise, *fit.params.noise, "shared chunk model");
     }
+    ASSERT_TRUE(fit.params.noise.has_value());
     EXPECT_EQ(core_sum, fit.n_molecules);
     // A chunk starts from the piece's initial cells among its core and halo
     // rows: every centre is in exactly one core, the halos repeat some.
@@ -1089,7 +1099,7 @@ TEST(MrfChunks, TheCacheStoresTheImageAndItsCounts) {
         const std::string path = chunk_mrf_fit_graph_path(fixture.store, info.chunk_id);
         std::ifstream in(path, std::ios::binary);
         ASSERT_TRUE(in) << path;
-        std::vector<char> header(232, '\0');
+        std::vector<char> header(168, '\0');
         in.read(header.data(), static_cast<std::streamsize>(header.size()));
         ASSERT_TRUE(in) << path;
         auto at_i64 = [&](std::size_t off) {
@@ -1098,30 +1108,30 @@ TEST(MrfChunks, TheCacheStoresTheImageAndItsCounts) {
             return v;
         };
         const std::int32_t version = static_cast<std::int32_t>(at_i64(12));
-        const std::int64_t n_rows = at_i64(40);
-        const std::int64_t n_edges = at_i64(48);
-        const std::int64_t file_bytes = at_i64(88);
-        const std::int64_t index_bytes = at_i64(104);
-        const std::int64_t n_weights = at_i64(128);
-        const std::int64_t max_degree = at_i64(136);
-        const std::int64_t core_offset = at_i64(144);
-        const std::int64_t core_bytes = at_i64(152);
-        const std::int64_t records_offset = at_i64(160);
-        const std::int64_t records_bytes = at_i64(168);
-        const std::int64_t words_offset = at_i64(176);
-        const std::int64_t words_bytes = at_i64(184);
-        const std::int64_t slots_offset = at_i64(192);
-        const std::int64_t slots_bytes = at_i64(200);
-        const std::int64_t table_offset = at_i64(208);
-        const std::int64_t table_bytes = at_i64(216);
-        const std::int64_t end_offset = at_i64(224);
+        const std::int64_t n_rows = at_i64(24);
+        const std::int64_t n_edges = at_i64(32);
+        const std::int64_t index_bytes = at_i64(40);
+        const std::int64_t n_weights = at_i64(64);
+        const std::int64_t max_degree = at_i64(72);
+        const std::int64_t core_offset = at_i64(80);
+        const std::int64_t core_bytes = at_i64(88);
+        const std::int64_t records_offset = at_i64(96);
+        const std::int64_t records_bytes = at_i64(104);
+        const std::int64_t words_offset = at_i64(112);
+        const std::int64_t words_bytes = at_i64(120);
+        const std::int64_t slots_offset = at_i64(128);
+        const std::int64_t slots_bytes = at_i64(136);
+        const std::int64_t table_offset = at_i64(144);
+        const std::int64_t table_bytes = at_i64(152);
+        const std::int64_t end_offset = at_i64(160);
+        const std::int64_t file_bytes = end_offset;
         EXPECT_EQ(version, 1) << path;
         EXPECT_EQ(n_rows, info.rows) << path;
         EXPECT_GT(n_edges, 0) << path;
         EXPECT_GE(index_bytes, 2) << path;
         EXPECT_LE(index_bytes, 4) << path;
         EXPECT_GT(max_degree, 0) << path;
-        EXPECT_EQ(core_offset, 232) << path;
+        EXPECT_EQ(core_offset, 168) << path;
         EXPECT_EQ(core_bytes, (n_rows + 7) / 8) << path;
         EXPECT_EQ(records_offset, core_offset + core_bytes) << path;
         const std::int64_t blocks = (n_rows + 15) / 16;
@@ -1247,10 +1257,10 @@ TEST(MrfChunks, ProfileAndNoiseLogEveryIterationWithoutVerbose) {
         EXPECT_LE(frac, 1.0);
     }
     ASSERT_FALSE(fit.chunks.empty());
-    ASSERT_GT(fit.chunks.front().iterations, 0);
+    ASSERT_GT(fit.noise_iterations, 0);
     EXPECT_EQ(count("Profile iteration "), static_cast<std::size_t>(fit.profile_iterations));
     EXPECT_EQ(count("Noise iteration "),
-              static_cast<std::size_t>(fit.chunks.front().iterations));
+              static_cast<std::size_t>(fit.noise_iterations));
     EXPECT_NE(logs.find("MB read"), std::string::npos) << logs;
     EXPECT_NE(logs.find("GB read"), std::string::npos) << logs;
     // The MRF loop now finishes through the progress bar, which logs the
