@@ -1358,71 +1358,6 @@ DatasetSummary summarize_dataset(const std::string& path, const MoleculeInputOpt
 // Main loading function
 // ============================================================================
 
-namespace {
-
-/// Prior labels of the loaded molecules: a provisional id per distinct label
-/// while the rows are read (0 = unassigned), numbered at the end in lexical
-/// order of the labels.
-class PriorLabels {
-public:
-    explicit PriorLabels(std::string unassigned_label) : unassigned_label_(std::move(unassigned_label)) {}
-
-    int add(const TableRow& r) {
-        if (r.has_prior_id) {
-            // Keyed by the 64-bit id: no string per molecule, adjacent ids
-            // above 2^53 stay distinct.
-            if (r.prior_id == std::numeric_limits<std::uint64_t>::max()) return 0;
-            auto it = by_id_.find(r.prior_id);
-            if (it == by_id_.end()) it = by_id_.emplace(r.prior_id, provisional(atera_cell_label(r.prior_id))).first;
-            return it->second;
-        }
-        return r.has_prior ? provisional(r.prior) : 0;
-    }
-
-    /// Number the labels of `labels` (provisional ids) 1..N in lexical order
-    /// and zero those with fewer than `min_molecules_per_segment` molecules.
-    void finish(std::vector<int>& labels, int min_molecules_per_segment) const {
-        std::vector<std::int64_t> counts(names_.names().size() + 1, 0);  // [0]: unassigned
-        for (int l : labels) ++counts[static_cast<std::size_t>(l)];
-        std::vector<int> present;
-        for (std::size_t k = 1; k < counts.size(); ++k) {
-            if (counts[k] > 0) present.push_back(static_cast<int>(k));
-        }
-        const auto& names = names_.names();
-        std::sort(present.begin(), present.end(),
-                  [&](int a, int b) { return names[static_cast<std::size_t>(a - 1)] < names[static_cast<std::size_t>(b - 1)]; });
-        std::vector<int> final_id(counts.size(), 0);
-        for (std::size_t rank = 0; rank < present.size(); ++rank) {
-            const auto k = static_cast<std::size_t>(present[rank]);
-            final_id[k] = counts[k] >= min_molecules_per_segment ? static_cast<int>(rank) + 1 : 0;
-        }
-        for (int& l : labels) l = final_id[static_cast<std::size_t>(l)];
-        const std::int64_t unassigned = counts[0];
-        if (unassigned == 0) {
-            spdlog::warn("No unassigned molecules found in the prior segmentation. Did you specify the "
-                         "unassigned label correctly ('{}')?", unassigned_label_);
-        }
-        spdlog::info("Parsed {} prior segments ({} unassigned molecules)", present.size(), unassigned);
-    }
-
-private:
-    int provisional(std::string_view name) {
-        const int k = names_.find_or_add(name);
-        if (static_cast<std::size_t>(k) >= assigned_.size()) {
-            assigned_.push_back(!is_unassigned_prior_value(names_.names()[static_cast<std::size_t>(k)],
-                                                           unassigned_label_));
-        }
-        return assigned_[static_cast<std::size_t>(k)] ? k + 1 : 0;
-    }
-
-    std::string unassigned_label_;
-    StringInterner names_;
-    std::vector<bool> assigned_;
-    std::unordered_map<std::uint64_t, int> by_id_;
-};
-
-} // namespace
-
 // The converter spells packed cell IDs as signed int64; use the same decimal
 // spelling without a double (adjacent IDs above 2^53 must stay distinct).
 std::string atera_cell_label(std::uint64_t id) {
@@ -1432,15 +1367,10 @@ std::string atera_cell_label(std::uint64_t id) {
 
 MoleculeData load_molecules(
     const std::string& path,
-    const MoleculeInputOptions& opts,
-    const PriorInputOptions& prior_opts
+    const MoleculeInputOptions& opts
 ) {
     MoleculeTable table(path, opts);
-    const bool with_prior = prior_opts.type == PriorInputType::Column && !prior_opts.column_name.empty();
     ScanColumns columns;
-    columns.prior_column = with_prior ? prior_opts.column_name : "";
-    columns.prior_fov_column = prior_opts.fov_column;
-    columns.prior_unassigned_label = prior_opts.unassigned_label;
     columns.transcript_id = columns.confidence = columns.cluster = true;
     const auto excluded = gene_exclusion_predicate(opts.exclude_genes);
 
@@ -1453,8 +1383,6 @@ MoleculeData load_molecules(
     const bool census = !table.is_csv();
     if (census) {
         ScanColumns census_columns = columns;
-        census_columns.prior_column.clear();
-        census_columns.prior_fov_column.clear();
         census_columns.census = true;
         std::vector<std::int64_t> counts;
         table.for_each_row(census_columns, [&](const TableRow& r) {
@@ -1472,14 +1400,11 @@ MoleculeData load_molecules(
         data.y.reserve(n);
         data.gene.reserve(n);
         if (table.has_z()) data.z.reserve(n);
-        if (opts.record_input_rows) data.input_row.reserve(n);
         if (table.numeric(OptionalColumn::TranscriptId)) data.source_transcript_id.reserve(n);
         if (table.numeric(OptionalColumn::Confidence)) data.confidence.reserve(n);
         if (table.numeric(OptionalColumn::Cluster)) data.cluster.reserve(n);
-        if (with_prior) data.prior_segmentation.reserve(n);
     }
 
-    PriorLabels priors(prior_opts.unassigned_label);
     const bool has_z = table.has_z();
     table.for_each_row(columns, [&](const TableRow& r) {
         if (static_cast<std::size_t>(r.gene) >= gene_ids.size()) {
@@ -1501,11 +1426,9 @@ MoleculeData load_molecules(
         data.y.push_back(r.y);
         if (has_z) data.z.push_back(r.z);
         data.gene.push_back(gene);
-        if (opts.record_input_rows) data.input_row.push_back(r.row);
         if (r.has_transcript_id) data.source_transcript_id.push_back(r.transcript_id);
         if (r.has_confidence) data.confidence.push_back(r.confidence);
         if (r.has_cluster) data.cluster.push_back(r.cluster);
-        if (with_prior) data.prior_segmentation.push_back(priors.add(r));
     });
     // An optional column that turned out to hold text is ignored whole.
     if (!table.numeric(OptionalColumn::TranscriptId)) std::vector<std::uint64_t>().swap(data.source_transcript_id);
@@ -1516,12 +1439,9 @@ MoleculeData load_molecules(
         table.check_input(true);
         filter_genes_by_count(data, opts.min_molecules_per_gene);
     }
-    // One rule for every format (D-13 O1): the z collapse and the prior
-    // labels are decided over the molecules that are kept.
+    // One rule for every format (D-13 O1): the z collapse is decided over the
+    // molecules that are kept.
     drop_constant_z(data.z);
-    if (with_prior && data.n_molecules() > 0) {
-        priors.finish(data.prior_segmentation, prior_opts.min_molecules_per_segment);
-    }
     return data;
 }
 

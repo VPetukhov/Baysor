@@ -31,6 +31,7 @@
 #include "test_arrow_helpers.h"
 #include "test_image_helpers.h"
 #include "test_cov_helpers.h"
+#include "test_prior_helpers.h"
 
 namespace {
 
@@ -319,7 +320,7 @@ TEST(Cov1Data_LoadParquet, AllOptionalColumns) {
     prior.unassigned_label = "0";
     prior.min_molecules_per_segment = 1;
 
-    auto data = baysor::load_molecules(path, opts, prior);
+    auto data = baysor_test::load_with_prior(path, opts, prior);
 
     ASSERT_EQ(data.n_molecules(), 4);
     EXPECT_TRUE(data.is_3d());
@@ -434,7 +435,7 @@ TEST(Cov1Data_LoadParquet, DictionaryEncodedGene) {
     prior.unassigned_label = "";
     prior.min_molecules_per_segment = 1;
 
-    auto data = baysor::load_molecules(path, opts, prior);
+    auto data = baysor_test::load_with_prior(path, opts, prior);
 
     // The null-gene row is skipped (gene_id stays 0).
     ASSERT_EQ(data.n_molecules(), 4);
@@ -821,7 +822,7 @@ TEST(StreamingCsv, BatchBoundaryValidationProjectionAndPriorOrdering) {
     // has two of them (its excluded and rare-gene rows do not count) and "2_2"
     // none, so "2_10" is label 1 with a threshold of 2 and dropped with 3.
     p.min_molecules_per_segment = 2;
-    const auto d = baysor::load_molecules(tmp.file("t.csv"), m, p);
+    const auto d = baysor_test::load_with_prior(tmp.file("t.csv"), m, p);
     EXPECT_EQ(d.x, (std::vector<double>{10, 15}));
     EXPECT_EQ(d.z, (std::vector<double>{1, 6}));
     EXPECT_EQ(d.gene_names, (std::vector<std::string>{"A"}));
@@ -829,7 +830,7 @@ TEST(StreamingCsv, BatchBoundaryValidationProjectionAndPriorOrdering) {
     EXPECT_EQ(d.cluster, (std::vector<int>{2, 2}));
     EXPECT_EQ(d.confidence, (std::vector<double>{0.7, 0.7}));
     p.min_molecules_per_segment = 3;
-    EXPECT_EQ(baysor::load_molecules(tmp.file("t.csv"), m, p).prior_segmentation, (std::vector<int>{0, 0}));
+    EXPECT_EQ(baysor_test::load_with_prior(tmp.file("t.csv"), m, p).prior_segmentation, (std::vector<int>{0, 0}));
 }
 
 // LOAD-6 (D-13 O1): CSV decides 3D after the gene filter, as Parquet does: a
@@ -1102,20 +1103,25 @@ TEST_F(Cov1Data_Validation, ParquetPriorColumnNullsKeptAsUnassigned) {
     prior.unassigned_label = "";
     prior.min_molecules_per_segment = 1;
 
-    auto data = baysor::load_molecules(path, baysor::MoleculeInputOptions{}, prior);
+    baysor::ChunkTableResult tables;
+    auto data = baysor_test::load_with_prior(path, baysor::MoleculeInputOptions{}, prior, &tables);
 
     // A null label means "unassigned" (LOAD-OD-2, E-20): the molecule is kept
     // and counted as unassigned, and it is not reported as an input problem.
     EXPECT_EQ(data.n_molecules(), 4);
     ASSERT_EQ(data.prior_segmentation.size(), 4u);
     EXPECT_EQ(data.prior_segmentation[1], 0);
-    EXPECT_NE(log_text().find("Parsed 2 prior segments (1 unassigned molecules)"), std::string::npos) << log_text();
+    ASSERT_EQ(tables.sections.size(), 1u);
+    EXPECT_EQ(tables.sections[0].prior_names.size(), 2u);
+    std::int64_t labelled = 0;
+    for (const auto count : tables.sections[0].prior_counts) labelled += count;
+    EXPECT_EQ(tables.n_rows - labelled, 1);
     EXPECT_EQ(log_text().find("cell_id: 1 null"), std::string::npos) << log_text();
     EXPECT_EQ(log_text().find("Input problems (rows kept)"), std::string::npos) << log_text();
 
     // The same in CSV, with an empty label.
     const std::string csv = dir.write("prior_empty.csv", "x,y,gene,cell_id\n1,1,A,c1\n2,2,A,\n3,3,B,c2\n4,4,B,c2\n");
-    data = baysor::load_molecules(csv, baysor::MoleculeInputOptions{}, prior);
+    data = baysor_test::load_with_prior(csv, baysor::MoleculeInputOptions{}, prior);
     EXPECT_EQ(data.prior_segmentation, (std::vector<int>{1, 0, 2, 2}));
     EXPECT_EQ(log_text().find("Input problems (rows kept)"), std::string::npos) << log_text();
 }
@@ -1356,8 +1362,8 @@ TEST_F(Cov1Data_Validation, BinaryGeneAndIntegerPriorColumnsReadAsText) {
     prior.column_name = "cell";
     prior.unassigned_label = "0";
     prior.min_molecules_per_segment = 1;
-    const auto a = baysor::load_molecules(text, baysor::MoleculeInputOptions{}, prior);
-    const auto b = baysor::load_molecules(typed, baysor::MoleculeInputOptions{}, prior);
+    const auto a = baysor_test::load_with_prior(text, baysor::MoleculeInputOptions{}, prior);
+    const auto b = baysor_test::load_with_prior(typed, baysor::MoleculeInputOptions{}, prior);
     EXPECT_EQ(b.gene_names, (std::vector<std::string>{"GeneA", "GeneB", "GeneC"}));
     EXPECT_EQ(b.gene_names, a.gene_names);
     EXPECT_EQ(b.gene, a.gene);
@@ -1382,8 +1388,8 @@ TEST_F(Cov1Data_Validation, TsvIsTabSeparated) {
     baysor::PriorInputOptions prior;
     prior.type = baysor::PriorInputType::Column;
     prior.column_name = "cell";
-    const auto a = baysor::load_molecules(csv_path, baysor::MoleculeInputOptions{}, prior);
-    const auto b = baysor::load_molecules(tsv_path, baysor::MoleculeInputOptions{}, prior);
+    const auto a = baysor_test::load_with_prior(csv_path, baysor::MoleculeInputOptions{}, prior);
+    const auto b = baysor_test::load_with_prior(tsv_path, baysor::MoleculeInputOptions{}, prior);
     EXPECT_EQ(b.n_molecules(), 12);
     EXPECT_EQ(b.x, a.x);
     EXPECT_EQ(b.y, a.y);
@@ -1457,7 +1463,7 @@ TEST(StreamingCsv, TextColumnsDoNotKeepTheFirstBlockType) {
     p.type = baysor::PriorInputType::Column;
     p.column_name = "cell_id";
     p.min_molecules_per_segment = 1;
-    const auto d = baysor::load_molecules(dir.file("t.csv"), m, p);
+    const auto d = baysor_test::load_with_prior(dir.file("t.csv"), m, p);
     EXPECT_EQ(d.n_molecules(), n_empty + 30);
     EXPECT_EQ(d.n_genes(), 14);
     EXPECT_EQ(d.gene_names.back(), "G14");
@@ -1484,8 +1490,8 @@ TEST(MissingColumn, SameMessageForCsvAndParquetLoaderAndScan) {
         baysor::PriorInputOptions p;
         p.type = baysor::PriorInputType::Column;
         p.column_name = "nope";
-        EXPECT_THROW_MSG(baysor::load_molecules(path, baysor::MoleculeInputOptions{}, p), std::runtime_error,
-                         "Column 'nope' not found in the data.");
+        EXPECT_THROW_MSG(baysor_test::load_with_prior(path, baysor::MoleculeInputOptions{}, p), std::runtime_error,
+                         "chunk tables: prior column 'nope' not found");
     }
 }
 
@@ -1518,13 +1524,13 @@ TEST(StreamingCsv, SameRulesForCsvTsvGzAndParquet) {
     p.type = baysor::PriorInputType::Column;
     p.column_name = "cell";
     p.min_molecules_per_segment = 3;
-    const auto ref = baysor::load_molecules(parquet, m, p);
+    const auto ref = baysor_test::load_with_prior(parquet, m, p);
     EXPECT_TRUE(ref.z.empty());  // z varies only on excluded and dropped genes
     // c1: two kept rows (< 3, dropped); c2: three kept rows ("c2" is label 2:
     // the numbering counts c1, which is present); c3 only on an excluded gene.
     EXPECT_EQ(ref.prior_segmentation, (std::vector<int>{0, 0, 2, 2, 2, 0, 0}));
     for (const std::string& path : {plain, tab, (tmp.path / "m.csv.gz").string()}) {
-        const auto d = baysor::load_molecules(path, m, p);
+        const auto d = baysor_test::load_with_prior(path, m, p);
         EXPECT_EQ(d.x, ref.x) << path;
         EXPECT_EQ(d.z, ref.z) << path;
         EXPECT_EQ(d.gene, ref.gene) << path;

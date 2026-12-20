@@ -9,6 +9,7 @@
 #include "baysor/data_loading/platform.h"
 #include "baysor/reporting/output.h"
 #include "test_cov_helpers.h"
+#include "test_prior_helpers.h"
 
 #include <cmath>
 #include <filesystem>
@@ -62,7 +63,9 @@ baysor::RunOptions options(const std::string& name = "none") {
 }
 
 baysor::MoleculeData load(const std::string& name, const baysor::RunOptions& opts) {
-    return baysor::load_molecules((kData / (name + ".zip")).string(), opts.molecules, opts.prior);
+    if (opts.prior.type == baysor::PriorInputType::None)
+        return baysor::load_molecules((kData / (name + ".zip")).string(), opts.molecules);
+    return baysor_test::load_with_prior((kData / (name + ".zip")).string(), opts.molecules, opts.prior);
 }
 
 }  // namespace
@@ -298,7 +301,7 @@ TEST(Atera, MalformedInputsFailClearly) {
                  std::runtime_error);
     opts = options();
     opts.prior.column_name = "not_a_prior";
-    EXPECT_THROW(baysor::load_molecules((kData / "none.zip").string(), opts.molecules, opts.prior),
+    EXPECT_THROW(baysor_test::load_with_prior((kData / "none.zip").string(), opts.molecules, opts.prior),
                  std::runtime_error);
 }
 
@@ -317,6 +320,6 @@ TEST(Atera, ZipExtensionIsDetectedCaseInsensitively) {
     baysor::apply_platform_preset(
         baysor::detect_platform_bundle(baysor::Platform::Atera, tmp.file("NONE.ZIP")), opts);
     opts.molecules.min_molecules_per_gene = 1;
-    const auto data = baysor::load_molecules(tmp.file("NONE.ZIP"), opts.molecules, opts.prior);
+    const auto data = baysor_test::load_with_prior(tmp.file("NONE.ZIP"), opts.molecules, opts.prior);
     EXPECT_EQ(data.n_molecules(), 8);  // the control gene "Missing" is excluded
 }

@@ -38,9 +38,8 @@ struct MoleculeData {
     // --- Source-side transcript metadata (preserved when present, e.g. Xenium) ---
     std::vector<std::uint64_t> source_transcript_id;
 
-    /// 1-based data row of every molecule in the input table, filled only with
-    /// MoleculeInputOptions::record_input_rows or by a chunk store. Empty
-    /// otherwise.
+    /// 1-based data row of every molecule in the input table, filled by a
+    /// chunk store. Empty otherwise.
     std::vector<std::int64_t> input_row;
 
     std::int64_t n_molecules() const { return static_cast<std::int64_t>(x.size()); }
@@ -70,16 +69,15 @@ struct MoleculeData {
 };
 
 /// Load molecule data from CSV, Parquet or a native Atera transcript ZIP.
-/// Handles column remapping, read-time molecule filtering, gene encoding,
-/// optional fused prior-column loading, and z-column handling.
-/// This is the main entry point for transcript/molecule loading.
+/// Handles column remapping, read-time molecule filtering, gene encoding and
+/// z-column handling. This is the main entry point for transcript/molecule
+/// loading of `preview` and `segfree`; a `run` loads through the chunk tables.
 /// Validates the columns Baysor uses: invalid rows are dropped with a warning
 /// when they are few, and raise InputValidationError when they are many unless
 /// opts.ignore_input_errors is set.
 MoleculeData load_molecules(
     const std::string& path,
-    const MoleculeInputOptions& opts,
-    const PriorInputOptions& prior_opts = PriorInputOptions{}
+    const MoleculeInputOptions& opts
 );
 
 /// Thrown when the input molecule table contains more invalid rows than the

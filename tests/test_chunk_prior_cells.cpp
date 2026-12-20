@@ -95,7 +95,6 @@ Fixture make_fixture(const TempDir& dir, const CellTable& t) {
     Fixture f;
     f.path = write_cell_table(dir, t);
     f.spec.input = f.path;
-    f.spec.molecules.record_input_rows = true;
     f.spec.molecules.min_molecules_per_gene = 1;
     f.spec.molecules.force_2d = true;
     f.spec.prior.type = PriorInputType::Column;
@@ -173,7 +172,6 @@ TEST(ChunkPriorCells, TheRescanGeometryMatchesAScanWithoutTheDroppedRows) {
     const SectionParams cparams;
     const DensityGrid density = scan_density_grid(full_path, [&] {
         MoleculeInputOptions mol;
-        mol.record_input_rows = true;
         mol.min_molecules_per_gene = 1;
         mol.force_2d = true;
         return mol;
@@ -184,7 +182,6 @@ TEST(ChunkPriorCells, TheRescanGeometryMatchesAScanWithoutTheDroppedRows) {
     auto scan = [&](const std::string& path, std::int64_t min_genes) {
         ChunkScanSpec spec;
         spec.input = path;
-        spec.molecules.record_input_rows = true;
         spec.molecules.min_molecules_per_gene = min_genes;
         spec.molecules.force_2d = true;
         spec.prior.type = PriorInputType::Column;

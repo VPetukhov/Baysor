@@ -115,7 +115,6 @@ struct StoreFixture {
 /// `prior` column, three molecules per segment at least.
 inline MoleculeInputOptions fixture_molecule_options(int min_molecules_per_gene = 1) {
     MoleculeInputOptions mol;
-    mol.record_input_rows = true;
     mol.min_molecules_per_gene = min_molecules_per_gene;
     return mol;
 }

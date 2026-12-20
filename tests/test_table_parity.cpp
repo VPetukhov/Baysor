@@ -239,23 +239,21 @@ MoleculeData store_molecules(const TempDir& dir, const std::string& path, const 
 /// labels, ids and optional columns. Returns the loader's molecules.
 MoleculeData expect_parity(const TempDir& dir, const std::string& path, MoleculeInputOptions mol,
                            const PriorInputOptions& prior) {
-    mol.record_input_rows = true;
-    const MoleculeData mono = load_molecules(path, mol, prior);
+    const MoleculeData mono = load_molecules(path, mol);
     DatasetSummary summary;
     const MoleculeData chunked = store_molecules(dir, path, mol, prior, summary);
     EXPECT_EQ(summary.n_molecules, mono.n_molecules());
     EXPECT_EQ(summary.n_genes, mono.n_genes());
-    EXPECT_EQ(chunked.input_row, mono.input_row);
+    EXPECT_EQ(chunked.input_row.size(), static_cast<std::size_t>(mono.n_molecules()));
     EXPECT_EQ(chunked.x, mono.x);
     EXPECT_EQ(chunked.y, mono.y);
     EXPECT_EQ(chunked.z, mono.z);
     EXPECT_EQ(chunked.gene_names, mono.gene_names);
     EXPECT_EQ(chunked.gene, mono.gene);
-    EXPECT_EQ(chunked.prior_segmentation, mono.prior_segmentation);
     EXPECT_EQ(chunked.source_transcript_id, mono.source_transcript_id);
     EXPECT_EQ(chunked.confidence, mono.confidence);
     EXPECT_EQ(chunked.cluster, mono.cluster);
-    return mono;
+    return chunked;
 }
 
 class TableParity : public ::testing::TestWithParam<std::string> {};

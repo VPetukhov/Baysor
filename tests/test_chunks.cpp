@@ -30,6 +30,7 @@
 #include <parquet/arrow/writer.h>
 #include "test_chunk_grid_fixtures.h"
 #include "test_cov_helpers.h"
+#include "test_prior_helpers.h"
 
 namespace {
 
@@ -636,7 +637,6 @@ void store_case(const TempDir& dir, const Table& t, bool parquet,
                 bool with_prior = true) {
     const std::string path = write_table(dir, parquet ? "m.parquet" : "m.csv", t, parquet);
     MoleculeInputOptions mol;
-    mol.record_input_rows = true;
     mol.min_molecules_per_gene = 2;
     mol.force_2d = !t.with_z;
     PriorInputOptions prior;
@@ -714,7 +714,7 @@ void store_case(const TempDir& dir, const Table& t, bool parquet,
         EXPECT_EQ(c.box.y_max, info.y_max) << c.id;
         EXPECT_GT(c.box.x_max, c.box.x_min) << c.id;
     }
-    const MoleculeData all = load_molecules(path, mol, prior);
+    const MoleculeData all = baysor_test::load_with_prior(path, mol, prior);
     std::vector<std::uint8_t> core;
     std::vector<std::int64_t> core_rows;
     for (const auto& c : store.meta().chunks) {
@@ -780,7 +780,6 @@ void store_case(const TempDir& dir, const Table& t, bool parquet,
 ChunkPlan plan_from_table(const TempDir& dir, const std::string& name, const Table& t) {
     const std::string path = write_table(dir, name, t, false);
     MoleculeInputOptions mol;
-    mol.record_input_rows = true;
     mol.force_2d = !t.with_z;
     DatasetSummary summary;
     FineGrid fine;
@@ -887,7 +886,6 @@ TEST(ChunksStore, AteraRoundTripEqualsTheMonolithLoader) {
     mol.z_col = "z_location";
     mol.gene_col = "feature_name";
     mol.qv_col = "quality_score";
-    mol.record_input_rows = true;
     mol.min_molecules_per_gene = 2;
     PriorInputOptions prior;
     prior.type = PriorInputType::Column;
@@ -919,7 +917,7 @@ TEST(ChunksStore, AteraRoundTripEqualsTheMonolithLoader) {
     const std::string store_dir = dir.file("chunks");
     write_chunk_store(plan, spec, info, store_dir);
     ChunkStore store(store_dir);
-    const MoleculeData all = load_molecules(path, mol, prior);
+    const MoleculeData all = baysor_test::load_with_prior(path, mol, prior);
     ASSERT_GT(all.n_molecules(), 0);
     for (const auto& c : store.meta().chunks) {
         const MoleculeData chunk = store.load_chunk(c.id);
@@ -1018,7 +1016,6 @@ void expect_prior_scale_equals_the_monoliths(bool parquet, int min_molecules_per
     t.gene[2] = "RARE";
     const std::string path = write_table(dir, parquet ? "m.parquet" : "m.csv", t, parquet);
     MoleculeInputOptions mol;
-    mol.record_input_rows = true;
     mol.force_2d = true;
     mol.exclude_genes = "MALAT1,CD3E";
     mol.min_molecules_per_gene = min_molecules_per_gene;
@@ -1044,7 +1041,7 @@ void expect_prior_scale_equals_the_monoliths(bool parquet, int min_molecules_per
     spec.need_prior_counts = true;
     const ChunkTableResult info = scan_chunk_tables(spec);
     ASSERT_EQ(info.sections.size(), 1u);
-    const MoleculeData all = load_molecules(path, mol, prior);
+    const MoleculeData all = baysor_test::load_with_prior(path, mol, prior);
     const auto [scale, scale_std] = baysor_test::direct_scale_from_assignment(all, all.prior_segmentation, 20);
     EXPECT_NEAR(info.sections[0].scale, scale, 1e-9)
         << (parquet ? "parquet" : "csv") << ", min_molecules_per_gene " << min_molecules_per_gene;

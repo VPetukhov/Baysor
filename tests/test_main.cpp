@@ -44,6 +44,7 @@
 
 #include "test_arrow_helpers.h"
 #include "test_cov_helpers.h"
+#include "test_prior_helpers.h"
 #include "test_image_helpers.h"
 
 static baysor::BmmData<2> make_disconnected_bmm_data() {
@@ -709,7 +710,7 @@ TEST(DataLoading, LoadParquetWithTwoPassFiltersAndPriorColumn) {
     prior.unassigned_label = "UNASSIGNED";
     prior.min_molecules_per_segment = 2;
 
-    auto data = baysor::load_molecules(path, opts, prior);
+    auto data = baysor_test::load_with_prior(path, opts, prior);
 
     EXPECT_EQ(data.n_molecules(), 4);
     EXPECT_EQ(data.gene_names.size(), 2u);
@@ -786,7 +787,7 @@ TEST(PriorSegmentation, ParseFromColumn) {
     prior.type = baysor::PriorInputType::Column;
     prior.column_name = "cell_id";
     prior.unassigned_label = "0";
-    auto data = baysor::load_molecules(path, opts, prior);
+    auto data = baysor_test::load_with_prior(path, opts, prior);
 
     ASSERT_EQ(data.prior_segmentation.size(), 6u);
     // cell1 -> 1, cell2 -> 2 (alphabetically sorted), "0" -> 0 (unassigned)
@@ -816,7 +817,7 @@ TEST(PriorSegmentation, ParseFromColumnWithFilter) {
     prior.column_name = "cell_id";
     prior.unassigned_label = "0";
     prior.min_molecules_per_segment = 2;
-    auto data = baysor::load_molecules(path, opts, prior);
+    auto data = baysor_test::load_with_prior(path, opts, prior);
 
     EXPECT_EQ(data.prior_segmentation[3], 0);  // cell2 filtered out
 
@@ -950,7 +951,7 @@ TEST(PriorSegmentation, LoadFromColumn) {
     prior.type = baysor::PriorInputType::Column;
     prior.column_name = "cell_id";
 
-    auto data = baysor::load_molecules(path, opts, prior);
+    auto data = baysor_test::load_with_prior(path, opts, prior);
 
     auto [scale, scale_std] = baysor_test::direct_load_prior_segmentation(
         data, prior, 3);

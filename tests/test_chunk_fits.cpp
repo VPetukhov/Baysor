@@ -52,6 +52,7 @@
 #include "baysor/utils/thread_pool.h"
 #include "test_chunk_helpers.h"
 #include "test_cov_helpers.h"
+#include "test_prior_helpers.h"
 
 namespace {
 
@@ -381,7 +382,7 @@ TEST(ChunkFits, ExactQuantilesMatchTheMonolith) {
                                              /*halo_um=*/1000.0, /*budget=*/300);
     const MoleculeInputOptions mol = fixture_molecule_options();
     const PriorInputOptions prior = fixture_prior_options();
-    MoleculeData all = load_molecules(fixture.csv, mol, prior);
+    MoleculeData all = baysor_test::load_with_prior(fixture.csv, mol, prior);
     const MonolithRun mono = run_monolith(std::move(all), /*nn_id=*/10, 0.2);
 
     ChunkStore store(fixture.store);
@@ -413,7 +414,7 @@ TEST(ChunkFits, SingleChunkReproducesTheMonolithParamsAndConfidences) {
                                              /*halo_um=*/100.0, /*budget=*/1);
     const MoleculeInputOptions mol = fixture_molecule_options();
     const PriorInputOptions prior = fixture_prior_options();
-    MoleculeData all = load_molecules(fixture.csv, mol, prior);
+    MoleculeData all = baysor_test::load_with_prior(fixture.csv, mol, prior);
     ASSERT_GT(all.n_molecules(), 0);
     const std::int64_t n = all.n_molecules();
     const MonolithRun mono = run_monolith(std::move(all), /*nn_id=*/10, 0.2);
@@ -473,7 +474,7 @@ TEST(ChunkFits, SingleChunkWithDuplicatePointsUsesTheConfidenceAdjacencyThreshol
                                              /*quantum=*/2.0);
     const MoleculeInputOptions mol = fixture_molecule_options();
     const PriorInputOptions prior = fixture_prior_options();
-    MoleculeData all = load_molecules(fixture.csv, mol, prior);
+    MoleculeData all = baysor_test::load_with_prior(fixture.csv, mol, prior);
     const MonolithRun mono = run_monolith(std::move(all), /*nn_id=*/10, 0.2);
 
     const ChunkFitOptions opts = fit_options(10);
@@ -706,7 +707,7 @@ TEST(ChunkFits, IsolatedMoleculesGetTheMonolithsDistance) {
                                              /*quantum=*/0.0, /*n_isolated=*/12);
     const MoleculeInputOptions mol = fixture_molecule_options();
     const PriorInputOptions prior = fixture_prior_options();
-    const MoleculeData all = load_molecules(fixture.csv, mol, prior);
+    const MoleculeData all = baysor_test::load_with_prior(fixture.csv, mol, prior);
     const int nn_id = 10;
     // The monolith's k-th neighbour distance of every molecule, by input row.
     const std::vector<double> mono = knn_kth_distances<NarrowMoleculeIndex>(
@@ -753,7 +754,7 @@ TEST(MrfChunks, SingleChunkMatchesMonolithTrajectoryLabelsAndMatrix) {
                                              /*halo_um=*/100.0, /*budget=*/1);
     const MoleculeInputOptions mol = fixture_molecule_options();
     const PriorInputOptions prior = fixture_prior_options();
-    MoleculeData all = load_molecules(fixture.csv, mol, prior);
+    MoleculeData all = baysor_test::load_with_prior(fixture.csv, mol, prior);
     const MonolithRun mono = run_monolith(std::move(all), /*nn_id=*/10, 0.2);
 
     ClusteringOptions clustering;
@@ -1327,7 +1328,7 @@ TEST(MrfChunks, SingleChunkSparseMatrixMatchesMonolith) {
                                              /*n_gene_names=*/3500);
     const MoleculeInputOptions mol = fixture_molecule_options();
     const PriorInputOptions prior = fixture_prior_options();
-    MoleculeData all = load_molecules(fixture.csv, mol, prior);
+    MoleculeData all = baysor_test::load_with_prior(fixture.csv, mol, prior);
     const MonolithRun mono = run_monolith(std::move(all), /*nn_id=*/10, 0.2);
     const ChunkFitOptions opts = mrf_fit_options();
     const ChunkSectionFit fit = fit_chunk_section(fixture.store, 1, opts);

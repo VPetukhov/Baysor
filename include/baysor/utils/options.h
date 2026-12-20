@@ -54,10 +54,6 @@ struct MoleculeInputOptions {
     /// Drop invalid input rows and continue instead of stopping when too many
     /// rows are broken (`--ignore-input-errors`, config `ignore_input_errors`).
     bool ignore_input_errors = false;
-    /// Record the 1-based input row of every kept molecule in
-    /// MoleculeData::input_row (tests and the chunk store; not an option of
-    /// the parameter dump).
-    bool record_input_rows = false;
 };
 
 struct PriorInputOptions {

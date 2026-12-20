@@ -28,6 +28,7 @@
 #include "baysor/utils/options.h"
 #include "test_arrow_helpers.h"
 #include "test_cov_helpers.h"
+#include "test_prior_helpers.h"
 #include "test_image_helpers.h"
 
 namespace {
@@ -49,7 +50,9 @@ baysor::MoleculeData load_with(const PlatformPreset& preset, bool with_prior = t
     baysor::apply_platform_preset(preset, opts);
     opts.molecules.min_molecules_per_gene = 1;
     if (!with_prior) opts.prior = baysor::PriorInputOptions{};
-    return baysor::load_molecules(preset.transcripts_path, opts.molecules, opts.prior);
+    if (opts.prior.type == baysor::PriorInputType::None)
+        return baysor::load_molecules(preset.transcripts_path, opts.molecules);
+    return baysor_test::load_with_prior(preset.transcripts_path, opts.molecules, opts.prior);
 }
 
 size_t n_prior_cells(const baysor::MoleculeData& data) {
@@ -237,7 +240,7 @@ TEST(PlatformCosmx, PreAtomxPixelsAndPerFovCellIds) {
     baysor::apply_platform_preset(p, opts);
     opts.molecules.min_molecules_per_gene = 1;
     opts.prior.fov_column.clear();
-    EXPECT_EQ(n_prior_cells(baysor::load_molecules(p.transcripts_path, opts.molecules, opts.prior)), 5u);
+    EXPECT_EQ(n_prior_cells(baysor_test::load_with_prior(p.transcripts_path, opts.molecules, opts.prior)), 5u);
 }
 
 TEST(PlatformCosmx, FovLabelsKeepMissingValuesUnassigned) {
@@ -251,7 +254,7 @@ TEST(PlatformCosmx, FovLabelsKeepMissingValuesUnassigned) {
     prior.type = baysor::PriorInputType::Column;
     prior.column_name = "cell";
     prior.fov_column = "fov";
-    const auto data = baysor::load_molecules(csv, mol, prior);
+    const auto data = baysor_test::load_with_prior(csv, mol, prior);
     ASSERT_EQ(data.prior_segmentation.size(), 8u);
     EXPECT_EQ(n_prior_cells(data), 2u);  // 1_5 and 2_5
     EXPECT_NE(data.prior_segmentation[0], data.prior_segmentation[2]);
@@ -292,7 +295,7 @@ TEST(PlatformCosmx, AtomxPixelSizeFromFovPositions) {
     baysor::apply_platform_preset(p, opts);
     opts.molecules.min_molecules_per_gene = 1;
     opts.molecules.x_max = 76081.0 * 0.12028 + 1.0;
-    const auto cropped = baysor::load_molecules(p.transcripts_path, opts.molecules, opts.prior);
+    const auto cropped = baysor_test::load_with_prior(p.transcripts_path, opts.molecules, opts.prior);
     EXPECT_GT(cropped.n_molecules(), 0);
     EXPECT_LT(cropped.n_molecules(), 240);
 }
@@ -616,7 +619,7 @@ TEST(PlatformCli, XeniumPresetMoleculeTableCarriesLoadedPriorLabels) {
     opts.molecules.min_molecules_per_cell = 5;
     baysor::fill_and_check_molecule_input_options(opts.molecules);
     baysor::fill_and_check_prior_input_options(opts.prior, opts.molecules.min_molecules_per_cell);
-    const auto data = baysor::load_molecules(preset.transcripts_path, opts.molecules, opts.prior);
+    const auto data = baysor_test::load_with_prior(preset.transcripts_path, opts.molecules, opts.prior);
     ASSERT_FALSE(data.prior_segmentation.empty());
 
     const std::string common = "run --xenium '" + bundle +

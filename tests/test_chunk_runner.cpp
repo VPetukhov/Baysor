@@ -43,6 +43,7 @@
 #include "baysor/utils/thread_pool.h"
 #include "test_chunk_helpers.h"
 #include "test_cov_helpers.h"
+#include "test_prior_helpers.h"
 
 namespace {
 
@@ -215,8 +216,8 @@ TEST(ChunkRunner, SingleChunkSegmentationMatchesTheMonolith) {
 
     // The monolith reference: the same molecules, its own confidence, graph
     // and MRF clustering, and the fitted n_cells_init.
-    MoleculeData all = load_molecules(fixture.csv, fixture_molecule_options(),
-                                      fixture_prior_options());
+    MoleculeData all = baysor_test::load_with_prior(fixture.csv, fixture_molecule_options(),
+                                                    fixture_prior_options());
     const MonolithReference mono = run_monolith(
         std::move(all), fit_opts.nn_id, fit_opts.prior_confidence, fit.n_cells_init,
         fit_opts.scale, fit_opts.scale_std, fit_opts.min_molecules_per_cell, opts.iters);
