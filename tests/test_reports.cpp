@@ -1432,7 +1432,8 @@ TEST(Reports, ConvergenceChartUsesTheQuantileShareAndStopWindow) {
     const auto out2 = baysor::generate_report(in);
     const std::string stats2 = report_tab(out2, "tab-stats");
     EXPECT_NE(stats2.find("reached its iteration cap after 9 iterations"), std::string::npos);
-    EXPECT_NE(stats2.find("was first met at iteration 9"), std::string::npos);
+    EXPECT_NE(stats2.find("was not met in this run"), std::string::npos);
+    EXPECT_EQ(stats2.find("was first met at iteration"), std::string::npos);
 }
 
 TEST(Reports, PreviewReportIsOfflineAndHasTheViews) {

@@ -37,6 +37,7 @@ namespace {
 struct SegStats {
     double noise_frac = 0.0;
     double noise_area_share = NAN;
+    double expected_area = NAN;
     std::vector<double> nmol, areas, elong, dens, pur;
     double med_n = NAN, med_area = NAN, med_pur = NAN, med_ac = NAN;
     double frac_low_ac = NAN, frac_large = NAN, frac_small = NAN;
@@ -191,20 +192,19 @@ SegStats segmentation_stats(const Context& c) {
     const auto& a = *c.in.assignment;
     const CellTable& ct = c.cells;
     const double min_n = std::max(1, c.in.min_molecules_per_cell);
-    const double expected_area = c.in.scale > 0 ? M_PI * c.in.scale * c.in.scale : NAN;
     SegStats st;
+    st.expected_area = c.in.scale > 0 ? M_PI * c.in.scale * c.in.scale : NAN;
     std::int64_t n_noise = 0;
     for (int v : a) n_noise += v == 0;
-    const double noise_frac = static_cast<double>(n_noise) / std::max<std::int64_t>(1, n);
-    std::vector<double> nmol, areas, elong, dens, pur;
+    st.noise_frac = static_cast<double>(n_noise) / std::max<std::int64_t>(1, n);
 
     for (int i = 0; i < ct.size(); ++i) {
         if (!(ct.n[i] >= min_n)) continue;
-        nmol.push_back(ct.n[i]);
-        areas.push_back(ct.area[i]);
-        elong.push_back(ct.elongation[i]);
-        dens.push_back(ct.density[i]);
-        if (ct.has_purity) pur.push_back(ct.purity[i]);
+        st.nmol.push_back(ct.n[i]);
+        st.areas.push_back(ct.area[i]);
+        st.elong.push_back(ct.elongation[i]);
+        st.dens.push_back(ct.density[i]);
+        if (ct.has_purity) st.pur.push_back(ct.purity[i]);
     }
     // Assignment confidence is rounded to 1e-6 (the same segmentation may be
     // reached through different summation orders): 1,000,001 counters give the
@@ -222,8 +222,9 @@ SegStats segmentation_stats(const Context& c) {
             ++n_ac;
         }
     }
-    const double med_n = finite_quantile(nmol, 0.5), med_area = finite_quantile(areas, 0.5);
-    const double med_pur = finite_quantile(pur, 0.5);
+    st.med_n = finite_quantile(st.nmol, 0.5);
+    st.med_area = finite_quantile(st.areas, 0.5);
+    st.med_pur = finite_quantile(st.pur, 0.5);
     auto ac_quantile = [&](double q) {
         if (n_ac == 0) return std::numeric_limits<double>::quiet_NaN();
         const double pos = std::clamp(q, 0.0, 1.0) * static_cast<double>(n_ac - 1);
@@ -240,46 +241,42 @@ SegStats segmentation_stats(const Context& c) {
         const double lo_v = value_at(lo), hi_v = value_at(hi);
         return lo_v + (pos - lo) * (hi_v - lo_v);
     };
-    const double med_ac = ac_quantile(0.5);
-    double frac_low_ac = NAN;
+    st.med_ac = ac_quantile(0.5);
     if (n_ac > 0) {
         std::int64_t k = 0;
         for (int b = 0; b < 500000; ++b) k += ac_counts[static_cast<std::size_t>(b)];
-        frac_low_ac = static_cast<double>(k) / n_ac;
-    }
-    HistogramBins mol_ac_bins;
-    if (n_ac > 0) {
+        st.frac_low_ac = static_cast<double>(k) / n_ac;
         const int n_bins = 40;
         const double w = 1.0 / n_bins;
-        mol_ac_bins.edges.resize(n_bins + 1);
-        for (int i = 0; i <= n_bins; ++i) mol_ac_bins.edges[i] = i * w;
-        mol_ac_bins.counts.assign(n_bins, 0.0);
+        st.mol_ac_bins.edges.resize(n_bins + 1);
+        for (int i = 0; i <= n_bins; ++i) st.mol_ac_bins.edges[i] = i * w;
+        st.mol_ac_bins.counts.assign(n_bins, 0.0);
         for (int k = 0; k < kAcBins; ++k) {
             if (ac_counts[static_cast<std::size_t>(k)] == 0) continue;
             const double v = k / 1e6;
             const double t = std::clamp(std::floor(v / w), 0.0, static_cast<double>(n_bins - 1));
-            mol_ac_bins.counts[static_cast<int>(t)] +=
+            st.mol_ac_bins.counts[static_cast<int>(t)] +=
                 static_cast<double>(ac_counts[static_cast<std::size_t>(k)]);
         }
     }
-    double frac_large = NAN, frac_small = NAN;
-    if (std::isfinite(expected_area) && !areas.empty()) {
+    if (std::isfinite(st.expected_area) && !st.areas.empty()) {
         int kl = 0, ks = 0, m = 0;
-        for (double v : areas) {
+        for (double v : st.areas) {
             if (!std::isfinite(v)) continue;
-            ++m; kl += v > 4 * expected_area; ks += v < 0.25 * expected_area;
+            ++m; kl += v > 4 * st.expected_area; ks += v < 0.25 * st.expected_area;
         }
-        if (m > 0) { frac_large = static_cast<double>(kl) / m; frac_small = static_cast<double>(ks) / m; }
+        if (m > 0) {
+            st.frac_large = static_cast<double>(kl) / m;
+            st.frac_small = static_cast<double>(ks) / m;
+        }
     }
+
     // Convergence from the cell-count trace.
-    std::vector<ChartLine> conv_lines;
-    size_t main_line = 0;
-    int n_iters = 0;
     if (c.in.n_components_trace && !c.in.n_components_trace->empty()) {
         const auto& tr = *c.in.n_components_trace;
         // The trace holds the state before the first iteration and one entry
         // per iteration: iterations + 1 entries.
-        n_iters = static_cast<int>(tr.size()) - 1;
+        st.n_iters = static_cast<int>(tr.size()) - 1;
         const std::vector<int>& thr = tr.thresholds;
         for (size_t ti = 0; ti < thr.size(); ++ti) {
             ChartLine L{"≥ " + std::to_string(thr[ti]) + " molecules", to_hex(categorical_color(static_cast<int>(ti))), {}, {}};
@@ -287,92 +284,64 @@ SegStats segmentation_stats(const Context& c) {
                 L.x.push_back(it);  // 0 is the state before the first iteration
                 L.y.push_back(tr.count(static_cast<std::size_t>(it), ti));
             }
-            conv_lines.push_back(std::move(L));
+            st.conv_lines.push_back(std::move(L));
         }
         // The cells above min_molecules_per_cell (or the nearest threshold).
-        main_line = 0;
+        st.main_line = 0;
         for (size_t ti = 0; ti < thr.size(); ++ti) {
-            if (std::abs(thr[ti] - min_n) < std::abs(thr[main_line] - min_n)) main_line = ti;
+            if (std::abs(thr[ti] - min_n) < std::abs(thr[st.main_line] - min_n)) st.main_line = ti;
         }
     }
-    const BmmStabilityStats* stability = c.in.stability;
-    const bool has_drift = stability && stability->has_drift();
-
-    st.noise_frac = noise_frac;
-    st.nmol = std::move(nmol);
-    st.areas = std::move(areas);
-    st.elong = std::move(elong);
-    st.dens = std::move(dens);
-    st.pur = std::move(pur);
-    st.med_n = med_n;
-    st.med_area = med_area;
-    st.med_pur = med_pur;
-    st.med_ac = med_ac;
-    st.frac_low_ac = frac_low_ac;
-    st.frac_large = frac_large;
-    st.frac_small = frac_small;
-    st.mol_ac_bins = std::move(mol_ac_bins);
-    st.conv_lines = std::move(conv_lines);
-    st.main_line = main_line;
-    st.n_iters = n_iters;
-    st.stability = stability;
-    st.has_drift = has_drift;
+    st.stability = c.in.stability;
+    st.has_drift = st.stability && st.stability->has_drift();
     return st;
 }
 
 std::vector<Warning> segmentation_warnings(const Context& c, const SegStats& st) {
-    const double noise_frac = st.noise_frac;
-    const double noise_area_share = st.noise_area_share;
-    const double med_n = st.med_n, med_area = st.med_area;
-    const double med_pur = st.med_pur, med_ac = st.med_ac;
-    const double frac_low_ac = st.frac_low_ac, frac_large = st.frac_large, frac_small = st.frac_small;
     const double min_n = std::max(1, c.in.min_molecules_per_cell);
-    const double expected_area = c.in.scale > 0 ? M_PI * c.in.scale * c.in.scale : NAN;
     const PriorStats& ps = c.maps.prior_stats;
-    const BmmStabilityStats* stability = st.stability;
-    const bool has_drift = st.has_drift;
     std::vector<Warning> warns;
-    if (noise_frac > 0.5) warns.push_back({2, fmt("%.0f", 100 * noise_frac) + "% of molecules are noise (not assigned to cells)."});
-    else if (noise_frac > 0.3) warns.push_back({1, fmt("%.0f", 100 * noise_frac) + "% of molecules are noise (not assigned to cells)."});
-    if (std::isfinite(med_area) && std::isfinite(expected_area)) {
-        const double r = med_area / expected_area;
+    if (st.noise_frac > 0.5) warns.push_back({2, fmt("%.0f", 100 * st.noise_frac) + "% of molecules are noise (not assigned to cells)."});
+    else if (st.noise_frac > 0.3) warns.push_back({1, fmt("%.0f", 100 * st.noise_frac) + "% of molecules are noise (not assigned to cells)."});
+    if (std::isfinite(st.med_area) && std::isfinite(st.expected_area)) {
+        const double r = st.med_area / st.expected_area;
         if (r < 0.33 || r > 3.0) {
-            warns.push_back({1, "Median cell area " + fmt("%.0f", med_area) + " µm² is " + fmt("%.2g", r) +
+            warns.push_back({1, "Median cell area " + fmt("%.0f", st.med_area) + " µm² is " + fmt("%.2g", r) +
                                     "× the area expected from the scale (π·" + fmt("%.3g", c.in.scale) + "² = " +
-                                    fmt("%.0f", expected_area) + " µm²): the scale may be off."});
+                                    fmt("%.0f", st.expected_area) + " µm²): the scale may be off."});
         }
     }
-    if (std::isfinite(frac_large) && frac_large > 0.1) {
-        warns.push_back({1, fmt("%.0f", 100 * frac_large) + "% of cells are larger than 4× the expected area (merged cells?)."});
+    if (std::isfinite(st.frac_large) && st.frac_large > 0.1) {
+        warns.push_back({1, fmt("%.0f", 100 * st.frac_large) + "% of cells are larger than 4× the expected area (merged cells?)."});
     }
-    if (std::isfinite(frac_small) && frac_small > 0.2) {
-        warns.push_back({1, fmt("%.0f", 100 * frac_small) + "% of cells are smaller than ¼ of the expected area (fragments?)."});
+    if (std::isfinite(st.frac_small) && st.frac_small > 0.2) {
+        warns.push_back({1, fmt("%.0f", 100 * st.frac_small) + "% of cells are smaller than ¼ of the expected area (fragments?)."});
     }
-    if (std::isfinite(med_n) && med_n < 1.5 * min_n) {
-        warns.push_back({1, "Median cell has " + fmt("%.0f", med_n) + " molecules, close to min_molecules_per_cell = " +
+    if (std::isfinite(st.med_n) && st.med_n < 1.5 * min_n) {
+        warns.push_back({1, "Median cell has " + fmt("%.0f", st.med_n) + " molecules, close to min_molecules_per_cell = " +
                                 fmt("%.0f", min_n) + "."});
     }
-    if (std::isfinite(med_ac) && med_ac < 0.7) {
-        warns.push_back({1, "Median assignment confidence is " + fmt("%.2f", med_ac) + ": many boundaries are unstable."});
-    } else if (std::isfinite(frac_low_ac) && frac_low_ac > 0.2) {
-        warns.push_back({1, fmt("%.0f", 100 * frac_low_ac) + "% of assigned molecules have assignment confidence below 0.5."});
+    if (std::isfinite(st.med_ac) && st.med_ac < 0.7) {
+        warns.push_back({1, "Median assignment confidence is " + fmt("%.2f", st.med_ac) + ": many boundaries are unstable."});
+    } else if (std::isfinite(st.frac_low_ac) && st.frac_low_ac > 0.2) {
+        warns.push_back({1, fmt("%.0f", 100 * st.frac_low_ac) + "% of assigned molecules have assignment confidence below 0.5."});
     }
-    if (std::isfinite(med_pur) && med_pur < 0.7) {
-        warns.push_back({1, "Median cell purity (max_cluster_frac) is " + fmt("%.2f", med_pur) +
+    if (std::isfinite(st.med_pur) && st.med_pur < 0.7) {
+        warns.push_back({1, "Median cell purity (max_cluster_frac) is " + fmt("%.2f", st.med_pur) +
                                 ": cells often mix molecule clusters (admixture)."});
     }
     if (ps.present && std::isfinite(ps.agreement) && ps.agreement < 0.5) {
         warns.push_back({ps.agreement < 0.3 ? 2 : 1, "Only " + fmt("%.0f", 100 * ps.agreement) +
                                                          "% of prior-labelled molecules agree with the prior segmentation."});
     }
-    if (has_drift && stability->cell_drift > 0.05) {
-        warns.push_back({1, "The cell count changed by " + fmt("%.0f", 100 * stability->cell_drift) +
-                                "% over the last " + std::to_string(stability->drift_iters) + " iterations. "
+    if (st.has_drift && st.stability->cell_drift > 0.05) {
+        warns.push_back({1, "The cell count changed by " + fmt("%.0f", 100 * st.stability->cell_drift) +
+                                "% over the last " + std::to_string(st.stability->drift_iters) + " iterations. "
                                 "This is normal for Baysor's stochastic optimisation; more iterations "
                                 "change the result but are not expected to improve it."});
     }
-    if (std::isfinite(noise_area_share) && noise_area_share > 0.1) {
-        warns.push_back({1, fmt("%.0f", 100.0 * noise_area_share) + "% of the tissue area has more than half of the "
+    if (std::isfinite(st.noise_area_share) && st.noise_area_share > 0.1) {
+        warns.push_back({1, fmt("%.0f", 100.0 * st.noise_area_share) + "% of the tissue area has more than half of the "
                             "molecules marked as noise (see the noise-fraction map)."});
     }
 
@@ -381,22 +350,15 @@ std::vector<Warning> segmentation_warnings(const Context& c, const SegStats& st)
 
 void segmentation_summary_rows(const Context& c, const SegStats& st,
                                std::vector<std::pair<std::string, std::string>>& rows) {
-    const double noise_frac = st.noise_frac;
-    const double med_n = st.med_n, med_area = st.med_area;
-    const double med_pur = st.med_pur, med_ac = st.med_ac;
-    const double expected_area = c.in.scale > 0 ? M_PI * c.in.scale * c.in.scale : NAN;
     const PriorStats& ps = c.maps.prior_stats;
-    const BmmStabilityStats* stability = st.stability;
-    const bool has_drift = st.has_drift;
-    const int n_iters = st.n_iters;
-    rows.push_back({"Noise (not assigned to cells)", fmt("%.1f", 100 * noise_frac) + "% of molecules"});
-    if (std::isfinite(med_n)) rows.push_back({"Molecules per cell", "median " + fmt("%.0f", med_n)});
-    if (std::isfinite(med_area)) {
-        rows.push_back({"Cell area", "median " + fmt("%.1f", med_area) + " µm²" +
-                                         (std::isfinite(expected_area) ? "; expected π·scale² = " + fmt("%.1f", expected_area) + " µm²" : "")});
+    rows.push_back({"Noise (not assigned to cells)", fmt("%.1f", 100 * st.noise_frac) + "% of molecules"});
+    if (std::isfinite(st.med_n)) rows.push_back({"Molecules per cell", "median " + fmt("%.0f", st.med_n)});
+    if (std::isfinite(st.med_area)) {
+        rows.push_back({"Cell area", "median " + fmt("%.1f", st.med_area) + " µm²" +
+                                         (std::isfinite(st.expected_area) ? "; expected π·scale² = " + fmt("%.1f", st.expected_area) + " µm²" : "")});
     }
-    if (std::isfinite(med_ac)) rows.push_back({"Assignment confidence", "median " + fmt("%.2f", med_ac) + " over assigned molecules"});
-    if (std::isfinite(med_pur)) rows.push_back({"Cell purity (max_cluster_frac)", "median " + fmt("%.2f", med_pur)});
+    if (std::isfinite(st.med_ac)) rows.push_back({"Assignment confidence", "median " + fmt("%.2f", st.med_ac) + " over assigned molecules"});
+    if (std::isfinite(st.med_pur)) rows.push_back({"Cell purity (max_cluster_frac)", "median " + fmt("%.2f", st.med_pur)});
     if (c.has_clusters) rows.push_back({"Molecule clusters", std::to_string(c.n_clusters)});
     if (c.in.qc_flags && c.in.qc_flags->n_cells > 0) {
         const QcFlagSummary& q = *c.in.qc_flags;
@@ -429,14 +391,14 @@ void segmentation_summary_rows(const Context& c, const SegStats& st,
                                      kQcFlagMergedPrior + "</code> (≥ 2 prior cells with ≥ 20% of the cell each)"});
     }
     if (c.in.scale > 0) rows.push_back({"Scale", fmt("%.3g", c.in.scale) + " µm (scale_std " + esc(c.in.scale_std) + ")"});
-    if (n_iters > 0) {
-        std::string it = std::to_string(n_iters);
-        if (has_drift) {
-            it += "; cell count change over the last " + std::to_string(stability->drift_iters) +
-                  " iterations: " + fmt("%.1f", 100 * stability->cell_drift) + "%";
+    if (st.n_iters > 0) {
+        std::string it = std::to_string(st.n_iters);
+        if (st.has_drift) {
+            it += "; cell count change over the last " + std::to_string(st.stability->drift_iters) +
+                  " iterations: " + fmt("%.1f", 100 * st.stability->cell_drift) + "%";
         }
-        if (stability && stability->plateau_iter >= 0) {
-            it += "; " + esc(format_auto_stop(*stability));
+        if (st.stability && st.stability->plateau_iter >= 0) {
+            it += "; " + esc(format_auto_stop(*st.stability));
         }
         rows.push_back({"Iterations", it});
     }
@@ -484,7 +446,6 @@ std::string distributions_section(const Context& c, const SegStats& st) {
     const std::vector<double>& dens = st.dens, &pur = st.pur;
     const HistogramBins& mol_ac_bins = st.mol_ac_bins;
     const double min_n = std::max(1, c.in.min_molecules_per_cell);
-    const double expected_area = c.in.scale > 0 ? M_PI * c.in.scale * c.in.scale : NAN;
     std::string h = section_start("qc-dist", "Distributions");
     h += section_start("qc-cells", "Cell statistics", true);
     {
@@ -500,7 +461,7 @@ std::string distributions_section(const Context& c, const SegStats& st) {
         hist(nmol, "Molecules per cell", "molecules");
         {
             std::vector<ChartMarker> m;
-            if (std::isfinite(expected_area)) m.push_back({expected_area, "π·scale²"});
+            if (std::isfinite(st.expected_area)) m.push_back({st.expected_area, "π·scale²"});
             hist(areas, "Cell area", "µm²", m);
         }
         hist(dens, "Cell density", "molecules / µm²");
@@ -625,14 +586,6 @@ std::string convergence_section(const Context& c, const SegStats& st) {
         }
         ChartLine threshold{"0.1 % threshold", "#d62728", {1.0, static_cast<double>(n)}, {0.1, 0.1}};
         const int window = std::max(1, cr.stop_window);
-        int quantile_stop = 0;
-        if (!cr.converged)
-            for (int end = window; end <= n && quantile_stop == 0; ++end) {
-                bool all_below = true;
-                for (int t = end - window; t < end; ++t)
-                    if (fr[static_cast<size_t>(t)] > 0.001) { all_below = false; break; }
-                if (all_below) quantile_stop = end;
-            }
         const int stop_iter = cr.stop_iteration > 0 ? cr.stop_iteration : n;
         const int band_end = std::max(1, std::min(n, stop_iter));
         const int band_start = std::max(1, band_end - window + 1);
@@ -661,10 +614,7 @@ std::string convergence_section(const Context& c, const SegStats& st) {
         } else {
             cap += "The run stopped after " + std::to_string(stop_iter) + " iterations. ";
         }
-        if (!cr.converged && quantile_stop > 0)
-            cap += "The quantile criterion (at most 0.1 % changed for " + std::to_string(window) +
-                   " consecutive iterations) was first met at iteration " + std::to_string(quantile_stop) + ".";
-        else if (!cr.converged)
+        if (!cr.converged)
             cap += "The quantile criterion (at most 0.1 % changed for " + std::to_string(window) +
                    " consecutive iterations) was not met in this run.";
         cap += "</p>";
