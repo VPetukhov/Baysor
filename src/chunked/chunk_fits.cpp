@@ -3884,7 +3884,7 @@ std::shared_ptr<NcvProjectedModel> cluster_section(
             throw std::runtime_error(
                 "chunk fits: " + cluster_method_to_string(opts.cluster_method) +
                 " clustering of section " + std::to_string(section) + " needs one chunk (the "
-                "run falls back to one monolith per section when a section is cut)");
+                "the section runs as one chunk when a section is cut)");
         }
         const auto tp = clock_type::now();
         const MemoryStage graph_stage("graph clustering", section, 0, largest_rows);

@@ -444,10 +444,10 @@ ChunkInputs load_chunk_inputs(const std::string& dir, const ChunkStore& store,
 /// `chunk-<id>.ncvavg` in the store's row order.
 void average_fast_colours(const std::string& dir, const ChunkStoreChunk& chunk,
                           const NcvColorModel& model, const ChunkInputs& in, bool log,
-                          bool monolith_log, ChunkSegResult* result) {
+                          bool one_chunk_log, ChunkSegResult* result) {
     const auto t0 = clock_type::now();
     const std::int64_t n = in.n();
-    if (monolith_log) {
+    if (one_chunk_log) {
         spdlog::info("NCV colours (fast): averaging the gene coordinates over the molecule "
                      "graph...");
     }
@@ -484,7 +484,7 @@ void average_fast_colours(const std::string& dir, const ChunkStoreChunk& chunk,
                      "(the averaging keeps {:.1f}% of the variance).", chunk.id, n,
                      model.fast_rounds, result->ncv_average_seconds, 100.0 * average_stats.kept());
     }
-    if (monolith_log) {
+    if (one_chunk_log) {
         const auto ratio = [&](int axis) {
             return std::sqrt(average_stats.end_var(axis) /
                              std::max(average_stats.start_var(axis), 1e-300));
@@ -636,7 +636,7 @@ ChunkSegResult segment_one(const std::string& dir, const ChunkStore& store,
                            const ChunkStoreChunk& chunk, const ChunkParamsInput& params,
                            const std::vector<SectionCentre>& centres,
                            int jittered_points, const ChunkSegOptions& options,
-                           bool monolith_log, std::uint64_t fingerprint) {
+                           bool one_chunk_log, std::uint64_t fingerprint) {
     ChunkSegResult result;
     result.chunk_id = chunk.id;
     result.section = chunk.section;
@@ -667,7 +667,7 @@ ChunkSegResult segment_one(const std::string& dir, const ChunkStore& store,
     const bool has_ncv_model = options.ncv && params.params.ncv && params.params.ncv->usable();
     if (has_ncv_model && params.params.ncv->fast) {
         stage.emplace("ncv average", chunk.section, chunk.id, n);
-        average_fast_colours(dir, chunk, *params.params.ncv, in, options.log, monolith_log, &result);
+        average_fast_colours(dir, chunk, *params.params.ncv, in, options.log, one_chunk_log, &result);
         release_free_heap();
     }
 
@@ -693,7 +693,7 @@ ChunkSegResult segment_one(const std::string& dir, const ChunkStore& store,
     stage_params.verbose = options.verbose;
     // A one-chunk section logs the monolith's stage lines; a cut section logs the
     // runner's per-chunk lines instead.
-    stage_params.log = monolith_log;
+    stage_params.log = one_chunk_log;
     SegmentationResult seg = run_bmm_stage<N, IdxT>(
         in.data, std::move(in.graph), stage_params,
         in.centre_ids.empty() ? nullptr : &in.centre_ids, &in.data.cluster,
@@ -706,7 +706,7 @@ ChunkSegResult segment_one(const std::string& dir, const ChunkStore& store,
             bmm_options.after_iteration = [&](int, bool) { run_control::throw_if_stopped(); };
         },
         [&](const BmmOptions& bmm_options) {
-            if (!monolith_log) return;
+            if (!one_chunk_log) return;
             if (options.iters_auto) {
                 spdlog::info("Running segmentation (--iters auto: stop at a plateau, at most {} "
                              "iters, history_depth={})...", options.iters,
@@ -759,7 +759,7 @@ ChunkSegResult segment_one(const std::string& dir, const ChunkStore& store,
         permute_to_input_order(in.core, in.order);
         permute_to_input_order(ncv_colors, in.order);
     }
-    if (monolith_log) spdlog::info("Restored the input row order for the outputs.");
+    if (one_chunk_log) spdlog::info("Restored the input row order for the outputs.");
 
     stage.emplace("seg write", chunk.section, chunk.id, n);
     const auto t_write = clock_type::now();
@@ -1053,15 +1053,15 @@ std::vector<ChunkSegResult> segment_chunks(const std::string& dir,
                          has_labels ? "MRF cluster labels" : "no molecule clustering");
         }
         ChunkSegResult result;
-        const bool monolith_log = options.log && n_section_chunks == 1;
+        const bool one_chunk_log = options.log && n_section_chunks == 1;
         if (section.is_3d()) {
             result = segment_one<3>(dir, store, chunk, params, section.section_centres(),
                                     fields->second.jittered_points, options,
-                                    monolith_log, fingerprint);
+                                    one_chunk_log, fingerprint);
         } else {
             result = segment_one<2>(dir, store, chunk, params, section.section_centres(),
                                     fields->second.jittered_points, options,
-                                    monolith_log, fingerprint);
+                                    one_chunk_log, fingerprint);
         }
         if (options.log) {
             const std::int64_t peak = process_peak_rss_bytes();
