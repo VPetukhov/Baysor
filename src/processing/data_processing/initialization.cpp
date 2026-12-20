@@ -271,10 +271,9 @@ BmmData<N> initialize_bmm_data(
         Eigen::Matrix<double, N, 1> center = init.centers.row(ci).transpose();
         MvNormal<N> pos_params(center, init.covs[ci]);
 
-        // CategoricalSmoothed with all-ones initial counts (uniform gene prior)
-        CategoricalSmoothed comp_params(n_genes, 1.0);
-        // Set initial counts to 1.0 per gene (matches Julia's dense all-ones gene prior)
-        comp_params.set_uniform_counts(1.0f);
+        // Components start with empty composition counts: pdf() is uniform
+        // until the first M-step.
+        CategoricalSmoothed comp_params(n_genes);
 
         Component<N> comp(pos_params, comp_params, shape_prior_obj, /*guid=*/ci + 1);
         comp.n_samples = n_samples_per_cell.empty() ? 0 : n_samples_per_cell[ci];

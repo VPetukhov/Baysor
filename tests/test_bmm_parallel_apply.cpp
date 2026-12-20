@@ -58,8 +58,7 @@ BmmData<2> noisy_data_with_segments() {
         for (int cx = 0; cx < cells_side; ++cx) {
             Eigen::Vector2d center((cx + 0.5) * step, (cy + 0.5) * step);
             baysor::MvNormal<2> pos(center, Eigen::Matrix2d::Identity() * step * step / 4.0);
-            baysor::CategoricalSmoothed comp(n_genes, 1.0);
-            comp.set_uniform_counts(1.0f);
+            baysor::CategoricalSmoothed comp(n_genes);
             data.components.emplace_back(pos, comp, std::nullopt,
                                          static_cast<int>(data.components.size()) + 1);
         }
@@ -118,8 +117,7 @@ BmmData<2> dict_growth_data(bool hub_cells) {
         // weight, so a different candidate order chooses different cells.
         baysor::MvNormal<2> pos(Eigen::Vector2d(0.0, 0.0),
                                 Eigen::Matrix2d::Identity() * 10000.0);
-        baysor::CategoricalSmoothed comp(5, 1.0);
-        comp.set_uniform_counts(1.0f);
+        baysor::CategoricalSmoothed comp(5);
         data.components.emplace_back(pos, comp, std::nullopt, ci + 1);
     }
     data.assignment.assign(n, 1);

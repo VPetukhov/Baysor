@@ -633,8 +633,9 @@ TEST(Cov3Data_Initialization, InitializeBmmData2DWithoutPriorAndDefaultConfidenc
     EXPECT_TRUE(bm.use_gene_smoothing);
     EXPECT_DOUBLE_EQ(bm.cluster_penalty_mult, 0.25);
 
-    // One molecule per initial cell, uniform gene prior, isotropic
-    // covariance, and a shape prior built from scale / scale_std.
+    // One molecule per initial cell, empty composition counts (uniform pdf
+    // until the first M-step), isotropic covariance, and a shape prior built
+    // from scale / scale_std.
     ASSERT_EQ(bm.components.size(), 6u);
     for (int ci = 0; ci < 6; ++ci) {
         const auto& comp = bm.components[ci];
@@ -643,7 +644,7 @@ TEST(Cov3Data_Initialization, InitializeBmmData2DWithoutPriorAndDefaultConfidenc
         EXPECT_EQ(comp.composition_params.size(), 2);
         const auto counts = baysor_test::dense_counts(comp.composition_params);
         ASSERT_EQ(counts.size(), 2u);
-        for (float c : counts) EXPECT_FLOAT_EQ(c, 1.0f);
+        for (float c : counts) EXPECT_FLOAT_EQ(c, 0.0f);
         ASSERT_TRUE(comp.shape_prior.has_value());
         EXPECT_DOUBLE_EQ(comp.shape_prior->std_values(0), 0.25);
         EXPECT_DOUBLE_EQ(comp.shape_prior->std_value_stds(0), 0.0625);  // 25% of 0.25
@@ -716,7 +717,7 @@ TEST(Cov3Data_Initialization, InitializeBmmData3DWithPriorSegmentationAndConfide
         EXPECT_EQ(comp.guid > 0, true);
         const auto counts = baysor_test::dense_counts(comp.composition_params);
         ASSERT_EQ(counts.size(), 3u);
-        for (float c : counts) EXPECT_FLOAT_EQ(c, 1.0f);
+        for (float c : counts) EXPECT_FLOAT_EQ(c, 0.0f);
     }
 }
 

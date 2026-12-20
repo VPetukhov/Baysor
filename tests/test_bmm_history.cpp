@@ -188,7 +188,7 @@ BmmData<2> data_with_components(int n, const std::vector<int>& guids) {
     data.assignment.assign(n, 0);
     for (int g : guids) {
         baysor::MvNormal<2> pos(Eigen::Vector2d::Zero(), Eigen::Matrix2d::Identity());
-        baysor::CategoricalSmoothed comp(2, 1.0);
+        baysor::CategoricalSmoothed comp(2);
         data.components.emplace_back(pos, comp, std::nullopt, g);
     }
     return data;

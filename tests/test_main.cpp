@@ -87,8 +87,7 @@ static baysor::BmmData<2> make_disconnected_bmm_data() {
 
     for (int ci = 0; ci < 3; ++ci) {
         MvNormal<2> pos_params(centers[ci], sigma);
-        CategoricalSmoothed comp_params(2, 1.0);
-        comp_params.set_uniform_counts(1.0f);
+        CategoricalSmoothed comp_params(2);
         data.components.emplace_back(pos_params, comp_params, prior, ci + 1);
     }
 
@@ -260,7 +259,7 @@ static baysor::Component<2> make_one_gene_component(
     center << center_x, center_y;
     Eigen::Matrix2d sigma = Eigen::Matrix2d::Identity() * variance;
     baysor::MvNormal<2> pos_params(center, sigma);
-    baysor::CategoricalSmoothed comp_params(1, 1.0);
+    baysor::CategoricalSmoothed comp_params(1);
     baysor_test::set_dense_counts(comp_params, {1.0f});
     baysor::Component<2> comp(pos_params, comp_params, std::nullopt, guid);
     comp.prior_probability = prior_probability;
@@ -280,7 +279,7 @@ static baysor::Component<2> make_two_gene_component(
     center << center_x, center_y;
     Eigen::Matrix2d sigma = Eigen::Matrix2d::Identity() * variance;
     baysor::MvNormal<2> pos_params(center, sigma);
-    baysor::CategoricalSmoothed comp_params(2, 1.0);
+    baysor::CategoricalSmoothed comp_params(2);
     baysor_test::set_dense_counts(comp_params, {1.0f, 1.0f});
     baysor::Component<2> comp(pos_params, comp_params, std::nullopt, guid);
     comp.prior_probability = prior_probability;
@@ -515,7 +514,7 @@ TEST(Component, IndexedMaximizeMatchesTheSelectedMolecules) {
     prior.std_value_stds << 0.2, 0.2;
     prior.n_samples = 5;
 
-    baysor::CategoricalSmoothed comp_params(2, 1.0);
+    baysor::CategoricalSmoothed comp_params(2);
     baysor::Component<2> contiguous(
         baysor::MvNormal<2>(mu, sigma), comp_params, prior, /*guid=*/1);
     baysor::Component<2> indexed(

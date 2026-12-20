@@ -689,8 +689,7 @@ TEST(MoleculeGraph, ReadersMatchTheAdjListRows) {
         for (int c = 0; c < 2; ++c) {
             Eigen::Vector2d center;
             center << (c == 0 ? 0.05 : 0.14), 0.05;
-            baysor::CategoricalSmoothed comp_params(2, 1.0);
-            comp_params.set_uniform_counts(1.0f);
+            baysor::CategoricalSmoothed comp_params(2);
             data.components.emplace_back(baysor::MvNormal<2>(center, sigma),
                                          comp_params, prior, c + 1);
         }

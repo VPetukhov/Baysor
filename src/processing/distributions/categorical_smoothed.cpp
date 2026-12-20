@@ -22,31 +22,18 @@ thread_local SparseCountScratch g_sparse_count_scratch;
 
 } // namespace
 
-CategoricalSmoothed::CategoricalSmoothed(int n_total_genes, double smooth)
-    : smooth(smooth), sum_counts(0.0), n_genes(0), total_genes(n_total_genes) {}
+CategoricalSmoothed::CategoricalSmoothed(int n_total_genes)
+    : sum_counts(0.0), n_genes(0), total_genes(n_total_genes) {}
 
 float CategoricalSmoothed::count_for_gene(int gene_id) const {
     if (gene_id < 0 || gene_id >= total_genes) return 0.0f;
 
-    float cnt = base_count;
+    float cnt = 0.0f;
     auto it = std::lower_bound(gene_ids.begin(), gene_ids.end(), gene_id);
     if (it != gene_ids.end() && *it == gene_id) {
         cnt += counts[static_cast<size_t>(it - gene_ids.begin())];
     }
     return cnt;
-}
-
-void CategoricalSmoothed::set_uniform_counts(float value) {
-    gene_ids.clear();
-    counts.clear();
-    base_count = value;
-    if (value > 0.0f) {
-        sum_counts = static_cast<double>(total_genes) * static_cast<double>(value);
-        n_genes = total_genes;
-    } else {
-        sum_counts = 0.0;
-        n_genes = 0;
-    }
 }
 
 double CategoricalSmoothed::pdf(int gene_id, bool use_smoothing) const {
@@ -63,9 +50,9 @@ double CategoricalSmoothed::pdf(int gene_id, bool use_smoothing) const {
         return cnt / sum_counts;
     }
 
-    // Laplace smoothing: only smooth up from 0 to `smooth`, don't add to already-nonzero
-    // Matches Julia: max(cnt, smooth) / (sum_counts + smooth)
-    return std::max(cnt, smooth) / (sum_counts + smooth);
+    // Laplace smoothing: only smooth up from 0 to kSmooth, don't add to already-nonzero
+    // Matches Julia: max(cnt, kSmooth) / (sum_counts + kSmooth)
+    return std::max(cnt, kSmooth) / (sum_counts + kSmooth);
 }
 
 void CategoricalSmoothed::maximize_indexed(const std::vector<int>& genes,
@@ -75,7 +62,6 @@ void CategoricalSmoothed::maximize_indexed(const std::vector<int>& genes,
 
     gene_ids.clear();
     counts.clear();
-    base_count = 0.0f;
     sum_counts = 0.0;
     n_genes = 0;
 
@@ -93,11 +79,8 @@ void CategoricalSmoothed::maximize_indexed(const std::vector<int>& genes,
     counts.reserve(scratch.touched.size());
 
     for (int g : scratch.touched) {
-        const float cnt = scratch.dense[g];
-        if (cnt >= 1e-10f) {
-            gene_ids.push_back(g);
-            counts.push_back(cnt);
-        }
+        gene_ids.push_back(g);
+        counts.push_back(scratch.dense[g]);
         scratch.dense[g] = 0.0f;
     }
     n_genes = static_cast<int>(gene_ids.size());

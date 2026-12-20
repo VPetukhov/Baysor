@@ -650,8 +650,7 @@ TEST(Cov1Utils_JuliaIntDict, EStep3DCoversBmmInstance) {
     };
     for (int ci = 0; ci < 3; ++ci) {
         MvNormal<3> pos_params(centers[ci], sigma);
-        CategoricalSmoothed comp_params(2, 1.0);
-        comp_params.set_uniform_counts(1.0f);
+        CategoricalSmoothed comp_params(2);
         data.components.emplace_back(pos_params, comp_params, prior, ci + 1);
     }
     data.assignment = {1, 1, 2, 2, 3, 3};
