@@ -318,36 +318,6 @@ std::int64_t report_sample_row_budget(double memory_limit_bytes, std::int64_t ce
 // memory -- and two runs of the same plan choose the same residency on every
 // machine.
 
-/// The streamed working set of one EM loop: the bytes one streamed chunk needs
-/// on top of what the loop keeps resident, per row of the largest chunk (core
-/// plus halo rows).
-///
-/// The rows are fitted to the RSS traced during the EM iterations (not to the
-/// stage peaks, which include the one-time gene-pair block):
-/// - MRF chunk: the expanded graph image (37: the record blocks, the entry
-///   words and the weight slots), the core flags (1), the `.mrf` input (12),
-///   the probabilities (16 for four clusters) and the E-step's 16-bit
-///   neighbour copy (16);
-/// - noise chunk: the noise image (39), the distances (8), the core and prior
-///   bits (2), the prior floor (8), the two pdf rows (16), the updating ids (4)
-///   and the streamed posteriors (2).
-///
-/// The slopes traced on the 25.1 M crop at two chunk sizes (6.8 and 9.6 M
-/// rows) are 84.9 (MRF) and 77.9 (noise) B/row; the rows carry a 3 % margin
-/// for the kidney's 135 M-row chunks, which are not traced.
-struct ChunkEmStreamModel {
-    const char* stage;
-    double bytes_per_row;
-};
-inline constexpr std::array<ChunkEmStreamModel, 2> kChunkEmStreamModels = {{
-    {"EM streamed chunk (MRF)", 88.0},
-    {"EM streamed chunk (noise)", 80.0},
-}};
-
-/// The model of the named EM loop's streamed chunk (std::invalid_argument for
-/// an unknown name).
-const ChunkEmStreamModel& chunk_em_stream_model(const std::string& stage);
-
 /// The fixed part of the fits the fill rule keeps free on top of the streamed
 /// chunk: the process's base state and the loop's own scratch (the same 0.5 GiB
 /// the stage model's floors carry; measured 0.2-0.4 GiB during the iterations).
@@ -407,7 +377,8 @@ struct ChunkEmLoopResidency {
     int resident_chunks = 0;
 };
 
-/// The fill rule for one EM loop. `stream` is the loop's streamed-chunk row,
+/// The fill rule for one EM loop. `stream_bytes_per_row` is the loop's
+/// streamed-chunk working set per row (the stage row's `em_working_bytes`),
 /// `largest_rows` the largest chunk's core + halo rows,
 /// `chunk_probability_bytes` the loop's probabilities per chunk (the MRF
 /// floats, or the noise posteriors), `chunk_resident_bytes` the bytes each
@@ -421,7 +392,7 @@ struct ChunkEmLoopResidency {
 /// `memory_limit_bytes <= 0` there is no budget: nothing is planned
 /// (`planned == false`) and the caller applies its own fallback.
 ChunkEmLoopResidency plan_chunk_em_residency(
-    std::int64_t memory_limit_bytes, const ChunkEmStreamModel& stream,
+    std::int64_t memory_limit_bytes, double stream_bytes_per_row,
     std::int64_t largest_rows, const std::vector<std::int64_t>& chunk_probability_bytes,
     const std::vector<std::int64_t>& chunk_resident_bytes,
     const std::vector<std::int64_t>& chunk_stream_bytes, int probabilities_mode = -1,
@@ -1070,12 +1041,14 @@ struct ChunkEmResidencyPlan {
     ChunkEmLoopResidency noise;
 };
 ChunkEmResidencyPlan chunk_em_residency_plan(const ChunkPlan& plan, int section,
-                                             int n_clusters, std::int64_t memory_limit_bytes);
+                                             int n_clusters, std::int64_t memory_limit_bytes,
+                                             bool has_prior = false);
 
 /// The dry run's lines for the plan's pieces: one line per EM loop and piece
 /// (empty without a limit).
 std::vector<std::string> format_chunk_em_residency(const ChunkPlan& plan, int n_clusters,
-                                                   std::int64_t memory_limit_bytes);
+                                                   std::int64_t memory_limit_bytes,
+                                                   bool has_prior = false);
 
 /// A one-line summary ("78 chunks for 1.08e9 molecules, 8.0-16.0M per core...").
 std::string chunk_summary(const ChunkPlan& plan);
