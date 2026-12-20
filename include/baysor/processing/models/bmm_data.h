@@ -17,13 +17,9 @@ namespace baysor {
 /// Core data structure for the Bayesian Mixture Model.
 /// Holds all molecule data, components (cells), and algorithm state.
 ///
-/// Template parameter N = spatial dimensionality (2 or 3).
-/// Template parameter IdxT = molecule-ID element type of the per-edge and
-/// per-neighbour ID arrays: int32_t up to 2^31 - 1 molecules, int64_t above
-/// (chosen once per run, see molecule_index.h). Everything that stores a
-/// *cell*, *cluster* or *gene* value keeps its 32-bit element type: a run has
-/// far fewer cells than molecules.
-template<int N, class IdxT = NarrowMoleculeIndex>
+/// Template parameter N = spatial dimensionality (2 or 3). A chunk holds at
+/// most 2^31 - 1 molecules, so molecule IDs in the BMM chain are 32-bit.
+template<int N>
 struct BmmData {
     // --- Static molecule data ---
     Eigen::MatrixXd position_data;                  // N x n_molecules
@@ -73,7 +69,7 @@ struct BmmData {
     bool expected_counts_active = false;   ///< set by bmm() for window iterations
 
     // --- Scratch buffers of the BMM loop (no algorithm state) ---
-    BmmWorkspace<IdxT> workspace;
+    BmmWorkspace workspace;
 
     // --- Accessors ---
     std::int64_t n_molecules() const {
@@ -97,12 +93,10 @@ struct BmmData {
     /// map contents as the serial molecule loop. main_segment_per_cell must
     /// already have n_components() entries; different components may be
     /// updated concurrently.
-    void update_n_mols_per_segment_of(int ci, const IdsByComponent<IdxT>& ids_by_comp);
+    void update_n_mols_per_segment_of(int ci, const IdsByComponent& ids_by_comp);
 };
 
-extern template struct BmmData<2, NarrowMoleculeIndex>;
-extern template struct BmmData<3, NarrowMoleculeIndex>;
-extern template struct BmmData<2, WideMoleculeIndex>;
-extern template struct BmmData<3, WideMoleculeIndex>;
+extern template struct BmmData<2>;
+extern template struct BmmData<3>;
 
 } // namespace baysor

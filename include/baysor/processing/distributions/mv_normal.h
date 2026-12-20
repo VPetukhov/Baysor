@@ -41,10 +41,8 @@ struct MvNormal {
     double log_pdf(const double* x) const;
 
     /// M-step: re-estimate mean and covariance from the molecules `ids`
-    /// (molecule-ID element type IdxT: 32- or 64-bit by data size, see
-    /// molecule_index.h).
-    template<class IdxT>
-    void maximize_indexed(const Eigen::MatrixXd& pos_data, const IdxT* ids,
+    /// (32-bit chunk molecule IDs).
+    void maximize_indexed(const Eigen::MatrixXd& pos_data, const std::int32_t* ids,
                           std::int64_t n_points,
                           const ShapePrior<N>* shape_prior = nullptr);
 };

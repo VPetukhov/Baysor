@@ -26,10 +26,8 @@ namespace baysor {
 
 // select_ids_uniformly: evenly-spaced sample from molecules sorted by coordinate-sum.
 // confidence_threshold=0.25 for initialization (much lower than for colors).
-// IdxT is the run's molecule-ID type: the (sum, id) pairs hold one ID per
-// molecule, so they stay 32-bit below 2^31 molecules.
-template<class IdxT>
-static std::vector<IdxT> select_ids_uniformly(
+// The (sum, id) pairs hold one molecule ID per molecule (32-bit in a chunk).
+static std::vector<NarrowMoleculeIndex> select_ids_uniformly(
     const Eigen::MatrixXd& pos_data,
     int n,
     const std::vector<double>* confidences,
@@ -41,14 +39,14 @@ static std::vector<IdxT> select_ids_uniformly(
     // The candidates as a total order (coordinate sum, then molecule id), one
     // pair per molecule. The pairs are a total order, so the element at each
     // rank below is the sorted array's element.
-    std::vector<std::pair<double, IdxT>> sum_ids;
+    std::vector<std::pair<double, NarrowMoleculeIndex>> sum_ids;
     sum_ids.reserve(static_cast<std::size_t>(total));
     for (std::int64_t i = 0; i < total; ++i) {
         if (confidences != nullptr && !confidences->empty() &&
             (*confidences)[static_cast<std::size_t>(i)] < confidence_threshold) {
             continue;
         }
-        sum_ids.emplace_back(pos_data.col(i).sum(), static_cast<IdxT>(i));
+        sum_ids.emplace_back(pos_data.col(i).sum(), static_cast<NarrowMoleculeIndex>(i));
     }
 
     const std::int64_t hc = static_cast<std::int64_t>(sum_ids.size());
@@ -76,7 +74,7 @@ static std::vector<IdxT> select_ids_uniformly(
     std::sort(wanted.begin(), wanted.end());
     wanted.erase(std::unique(wanted.begin(), wanted.end()), wanted.end());
     struct Select {
-        std::vector<std::pair<double, IdxT>>& v;
+        std::vector<std::pair<double, NarrowMoleculeIndex>>& v;
         const std::vector<std::int64_t>& wanted;
         void operator()(std::int64_t lo, std::int64_t hi, std::int64_t w0, std::int64_t w1) const {
             if (w0 >= w1) return;
@@ -89,7 +87,7 @@ static std::vector<IdxT> select_ids_uniformly(
     };
     Select{sum_ids, wanted}(0, hc, 0, static_cast<std::int64_t>(wanted.size()));
 
-    std::vector<IdxT> result;
+    std::vector<NarrowMoleculeIndex> result;
     result.reserve(static_cast<std::size_t>(n));
     for (std::int64_t rank : ranks) {
         result.push_back(sum_ids[static_cast<std::size_t>(rank)].second);
@@ -149,13 +147,13 @@ MoleculeGraph build_molecule_graph_compact_from_edges(
 // cell_centers_uniformly<N>
 // ============================================================================
 
-template<int N, class IdxT>
+template<int N>
 InitialParams<N> cell_centers_uniformly(
     const Eigen::MatrixXd& pos_data,
     int n_clusters,
     const std::vector<double>* confidences,
     double scale,
-    const std::vector<IdxT>* fixed_center_ids
+    const std::vector<NarrowMoleculeIndex>* fixed_center_ids
 ) {
     using Mat = Eigen::Matrix<double, N, N>;
 
@@ -170,7 +168,7 @@ InitialParams<N> cell_centers_uniformly(
     // piece's own selection).
     auto center_ids = fixed_center_ids != nullptr
         ? *fixed_center_ids
-        : select_ids_uniformly<IdxT>(pos_data, n_clusters, confidences);
+        : select_ids_uniformly(pos_data, n_clusters, confidences);
     n_clusters = static_cast<int>(center_ids.size());
     if (n_clusters == 0) {
         // Degenerate: return empty
@@ -212,8 +210,8 @@ InitialParams<N> cell_centers_uniformly(
 // initialize_bmm_data<N>
 // ============================================================================
 
-template<int N, class IdxT>
-BmmData<N, IdxT> initialize_bmm_data(
+template<int N>
+BmmData<N> initialize_bmm_data(
     const MoleculeData& mol_data,
     MoleculeGraph adj_list,
     int n_cells_init,
@@ -222,7 +220,7 @@ BmmData<N, IdxT> initialize_bmm_data(
     double prior_seg_confidence,
     int min_molecules_per_cell,
     bool verbose,
-    const std::vector<IdxT>* initial_center_ids
+    const std::vector<NarrowMoleculeIndex>* initial_center_ids
 ) {
     const std::int64_t n_mols = mol_data.n_molecules();
     const int n_genes = mol_data.n_genes();
@@ -250,7 +248,7 @@ BmmData<N, IdxT> initialize_bmm_data(
 
     // Initial cell placement
     Eigen::MatrixXd pos = mol_data.position_matrix();  // N x n_mols
-    auto init = cell_centers_uniformly<N, IdxT>(pos, n_cells_init, conf_ptr, scale,
+    auto init = cell_centers_uniformly<N>(pos, n_cells_init, conf_ptr, scale,
                                                initial_center_ids);
 
     int actual_n_cells = static_cast<int>(init.covs.size());
@@ -284,7 +282,7 @@ BmmData<N, IdxT> initialize_bmm_data(
     }
 
     // Build BmmData
-    BmmData<N, IdxT> bm_data;
+    BmmData<N> bm_data;
     // The matrix of the initial placement is the same matrix; hand it over
     // instead of building a second copy of the coordinates.
     bm_data.position_data = std::move(pos);
@@ -326,32 +324,27 @@ BmmData<N, IdxT> initialize_bmm_data(
 }
 
 // Explicit instantiations
-template InitialParams<2> cell_centers_uniformly<2, NarrowMoleculeIndex>(
+template InitialParams<2> cell_centers_uniformly<2>(
     const Eigen::MatrixXd&, int, const std::vector<double>*, double,
     const std::vector<NarrowMoleculeIndex>*);
-template InitialParams<3> cell_centers_uniformly<3, NarrowMoleculeIndex>(
+template InitialParams<3> cell_centers_uniformly<3>(
     const Eigen::MatrixXd&, int, const std::vector<double>*, double,
     const std::vector<NarrowMoleculeIndex>*);
-template InitialParams<2> cell_centers_uniformly<2, WideMoleculeIndex>(
-    const Eigen::MatrixXd&, int, const std::vector<double>*, double,
-    const std::vector<WideMoleculeIndex>*);
-template InitialParams<3> cell_centers_uniformly<3, WideMoleculeIndex>(
-    const Eigen::MatrixXd&, int, const std::vector<double>*, double,
-    const std::vector<WideMoleculeIndex>*);
 
 #define BAYSOR_INSTANTIATE_GRAPH(IDXT)                                                    \
     template MoleculeGraph build_molecule_graph_compact_from_edges<IDXT>(            \
-        const AdjacencyResult<IDXT>&, std::int64_t, const GraphParams*, GraphParams*);     \
-    template BmmData<2, IDXT> initialize_bmm_data<2, IDXT>(                                \
-        const MoleculeData&, MoleculeGraph, int, double, const std::string&, double,  \
-        int, bool, const std::vector<IDXT>*);                                              \
-    template BmmData<3, IDXT> initialize_bmm_data<3, IDXT>(                                \
-        const MoleculeData&, MoleculeGraph, int, double, const std::string&, double,  \
-        int, bool, const std::vector<IDXT>*);
+        const AdjacencyResult<IDXT>&, std::int64_t, const GraphParams*, GraphParams*);
 
 BAYSOR_INSTANTIATE_GRAPH(NarrowMoleculeIndex)
 BAYSOR_INSTANTIATE_GRAPH(WideMoleculeIndex)
 
 #undef BAYSOR_INSTANTIATE_GRAPH
+
+template BmmData<2> initialize_bmm_data<2>(
+    const MoleculeData&, MoleculeGraph, int, double, const std::string&, double,
+    int, bool, const std::vector<NarrowMoleculeIndex>*);
+template BmmData<3> initialize_bmm_data<3>(
+    const MoleculeData&, MoleculeGraph, int, double, const std::string&, double,
+    int, bool, const std::vector<NarrowMoleculeIndex>*);
 
 } // namespace baysor

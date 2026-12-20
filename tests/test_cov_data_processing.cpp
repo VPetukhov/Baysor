@@ -723,8 +723,8 @@ TEST(Cov3Data_Initialization, InitializeBmmData3DWithPriorSegmentationAndConfide
 // initialize_bmm_data hands its placement matrix and the initial assignment
 // over instead of copying them: the loop's position matrix must still be
 // MoleculeData's coordinates, value for value, and the assignment that of
-// the initial placement (2D/3D, narrow and wide molecule IDs).
-template<int N, class IdxT>
+// the initial placement (2D and 3D).
+template<int N>
 void check_initialize_bmm_data_hand_over() {
     std::mt19937 rng(17);
     std::uniform_real_distribution<double> u(0.0, 50.0);
@@ -738,10 +738,10 @@ void check_initialize_bmm_data_hand_over() {
     }
     data.gene_names = {"A", "B", "C", "D"};
     const Eigen::MatrixXd pos = data.position_matrix();
-    const auto ref = baysor::cell_centers_uniformly<N, IdxT>(pos, /*n_clusters=*/25, &data.confidence, 4.0);
+    const auto ref = baysor::cell_centers_uniformly<N>(pos, /*n_clusters=*/25, &data.confidence, 4.0);
 
-    auto adj = baysor_test::build_graph_for_test<IdxT>(data);
-    auto bm = baysor::initialize_bmm_data<N, IdxT>(
+    auto adj = baysor_test::build_graph_for_test<baysor::NarrowMoleculeIndex>(data);
+    auto bm = baysor::initialize_bmm_data<N>(
         data, std::move(adj), /*n_cells_init=*/25, /*scale=*/4.0, /*scale_std=*/"25%",
         /*prior_seg_confidence=*/0.2, /*min_molecules_per_cell=*/5, /*verbose=*/false);
 
@@ -753,10 +753,8 @@ void check_initialize_bmm_data_hand_over() {
 }
 
 TEST(Cov3Data_Initialization, InitializeBmmDataHandsOverPositionsAndAssignment) {
-    check_initialize_bmm_data_hand_over<2, baysor::NarrowMoleculeIndex>();
-    check_initialize_bmm_data_hand_over<3, baysor::NarrowMoleculeIndex>();
-    check_initialize_bmm_data_hand_over<2, baysor::WideMoleculeIndex>();
-    check_initialize_bmm_data_hand_over<3, baysor::WideMoleculeIndex>();
+    check_initialize_bmm_data_hand_over<2>();
+    check_initialize_bmm_data_hand_over<3>();
 }
 
 // ============================================================================

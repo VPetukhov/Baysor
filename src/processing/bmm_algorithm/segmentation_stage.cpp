@@ -30,16 +30,16 @@ void log_stability(const BmmStabilityStats& stability) {
 
 }  // namespace
 
-template <int N, class IdxT>
+template <int N>
 SegmentationResult run_bmm_stage(
     MoleculeData& data, MoleculeGraph&& graph, const BmmStageParams& params,
-    const std::vector<IdxT>* initial_centres, std::vector<int>* borrowed_clusters,
-    const std::function<void(BmmOptions&, BmmData<N, IdxT>&)>& configure,
+    const std::vector<NarrowMoleculeIndex>* initial_centres, std::vector<int>* borrowed_clusters,
+    const std::function<void(BmmOptions&, BmmData<N>&)>& configure,
     const std::function<void(const BmmOptions&)>& before_loop,
     const std::function<void()>& after_loop
 ) {
     if (params.log) spdlog::info("Initializing BmmData ({}D)...", N);
-    BmmData<N, IdxT> bm_data = initialize_bmm_data<N, IdxT>(
+    BmmData<N> bm_data = initialize_bmm_data<N>(
         data, std::move(graph), params.n_cells, params.scale, params.scale_std,
         params.prior_confidence, params.min_molecules_per_cell, params.verbose,
         initial_centres);
@@ -156,18 +156,16 @@ SegmentationResult run_bmm_stage(
     return seg;
 }
 
-#define BAYSOR_INSTANTIATE_BMM_STAGE(N, IDXT)                                             \
-    template SegmentationResult run_bmm_stage<N, IDXT>(                                   \
-        MoleculeData&, MoleculeGraph&&, const BmmStageParams&,                      \
-        const std::vector<IDXT>*, std::vector<int>*,                                      \
-        const std::function<void(BmmOptions&, BmmData<N, IDXT>&)>&,                       \
+#define BAYSOR_INSTANTIATE_BMM_STAGE(N)                                                   \
+    template SegmentationResult run_bmm_stage<N>(                                         \
+        MoleculeData&, MoleculeGraph&&, const BmmStageParams&,                            \
+        const std::vector<NarrowMoleculeIndex>*, std::vector<int>*,                       \
+        const std::function<void(BmmOptions&, BmmData<N>&)>&,                             \
         const std::function<void(const BmmOptions&)>&, const std::function<void()>&);
 
-BAYSOR_INSTANTIATE_BMM_STAGE(2, NarrowMoleculeIndex)
-BAYSOR_INSTANTIATE_BMM_STAGE(3, NarrowMoleculeIndex)
-BAYSOR_INSTANTIATE_BMM_STAGE(2, WideMoleculeIndex)
-BAYSOR_INSTANTIATE_BMM_STAGE(3, WideMoleculeIndex)
+BAYSOR_INSTANTIATE_BMM_STAGE(2)
+BAYSOR_INSTANTIATE_BMM_STAGE(3)
 
 #undef BAYSOR_INSTANTIATE_BMM_STAGE
 
-}  // namespace baysor
+} // namespace baysor

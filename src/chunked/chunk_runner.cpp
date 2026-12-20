@@ -694,10 +694,10 @@ ChunkSegResult segment_one(const std::string& dir, const ChunkStore& store,
     // A one-chunk section logs the monolith's stage lines; a cut section logs the
     // runner's per-chunk lines instead.
     stage_params.log = one_chunk_log;
-    SegmentationResult seg = run_bmm_stage<N, IdxT>(
+    SegmentationResult seg = run_bmm_stage<N>(
         in.data, std::move(in.graph), stage_params,
         in.centre_ids.empty() ? nullptr : &in.centre_ids, &in.data.cluster,
-        [&](BmmOptions& bmm_options, BmmData<N, IdxT>&) {
+        [&](BmmOptions& bmm_options, BmmData<N>&) {
             reset_global_xoshiro_rng();
             // The confidence stage's jitter: `dims` draws per moved duplicate.
             const std::int64_t draws =

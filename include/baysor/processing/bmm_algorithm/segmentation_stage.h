@@ -45,8 +45,8 @@ struct SegmentationResult {
 /// clusters and the trace are moved out of `data` (not read there again).
 /// cell_lifespan: per-component lifespans from the assignment history, read
 /// from the BmmHistorySummary of the run (empty without history).
-template<int N, class IdxT>
-SegmentationResult make_segmentation_result(BmmData<N, IdxT>& data, std::vector<int> cell_lifespan) {
+template<int N>
+SegmentationResult make_segmentation_result(BmmData<N>& data, std::vector<int> cell_lifespan) {
     SegmentationResult r;
     r.n_cells = data.n_components();
     r.assignment = std::move(data.assignment);
@@ -87,37 +87,34 @@ struct BmmStageParams {
 /// - `before_loop`: just before the loop (the stage's log line).
 /// - `after_loop`: as soon as the loop returns, before the arrays are taken
 ///   back.
-template <int N, class IdxT = NarrowMoleculeIndex>
+template <int N>
 SegmentationResult run_bmm_stage(
     MoleculeData& data, MoleculeGraph&& graph, const BmmStageParams& params,
-    const std::vector<IdxT>* initial_centres = nullptr,
+    const std::vector<NarrowMoleculeIndex>* initial_centres = nullptr,
     std::vector<int>* borrowed_clusters = nullptr,
-    const std::function<void(BmmOptions&, BmmData<N, IdxT>&)>& configure = {},
+    const std::function<void(BmmOptions&, BmmData<N>&)>& configure = {},
     const std::function<void(const BmmOptions&)>& before_loop = {},
     const std::function<void()>& after_loop = {});
 
 /// Restore the input row order of the loaded molecules and of the
 /// segmentation result; the caller permutes the arrays of its own (the
 /// molecule clusters, the NCV colours).
-template <class IdxT>
-void restore_segmentation_order(MoleculeData& data, SegmentationResult& seg,
-                                const std::vector<IdxT>& order) {
+inline void restore_segmentation_order(MoleculeData& data, SegmentationResult& seg,
+                                       const std::vector<NarrowMoleculeIndex>& order) {
     restore_molecule_order(data, order);
     permute_to_input_order(seg.assignment, order);
     permute_to_input_order(seg.assignment_confidence, order);
 }
 
-#define BAYSOR_DECLARE_BMM_STAGE(N, IDXT)                                                 \
-    extern template SegmentationResult run_bmm_stage<N, IDXT>(                            \
-        MoleculeData&, MoleculeGraph&&, const BmmStageParams&,                      \
-        const std::vector<IDXT>*, std::vector<int>*,                                      \
-        const std::function<void(BmmOptions&, BmmData<N, IDXT>&)>&,                       \
+#define BAYSOR_DECLARE_BMM_STAGE(N)                                                       \
+    extern template SegmentationResult run_bmm_stage<N>(                                  \
+        MoleculeData&, MoleculeGraph&&, const BmmStageParams&,                            \
+        const std::vector<NarrowMoleculeIndex>*, std::vector<int>*,                       \
+        const std::function<void(BmmOptions&, BmmData<N>&)>&,                             \
         const std::function<void(const BmmOptions&)>&, const std::function<void()>&);
 
-BAYSOR_DECLARE_BMM_STAGE(2, NarrowMoleculeIndex)
-BAYSOR_DECLARE_BMM_STAGE(3, NarrowMoleculeIndex)
-BAYSOR_DECLARE_BMM_STAGE(2, WideMoleculeIndex)
-BAYSOR_DECLARE_BMM_STAGE(3, WideMoleculeIndex)
+BAYSOR_DECLARE_BMM_STAGE(2)
+BAYSOR_DECLARE_BMM_STAGE(3)
 
 #undef BAYSOR_DECLARE_BMM_STAGE
 

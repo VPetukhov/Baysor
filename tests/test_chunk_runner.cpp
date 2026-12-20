@@ -124,7 +124,7 @@ MonolithReference run_monolith(MoleculeData data, int nn_id, double psc, int n_c
         /*mrf_weight=*/1.0, /*max_iters=*/-1, /*verbose=*/false);
     if (clustering.assignment.empty()) throw std::runtime_error("the MRF clustering is empty");
 
-    BmmData<2, NarrowMoleculeIndex> bm_data = initialize_bmm_data<2, NarrowMoleculeIndex>(
+    BmmData<2> bm_data = initialize_bmm_data<2>(
         data, std::move(graph), n_cells, scale, scale_std, psc, min_mols, /*verbose=*/false);
     bm_data.cluster_per_molecule = clustering.assignment;
 
@@ -160,7 +160,7 @@ MonolithReference run_monolith(MoleculeData data, int nn_id, double psc, int n_c
         ? nullptr : &out.seg.assignment_confidence;
     const std::vector<std::vector<NarrowMoleculeIndex>> ids =
         split_ids<NarrowMoleculeIndex>(out.seg.assignment, out.seg.n_cells);
-    out.stats = compute_cell_stats_rows<NarrowMoleculeIndex>(
+    out.stats = compute_cell_stats_rows(
         data, ids, ac, clustering.assignment, out.seg.cluster_per_cell, out.seg.cell_lifespan);
     return out;
 }

@@ -108,7 +108,7 @@ TEST(Cov2Models, UpdateNMolsPerSegmentBreaksEqualFractionsBySmallerSegment) {
     // Equal partial fractions (1 of 2 each) also resolve to the smaller id.
     data.components[0].n_molecules_per_segment.clear();
     data.main_segment_per_cell.assign(1, 0);
-    baysor::IdsByComponent<> ids;
+    baysor::IdsByComponent ids;
     ids.offsets = {0, 2};
     ids.ids = {0, 1};
     data.update_n_mols_per_segment_of(0, ids);

@@ -654,7 +654,7 @@ void expect_monolith_initial_cells(double quantum) {
     ASSERT_EQ(mono.n_molecules(), fit.n_molecules);
     const std::vector<NarrowMoleculeIndex> order = spatial_molecule_order<NarrowMoleculeIndex>(mono);
     if (!order.empty()) permute_molecules(mono, order);
-    const InitialParams<2> init = cell_centers_uniformly<2, NarrowMoleculeIndex>(
+    const InitialParams<2> init = cell_centers_uniformly<2>(
         mono.position_matrix(), fit.n_cells_init, &mono.confidence, opts.scale);
     ASSERT_EQ(static_cast<std::int64_t>(init.centers.rows()), fit.centres);
 
