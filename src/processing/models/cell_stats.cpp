@@ -203,7 +203,7 @@ std::vector<std::string> CellStatsColumns::names() const {
 
 std::vector<double> cell_stats_values(const CellStatsRow& row, const CellStatsColumns& columns) {
     std::vector<double> values;
-    values.reserve(columns.names().size());
+    values.reserve(12);
     values.push_back(row.x);
     values.push_back(row.y);
     if (columns.is_3d) values.push_back(row.z);
