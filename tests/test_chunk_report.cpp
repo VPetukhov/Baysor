@@ -125,7 +125,6 @@ TEST(ChunkReport, SummaryRoundTrip) {
     s.trace.stability.change_frac = 0.125;
     s.trace.stability.cell_drift = 0.02;
     s.has_trace = true;
-    s.flags = 8;
 
     const std::string path = tmp.file("chunk-7.report");
     write_chunk_report_summary(path, s);
@@ -206,9 +205,11 @@ TEST(ChunkReport, OutlinesAreReadForTheWindowsOnly) {
     PolygonCollection none;
     EXPECT_EQ(read_chunk_outlines_in_windows(path, {{500, 500, 600, 600}}, 0, &none), 0u);
     EXPECT_TRUE(none.empty());
-    // A missing sidecar is not an error: the report warns and continues.
+    // The reader expects the caller to have checked the sidecar's presence;
+    // the report warns about a missing sidecar and continues.
     PolygonCollection absent;
-    EXPECT_EQ(read_chunk_outlines_in_windows(tmp.file("absent.outline"), windows, 0, &absent), 0u);
+    EXPECT_THROW(read_chunk_outlines_in_windows(tmp.file("absent.outline"), windows, 0, &absent),
+                 std::runtime_error);
 }
 
 // STORE-5 (report side): a store opened from disk knows its chunks' boxes, and
@@ -248,7 +249,7 @@ TEST(ChunkReport, StoreInsetsReadTheChunkBoxesFromDisk) {
         }
         return n;
     };
-    const auto read = [&](const ChunkStoreMeta& m, const BBox& w) {
+    const auto read = [&](const ChunkStore& s, const BBox& w) {
         const std::vector<BBox> windows{w};
         const std::vector<BBox> drawn{w};
         ChunkInsetMoleculeOptions options;
@@ -258,7 +259,7 @@ TEST(ChunkReport, StoreInsetsReadTheChunkBoxesFromDisk) {
         const std::vector<int> sections{1};
         const std::string no_table;  // no molecule table: the store is the fallback
         const std::size_t kept =
-            read_inset_molecules(scratch, m, no_table, sections, windows, drawn, options, &rows);
+            read_inset_molecules(s, no_table, sections, windows, drawn, options, &rows);
         EXPECT_EQ(rows.x.size(), kept);
         for (std::size_t i = 0; i < rows.x.size(); ++i) {
             EXPECT_GE(rows.x[i], w.x_min);
@@ -273,7 +274,7 @@ TEST(ChunkReport, StoreInsetsReadTheChunkBoxesFromDisk) {
                       (c.box.x_min + c.box.x_max) / 2 + 10, (c.box.y_min + c.box.y_max) / 2 + 10};
     const std::size_t expected = count_core_in_window(middle);
     ASSERT_GT(expected, 0u);
-    EXPECT_EQ(read(meta, middle), expected);
+    EXPECT_EQ(read(store, middle), expected);
 
     // The pad: shrink the first chunk's box by less than the halo on its right
     // edge and read a window inside the removed sliver. Its rows are outside the
@@ -298,7 +299,7 @@ TEST(ChunkReport, StoreInsetsReadTheChunkBoxesFromDisk) {
                       x_max - 1.0, shrunk.meta().chunks.front().box.y_max - 1.0};
     const std::size_t sliver_expected = count_core_in_window(sliver);
     ASSERT_GT(sliver_expected, 0u);
-    EXPECT_EQ(read(shrunk.meta(), sliver), sliver_expected);
+    EXPECT_EQ(read(shrunk, sliver), sliver_expected);
 
     // Two overlapping windows: a molecule in both is counted in each window's
     // stats once, but its row is pushed once into the drawn set.
@@ -332,7 +333,7 @@ TEST(ChunkReport, StoreInsetsReadTheChunkBoxesFromDisk) {
     const std::vector<int> overlap_sections{1};
     const std::vector<BBox> overlap_windows{overlap_a, overlap_b};
     const std::size_t overlap_kept = read_inset_molecules(
-        scratch, meta, "", overlap_sections, overlap_windows, overlap_windows, overlap_options,
+        store, "", overlap_sections, overlap_windows, overlap_windows, overlap_options,
         &overlap_rows);
     EXPECT_EQ(overlap_rows.x.size(), overlap_kept);
     EXPECT_EQ(overlap_kept, in_union);
@@ -348,7 +349,7 @@ TEST(ChunkReport, StoreInsetsReadTheChunkBoxesFromDisk) {
     excluded_options.n_report_genes = 4;
     excluded_options.n_clusters = 2;
     const std::vector<int> excluded_sections{excluded_chunk.section + 1};
-    EXPECT_NO_THROW(read_inset_molecules(scratch, meta, "", excluded_sections, {middle}, {middle},
+    EXPECT_NO_THROW(read_inset_molecules(store, "", excluded_sections, {middle}, {middle},
                                          excluded_options, &excluded_rows));
     EXPECT_TRUE(excluded_rows.x.empty());
 }

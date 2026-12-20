@@ -43,8 +43,6 @@ namespace {
 
 namespace fs = std::filesystem;
 
-constexpr std::int32_t kHasTrace = 1 << 3;
-
 void write_trace(ScratchWriter& out, const ChunkReportTrace& trace) {
     for (const auto* v : {&trace.n_components.thresholds, &trace.n_components.counts}) {
         out.put(static_cast<std::int32_t>(v->size()));
@@ -68,25 +66,6 @@ ChunkReportTrace read_trace(ScratchReader& in) {
     for_each_stability_field(trace.stability,
                              [&in](auto& v) { v = in.get<std::remove_reference_t<decltype(v)>>("a trace"); });
     return trace;
-}
-
-void write_summary(const std::string& path, const ChunkReportSummary& s) {
-    static_assert(std::is_trivially_copyable_v<ChunkReportMolecule>);
-    static_assert(sizeof(ChunkReportMolecule) == 56,
-                  "the sample record is one 56-byte block, padding included");
-    ScratchWriter out(path, std::size_t{1} << 20);
-    out.prefix(ScratchKind::ChunkReport);
-    out.put(s.chunk_id);
-    out.put(s.section);
-    out.put<std::int32_t>(s.flags | (s.has_trace ? kHasTrace : 0));
-    out.put<std::int32_t>(s.is_3d ? 1 : 0);
-    out.put(s.n_core);
-    out.put<std::int32_t>(static_cast<std::int32_t>(s.molecules.size()));
-    out.put_vector(s.molecules);
-    out.put<std::int32_t>(static_cast<std::int32_t>(s.distances.size()));
-    out.put_vector(s.distances);
-    write_trace(out, s.trace);
-    out.commit();
 }
 
 }  // namespace
@@ -174,9 +153,6 @@ void write_chunk_outlines(const std::string& path, const PolygonCollection& poly
 std::size_t read_chunk_outlines_in_windows(const std::string& path, const std::vector<BBox>& windows,
                                            std::int64_t cell_offset,
                                            PolygonCollection* out) {
-    std::ifstream probe(path, std::ios::binary);
-    if (!probe) return 0;
-    probe.close();
     ScratchReader in(path);
     in.prefix(ScratchKind::ChunkOutline);
     const std::int32_t n_polygons = in.get<std::int32_t>("an outline file");
@@ -231,8 +207,7 @@ public:
                            const ChunkInsetMoleculeOptions& options, InsetMolecules* out)
         : windows_(windows), drawn_(drawn), options_(options), out_(out) {}
 
-    /// Add one core molecule of the piece; `gene` and `cluster` are the
-    /// report's 1-based ids (0 = none), `ncv` the packed NCV colour.
+    /// The number of rows kept so far.
     std::size_t rows() const { return out_->x.size(); }
 
     /// Whether a drawn window holds the point: the test `add` applies. A caller
@@ -250,6 +225,8 @@ public:
         return false;
     }
 
+    /// Add one core molecule of the piece; `gene` and `cluster` are the
+    /// report's 1-based ids (0 = none), `ncv` the packed NCV colour.
     void add(double x, double y, int gene, int cluster, bool noise, std::uint32_t ncv) {
         bool draw = false;
         for (std::size_t wi = 0; wi < windows_.size(); ++wi) {
@@ -324,21 +301,20 @@ bool chunk_meets_windows(const ChunkStoreChunk& chunk, double pad,
 
 /// The chunk store's rows of the run's sections: the store is the fallback when
 /// the run has no readable molecule table.
-std::size_t read_store_insets(const std::string& dir, const ChunkStoreMeta& meta,
-                              const std::vector<int>& sections,
-                              const std::vector<BBox>& windows, const std::vector<BBox>& drawn,
+std::size_t read_store_insets(const ChunkStore& store, const std::vector<int>& sections,
+                              const std::vector<BBox>& drawn,
                               const ChunkInsetMoleculeOptions& options, InsetMolecules* out,
                               InsetWindowAccumulator* acc) {
     std::size_t kept = 0;
+    const ChunkStoreMeta& meta = store.meta();
     const double pad = std::max(0.0, meta.halo_um);
     for (const auto& chunk : meta.chunks) {
         if (std::find(sections.begin(), sections.end(), chunk.section) == sections.end()) continue;
         if (!chunk_meets_windows(chunk, pad, drawn)) continue;
         const std::int64_t n_rows = chunk.core_rows + chunk.halo_rows;
-        const ChunkStore store(dir);
         ChunkRowStream rows(store, chunk.id);
-        ChunkSegMoleculeStream seg(chunk_seg_path(dir, chunk.id));
-        ChunkFinStream fin(chunk_fin_path(dir, chunk.id));
+        ChunkSegMoleculeStream seg(chunk_seg_path(store.dir(), chunk.id));
+        ChunkFinStream fin(chunk_fin_path(store.dir(), chunk.id));
         std::int64_t i = 0;
         while (rows.next()) {
             if (!seg.next()) throw std::runtime_error("chunk report: a .seg file is truncated");
@@ -520,7 +496,7 @@ std::size_t read_table_insets(const std::string& path, const std::vector<BBox>& 
 
 }  // namespace
 
-std::size_t read_inset_molecules(const std::string& dir, const ChunkStoreMeta& meta,
+std::size_t read_inset_molecules(const ChunkStore& store,
                                  const std::string& molecules,
                                  const std::vector<int>& sections,
                                  const std::vector<BBox>& windows,
@@ -545,7 +521,7 @@ std::size_t read_inset_molecules(const std::string& dir, const ChunkStoreMeta& m
         }
     }
     if (!from_table) {
-        kept += read_store_insets(dir, meta, sections, windows, drawn, options, out, &acc);
+        kept += read_store_insets(store, sections, drawn, options, out, &acc);
     }
     // The parquet reader leaves its decompression buffers in Arrow's pool; the
     // report's rasters allocate next and would sit on them.
@@ -555,8 +531,23 @@ std::size_t read_inset_molecules(const std::string& dir, const ChunkStoreMeta& m
 
 
 
-void write_chunk_report_summary(const std::string& path, const ChunkReportSummary& summary) {
-    write_summary(path, summary);
+void write_chunk_report_summary(const std::string& path, const ChunkReportSummary& s) {
+    static_assert(std::is_trivially_copyable_v<ChunkReportMolecule>);
+    static_assert(sizeof(ChunkReportMolecule) == 56,
+                  "the sample record is one 56-byte block, padding included");
+    ScratchWriter out(path, std::size_t{1} << 20);
+    out.prefix(ScratchKind::ChunkReport);
+    out.put(s.chunk_id);
+    out.put(s.section);
+    out.put<std::int32_t>(s.has_trace ? 1 : 0);
+    out.put<std::int32_t>(s.is_3d ? 1 : 0);
+    out.put(s.n_core);
+    out.put<std::int32_t>(static_cast<std::int32_t>(s.molecules.size()));
+    out.put_vector(s.molecules);
+    out.put<std::int32_t>(static_cast<std::int32_t>(s.distances.size()));
+    out.put_vector(s.distances);
+    write_trace(out, s.trace);
+    out.commit();
 }
 
 ChunkReportSummary read_chunk_report_summary(const std::string& path) {
@@ -565,7 +556,7 @@ ChunkReportSummary read_chunk_report_summary(const std::string& path) {
     ChunkReportSummary s;
     s.chunk_id = in.get<std::int32_t>("a report summary");
     s.section = in.get<std::int32_t>("a report summary");
-    s.flags = in.get<std::int32_t>("a report summary");
+    s.has_trace = in.get<std::int32_t>("a report summary") != 0;
     s.is_3d = in.get<std::int32_t>("a report summary") != 0;
     s.n_core = in.get<std::int64_t>("a report summary");
     const std::int32_t n_molecules = in.get<std::int32_t>("a report summary");
@@ -576,7 +567,6 @@ ChunkReportSummary read_chunk_report_summary(const std::string& path) {
     if (n_distances < 0) throw std::runtime_error("chunk report: distances are invalid");
     s.distances = in.get_vector<double>(static_cast<std::size_t>(n_distances), "a report summary");
     s.trace = read_trace(in);
-    s.has_trace = (s.flags & kHasTrace) != 0;
     return s;
 }
 
@@ -1185,8 +1175,7 @@ ChunkedReportOutputs generate_chunked_reports(const ChunkedReportInputs& inputs)
                 if (in_run(c.section)) run_sections.push_back(c.section);
             }
             const auto t_inset = clock::now();
-            const std::size_t rows = read_inset_molecules(inputs.scratch_dir, meta,
-                                                          inputs.molecules, run_sections,
+            const std::size_t rows = read_inset_molecules(store, inputs.molecules, run_sections,
                                                           windows, drawn, opt, &out);
             const double inset_seconds =
                 std::chrono::duration<double>(clock::now() - t_inset).count();

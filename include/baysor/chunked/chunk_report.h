@@ -62,7 +62,6 @@ struct ChunkReportTrace {
 struct ChunkReportSummary {
     std::int32_t chunk_id = 0;
     std::int32_t section = 0;
-    std::int32_t flags = 0;
     bool is_3d = false;
     std::int64_t n_core = 0;
 
@@ -138,7 +137,7 @@ struct ChunkInsetMoleculeOptions {
 /// kept (`InsetWindowStats::drawn` says how many), so a pathological window
 /// cannot grow the block without bound. Returns the rows kept
 /// (`out->x.size()`); `out->windows` gets one entry per window.
-std::size_t read_inset_molecules(const std::string& dir, const ChunkStoreMeta& meta,
+std::size_t read_inset_molecules(const ChunkStore& store,
                                  const std::string& molecules,
                                  const std::vector<int>& sections,
                                  const std::vector<BBox>& windows,

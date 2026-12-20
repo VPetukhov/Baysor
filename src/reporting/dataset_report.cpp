@@ -612,7 +612,7 @@ struct GeneMapRaster {
     OutlineLayer outline;
 };
 
-std::string gene_maps_figure(const Context& c, GeneMapRaster* shared) {
+std::pair<std::string, GeneMapRaster> gene_maps_figure(const Context& c) {
     const MoleculeData& d = c.d;
     const std::int64_t n = d.n_molecules();
     const std::size_t nm = static_cast<std::size_t>(n);
@@ -621,6 +621,7 @@ std::string gene_maps_figure(const Context& c, GeneMapRaster* shared) {
     const double area = c.box.width() * c.box.height();
     const std::vector<double>& gene_cnt = c.gene_total;
     std::string h;
+    GeneMapRaster raster;
     // Gene maps.
     {
         const double bin = std::max(4.0, std::sqrt(area / 40000.0));
@@ -738,20 +739,16 @@ std::string gene_maps_figure(const Context& c, GeneMapRaster* shared) {
             L.unit = " molecules/µm²";
             L.legend = svg_colorbar(0.0, hi, false);
         });
-        OutlineLayer outline = build_outline_layer(c.outlines(), gw);
-        if (shared) {
-            shared->win = gw;
-            shared->h_cluster = hc;
-            shared->tissue = tissue_g;
-            shared->outline = std::move(outline);
-        }
-        const OutlineLayer& gene_outline = shared ? shared->outline : outline;
+        raster.win = gw;
+        raster.h_cluster = hc;
+        raster.tissue = tissue_g;
+        raster.outline = build_outline_layer(c.outlines(), gw);
         h += figure_block(
             "ds-gene-maps",
             "Each map is the smoothed density of one gene, switched by the chips or the thumbnails. A good map "
             "follows the tissue architecture and agrees with the overview. Dots or empty holes mean the gene is too "
             "sparse for this bandwidth; straight edges mean tiles or bins.",
-            map_viewer("ds-genev", gw, glayers, {}, c.st.map_tile, &gene_outline),
+            map_viewer("ds-genev", gw, glayers, {}, c.st.map_tile, &raster.outline),
             "Genes are ranked by the chi-square of their counts in ≥ 16 µm bins against the total molecule "
             "density, minus its Poisson expectation; genes whose map correlates above 0.85 with one already shown "
             "are skipped. Gaussian kernel density, h = " + fmt("%.2f", hg) + " µm, " + fmt("%.2f", pg) +
@@ -759,7 +756,7 @@ std::string gene_maps_figure(const Context& c, GeneMapRaster* shared) {
             "tap a thumbnail to switch the gene; tap or hover the map for the density.");
 
     }
-    return h;
+    return {std::move(h), std::move(raster)};
 }
 
 std::string cluster_maps_section(const Context& c, const GeneMapRaster& gm) {
@@ -889,8 +886,7 @@ ReportSections dataset_report_sections(Context& c, const std::vector<Inset>& ins
     out.overview = overview_section(c, insets);
     out.artifacts = artifacts_section(c, st);
     out.confidence = preview_confidence_section(c);
-    GeneMapRaster gm;
-    const std::string gene_maps = gene_maps_figure(c, &gm);
+    auto [gene_maps, gm] = gene_maps_figure(c);
     out.clusters = cluster_maps_section(c, gm);
     out.genes = genes_section(c, gene_maps);
     return out;
