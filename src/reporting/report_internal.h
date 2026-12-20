@@ -208,7 +208,6 @@ std::string section_start(const std::string& id, const std::string& title, bool 
 
 /// Intern identical image payloads in the assembled page, without changing renderers.
 std::string share_images(const std::string& html);
-using ::baysor::esc;  ///< svg_charts.h: escape &, <, >, " and ' for HTML / SVG text
 
 /// Integer with thousands separators ("17,648"), for the cell counts of the
 /// summaries (format_number() is too compact for a count that must be checked

@@ -347,7 +347,7 @@ void dataset_summary_rows(const Context& c, const DatasetStats& st,
     const MoleculeData& d = c.d;
     const std::int64_t n = d.n_molecules();
     const std::int64_t total_n = c.total_molecules > 0 ? c.total_molecules : n;
-    const double weight = c.molecule_weight > 0 ? c.molecule_weight : 1.0;
+    const double weight = c.molecule_weight;
     const int G = d.n_genes();
     const double expected_noise = st.expected_noise;
     const std::int64_t n_min_noise = st.n_min_noise;
@@ -616,7 +616,7 @@ std::string gene_maps_figure(const Context& c, GeneMapRaster* shared) {
     const MoleculeData& d = c.d;
     const std::int64_t n = d.n_molecules();
     const std::size_t nm = static_cast<std::size_t>(n);
-    const double weight = c.molecule_weight > 0 ? c.molecule_weight : 1.0;
+    const double weight = c.molecule_weight;
     const int G = d.n_genes();
     const double area = c.box.width() * c.box.height();
     const std::vector<double>& gene_cnt = c.gene_total;
@@ -824,7 +824,7 @@ std::string genes_section(const Context& c, const std::string& gene_maps) {
     const MoleculeData& d = c.d;
     const std::int64_t n = d.n_molecules();
     const std::size_t nm = static_cast<std::size_t>(n);
-    const double weight = c.molecule_weight > 0 ? c.molecule_weight : 1.0;
+    const double weight = c.molecule_weight;
     const int G = d.n_genes();
     const std::vector<double>& gene_cnt = c.gene_total;
     std::string h = section_start("ds-genes", "Genes and Gene maps");

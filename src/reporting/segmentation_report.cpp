@@ -271,8 +271,6 @@ SegStats segmentation_stats(const Context& c) {
         }
         if (m > 0) { frac_large = static_cast<double>(kl) / m; frac_small = static_cast<double>(ks) / m; }
     }
-    const PriorStats& ps = c.maps.prior_stats;
-
     // Convergence from the cell-count trace.
     std::vector<ChartLine> conv_lines;
     size_t main_line = 0;

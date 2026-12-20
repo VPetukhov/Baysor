@@ -353,7 +353,7 @@ std::string window_composition_note(const Context& c, const RasterWindow& w,
             }
         }
     }
-    const double weight = c.molecule_weight > 0 ? c.molecule_weight : 1.0;
+    const double weight = c.molecule_weight;
     const double nw_real = static_cast<double>(nw) * (stats ? 1.0 : weight);
     // The background of the enrichment is the report's own sample, scaled to the
     // run when the window rows are the complete ones (their counts are exact).
