@@ -600,7 +600,9 @@ ChunkPreparation prepare_chunks(
             "largest per-chunk stage), core cap {} ({}% halo reserve){}.",
             format_bytes(static_cast<double>(opts.chunks.memory_limit)),
             format_count(log_row_cap), cells_per_row, binding.stage,
-            format_bytes(binding.base_bytes), binding.bytes_per_row, binding.bytes_per_cell,
+            format_bytes(chunk_stage_fixed_bytes(binding, tissue.n_genes, model_inputs.prior,
+                                                 model_inputs.prior_labels)),
+            binding.bytes_per_row, binding.bytes_per_cell,
             format_count(log_core_cap), static_cast<int>(std::llround(100.0 * kChunkHaloReserve)),
             ", soft target " + format_count(planned.params.target_molecules) + " molecules");
     }

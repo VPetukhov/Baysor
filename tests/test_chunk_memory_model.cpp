@@ -290,7 +290,7 @@ TEST(ChunkMemoryModel, RowCapFitsEveryStageOfTheModel) {
         const std::int64_t rows = chunk_row_cap(limit);
         std::int64_t largest = 0;
         for (const auto& stage : kChunkStageModels) {
-            const double linear = stage.base_bytes + stage.bytes_per_row * static_cast<double>(rows);
+            const double linear = stage.floor_bytes + stage.bytes_per_row * static_cast<double>(rows);
             EXPECT_LE(linear, limit + 1.0) << stage.stage << " (linear part) at " << limit;
             if (stage.floor_bytes <= limit) {
                 EXPECT_LE(static_cast<double>(chunk_stage_peak_bytes(stage, rows)), limit + 1.0)
