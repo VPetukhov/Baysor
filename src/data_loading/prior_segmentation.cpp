@@ -1,11 +1,11 @@
 #include "baysor/data_loading/prior_segmentation.h"
 #include "baysor/processing/utils/utils.h"
 #include "baysor/utils/general.h"
-#include "baysor/utils/strings.h"
 #include "baysor/processing/utils/stats.h"
 #include "baysor/utils/thread_pool.h"
 
 #include <algorithm>
+#include <cctype>
 #include <charconv>
 #include <cstdlib>
 #include <cmath>
@@ -167,8 +167,7 @@ long long boundary_grid_key(int gx, int gy) {
 }
 
 /// The spatial index and point query of one boundary prior's polygons (the
-/// one implementation used by both the monolith's batch assignment and the
-/// streaming tables/store passes).
+/// implementation used by the boundary tables and store passes).
 struct BoundaryQuery {
     std::vector<BoundaryPolygon> polygons;
     double grid = 50.0;
@@ -234,11 +233,17 @@ int BoundaryPriorLabeler::label(double x, double y) const { return impl_->query.
 
 // A column of NaN/UNASSIGNED values would otherwise encode as one huge prior
 // segment instead of no assignment.
-bool is_unassigned_prior_value(const std::string& value, const std::string& unassigned_label) {
+bool is_unassigned_prior_value(std::string_view value, std::string_view unassigned_label) {
     if (value == unassigned_label || value.empty()) return true;
-    std::string lower = to_lower(value);
-    return lower == "unassigned" || lower == "nan" || lower == "na" ||
-           lower == "null" || lower == "none";
+    auto ci_equals = [value](std::string_view expected) {
+        if (value.size() != expected.size()) return false;
+        for (std::size_t i = 0; i < value.size(); ++i) {
+            if (std::tolower(static_cast<unsigned char>(value[i])) != expected[i]) return false;
+        }
+        return true;
+    };
+    return ci_equals("unassigned") || ci_equals("nan") || ci_equals("na") ||
+           ci_equals("null") || ci_equals("none");
 }
 
 // ============================================================================

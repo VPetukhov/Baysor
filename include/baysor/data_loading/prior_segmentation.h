@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 #include <Eigen/Sparse>
@@ -22,7 +23,7 @@ void apply_prior_input_spec(PriorInputOptions& opts, const std::string& prior_se
 /// unassigned label, an empty value (null / empty cell), or the common
 /// missing-data spellings of pandas and the Xenium output (UNASSIGNED, NaN,
 /// NA, null, none; case-insensitive).
-bool is_unassigned_prior_value(const std::string& value, const std::string& unassigned_label);
+bool is_unassigned_prior_value(std::string_view value, std::string_view unassigned_label);
 
 /// Parse prior segmentation from a column in the molecule file.
 /// The column values are strings or ints; unassigned_label marks unassigned molecules.

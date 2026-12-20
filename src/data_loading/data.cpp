@@ -650,14 +650,6 @@ void drop_constant_z(std::vector<double>& z) {
     if (std::adjacent_find(z.begin(), z.end(), std::not_equal_to<>()) == z.end()) z.clear();
 }
 
-/// Prior label of a cell id that is unique only within its field of view
-/// (`[prior] fov_column`): "<fov>_<cell>"; the unassigned label stays as is.
-std::string fov_prior_label(const std::string& fov, const std::string& cell,
-                            const std::string& unassigned_label) {
-    if (is_unassigned_prior_value(cell, unassigned_label)) return cell;
-    return fov + "_" + cell;
-}
-
 bool row_passes_static_filters(
     double x,
     double y,
@@ -1255,7 +1247,7 @@ void MoleculeTable::for_each_row(const ScanColumns& columns,
     t.validator = InputValidator{};
     TableRow row;
     std::vector<int> dict_genes;
-    std::string fov_buffer;
+    std::string fov_buffer, prior_value_buffer;
     std::vector<std::uint64_t> csv_ids;
     std::vector<double> csv_confidence, csv_cluster;
     const bool csv = !t.fmt.parquet();
@@ -1344,8 +1336,15 @@ void MoleculeTable::for_each_row(const ScanColumns& columns,
             }
             if (row.has_prior) {
                 if (fov.arr) {
-                    t.prior_buffer = fov_prior_label(fov.value(i), views.prior.value(i),
-                                                     columns.prior_unassigned_label);
+                    const std::string_view fov_text = fov.view(i, fov_buffer);
+                    const std::string_view cell = views.prior.view(i, prior_value_buffer);
+                    if (is_unassigned_prior_value(cell, columns.prior_unassigned_label)) {
+                        t.prior_buffer.assign(cell);
+                    } else {
+                        t.prior_buffer.assign(fov_text);
+                        t.prior_buffer.push_back('_');
+                        t.prior_buffer.append(cell);
+                    }
                     row.prior = t.prior_buffer;
                 } else {
                     row.prior = views.prior.view(i, t.prior_buffer);
