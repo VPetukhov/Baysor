@@ -125,15 +125,68 @@ baysor::NcvFullOptions small_full_options() {
     return opts;
 }
 
+// The chunk path's report projection: project the vectors, sum them per gene
+// and fill the report points from the model.
+void project_with_report(const baysor::NcvColorModel& model,
+                         const Eigen::MatrixXd& pos, const std::vector<int>& genes,
+                         int n_genes, std::vector<std::uint32_t>* colors,
+                         baysor::NcvReportEmbedding* res) {
+    Eigen::MatrixXd gene_sum = Eigen::MatrixXd::Zero(model.n_components, model.gene_emb_t.cols());
+    std::vector<std::int64_t> gene_molecules(static_cast<std::size_t>(n_genes), 0);
+    if (colors) colors->assign(pos.cols(), baysor::kNcvFallbackColor);
+    baysor::project_ncv_colors_streaming(
+        model, pos, genes, n_genes, nullptr,
+        [&](std::int64_t first, const std::vector<std::uint32_t>& block) {
+            if (colors) std::copy(block.begin(), block.end(),
+                                  colors->begin() + static_cast<std::ptrdiff_t>(first));
+        },
+        [&](std::int64_t, const std::vector<std::int64_t>& ids,
+            const Eigen::MatrixXf& vecs) {
+            for (std::size_t j = 0; j < ids.size(); ++j) {
+                const int g = genes[static_cast<std::size_t>(ids[j])] - 1;
+                if (g < 0 || g >= n_genes) continue;
+                gene_sum.col(g) += vecs.col(static_cast<Eigen::Index>(j)).cast<double>();
+                ++gene_molecules[static_cast<std::size_t>(g)];
+            }
+        },
+        /*block_size=*/32768);
+    if (res) baysor::fill_gene_report_points(model, gene_sum, gene_molecules, *res);
+}
+
+baysor::NcvColorModel color_model_from_basis(const baysor::NcvBasisModel& basis,
+                                             const std::vector<double>& confidence,
+                                             const baysor::NcvFullOptions& opts,
+                                             int k_neighbors) {
+    std::vector<double> basis_conf(basis.basis_ids.size());
+    for (std::size_t i = 0; i < basis.basis_ids.size(); ++i) {
+        basis_conf[i] = confidence[static_cast<std::size_t>(basis.basis_ids[i])];
+    }
+    baysor::NcvColorModel model = baysor::finalize_ncv_color_model(
+        basis.basis_ids, basis_conf, basis.basis_vecs, opts.sample_size, opts.seed,
+        opts.n_pca_dims, opts.graph_k, /*include_report_umap=*/true);
+    model.spatial_k = k_neighbors;
+    model.distance_floor = basis.distance_floor;
+    model.gene_emb_t = basis.gene_emb_t;
+    return model;
+}
+
 } // namespace
 
 TEST(Cov4ColorUtils, ReportEmbeddingStreamsWithFreshBasisFit) {
     const auto [pos, genes, confidence] = three_gene_groups();
     const size_t n = genes.size();
+    const auto opts = small_full_options();
+
+    const auto basis = baysor::fit_ncv_basis_model(
+        pos, genes, /*n_genes=*/3, confidence, /*k_neighbors=*/8,
+        opts.basis_sample_size, /*n_components=*/20);
+    ASSERT_GT(basis.basis_ids.size(), 1u);
+    const auto model = color_model_from_basis(basis, confidence, opts, /*k_neighbors=*/8);
+    ASSERT_TRUE(model.usable());
 
     baysor::NcvReportEmbedding res;
-    const auto colors = baysor::ncv_full_colors(pos, genes, /*n_genes=*/3, confidence,
-                                                /*k_neighbors=*/8, small_full_options(), nullptr, &res);
+    std::vector<std::uint32_t> colors;
+    project_with_report(model, pos, genes, /*n_genes=*/3, &colors, &res);
 
     ASSERT_EQ(colors.size(), n);
     std::set<std::uint32_t> unique(colors.begin(), colors.end());
@@ -162,14 +215,18 @@ TEST(Cov4ColorUtils, ReportEmbeddingStreamsWithFreshBasisFit) {
 
 TEST(Cov4ColorUtils, ReportEmbeddingFillsGenesFromAProjectedModel) {
     const auto [pos, genes, confidence] = three_gene_groups();
+    const auto opts = small_full_options();
 
-    auto model = baysor::fit_ncv_projected_model(
+    const auto projected = baysor::fit_ncv_projected_model(
         pos, genes, /*n_genes=*/3, confidence,
-        /*k_neighbors=*/8, /*basis_sample_size=*/48, /*n_components=*/20, /*include_full_projection=*/false);
+        /*k_neighbors=*/8, /*basis_sample_size=*/48, /*n_components=*/20,
+        /*include_full_projection=*/false);
+    ASSERT_GT(projected.basis.basis_ids.size(), 1u);
+    const auto model = color_model_from_basis(projected.basis, confidence, opts, /*k_neighbors=*/8);
+    ASSERT_TRUE(model.usable());
 
     baysor::NcvReportEmbedding res;
-    baysor::ncv_full_colors(pos, genes, /*n_genes=*/3, confidence, /*k_neighbors=*/8,
-                            small_full_options(), &model.basis, &res);
+    project_with_report(model, pos, genes, /*n_genes=*/3, nullptr, &res);
 
     ASSERT_EQ(res.gene_ids.size(), 3u);
     for (size_t i = 0; i < res.gene_ids.size(); ++i) {
@@ -188,47 +245,21 @@ TEST(Cov4ColorUtils, ReportEmbeddingStreamsFallsBackWhenAnchorsBelowThreshold) {
     std::vector<int> genes = {1, 2, 1, 2};
     std::vector<double> confidence(n, 0.1);  // nothing passes the 0.5 floor
 
-    baysor::NcvBasisModel basis;
-    basis.spatial_k = 6;
-    basis.basis_ids = {0, 1};
-    basis.basis_vecs = Eigen::MatrixXf::Ones(3, 2);
-    basis.gene_emb_t = Eigen::MatrixXf::Ones(3, 3);
-    basis.distance_floor = 1.0;
-
     baysor::NcvFullOptions opts;
     opts.basis_sample_size = 100;
     opts.sample_size = 20;
     opts.seed = 1;
     opts.n_pca_dims = 3;
     opts.graph_k = 10;
-    baysor::NcvReportEmbedding res;
     const auto colors = baysor::ncv_full_colors(pos, genes, /*n_genes=*/2, confidence,
-                                                /*k_neighbors=*/6, opts, &basis, &res);
-
+                                                /*k_neighbors=*/6, opts);
     ASSERT_EQ(colors.size(), static_cast<size_t>(n));
     for (const auto& c : colors) EXPECT_EQ(c, 0x808080u);
+
+    baysor::NcvColorModel empty_model;
+    baysor::NcvReportEmbedding res;
+    baysor::fill_gene_report_points(empty_model, Eigen::MatrixXd(), {}, res);
     EXPECT_TRUE(res.gene_ids.empty());
-}
-
-TEST(Cov4ColorUtils, ReportEmbeddingStreamsRefitsWhenPrecomputedKDiffers) {
-    const auto [pos, genes, confidence] = three_gene_groups();
-    const size_t n = genes.size();
-
-    auto model = baysor::fit_ncv_projected_model(
-        pos, genes, /*n_genes=*/3, confidence,
-        /*k_neighbors=*/8, /*basis_sample_size=*/48, /*n_components=*/20, /*include_full_projection=*/true);
-    ASSERT_GT(model.basis.basis_ids.size(), 1u);
-    ASSERT_EQ(model.basis.spatial_k, 8);
-
-    // Requested k differs from the precomputed model -> it is ignored and a
-    // fresh basis is fitted.
-    const auto colors = baysor::ncv_full_colors(pos, genes, /*n_genes=*/3, confidence,
-                                                /*k_neighbors=*/10, small_full_options(),
-                                                &model.basis);
-
-    ASSERT_EQ(colors.size(), n);
-    std::set<std::uint32_t> unique(colors.begin(), colors.end());
-    EXPECT_GT(unique.size(), 1u);
 }
 
 TEST(Cov4ColorUtils, FitNcvBasisModelDownsamplesSpatialGridSelection) {

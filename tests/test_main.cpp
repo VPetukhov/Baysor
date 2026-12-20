@@ -2230,45 +2230,6 @@ TEST(ColorUtils, GeneCompositionColorEmbeddingStreamingDoesNotCollapseToSingleCo
     }
 }
 
-TEST(ColorUtils, GeneCompositionColorEmbeddingStreamingMatchesPrecomputedModel) {
-    constexpr int groups = 3;
-    constexpr int per_group = 24;
-    constexpr int n = groups * per_group;
-
-    Eigen::MatrixXd pos(2, n);
-    std::vector<int> genes(n, 1);
-    std::vector<double> confidence(n, 0.99);
-
-    for (int g = 0; g < groups; ++g) {
-        for (int i = 0; i < per_group; ++i) {
-            const int idx = g * per_group + i;
-            pos(0, idx) = 30.0 * g + 0.5 * i;
-            pos(1, idx) = 5.0 * (i % 6);
-            genes[idx] = 1 + g;
-        }
-    }
-
-    baysor::NcvFullOptions opts;
-    opts.basis_sample_size = 48;
-    opts.sample_size = 24;
-    opts.seed = 7;
-    opts.n_pca_dims = 3;
-    auto expected = baysor::ncv_full_colors(pos, genes, /*n_genes=*/3, confidence,
-                                            /*k_neighbors=*/8, opts);
-
-    auto model = baysor::fit_ncv_projected_model(
-        pos, genes, /*n_genes=*/3, confidence,
-        /*k_neighbors=*/8,
-        /*basis_sample_size=*/48,
-        /*n_components=*/20,
-        /*include_full_projection=*/true
-    );
-
-    auto actual = baysor::ncv_full_colors(pos, genes, /*n_genes=*/3, confidence,
-                                          /*k_neighbors=*/8, opts, &model.basis);
-
-    EXPECT_EQ(actual, expected);
-}
 
 // ============================================================================
 // Main BMM loop

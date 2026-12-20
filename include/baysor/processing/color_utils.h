@@ -33,7 +33,7 @@ struct NcvProjectedModel {
 
 /// Options of the `--ncv-method full` colours.
 struct NcvFullOptions {
-    int basis_sample_size = 100000;  ///< basis anchors (when no shared basis is given)
+    int basis_sample_size = 100000;  ///< basis anchors
     int sample_size = 20000;         ///< anchors of the UMAP fit
     int seed = 42;
     int n_pca_dims = 10;             ///< PCA dimensions of the interpolation's kNN
@@ -135,19 +135,15 @@ void fill_gene_report_points(const NcvColorModel& model,
                              NcvReportEmbedding& report);
 
 /// The `--ncv-method full` colours of every molecule, in `pos_data` order:
-/// the NCV basis (`shared_basis` when it has this `k_neighbors`, the basis of
-/// graph clustering; otherwise fitted here), the colour model on its anchors
-/// and the projection of every molecule. `report` (optional) receives the
-/// gene points.
+/// the NCV basis, the colour model on its anchors and the projection of every
+/// molecule.
 std::vector<std::uint32_t> ncv_full_colors(
     const Eigen::MatrixXd& pos_data,
     const std::vector<int>& genes,
     int n_genes,
     const std::vector<double>& confidence,
     int k_neighbors,
-    const NcvFullOptions& opts = {},
-    const NcvBasisModel* shared_basis = nullptr,
-    NcvReportEmbedding* report = nullptr
+    const NcvFullOptions& opts = {}
 );
 
 /// The full colours of molecules whose NCV vectors are given (`segfree`):

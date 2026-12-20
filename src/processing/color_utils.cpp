@@ -568,72 +568,39 @@ std::vector<std::uint32_t> ncv_full_colors(
     int n_genes,
     const std::vector<double>& confidence,
     int k_neighbors,
-    const NcvFullOptions& opts,
-    const NcvBasisModel* shared_basis,
-    NcvReportEmbedding* report
+    const NcvFullOptions& opts
 ) {
     const std::int64_t n_mols = static_cast<std::int64_t>(genes.size());
     std::vector<std::uint32_t> colors(static_cast<std::size_t>(n_mols), kNcvFallbackColor);
     if (n_mols == 0 || n_genes <= 0) return colors;
 
-    // The basis: graph clustering's, when its neighbourhood is this one.
-    NcvBasisModel own_basis;
-    const NcvBasisModel* basis = shared_basis;
-    if (basis && (basis->spatial_k != k_neighbors || basis->basis_ids.size() <= 1)) {
-        if (basis->spatial_k != k_neighbors && basis->basis_ids.size() > 1) {
-            spdlog::info("Ignoring precomputed NCV model because spatial neighborhood k differs "
-                         "(model={}, requested={}).", basis->spatial_k, k_neighbors);
-        }
-        basis = nullptr;
-    }
-    if (!basis) {
-        own_basis = fit_ncv_basis_model(pos_data, genes, n_genes, confidence, k_neighbors,
-                                        opts.basis_sample_size, 20);
-        if (own_basis.basis_ids.size() <= 1) return colors;
-        basis = &own_basis;
-    }
+    NcvBasisModel basis = fit_ncv_basis_model(pos_data, genes, n_genes, confidence, k_neighbors,
+                                              opts.basis_sample_size, 20);
+    if (basis.basis_ids.size() <= 1) return colors;
 
-    std::vector<double> basis_conf(basis->basis_ids.size());
-    for (std::size_t i = 0; i < basis->basis_ids.size(); ++i) {
-        basis_conf[i] = confidence[static_cast<std::size_t>(basis->basis_ids[i])];
+    std::vector<double> basis_conf(basis.basis_ids.size());
+    for (std::size_t i = 0; i < basis.basis_ids.size(); ++i) {
+        basis_conf[i] = confidence[static_cast<std::size_t>(basis.basis_ids[i])];
     }
     NcvColorModel model = finalize_ncv_color_model(
-        basis->basis_ids, basis_conf, basis->basis_vecs, opts.sample_size, opts.seed,
-        opts.n_pca_dims, opts.graph_k, report != nullptr);
+        basis.basis_ids, basis_conf, basis.basis_vecs, opts.sample_size, opts.seed,
+        opts.n_pca_dims, opts.graph_k, /*include_report_umap=*/false);
     model.spatial_k = k_neighbors;
-    model.distance_floor = basis->distance_floor;
-    model.gene_emb_t = basis->gene_emb_t;
-    own_basis = NcvBasisModel();
+    model.distance_floor = basis.distance_floor;
+    model.gene_emb_t = basis.gene_emb_t;
     if (!model.usable()) {
         spdlog::warn("NCV color embedding fallback: insufficient sampled anchors after basis selection.");
         return colors;
     }
 
-    // Every molecule, in blocks; the report sums the vectors per gene.
     const int model_genes = static_cast<int>(model.gene_emb_t.cols());
-    Eigen::MatrixXd gene_sum;
-    std::vector<std::int64_t> gene_molecules;
-    if (report) {
-        gene_sum = Eigen::MatrixXd::Zero(model.n_components, model_genes);
-        gene_molecules.assign(static_cast<std::size_t>(model_genes), 0);
-    }
     project_ncv_colors_streaming(
         model, pos_data, genes, model_genes, nullptr,
         [&](std::int64_t first, const std::vector<std::uint32_t>& block) {
             std::copy(block.begin(), block.end(),
                       colors.begin() + static_cast<std::ptrdiff_t>(first));
         },
-        report ? NcvVectorSink([&](std::int64_t, const std::vector<std::int64_t>& ids,
-                                   const Eigen::MatrixXf& vecs) {
-            for (std::size_t j = 0; j < ids.size(); ++j) {
-                const int g = genes[static_cast<std::size_t>(ids[j])] - 1;
-                if (g < 0 || g >= model_genes) continue;
-                gene_sum.col(g) += vecs.col(static_cast<Eigen::Index>(j)).cast<double>();
-                ++gene_molecules[static_cast<std::size_t>(g)];
-            }
-        }) : NcvVectorSink(),
-        /*block_size=*/32768);
-    if (report) fill_gene_report_points(model, gene_sum, gene_molecules, *report);
+        NcvVectorSink(), /*block_size=*/32768);
     return colors;
 }
 
