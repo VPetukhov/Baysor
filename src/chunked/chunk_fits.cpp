@@ -1679,12 +1679,13 @@ MrfFitGraphHeader write_mrf_fit_graph(const std::string& dir, const ChunkPhase1I
     // with src < dst: the graph builder's input as it is. The kept lengths
     // become the weights in place.
     std::int64_t kept = 0;
+    const std::string nbr_path = chunk_nbr_path(dir, info.chunk_id);
     auto log_dist = [](double d) { return std::log10(std::max(d, 1e-30)); };
     for (std::int64_t e = 0; e < unfiltered; ++e) {
         const double length = edges.lengths[static_cast<std::size_t>(e)];
         if (!(log_dist(length) < threshold)) continue;
         check_upper_sorted_edge(edges.src, edges.dst, e, kept > 0 ? kept - 1 : -1, n_rows,
-                                chunk_nbr_path(dir, info.chunk_id));
+                                nbr_path);
         edges.src[static_cast<std::size_t>(kept)] = edges.src[static_cast<std::size_t>(e)];
         edges.dst[static_cast<std::size_t>(kept)] = edges.dst[static_cast<std::size_t>(e)];
         edges.lengths[static_cast<std::size_t>(kept)] =
