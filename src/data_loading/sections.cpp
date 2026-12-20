@@ -14,6 +14,7 @@
 #include <nlohmann/json.hpp>
 
 #include "baysor/reporting/report_image.h"
+#include "baysor/utils/general.h"
 #include "baysor/utils/resource_estimate.h"
 
 namespace baysor {
@@ -21,7 +22,6 @@ namespace baysor {
 // Base bin indices are clamped to +-2^30, far beyond any slide (2^30 bins of
 // 16 µm are 17 km), so that shifted and packed indices never overflow.
 constexpr std::int64_t kMaxBaseIndex = std::int64_t{1} << 30;
-constexpr double kPi = 3.14159265358979323846;
 
 std::int64_t base_bin_index(double v, double base_bin) {
     const double q = std::floor(v / base_bin);
@@ -673,21 +673,6 @@ std::vector<std::int32_t> nearest_source_impl(const std::vector<std::uint8_t>& s
     return result;
 }
 
-/// Rectangle that grows over the bins added to it: the extremes of the bins'
-/// lower-left corners and of their upper-right ones (empty: x_min > x_max).
-struct Box {
-    double x_min = std::numeric_limits<double>::infinity(), y_min = std::numeric_limits<double>::infinity();
-    double x_max = -std::numeric_limits<double>::infinity(), y_max = -std::numeric_limits<double>::infinity();
-
-    void add(double x, double y, double bin) {
-        x_min = std::min(x_min, x);
-        y_min = std::min(y_min, y);
-        x_max = std::max(x_max, x + bin);
-        y_max = std::max(y_max, y + bin);
-    }
-    bool empty() const { return x_min > x_max; }
-};
-
 /// Tissue bins of a grid at a density threshold, joined into pieces.
 struct TissuePartition {
     std::vector<std::int32_t> section;        ///< per bin: piece (raster order of its first bin), -1 not tissue
@@ -1047,7 +1032,11 @@ SectionDetection detect_sections(const DensityGrid& grid_all, const FineGrid* fi
     det.sections.resize(n_comp);
     std::vector<double> sum_i(n_comp, 0), sum_j(n_comp, 0);
     std::vector<std::int64_t> n_bins(n_comp, 0);
-    std::vector<Box> mol_box(n_comp), tissue_box(n_comp);
+    const BBox empty_box{std::numeric_limits<double>::infinity(),
+                         std::numeric_limits<double>::infinity(),
+                         -std::numeric_limits<double>::infinity(),
+                         -std::numeric_limits<double>::infinity()};
+    std::vector<BBox> mol_box(n_comp, empty_box), tissue_box(n_comp, empty_box);
     for (std::size_t k = 0; k < n_comp; ++k) det.sections[k].id = static_cast<int>(k + 1);
     for (std::int64_t j = 0; j < ny; ++j) {
         for (std::int64_t i = 0; i < nx; ++i) {
@@ -1057,11 +1046,15 @@ SectionDetection detect_sections(const DensityGrid& grid_all, const FineGrid* fi
             const double x0 = static_cast<double>(grid_all.origin_x + i) * bin;
             const double y0 = static_cast<double>(grid_all.origin_y + j) * bin;
             c.n_molecules += counts[b];
-            if (counts[b] > 0) mol_box[k].add(x0, y0, bin);
+            if (counts[b] > 0) {
+                mol_box[k].add(x0, y0);
+                mol_box[k].add(x0 + bin, y0 + bin);
+            }
             if (det.tissue[b] != 1) continue;
             c.n_tissue_molecules += counts[b];
             c.tissue_area += bin * bin;
-            tissue_box[k].add(x0, y0, bin);
+            tissue_box[k].add(x0, y0);
+            tissue_box[k].add(x0 + bin, y0 + bin);
             sum_i[k] += static_cast<double>(i);
             sum_j[k] += static_cast<double>(j);
             ++n_bins[k];
@@ -1069,10 +1062,10 @@ SectionDetection detect_sections(const DensityGrid& grid_all, const FineGrid* fi
     }
     for (std::size_t k = 0; k < n_comp; ++k) {
         SectionInfo& c = det.sections[k];
-        c.mol_box = BBox{mol_box[k].x_min, mol_box[k].y_min, mol_box[k].x_max, mol_box[k].y_max};
+        c.mol_box = mol_box[k];
         // Without tissue the box of the component is the box of its molecules.
-        const Box& box = tissue_box[k].empty() ? mol_box[k] : tissue_box[k];
-        c.box = BBox{box.x_min, box.y_min, box.x_max, box.y_max};
+        const bool no_tissue = tissue_box[k].x_min > tissue_box[k].x_max;
+        c.box = no_tissue ? mol_box[k] : tissue_box[k];
     }
     // Stability: the pieces at a higher density threshold. Several of them in
     // one component are dense tissue joined by sparse tissue, which is not
@@ -1173,22 +1166,18 @@ SectionDetection single_section_detection(const DensityGrid& grid) {
     det.map.n_sections = 1;
     det.map.labels.assign(n, 1);
     const double bin = grid.bin_size();
-    bool any = false;
-    double min_x = 0, max_x = 0, min_y = 0, max_y = 0;
+    BBox box{std::numeric_limits<double>::infinity(),
+             std::numeric_limits<double>::infinity(),
+             -std::numeric_limits<double>::infinity(),
+             -std::numeric_limits<double>::infinity()};
     for (std::int64_t j = 0; j < grid.ny; ++j) {
         for (std::int64_t i = 0; i < grid.nx; ++i) {
             const std::size_t b = static_cast<std::size_t>(j * grid.nx + i);
             if (grid.counts[b] <= 0) continue;
             const double x0 = static_cast<double>(grid.origin_x + i) * bin;
             const double y0 = static_cast<double>(grid.origin_y + j) * bin;
-            if (!any) {
-                min_x = x0; max_x = x0 + bin;
-                min_y = y0; max_y = y0 + bin;
-                any = true;
-            } else {
-                min_x = std::min(min_x, x0); max_x = std::max(max_x, x0 + bin);
-                min_y = std::min(min_y, y0); max_y = std::max(max_y, y0 + bin);
-            }
+            box.add(x0, y0);
+            box.add(x0 + bin, y0 + bin);
         }
     }
     det.sections.resize(1);
@@ -1196,10 +1185,10 @@ SectionDetection single_section_detection(const DensityGrid& grid) {
     c.id = 1;
     c.n_molecules = grid.n_molecules();
     c.n_tissue_molecules = c.n_molecules;
-    c.mol_box = BBox{min_x, min_y, max_x, max_y};
-    c.box = c.mol_box;
-    c.label_x = 0.5 * (min_x + max_x);
-    c.label_y = 0.5 * (min_y + max_y);
+    c.mol_box = box;
+    c.box = box;
+    c.label_x = 0.5 * (box.x_min + box.x_max);
+    c.label_y = 0.5 * (box.y_min + box.y_max);
     return det;
 }
 
