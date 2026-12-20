@@ -332,30 +332,6 @@ std::pair<double, double> estimate_scale_from_image_areas(
 // Image-based segmentation loading (TIFF label mask)
 // ============================================================================
 
-struct TiffWindow {
-    bool valid = false;
-    uint32_t full_width = 0;
-    uint32_t full_height = 0;
-    uint32_t row0 = 0;
-    uint32_t row1 = 0;
-    uint32_t col0 = 0;
-    uint32_t col1 = 0;
-
-    uint32_t width() const {
-        return (valid && row1 >= row0 && col1 >= col0) ? (col1 - col0 + 1) : 0;
-    }
-    uint32_t height() const {
-        return (valid && row1 >= row0 && col1 >= col0) ? (row1 - row0 + 1) : 0;
-    }
-    bool is_empty() const {
-        return width() == 0 || height() == 0;
-    }
-    bool is_full_image() const {
-        return row0 == 0 && col0 == 0 &&
-               row1 + 1 == full_height && col1 + 1 == full_width;
-    }
-};
-
 static std::tuple<TIFF*, uint32_t, uint32_t, uint16_t> open_tiff_with_metadata(
     const std::string& path)
 {
@@ -387,7 +363,7 @@ static std::tuple<TIFF*, uint32_t, uint32_t, uint16_t> open_tiff_with_metadata(
 // width x height transient) and is read again by the label branch below.
 static std::vector<uint8_t> read_tiff_mask_uint8_window(
     const std::string& path,
-    const TiffWindow& window,
+    const PriorImageWindow& window,
     uint16_t& out_bps,
     bool& has_multiple_nonzero_values,
     bool log = true)
@@ -395,8 +371,12 @@ static std::vector<uint8_t> read_tiff_mask_uint8_window(
     auto [tif, full_w, full_h, bps] = open_tiff_with_metadata(path);
     out_bps = bps;
     has_multiple_nonzero_values = false;
+    const auto is_full_image = [&window]() {
+        return window.row0 == 0 && window.col0 == 0 &&
+               window.row1 + 1 == window.full_height && window.col1 + 1 == window.full_width;
+    };
 
-    if (log && window.is_full_image()) {
+    if (log && is_full_image()) {
         spdlog::info("Loading TIFF mask: {}x{}, {} bits/sample", full_w, full_h, bps);
     } else if (log) {
         spdlog::info( // GCOVR_EXCL_LINE: gcov artifact
@@ -490,21 +470,13 @@ struct ImagePriorLabeler::Impl {
         if (w.empty()) return;
         width = w.width();
         height = w.height();
-        TiffWindow tw;
-        tw.valid = true;
-        tw.full_width = w.full_width;
-        tw.full_height = w.full_height;
-        tw.row0 = w.row0;
-        tw.row1 = w.row1;
-        tw.col0 = w.col0;
-        tw.col1 = w.col1;
         std::uint16_t read_bps = bps;
         bool has_multiple = false;
-        auto mask = read_tiff_mask_uint8_window(path, tw, read_bps, has_multiple, log);
+        auto mask = read_tiff_mask_uint8_window(path, w, read_bps, has_multiple, log);
         bps = read_bps;
         if (has_multiple) {
             multi = true;
-            load_multi_label_window(tw, log);
+            load_multi_label_window(w, log);
         } else {
             build_binary_components(mask, log);
         }
@@ -550,7 +522,7 @@ struct ImagePriorLabeler::Impl {
         if (log) spdlog::info("Connected-component labelling: {} nuclei found", next_cc);
     }
 
-    void load_multi_label_window(const TiffWindow& tw, bool log) {
+    void load_multi_label_window(const PriorImageWindow& tw, bool log) {
         if (log) spdlog::info("Multi-label TIFF mask detected; preserving label values...");
         auto [tif, tiff_width, tiff_height, tiff_bps] = open_tiff_with_metadata(path);
         if (tiff_width != full_width || tiff_height != full_height) {
@@ -591,10 +563,11 @@ struct ImagePriorLabeler::Impl {
 
     int label_at(double x, double y) {
         if (!prepared || empty_) return 0;
-        const int col = static_cast<int>(std::round(x)) - 1 - static_cast<int>(window.col0);
-        const int row = static_cast<int>(std::round(y)) - 1 - static_cast<int>(window.row0);
-        if (row < 0 || col < 0 || row >= static_cast<int>(height) ||
-            col >= static_cast<int>(width)) return 0;
+        std::uint32_t r = 0, c0 = 0;
+        if (!image_window_pixel(x, y, full_width, full_height, &r, &c0)) return 0;
+        if (r < window.row0 || c0 < window.col0) return 0;
+        const std::uint32_t row = r - window.row0, col = c0 - window.col0;
+        if (row >= height || col >= width) return 0;
         const std::size_t px = static_cast<std::size_t>(row) * width + col;
         if (multi) return values[px];
         const int c = cc[px];
