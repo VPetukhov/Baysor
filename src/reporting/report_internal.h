@@ -86,7 +86,7 @@ struct Context {
     MoleculeMaps maps;               ///< the fused molecule map rasters
     bool has_ncv = false, has_clusters = false, has_assignment = false;
     int n_clusters = 0;
-    std::vector<uint32_t> ncv_rgb;      ///< per molecule
+    const std::vector<uint32_t>* ncv_rgb = nullptr;  ///< per molecule
     std::vector<uint32_t> cluster_rgb;  ///< per molecule; noise molecules grey
     PolygonSet polys;
     CellTable cells;
@@ -120,8 +120,8 @@ struct Context {
 
     explicit Context(const ReportInputs& inputs);
     int add_stain_window(const RasterWindow& w);
-    /// The stored outlines, unless a chunked run streams them.
-    const PolygonSet* outlines() const { return in.polygon_loader ? nullptr : &polys; }
+    /// The stored outlines when the loader returned every one of them.
+    const PolygonSet* outlines() const { return in.outlines_complete ? &polys : nullptr; }
 };
 
 /// Raster and bandwidths of the smoothed maps (the Reports page, "Maps").

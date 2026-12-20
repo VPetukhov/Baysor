@@ -926,8 +926,10 @@ ChunkedReportOutputs generate_chunked_reports(const ChunkedReportInputs& inputs)
         for (const auto& [flag, count] : c.qc.per_flag) qc.per_flag[flag] += count;
     }
 
-    // Outlines: from the per-chunk sidecars, filtered to the windows the
-    // report draws (see `polygon_loader`).
+    // Outlines: from the per-chunk sidecars; an unsampled report loads every
+    // outline, a sampled one only the windows the report draws.
+    const bool outlines_complete = weight == 1.0;
+    const std::vector<BBox> all_windows{{-1e300, -1e300, 1e300, 1e300}};
     std::function<void(const std::vector<BBox>&, PolygonCollection&)> ri_loader =
         [&](const std::vector<BBox>& windows, PolygonCollection& out) {
             std::size_t kept = 0;
@@ -942,7 +944,8 @@ ChunkedReportOutputs generate_chunked_reports(const ChunkedReportInputs& inputs)
                 }
                 const std::int64_t off = offsets.count(chunk.section)
                     ? offsets[chunk.section] : 0;
-                kept += read_chunk_outlines_in_windows(path, windows, off, &out);
+                kept += read_chunk_outlines_in_windows(
+                    path, outlines_complete ? all_windows : windows, off, &out);
             }
             if (missing > 0) {
                 spdlog::warn("Chunk report: {} chunk(s) have no outline sidecar; their outlines "
@@ -951,16 +954,6 @@ ChunkedReportOutputs generate_chunked_reports(const ChunkedReportInputs& inputs)
             spdlog::info("Report outlines: {} of {} cells kept from the sidecars.", format_count(
                              static_cast<std::int64_t>(kept)), format_count(total_cells));
         };
-
-    // A report with every molecule (a one-chunk piece, or a cut piece that
-    // sampled nothing) is the monolith's report: load all outlines, so the
-    // whole-tissue outline layers match the monolith's bytes. A cut piece with
-    // a sample streams only its inset windows (the step-5 memory bound).
-    PolygonCollection all_outlines;
-    if (weight == 1.0) {
-        const BBox everything{-1e300, -1e300, 1e300, 1e300};
-        ri_loader({everything}, all_outlines);
-    }
 
     // Per-chunk traces: the chart sums the chunks' cell counts per iteration.
     std::vector<const ChunkReportTrace*> traces;
@@ -1152,8 +1145,8 @@ ChunkedReportOutputs generate_chunked_reports(const ChunkedReportInputs& inputs)
     ri.assignment = &assignment;
     if (any_cluster) ri.molecule_clusters = &clusters;
     if (any_ac) ri.assignment_confidence = &ac;
-    if (weight == 1.0 && !all_outlines.empty()) ri.polygons = &all_outlines;
-    else ri.polygon_loader = std::move(ri_loader);
+    ri.polygon_loader = std::move(ri_loader);
+    ri.outlines_complete = outlines_complete;
     if (weight > 1.0 + 1e-9) {
         // The insets of a sampled report draw every molecule of their windows:
         // each piece's final molecule table is read again, keeping only the row

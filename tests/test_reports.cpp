@@ -404,7 +404,10 @@ baysor::ReportInputs run_inputs(const Synthetic& s) {
     in.assignment = &s.assignment;
     in.molecule_clusters = &s.clusters;
     in.assignment_confidence = &s.assign_conf;
-    in.polygons = &s.polygons;
+    in.polygon_loader = [&s](const std::vector<baysor::BBox>&, baysor::PolygonCollection& out) {
+        out = s.polygons;
+    };
+    in.outlines_complete = true;
     in.cell_stats = &s.cell_stats;
     in.cell_stat_names = &s.cell_names;
     in.n_components_trace = &s.trace;
@@ -1837,10 +1840,10 @@ TEST(Reports, SampledInsetsUseTheCompleteWindowRows) {
 TEST(Reports, SampledReportOverviewHasNoOutlineLayer) {
     const Synthetic s = make_synthetic(true, 7, 400, 300);
     auto in = run_inputs(s);
-    in.polygons = nullptr;
     in.polygon_loader = [&](const std::vector<baysor::BBox>&, baysor::PolygonCollection& out) {
         out = s.polygons;
     };
+    in.outlines_complete = false;
     in.molecule_weight = 10.0;
     in.total_molecules = static_cast<std::int64_t>(s.data.n_molecules()) * 10;
     const auto out = baysor::generate_report(in);
@@ -2320,7 +2323,11 @@ baysor::ReportInputs outline_inputs(const Data3d& d, const baysor::PolygonCollec
     baysor::ReportInputs in;
     in.data = &d.data;
     in.assignment = &d.assignment;
-    in.polygons = stored;
+    if (stored) {
+        in.polygon_loader = [stored](const std::vector<baysor::BBox>&,
+                                     baysor::PolygonCollection& out) { out = *stored; };
+        in.outlines_complete = true;
+    }
     in.settings.inset_px = 96;
     in.settings.inset_target_molecules = 100;
     return in;

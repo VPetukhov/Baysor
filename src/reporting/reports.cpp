@@ -43,7 +43,7 @@ Context::Context(const ReportInputs& inputs) : in(inputs), d(*inputs.data), st(i
     index = SpatialIndex(d.x, d.y, std::max(5.0, std::sqrt(area / 40000.0)));
 
     has_ncv = inputs.ncv_color && static_cast<std::int64_t>(inputs.ncv_color->size()) == n && n > 0;
-    if (has_ncv) ncv_rgb = *inputs.ncv_color;
+    if (has_ncv) ncv_rgb = inputs.ncv_color;
     has_assignment = inputs.assignment && static_cast<std::int64_t>(inputs.assignment->size()) == n;
     has_clusters = inputs.molecule_clusters && static_cast<std::int64_t>(inputs.molecule_clusters->size()) == n && n > 0;
     if (has_clusters) {
@@ -59,7 +59,6 @@ Context::Context(const ReportInputs& inputs) : in(inputs), d(*inputs.data), st(i
             cluster_rgb[i] = (noise || k <= 0) ? grey : pack_rgb(categorical_color(k - 1));
         }
     }
-    if (inputs.polygons) polys = make_polygon_set(*inputs.polygons);
 
     // Cell table from the cell-stats matrix.
     if (inputs.cell_stats && inputs.cell_stat_names) {
@@ -162,7 +161,7 @@ std::vector<Inset> plan_dataset_insets(const Context& c, int n_insets) {
     }
     auto class_of = [&](std::size_t i) {
         if (c.has_ncv) {
-            const uint32_t v = c.ncv_rgb[i];
+            const uint32_t v = (*c.ncv_rgb)[i];
             return static_cast<int>((((v >> 16) & 255) >> 6) * 16 + (((v >> 8) & 255) >> 6) * 4 + ((v & 255) >> 6));
         }
         if (c.has_clusters) return std::max(0, (*c.in.molecule_clusters)[i]);

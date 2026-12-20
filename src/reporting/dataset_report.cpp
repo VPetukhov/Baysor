@@ -262,7 +262,7 @@ void overview_layers(const Context& c, std::vector<OverviewLayer>& layers,
         layers.push_back(std::move(L));
     }
     if (c.has_ncv) {
-        OverviewLayer L{"mol", "ncv", "", render_overview_tiles(c, c.ncv_rgb, nullptr, c.overview, c.overview_radius), {}, "mol"};
+        OverviewLayer L{"mol", "ncv", "", render_overview_tiles(c, *c.ncv_rgb, nullptr, c.overview, c.overview_radius), {}, "mol"};
         layers.push_back(std::move(L));
         modes.push_back({"ncv", "NCV colour"});
     }

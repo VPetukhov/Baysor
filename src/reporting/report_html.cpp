@@ -874,10 +874,10 @@ std::string inset_gallery(const Context& c, const std::vector<Inset>& insets, co
     const std::vector<double>& ys = c.inset_molecules ? c.inset_molecules->y : c.d.y;
     const SpatialIndex& index = c.inset_molecules ? c.inset_index : c.index;
     const std::vector<uint32_t>* ncv_rgb = c.inset_molecules ? &c.inset_molecules->ncv_rgb
-                                                            : &c.ncv_rgb;
+                                                            : c.ncv_rgb;
     const std::vector<uint32_t>* cluster_rgb = c.inset_molecules
         ? &c.inset_molecules->cluster_rgb : &c.cluster_rgb;
-    if (ncv_rgb->size() != xs.size()) ncv_rgb = nullptr;
+    if (!ncv_rgb || ncv_rgb->size() != xs.size()) ncv_rgb = nullptr;
     if (cluster_rgb->size() != xs.size()) cluster_rgb = nullptr;
     if (c.has_ncv) layers.push_back({"ncv", ncv_rgb});
     if (c.has_clusters) layers.push_back({"cluster", cluster_rgb});
