@@ -68,6 +68,8 @@
 #include "baysor/utils/scratch_file.h"
 #include "baysor/utils/bbox.h"
 
+#include <nlohmann/json_fwd.hpp>
+
 namespace baysor {
 
 /// Which option enables a stage of the memory model.
@@ -633,6 +635,7 @@ public:
     int chunk_of(double x, double y) const;
     std::string to_json() const;
     static ChunkMap from_json(const std::string& text);
+    static ChunkMap from_json(const nlohmann::json& j);
     bool operator==(const ChunkMap& other) const;
 };
 

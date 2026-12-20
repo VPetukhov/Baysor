@@ -142,6 +142,18 @@ int ChunkMap::chunk_of(double x, double y) const {
 
 namespace {
 
+nlohmann::ordered_json labels_rle(const std::vector<std::int32_t>& labels) {
+    nlohmann::ordered_json rle = nlohmann::ordered_json::array();
+    for (std::size_t k = 0; k < labels.size();) {
+        std::size_t e = k;
+        while (e < labels.size() && labels[e] == labels[k]) ++e;
+        rle.push_back(labels[k]);
+        rle.push_back(e - k);
+        k = e;
+    }
+    return rle;
+}
+
 nlohmann::ordered_json chunk_map_json(const ChunkMap& m) {
     return nlohmann::ordered_json{
         {"base_bin", m.base_bin},
@@ -149,7 +161,7 @@ nlohmann::ordered_json chunk_map_json(const ChunkMap& m) {
         {"origin", {m.origin_x, m.origin_y}},
         {"shape", {m.nx, m.ny}},
         {"n_chunks", m.n_chunks},
-        {"labels_rle", nlohmann::json::parse(labels_rle_json(m.labels))},
+        {"labels_rle", labels_rle(m.labels)},
     };
 }
 
@@ -158,15 +170,17 @@ nlohmann::ordered_json chunk_map_json(const ChunkMap& m) {
 std::string ChunkMap::to_json() const { return chunk_map_json(*this).dump(); }
 
 ChunkMap ChunkMap::from_json(const std::string& text) {
-    nlohmann::json j = nlohmann::json::parse(text);
-    if (j.contains("map")) j = j.at("map");
+    return from_json(nlohmann::json::parse(text));
+}
+
+ChunkMap ChunkMap::from_json(const nlohmann::json& j) {
     ChunkMap m;
     m.base_bin = j.at("base_bin").get<double>();
     m.origin_x = j.at("origin").at(0).get<std::int64_t>();
     m.origin_y = j.at("origin").at(1).get<std::int64_t>();
     m.nx = j.at("shape").at(0).get<std::int64_t>();
     m.ny = j.at("shape").at(1).get<std::int64_t>();
-    m.n_chunks = j.value("n_chunks", 0);
+    m.n_chunks = j.at("n_chunks").get<int>();
     if (!(m.base_bin > 0) || m.nx < 0 || m.ny < 0) {
         throw std::runtime_error("chunk map: invalid grid geometry");
     }
@@ -3795,7 +3809,7 @@ std::string input_files_fingerprint(const std::string& input, const PriorInputOp
 std::optional<ChunkStoreMeta> reuse_chunk_store(const ChunkPlan& plan, const ChunkScanSpec& spec,
                                                 const ChunkTableResult& tables,
                                                 const std::string& dir) {
-    std::ifstream saved(fs::path(dir) / "chunks.fingerprint");
+    std::ifstream saved(scratch_path(dir, ScratchKind::StoreFingerprint));
     std::string fingerprint;
     if (!(saved >> fingerprint) || fingerprint != store_fingerprint(plan, spec, tables)) {
         return std::nullopt;
@@ -4154,9 +4168,9 @@ ChunkStoreMeta write_chunk_store(const ChunkPlan& plan, const ChunkScanSpec& spe
 
     spdlog::debug("Chunk store: {} unique molecules written as {} rows", unique_molecules,
                   meta.n_molecules);
-    write_text_file_atomically((fs::path(dir) / "chunks.fingerprint").string(),
+    write_text_file_atomically(scratch_path(dir, ScratchKind::StoreFingerprint),
                                store_fingerprint(plan, spec, table_info) + "\n");
-    write_text_file_atomically((fs::path(dir) / "chunks.json").string(),
+    write_text_file_atomically(scratch_path(dir, ScratchKind::StoreJson),
                                store_json(meta).dump(1) + "\n");
     return meta;
 }
@@ -4211,7 +4225,7 @@ nlohmann::ordered_json store_json(const ChunkStoreMeta& m) {
         {"n_molecules", m.n_molecules},
         {"n_input_rows", m.n_input_rows},
         {"scratch_bytes", m.scratch_bytes},
-        {"map", nlohmann::json::parse(m.map.to_json())},
+        {"map", nlohmann::json(chunk_map_json(m.map))},
         {"sections", sections},
         {"chunks", chunks},
     };
@@ -4228,41 +4242,37 @@ ChunkStoreMeta read_store_json(const nlohmann::json& j) {
     m.format_version = version;
     m.record_bytes = j.at("record_bytes").get<std::int32_t>();
     m.flags = j.at("flags").get<std::int32_t>();
-    m.is_3d = j.value("is_3d", false);
-    m.halo_um = j.value("halo_um", 0.0);
-    m.n_molecules = j.value("n_molecules", std::int64_t{0});
-    m.n_input_rows = j.value("n_input_rows", std::int64_t{0});
-    m.scratch_bytes = j.value("scratch_bytes", std::int64_t{0});
-    m.map = ChunkMap::from_json(j.at("map").dump());
+    m.is_3d = j.at("is_3d").get<bool>();
+    m.halo_um = j.at("halo_um").get<double>();
+    m.n_molecules = j.at("n_molecules").get<std::int64_t>();
+    m.n_input_rows = j.at("n_input_rows").get<std::int64_t>();
+    m.scratch_bytes = j.at("scratch_bytes").get<std::int64_t>();
+    m.map = ChunkMap::from_json(j.at("map"));
     for (const auto& c : j.at("sections")) {
         ChunkStoreSection section;
         section.id = c.at("id").get<int>();
-        section.n_molecules = c.value("n_molecules", std::int64_t{0});
-        section.scale = c.value("scale", -1.0);
-        section.scale_std = c.value("scale_std", -1.0);
-        section.has_prior = c.value("has_prior", false);
-        section.is_3d = c.value("is_3d", false);
+        section.n_molecules = c.at("n_molecules").get<std::int64_t>();
+        section.scale = c.at("scale").get<double>();
+        section.scale_std = c.at("scale_std").get<double>();
+        section.has_prior = c.at("has_prior").get<bool>();
+        section.is_3d = c.at("is_3d").get<bool>();
         section.gene_names = c.at("gene_names").get<std::vector<std::string>>();
-        if (c.contains("gene_counts")) {
-            section.gene_counts = c.at("gene_counts").get<std::vector<std::int64_t>>();
-        }
+        section.gene_counts = c.at("gene_counts").get<std::vector<std::int64_t>>();
         m.sections.push_back(std::move(section));
     }
     for (const auto& c : j.at("chunks")) {
         ChunkStoreChunk chunk;
         chunk.id = c.at("id").get<int>();
         chunk.section = c.at("section").get<int>();
-        chunk.local_id = c.value("local_id", 0);
-        chunk.core_rows = c.value("core_rows", std::int64_t{0});
-        chunk.halo_rows = c.value("halo_rows", std::int64_t{0});
-        chunk.scratch_bytes = c.value("scratch_bytes", std::int64_t{0});
-        if (c.contains("box") && c.at("box").size() == 4) {
-            const auto& box = c.at("box");
-            chunk.box.x_min = box.at(0).get<double>();
-            chunk.box.y_min = box.at(1).get<double>();
-            chunk.box.x_max = box.at(2).get<double>();
-            chunk.box.y_max = box.at(3).get<double>();
-        }
+        chunk.local_id = c.at("local_id").get<int>();
+        chunk.core_rows = c.at("core_rows").get<std::int64_t>();
+        chunk.halo_rows = c.at("halo_rows").get<std::int64_t>();
+        chunk.scratch_bytes = c.at("scratch_bytes").get<std::int64_t>();
+        const auto& box = c.at("box");
+        chunk.box.x_min = box.at(0).get<double>();
+        chunk.box.y_min = box.at(1).get<double>();
+        chunk.box.x_max = box.at(2).get<double>();
+        chunk.box.y_max = box.at(3).get<double>();
         m.chunks.push_back(chunk);
     }
     return m;
@@ -4271,7 +4281,7 @@ ChunkStoreMeta read_store_json(const nlohmann::json& j) {
 } // namespace
 
 ChunkStore::ChunkStore(const std::string& dir) : dir_(dir) {
-    std::ifstream in(fs::path(dir) / "chunks.json");
+    std::ifstream in(scratch_path(dir, ScratchKind::StoreJson));
     if (!in) throw std::runtime_error("chunk store: no chunks.json in '" + dir + "'");
     meta_ = read_store_json(nlohmann::json::parse(in));
 }
@@ -4554,7 +4564,7 @@ nlohmann::ordered_json chunk_block_json(const ChunkPlan& plan, const ChunkStoreM
         {"margin_bins", plan.margin_bins},
         {"n_chunks", plan.chunks.size()},
         {"largest_chunk_molecules", plan.largest_chunk_molecules()},
-        {"map", nlohmann::json::parse(plan.map.to_json())},
+        {"map", nlohmann::json(chunk_map_json(plan.map))},
         {"sections", sections},
         {"notes", plan.notes},
     };
