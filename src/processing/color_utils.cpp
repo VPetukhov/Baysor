@@ -37,17 +37,6 @@ std::array<std::int64_t, 8> ncv_ladder_counts(const std::vector<double>& confide
     return counts;
 }
 
-std::vector<std::size_t> even_subsample(std::size_t n, std::int64_t m) {
-    std::vector<std::size_t> positions;
-    positions.reserve(static_cast<std::size_t>(std::max<std::int64_t>(m, 0)));
-    for (std::int64_t i = 0; i < m; ++i) {
-        positions.push_back(static_cast<std::size_t>(std::round(
-            static_cast<double>(i) * static_cast<double>(n - 1) /
-            static_cast<double>(std::max<std::int64_t>(1, m - 1)))));
-    }
-    return positions;
-}
-
 namespace {
 
 std::uint64_t splitmix64(std::uint64_t x) {
@@ -223,11 +212,8 @@ NcvSampleSelection select_ncv_sample_ids(
     }
 
     result.sample_ids.reserve(static_cast<std::size_t>(sample_size));
-    for (int i = 0; i < sample_size; ++i) {
-        const std::int64_t idx = static_cast<std::int64_t>(
-            std::round(static_cast<double>(i) * static_cast<double>(hc - 1) /
-                       static_cast<double>(sample_size - 1)));
-        result.sample_ids.push_back(high_conf_ids[static_cast<std::size_t>(idx)]);
+    for (std::size_t idx : even_subsample(static_cast<std::size_t>(hc), sample_size)) {
+        result.sample_ids.push_back(high_conf_ids[idx]);
     }
     return result;
 }

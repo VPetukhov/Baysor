@@ -169,9 +169,6 @@ int ncv_ladder_level(const std::array<std::int64_t, 8>& counts, std::int64_t tar
 /// The confidence counts of `ncv_ladder_level`, over all molecules.
 std::array<std::int64_t, 8> ncv_ladder_counts(const std::vector<double>& confidence);
 
-/// `m` evenly spaced positions round(i (n - 1) / (m - 1)), i < m, of n items.
-std::vector<std::size_t> even_subsample(std::size_t n, std::int64_t m);
-
 struct NcvAnchorGrid {
     double x_min = 0.0, y_min = 0.0, width = 1.0, height = 1.0;
     int nx = 1, ny = 1;

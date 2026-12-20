@@ -61,12 +61,10 @@ static std::vector<NarrowMoleculeIndex> select_ids_uniformly(
 
     // Pick n evenly-spaced ranks (matches Julia's unique(round.(range(1, len,
     // length=n)))); the ranks rise with i, and several i may name one rank.
+    const std::vector<std::size_t> positions = even_subsample(static_cast<std::size_t>(hc), n);
     std::vector<std::int64_t> ranks(static_cast<std::size_t>(n));
     for (int i = 0; i < n; ++i) {
-        ranks[static_cast<std::size_t>(i)] =
-            static_cast<std::int64_t>(std::round(static_cast<double>(i) *
-                                                static_cast<double>(hc - 1) /
-                                                static_cast<double>(n - 1)));
+        ranks[static_cast<std::size_t>(i)] = static_cast<std::int64_t>(positions[static_cast<std::size_t>(i)]);
     }
     // Only the wanted ranks are selected (nth_element at the middle wanted
     // rank, then the two halves): O(n log k) instead of the full sort.

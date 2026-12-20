@@ -100,4 +100,17 @@ inline std::pair<double, double> median_and_mad(std::vector<double> v) {
     return {med, detail::select_quantile(first, last, q) * 1.4826};
 }
 
+
+/// `m` evenly spaced positions round(i (n - 1) / (m - 1)), i < m, of n items.
+inline std::vector<std::size_t> even_subsample(std::size_t n, std::int64_t m) {
+    std::vector<std::size_t> positions;
+    positions.reserve(static_cast<std::size_t>(std::max<std::int64_t>(m, 0)));
+    for (std::int64_t i = 0; i < m; ++i) {
+        positions.push_back(static_cast<std::size_t>(std::round(
+            static_cast<double>(i) * static_cast<double>(n - 1) /
+            static_cast<double>(std::max<std::int64_t>(1, m - 1)))));
+    }
+    return positions;
+}
+
 } // namespace baysor
