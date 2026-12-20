@@ -229,13 +229,16 @@ BlockNoiseFitResult fit_noise_probabilities_blocks(
                         block.min_confidence(), n1, static_cast<double>(n_core) - n1);
 
             // The M-step sums over the core molecules, ascending: the order of
-            // `wmean_std()` over one block.
+            // `wmean_std()` over one block. The class size of the next E-step
+            // is accumulated in the same pass, with a fresh sum per block.
             const std::vector<std::uint8_t>* core = block.core();
+            double block_n1 = 0.0;
             for (std::int64_t i = 0; i < n; ++i) {
                 if (core != nullptr && !(*core)[static_cast<std::size_t>(i)]) continue;
                 const double d = distances[static_cast<std::size_t>(i)];
                 const double p1 = probs->signal(i);
                 const double p2 = probs->noise(i);
+                block_n1 += p1;
                 w1 += p1;
                 wx1 += p1 * d;
                 wxx1 += p1 * d * d;
@@ -243,8 +246,7 @@ BlockNoiseFitResult fit_noise_probabilities_blocks(
                 wx2 += p2 * d;
                 wxx2 += p2 * d * d;
             }
-            // The class size of the next E-step, in ascending row order.
-            next_n1 += core_signal_sum(*probs, core, n);
+            next_n1 += block_n1;
             block.release();
         }
         total_read_bytes += iter_read_bytes;
