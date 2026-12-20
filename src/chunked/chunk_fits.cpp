@@ -376,12 +376,29 @@ GraphImage build_graph_image(std::int64_t n_rows, const std::int32_t* src,
     return out;
 }
 
+/// The bytes a graph image takes in memory: the record blocks, the words
+/// (with the builder's eight trailing words) and the weight slots.
+std::int64_t graph_arrays_bytes(std::int64_t records_bytes, std::int64_t words_bytes,
+                                std::int64_t n_weights) {
+    return records_bytes + words_bytes + 8 * static_cast<std::int64_t>(sizeof(std::uint16_t)) +
+           n_weights * static_cast<std::int64_t>(sizeof(double));
+}
+
+std::int64_t graph_arrays_bytes(const GraphArrays& arrays) {
+    const std::int64_t words = arrays.words.size() >= 8
+        ? static_cast<std::int64_t>(arrays.words.size() - 8) : 0;
+    return graph_arrays_bytes(static_cast<std::int64_t>(arrays.records.size()),
+                              words * static_cast<std::int64_t>(sizeof(std::uint16_t)),
+                              static_cast<std::int64_t>(arrays.weights.size()));
+}
+
 /// The bytes a chunk's graph takes in memory once read: the records, the
 /// words (with the builder's eight trailing words) and one double per slot
 /// plus slot 0.
 std::int64_t graph_image_bytes(const EncodedGraphHeader& h) {
-    return h.records_bytes + h.words_bytes + 8 * static_cast<std::int64_t>(sizeof(std::uint16_t)) +
-           (h.slots_bytes / h.weight_index_bytes + 1) * static_cast<std::int64_t>(sizeof(double));
+    return graph_arrays_bytes(
+        h.records_bytes, h.words_bytes,
+        h.slots_bytes / h.weight_index_bytes + 1);
 }
 
 /// Fills `h` with the layout of a chunk's compact image written at `base`:
@@ -2339,40 +2356,6 @@ std::vector<ChunkFitChunk> section_chunks_entries(const std::vector<ChunkPhase1I
     return out;
 }
 
-BlockNoiseFitResult fit_shared_blocks(const std::string& dir,
-                                      const std::vector<ChunkPhase1Info>& phase1,
-                                      const ChunkQuantiles& quantiles, double section_factor,
-                                      const ChunkEmLoopResidency& residency,
-                                      const ChunkFitOptions& options,
-                                      double prior_confidence, bool has_prior,
-                                      std::vector<ChunkFitChunk>* chunks) {
-    // The graph-and-distance caches: held resident for the whole fit (the fill
-    // rule's resident chunks) or read per chunk per E-step.
-    std::vector<std::unique_ptr<ChunkNoiseBlock>> storage;
-    std::vector<NoiseFitBlock*> blocks;
-    storage.reserve(phase1.size());
-    blocks.reserve(phase1.size());
-    for (std::size_t i = 0; i < phase1.size(); ++i) {
-        const ChunkPhase1Info& info = phase1[i];
-        const double ratio = section_factor / info.normalization_factor;
-        storage.push_back(std::make_unique<ChunkNoiseBlock>(
-            dir, info.chunk_id, info.rows, quantiles.noise_min_edge_length * ratio,
-            has_prior, prior_confidence,
-            i < residency.chunk_resident.size() && residency.chunk_resident[i]));
-        blocks.push_back(storage.back().get());
-    }
-
-    BlockNoiseFitOptions fit_options;
-    fit_options.max_iters = options.max_iters;
-    fit_options.tolerance = options.tolerance;
-    fit_options.verbose = options.verbose;
-    fit_options.log = options.log;
-    fit_options.q10 = quantiles.q10;
-    fit_options.q90 = quantiles.q90;
-    BlockNoiseFitResult result = fit_noise_probabilities_blocks(blocks, fit_options);
-    return result;
-}
-
 GlobalParams section_global_params(const SectionInputs& inputs, const ChunkFitOptions& options,
                                  std::int64_t n_molecules, int n_cells_init,
                                  const NoiseParams& noise, const ChunkQuantiles& quantiles) {
@@ -3854,18 +3837,10 @@ ChunkSectionFit fit_chunk_section(const std::string& dir, int section,
             static_cast<std::int64_t>(p1mem.lengths.size()), /*with_table=*/false);
         GraphArrays arrays = std::move(image.arrays);
         if (arrays.weights.size() > 1) arrays.weights.resize(arrays.weights.size() - 1);
-        const std::int64_t words = arrays.words.size() >= 8
-            ? static_cast<std::int64_t>(arrays.words.size() - 8) : 0;
-        const std::int64_t image_bytes =
-            static_cast<std::int64_t>(arrays.records.size()) +
-            words * static_cast<std::int64_t>(sizeof(std::uint16_t)) +
-            8 * static_cast<std::int64_t>(sizeof(std::uint16_t)) +
-            static_cast<std::int64_t>(arrays.weights.size()) *
-                static_cast<std::int64_t>(sizeof(double));
         noise_memory_resident =
             info.rows * static_cast<std::int64_t>(sizeof(double)) + info.rows +
             (inputs.has_prior ? info.rows * static_cast<std::int64_t>(sizeof(double)) : 0) +
-            image_bytes;
+            graph_arrays_bytes(arrays);
         const std::vector<std::int64_t> probe_prob{
             info.rows * static_cast<std::int64_t>(sizeof(std::uint16_t))};
         const std::vector<std::int64_t> probe_resident{noise_memory_resident};
@@ -3954,23 +3929,35 @@ ChunkSectionFit fit_chunk_section(const std::string& dir, int section,
         section_chunks_entries(phase1, n_core, section_cells);
     const auto t3 = clock_type::now();
     stage.emplace("noise fit", section, 0, largest_rows);
-    BlockNoiseFitResult fit;
+    std::unique_ptr<InMemoryNoiseBlock> memory_block;
+    std::vector<std::unique_ptr<ChunkNoiseBlock>> noise_storage;
+    std::vector<NoiseFitBlock*> blocks;
     if (noise_in_memory) {
-        InMemoryNoiseBlock block(p1mem.distances, noise_memory_graph,
-                                 inputs.has_prior ? &noise_memory_floor : nullptr);
-        std::vector<NoiseFitBlock*> blocks{&block};
-        BlockNoiseFitOptions fit_options;
-        fit_options.max_iters = opts.max_iters;
-        fit_options.tolerance = opts.tolerance;
-        fit_options.verbose = opts.verbose;
-        fit_options.log = opts.log;
-        fit_options.q10 = out.quantiles.q10;
-        fit_options.q90 = out.quantiles.q90;
-        fit = fit_noise_probabilities_blocks(blocks, fit_options);
+        memory_block = std::make_unique<InMemoryNoiseBlock>(
+            p1mem.distances, noise_memory_graph,
+            inputs.has_prior ? &noise_memory_floor : nullptr);
+        blocks.push_back(memory_block.get());
     } else {
-        fit = fit_shared_blocks(dir, phase1, out.quantiles, section_factor, residency, opts,
-                                opts.prior_confidence, inputs.has_prior, &chunks);
+        noise_storage.reserve(phase1.size());
+        blocks.reserve(phase1.size());
+        for (std::size_t i = 0; i < phase1.size(); ++i) {
+            const ChunkPhase1Info& info = phase1[i];
+            const double ratio = section_factor / info.normalization_factor;
+            noise_storage.push_back(std::make_unique<ChunkNoiseBlock>(
+                dir, info.chunk_id, info.rows, out.quantiles.noise_min_edge_length * ratio,
+                inputs.has_prior, opts.prior_confidence,
+                i < residency.chunk_resident.size() && residency.chunk_resident[i]));
+            blocks.push_back(noise_storage.back().get());
+        }
     }
+    BlockNoiseFitOptions fit_options;
+    fit_options.max_iters = opts.max_iters;
+    fit_options.tolerance = opts.tolerance;
+    fit_options.verbose = opts.verbose;
+    fit_options.log = opts.log;
+    fit_options.q10 = out.quantiles.q10;
+    fit_options.q90 = out.quantiles.q90;
+    const BlockNoiseFitResult fit = fit_noise_probabilities_blocks(blocks, fit_options);
     out.noise_bytes_per_iteration = fit.bytes_per_iteration;
     out.noise_bytes_read = fit.bytes_read;
     out.fit_seconds = seconds_since(t3);
