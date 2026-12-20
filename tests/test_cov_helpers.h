@@ -552,6 +552,14 @@ baysor::MoleculeGraph build_graph_for_test(
         *precomputed_edges, data.n_molecules(), fixed_graph, recorded_graph);
 }
 
+/// Read a string / numeric column of a CSV or Parquet table by name.
+inline std::vector<std::string> read_string_column(const std::string& path, const std::string& col_name) {
+    return baysor::column_text(baysor::read_table_columns(path, {col_name}).front());
+}
+inline std::vector<double> read_double_column(const std::string& path, const std::string& col_name) {
+    return baysor::column_numbers(baysor::read_table_columns(path, {col_name}).front(), col_name);
+}
+
 /// Filter segments with too few molecules. Zeros out labels for small segments.
 inline void filter_segmentation_labels(std::vector<int>& labels, int min_molecules_per_segment) {
     if (min_molecules_per_segment <= 0) return;

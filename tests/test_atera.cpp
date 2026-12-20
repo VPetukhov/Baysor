@@ -194,7 +194,6 @@ TEST(Atera, MetadataVariantsAndSummaryUseTheSameFilters) {
     opts.molecules.min_molecules_per_gene = 2;
     const auto path = (kData / "none.zip").string();
     const auto summary = baysor::summarize_dataset(path, opts.molecules);
-    EXPECT_EQ(summary.n_rows, 9);
     EXPECT_EQ(summary.n_molecules, 3);
     EXPECT_EQ(summary.n_genes, 1);
     EXPECT_EQ(summary.n_molecules, baysor::load_molecules(path, opts.molecules).n_molecules());

@@ -977,14 +977,6 @@ std::vector<double> column_numbers(const std::shared_ptr<arrow::ChunkedArray>& c
     return values;
 }
 
-std::vector<std::string> read_string_column(const std::string& path, const std::string& col_name) {
-    return column_text(read_table_columns(path, {col_name}).front());
-}
-
-std::vector<double> read_double_column(const std::string& path, const std::string& col_name) {
-    return column_numbers(read_table_columns(path, {col_name}).front(), col_name);
-}
-
 std::vector<TableColumn> peek_table_columns(const std::string& path) {
     const InputFormat fmt = input_format(path);
     const std::shared_ptr<arrow::Schema> schema =
@@ -1429,7 +1421,6 @@ DatasetSummary summarize_dataset(const std::string& path, const MoleculeInputOpt
         if (has_z) z.add(row.gene, row.z);
     });
     table.check_input(false);
-    summary.n_rows = table.n_rows();
     const KeptGenes kept = keep_genes(counts, table.gene_names(), opts.min_molecules_per_gene,
                                       gene_exclusion_predicate(opts.exclude_genes));
     summary.n_genes = static_cast<int>(kept.names.size());

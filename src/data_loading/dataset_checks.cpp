@@ -17,7 +17,6 @@ PriorFigures count_active_prior_labels(const std::vector<std::int64_t>& per_labe
                                        std::int64_t total) {
     PriorFigures figures;
     figures.total = total;
-    figures.labels_read = true;
     for (const std::int64_t count : per_label) {
         if (count <= 0) continue;
         if (min_molecules_per_segment > 0 && count < min_molecules_per_segment) continue;
@@ -50,7 +49,7 @@ void log_prior_diagnostics(PriorInputType type, const PriorFigures& figures,
 
 bool check_prior_coverage(const PriorFigures& figures, double scale, bool ignore_input_errors) {
     const bool coverage_low =
-        figures.labels_read && figures.total > 0 &&
+        figures.total > 0 &&
         static_cast<double>(figures.labelled) < 0.01 * static_cast<double>(figures.total);
     if (!coverage_low) return false;
 

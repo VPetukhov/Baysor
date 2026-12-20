@@ -77,16 +77,16 @@ std::string write_tiff_mask(const TempDir& dir, const std::string& name,
 
 TEST(Cov1Data_Readers, ArrowErrorOnMissingFile) {
     TempDir dir("cov1_data");
-    EXPECT_THROW_MSG(baysor::read_double_column(dir.file("does_not_exist.csv"), "x"),
+    EXPECT_THROW_MSG(baysor_test::read_double_column(dir.file("does_not_exist.csv"), "x"),
                      std::runtime_error, "Arrow error:");
-    EXPECT_THROW_MSG(baysor::read_string_column(dir.file("does_not_exist.parquet"), "gene"),
+    EXPECT_THROW_MSG(baysor_test::read_string_column(dir.file("does_not_exist.parquet"), "gene"),
                      std::runtime_error, "Arrow error:");
 }
 
 TEST(Cov1Data_Readers, UnsupportedFileFormat) {
     TempDir dir("cov1_data");
     const auto path = dir.write("data.txt", "x,y\n1,2\n");
-    EXPECT_THROW_MSG(baysor::read_double_column(path, "x"),
+    EXPECT_THROW_MSG(baysor_test::read_double_column(path, "x"),
                      std::runtime_error, "Unsupported file format: .txt");
 }
 
@@ -98,7 +98,7 @@ TEST(Cov1Data_Readers, ParquetAndPqExtensions) {
     auto p2 = write_parquet(dir, "b.pq", {{"x", x}, {"y", y}});
 
     for (const auto& p : {p1, p2}) {
-        auto vals = baysor::read_double_column(p, "x");
+        auto vals = baysor_test::read_double_column(p, "x");
         ASSERT_EQ(vals.size(), 3u);
         EXPECT_DOUBLE_EQ(vals[0], 1.5);
         EXPECT_DOUBLE_EQ(vals[2], 3.5);
@@ -128,7 +128,7 @@ TEST(Cov1Data_Readers, CsvPeekAndSampleBeyondTheFirstBlock) {
 TEST(Cov1Data_Readers, MissingColumnMessage) {
     TempDir dir("cov1_data");
     const auto path = dir.write("d.csv", "x,y\n1,2\n");
-    EXPECT_THROW_MSG(baysor::read_double_column(path, "gene"), std::runtime_error,
+    EXPECT_THROW_MSG(baysor_test::read_double_column(path, "gene"), std::runtime_error,
                      "Column 'gene' not found in the data. Available columns");
 }
 
@@ -145,7 +145,7 @@ TEST(Cov1Data_Readers, DoubleColumnNumericTypes) {
     const std::pair<const char*, std::vector<double>> expected[] = {
         {"xf", {1.5, 2.5}}, {"x32", {7.0, -3.0}}, {"x16", {5.0, 6.0}}, {"x8", {9.0, 10.0}}, {"x64", {11.0, 12.0}},
     };
-    for (const auto& [col, values] : expected) EXPECT_EQ(baysor::read_double_column(path, col), values) << col;
+    for (const auto& [col, values] : expected) EXPECT_EQ(baysor_test::read_double_column(path, col), values) << col;
 }
 
 TEST(Cov1Data_Readers, DoubleColumnCastFailureThrows) {
@@ -153,7 +153,7 @@ TEST(Cov1Data_Readers, DoubleColumnCastFailureThrows) {
     auto lists = arr_list_i32({{1, 2}, {3}});
     auto xs = arr_f64({1.0, 2.0});
     auto path = write_parquet(dir, "lists.parquet", {{"bad", lists}, {"x", xs}});
-    EXPECT_THROW_MSG(baysor::read_double_column(path, "bad"),
+    EXPECT_THROW_MSG(baysor_test::read_double_column(path, "bad"),
                      std::runtime_error, "Cannot convert column 'bad' to double");
 }
 
@@ -172,13 +172,13 @@ TEST(Cov1Data_Readers, StringColumnTypes) {
                                {"d32", d32}, {"d64", d64}, {"num", num}},
                               /*store_schema=*/true);
 
-    EXPECT_EQ(baysor::read_string_column(path, "plain"), (std::vector<std::string>{"a", "b"}));
-    EXPECT_EQ(baysor::read_string_column(path, "large"), (std::vector<std::string>{"big1", "big2"}));
-    EXPECT_EQ(baysor::read_string_column(path, "d8"), (std::vector<std::string>{"G1", "G2"}));
-    EXPECT_EQ(baysor::read_string_column(path, "d16"), (std::vector<std::string>{"G2", "G1"}));
-    EXPECT_EQ(baysor::read_string_column(path, "d32"), (std::vector<std::string>{"G1", "G1"}));
-    EXPECT_EQ(baysor::read_string_column(path, "d64"), (std::vector<std::string>{"G2", "G2"}));
-    EXPECT_EQ(baysor::read_string_column(path, "num"), (std::vector<std::string>{"101", "202"}));
+    EXPECT_EQ(baysor_test::read_string_column(path, "plain"), (std::vector<std::string>{"a", "b"}));
+    EXPECT_EQ(baysor_test::read_string_column(path, "large"), (std::vector<std::string>{"big1", "big2"}));
+    EXPECT_EQ(baysor_test::read_string_column(path, "d8"), (std::vector<std::string>{"G1", "G2"}));
+    EXPECT_EQ(baysor_test::read_string_column(path, "d16"), (std::vector<std::string>{"G2", "G1"}));
+    EXPECT_EQ(baysor_test::read_string_column(path, "d32"), (std::vector<std::string>{"G1", "G1"}));
+    EXPECT_EQ(baysor_test::read_string_column(path, "d64"), (std::vector<std::string>{"G2", "G2"}));
+    EXPECT_EQ(baysor_test::read_string_column(path, "num"), (std::vector<std::string>{"101", "202"}));
 }
 
 TEST(Cov1Data_Readers, TablesAreReadColumnByColumnInTheRequestedOrder) {
@@ -236,7 +236,7 @@ TEST(Cov1Data_Readers, FloatLabelColumnTextIsTheScalarsText) {
     const std::vector<double> values = {12.0, 1e16, -0.5, 0.0};
     auto ids = arr_f64(values);
     auto path = write_parquet(dir, "float_ids.parquet", {{"cell_id", ids}});
-    const auto text = baysor::read_string_column(path, "cell_id");
+    const auto text = baysor_test::read_string_column(path, "cell_id");
     ASSERT_EQ(text.size(), values.size());
     for (std::size_t i = 0; i < values.size(); ++i) {
         EXPECT_EQ(text[i], (*ids->GetScalar(static_cast<int64_t>(i)))->ToString()) << values[i];
@@ -244,7 +244,7 @@ TEST(Cov1Data_Readers, FloatLabelColumnTextIsTheScalarsText) {
     // A NaN id is spelled as the Scalar spells it, too.
     auto with_nan = arr_f64({std::numeric_limits<double>::quiet_NaN()});
     auto nan_path = write_parquet(dir, "nan_ids.parquet", {{"cell_id", with_nan}});
-    EXPECT_EQ(baysor::read_string_column(nan_path, "cell_id")[0],
+    EXPECT_EQ(baysor_test::read_string_column(nan_path, "cell_id")[0],
               (*with_nan->GetScalar(0))->ToString());
 }
 
@@ -1401,7 +1401,6 @@ TEST_F(Cov1Data_Validation, TsvIsTabSeparated) {
     ASSERT_EQ(peeked.size(), 4u);
     EXPECT_EQ(peeked[2].name, "gene");
     const auto summary = baysor::summarize_dataset(tsv_path, baysor::MoleculeInputOptions{});
-    EXPECT_EQ(summary.n_rows, 12);
     EXPECT_EQ(summary.n_molecules, 12);
     EXPECT_EQ(summary.n_genes, 2);
 }

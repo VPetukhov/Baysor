@@ -1416,11 +1416,11 @@ TEST(ChunkPolygonMerge, ParquetTables) {
     for (const auto& c : cols) names.push_back(c.name);
     EXPECT_EQ(names, (std::vector<std::string>{"cell", "gene", "x", "y", "confidence",
                                                "assignment_confidence", "section", "is_noise"}));
-    EXPECT_EQ(read_string_column(out, "cell"),
+    EXPECT_EQ(baysor_test::read_string_column(out, "cell"),
               (std::vector<std::string>{"cell_1", "0", "cell_2", "cell_7", "cell_7", "0"}));
-    EXPECT_EQ(read_double_column(out, "section"),
+    EXPECT_EQ(baysor_test::read_double_column(out, "section"),
               (std::vector<double>{1, 1, 1, 2, 2, 2}));
-    EXPECT_EQ(read_double_column(out, "x"), (std::vector<double>{1, 2, 3, 1, 2, 3}));
+    EXPECT_EQ(baysor_test::read_double_column(out, "x"), (std::vector<double>{1, 2, 3, 1, 2, 3}));
 }
 
 PolygonCollection square_polygon(std::int64_t cell, double x0) {
@@ -1787,7 +1787,7 @@ TEST(ChunkCli, MultiSectionImagePriorWithEstimatedScale) {
     ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
     const fs::path o(out);
     EXPECT_FALSE(fs::exists(o / "sections"));
-    const auto comp = read_double_column((o / "segmentation_cell_stats.csv").string(), "section");
+    const auto comp = baysor_test::read_double_column((o / "segmentation_cell_stats.csv").string(), "section");
     EXPECT_EQ(std::set<double>(comp.begin(), comp.end()), (std::set<double>{1, 2}));
     const std::string log = r.out + r.err;
     std::size_t diagnostics = 0;
@@ -1812,7 +1812,7 @@ TEST(ChunkCli, MultiSectionParquetTsvAndReport) {
                              "report.html", "sections.png"}) {
         EXPECT_TRUE(fs::exists(o / file)) << file;
     }
-    const auto comp = read_double_column((o / "cells.parquet").string(), "section");
+    const auto comp = baysor_test::read_double_column((o / "cells.parquet").string(), "section");
     EXPECT_EQ(std::set<double>(comp.begin(), comp.end()), (std::set<double>{1, 2}));
     const std::string html = read_text_file(o / "report.html");
     EXPECT_NE(html.find("data:image/png;base64,"), std::string::npos);

@@ -463,7 +463,7 @@ TEST(MoleculeOrderCli, ParquetPriorSegmentationIsInInputRowOrder) {
     const auto r = run_cli(tmp, toy_run_args(csv, out,
                                              " --output-style parquet", 1));
     ASSERT_EQ(r.exit_code, 0) << r.out;
-    const auto prior = baysor::read_double_column((out / "molecules.parquet").string(),
+    const auto prior = baysor_test::read_double_column((out / "molecules.parquet").string(),
                                                   "prior_segmentation");
     ASSERT_EQ(prior.size(), expected_prior.size());
     for (std::size_t i = 0; i < prior.size(); ++i) {

@@ -158,13 +158,14 @@ struct MaskCut {
 /// equivalent k-NN distance of every occupied fine cell and cut at
 /// `factor` x the signal mean. Applied only when the fit gives two distinct
 /// components and a cut of at least one molecule per window.
-MaskCut mask_cut(const FineGrid& fine, const SectionParams& params);
+MaskCut mask_cut(const FineGrid& fine, const SectionParams& params,
+                 const std::vector<std::uint32_t>* local = nullptr);
 
 /// The 16 µm tissue map of the fine cells with a local count >=
 /// `cut.local_cut`, on the geometry of `all_molecules` (same bins, so the two
 /// are comparable). All-zero when the cut was not applied.
 DensityGrid masked_grid(const DensityGrid& all_molecules, const FineGrid& fine,
-                        const MaskCut& cut);
+                        const MaskCut& cut, const std::vector<std::uint32_t>* local = nullptr);
 
 /// The partition: one component id (1..n_components) per grid bin. Every
 /// coordinate maps to a bin (outside the grid: the nearest edge bin).

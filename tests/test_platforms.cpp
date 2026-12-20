@@ -640,7 +640,7 @@ TEST(PlatformCli, XeniumPresetMoleculeTableCarriesLoadedPriorLabels) {
     const fs::path parquet = tmp.path / "parquet";
     const auto pq = run_cli(tmp, common + parquet.string() + "' --output-style parquet");
     ASSERT_EQ(pq.exit_code, 0) << pq.out << pq.err;
-    const auto pq_prior = baysor::read_double_column((parquet / "molecules.parquet").string(),
+    const auto pq_prior = baysor_test::read_double_column((parquet / "molecules.parquet").string(),
                                                      "prior_segmentation");
     ASSERT_EQ(pq_prior.size(), data.prior_segmentation.size());
     for (std::size_t i = 0; i < pq_prior.size(); ++i) {

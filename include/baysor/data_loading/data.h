@@ -128,10 +128,6 @@ void filter_genes_by_count(MoleculeData& data, int min_molecules_per_gene);
 /// and Parquet (.parquet, .pq).
 bool is_table_path(const std::string& path);
 
-/// Read a string column from a CSV or Parquet file by name.
-/// Used for loading prior segmentation from a column in the molecule file.
-std::vector<std::string> read_string_column(const std::string& path, const std::string& col_name);
-
 /// The named columns of a CSV or Parquet table, decoded in one pass: only these
 /// columns are read (Parquet projects them, CSV decodes only them). Throws when
 /// one is absent, naming the columns the table has. A large side table such as
@@ -258,7 +254,6 @@ private:
 
 /// Post-filter dataset size, used by `--dry-run` and the resource estimate.
 struct DatasetSummary {
-    std::int64_t n_rows = 0;        ///< data rows in the file before any filter
     std::int64_t n_molecules = 0;   ///< rows that survive the filters and gene selection
     int n_genes = 0;                ///< genes after --min-molecules-per-gene / --exclude-genes
     bool has_z = false;             ///< z varies over the kept molecules
@@ -278,9 +273,6 @@ std::function<bool(const std::string&)> gene_exclusion_predicate(const std::stri
 /// pass over a 32 M-molecule Parquet file, and a split run reads its input
 /// once per component before segmenting it.
 void release_reader_memory();
-
-/// Read a numeric column from a CSV or Parquet file by name.
-std::vector<double> read_double_column(const std::string& path, const std::string& col_name);
 
 /// Value kind of a table column, as `peek_table_columns` sees it.
 enum class ColumnKind { Integer, Float, String, Other };

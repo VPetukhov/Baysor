@@ -218,7 +218,6 @@ TEST(DatasetSummary, CsvMatchesLoaderAfterFilters) {
     const auto data = baysor::load_molecules(path, opts);
     EXPECT_EQ(summary.n_molecules, data.n_molecules());
     EXPECT_EQ(summary.n_genes, data.n_genes());
-    EXPECT_EQ(summary.n_rows, static_cast<std::int64_t>(t.x.size()));
     EXPECT_FALSE(summary.has_z);
 }
 
@@ -235,7 +234,6 @@ TEST(DatasetSummary, ParquetMatchesLoaderAndUsesFooterRowCount) {
     const auto data = baysor::load_molecules(path, opts);
     EXPECT_EQ(summary.n_molecules, data.n_molecules());
     EXPECT_EQ(summary.n_genes, data.n_genes());
-    EXPECT_EQ(summary.n_rows, static_cast<std::int64_t>(t.x.size()));
     EXPECT_TRUE(summary.has_z);
     EXPECT_EQ(data.n_dims(), 3);
 }

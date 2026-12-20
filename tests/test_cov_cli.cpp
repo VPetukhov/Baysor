@@ -860,7 +860,7 @@ TEST(Cov5CliRun, CoordinatesAreRestoredBitForBitAfterTheSegmentation) {
         ASSERT_TRUE(cli_success(r));
 
         auto expect_column = [&](const std::string& name, const std::vector<std::string>& values) {
-            const auto got = baysor::read_double_column((out / "molecules.parquet").string(), name);
+            const auto got = baysor_test::read_double_column((out / "molecules.parquet").string(), name);
             ASSERT_EQ(got.size(), values.size()) << name;
             for (std::size_t i = 0; i < values.size(); ++i) {
                 const double want = std::strtod(values[i].c_str(), nullptr);
@@ -1041,7 +1041,7 @@ TEST(Cov5CliRun, QcFlagsInEveryOutputStyleAndTheReportSummary) {
     const std::string cells_parquet = (tmp.path / "pq" / "cells.parquet").string();
     ASSERT_TRUE(fs::is_regular_file(cells_parquet));
     // The Parquet column holds the same flags, row by row, and not only empties.
-    const auto pq_qc = baysor::read_string_column(cells_parquet, "qc_flags");
+    const auto pq_qc = baysor_test::read_string_column(cells_parquet, "qc_flags");
     EXPECT_EQ(pq_qc, csv_qc);
     EXPECT_TRUE(std::any_of(pq_qc.begin(), pq_qc.end(), [](const std::string& f) { return !f.empty(); }));
 

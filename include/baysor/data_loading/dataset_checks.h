@@ -21,9 +21,6 @@ struct PriorFigures {
     std::int64_t labelled = 0;
     std::int64_t segments = 0;
     std::int64_t total = 0;
-    /// False when the prior produced no label vector at all (a boundary prior
-    /// that holds no molecule): there is then nothing to diagnose or refuse.
-    bool labels_read = true;
 };
 
 /// Counts the active prior labels of a chunk table (or any per-label count

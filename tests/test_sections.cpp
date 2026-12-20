@@ -657,7 +657,6 @@ TEST(Sections, ScanMatchesSummaryAndIsIndependentOf2D3DAndOrder) {
     const DatasetSummary ref = summarize_dataset(f3, opts);
     EXPECT_EQ(s3.n_molecules, ref.n_molecules);
     EXPECT_EQ(s3.n_genes, ref.n_genes);
-    EXPECT_EQ(s3.n_rows, ref.n_rows);
     EXPECT_TRUE(s3.has_z);
     EXPECT_FALSE(s2.has_z);
     EXPECT_EQ(g3.n_molecules(), ref.n_molecules);

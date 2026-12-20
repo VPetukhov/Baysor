@@ -358,9 +358,11 @@ WeightedTwoNormal fit_two_normals(std::vector<std::pair<double, double>> values)
 /// Side of the local-count window in fine cells (odd).
 int mask_window(const SectionParams& params) { return std::max(params.mask_window, 1) | 1; }
 
+} // namespace
+
 /// The cut, on the local sums of the fine grid (`local` empty: computed here).
-MaskCut mask_cut_with(const FineGrid& fine, const SectionParams& params,
-                      const std::vector<std::uint32_t>* given) {
+MaskCut mask_cut(const FineGrid& fine, const SectionParams& params,
+                 const std::vector<std::uint32_t>* given) {
     MaskCut cut;
     cut.factor = params.mask_cut_factor;
     cut.window = mask_window(params);
@@ -420,8 +422,8 @@ MaskCut mask_cut_with(const FineGrid& fine, const SectionParams& params,
 
 /// The masked grid, on the local sums of the fine grid (`given` empty: computed
 /// here). The all-molecule counts are not copied: only the geometry is.
-DensityGrid masked_grid_with(const DensityGrid& all_molecules, const FineGrid& fine,
-                             const MaskCut& cut, const std::vector<std::uint32_t>* given) {
+DensityGrid masked_grid(const DensityGrid& all_molecules, const FineGrid& fine,
+                        const MaskCut& cut, const std::vector<std::uint32_t>* given) {
     DensityGrid g;
     g.base_bin = all_molecules.base_bin;
     g.level = all_molecules.level;
@@ -458,17 +460,6 @@ DensityGrid masked_grid_with(const DensityGrid& all_molecules, const FineGrid& f
         }
     }
     return g;
-}
-
-} // namespace
-
-MaskCut mask_cut(const FineGrid& fine, const SectionParams& params) {
-    return mask_cut_with(fine, params, nullptr);
-}
-
-DensityGrid masked_grid(const DensityGrid& all_molecules, const FineGrid& fine,
-                        const MaskCut& cut) {
-    return masked_grid_with(all_molecules, fine, cut, nullptr);
 }
 
 DensityGrid scan_density_grid(const std::string& path, const MoleculeInputOptions& opts,
@@ -538,7 +529,6 @@ DensityGrid scan_density_grid(const std::string& path, const MoleculeInputOption
         const KeptGenes kept = keep_genes(gene_counts, table.gene_names(),
                                           opts.min_molecules_per_gene, excluded);
         *summary = DatasetSummary{};
-        summary->n_rows = table.n_rows();
         summary->has_z = z.varies([&](int gene) {
             return kept.id[static_cast<std::size_t>(gene)] != 0;
         });
@@ -910,23 +900,17 @@ SectionDetection detect_sections(const DensityGrid& grid_all, const FineGrid* fi
     const auto& counts = grid_all.counts;
     // The tissue map: the all-molecule grid, or the grid-only mask of it. The
     // masked grid has the same bins, so the two are comparable.
-    DensityGrid masked;
     const DensityGrid* signal = &grid_all;
     if (fine != nullptr && !fine->counts.empty()) {
         const std::vector<std::uint32_t> local = local_count_sums(*fine, mask_window(params));
-        det.mask = mask_cut_with(*fine, params, &local);
+        det.mask = mask_cut(*fine, params, &local);
         det.mask.computed = true;
         if (det.mask.applied) {
-            masked = masked_grid_with(grid_all, *fine, det.mask, &local);
-            if (masked.counts.size() == counts.size()) {
-                det.masked = std::move(masked);
-                signal = &*det.masked;
-                det.mask.dropped_molecules = grid_all.n_molecules() - signal->n_molecules();
-                det.mask.dropped_fraction = static_cast<double>(det.mask.dropped_molecules) /
-                                            static_cast<double>(grid_all.n_molecules());
-            } else {
-                det.mask.applied = false;
-            }
+            det.masked = masked_grid(grid_all, *fine, det.mask, &local);
+            signal = &*det.masked;
+            det.mask.dropped_molecules = grid_all.n_molecules() - signal->n_molecules();
+            det.mask.dropped_fraction = static_cast<double>(det.mask.dropped_molecules) /
+                                        static_cast<double>(grid_all.n_molecules());
         }
     }
     const std::vector<std::int64_t>& sig_counts = signal->counts;
