@@ -133,6 +133,9 @@ void check_expected_entries(const std::string& path, const ChunkSegMeta& h,
 struct ChunkFitsFields {
     int n_cells_init = 0;
     int jittered_points = 0;
+    std::uint64_t nbr_digest = 0;
+    std::uint64_t confidence_digest = 0;
+    std::uint64_t labels_digest = 0;
 };
 
 std::map<int, ChunkFitsFields> read_chunk_fits_fields(const std::string& dir) {
@@ -156,8 +159,13 @@ std::map<int, ChunkFitsFields> read_chunk_fits_fields(const std::string& dir) {
     for (const auto& section : j["sections"]) {
         if (!section.contains("chunks") || !section["chunks"].is_array()) continue;
         for (const auto& chunk : section["chunks"]) {
-            out[chunk.value("id", 0)] = {chunk.value("n_cells_init", 0),
-                                          chunk.value("jittered_points", 0)};
+            ChunkFitsFields fields;
+            fields.n_cells_init = chunk.value("n_cells_init", 0);
+            fields.jittered_points = chunk.value("jittered_points", 0);
+            fields.nbr_digest = chunk.value("nbr_digest", std::uint64_t{0});
+            fields.confidence_digest = chunk.value("confidence_digest", std::uint64_t{0});
+            fields.labels_digest = chunk.value("labels_digest", std::uint64_t{0});
+            out[chunk.value("id", 0)] = fields;
         }
     }
     return out;
@@ -255,7 +263,8 @@ private:
 std::uint64_t chunk_seg_fingerprint(const std::string& dir, const ChunkStoreMeta& meta,
                                     const ChunkStoreChunk& chunk, const ChunkParamsInput& params,
                                     const ChunkSegOptions& options,
-                                    std::uint64_t section_files_digest) {
+                                    std::uint64_t section_files_digest,
+                                    const ChunkFitsFields& fits_fields) {
     Hasher64 h;
     const std::int32_t version = kScratchVersion;
     h.update(&version, sizeof(version));
@@ -267,10 +276,12 @@ std::uint64_t chunk_seg_fingerprint(const std::string& dir, const ChunkStoreMeta
     h.update(&chunk.halo_rows, sizeof(chunk.halo_rows));
     h.update(&meta.record_bytes, sizeof(meta.record_bytes));
     h.update(&meta.flags, sizeof(meta.flags));
-    hash_file_contents(h, scratch_path(dir, ScratchKind::ChunkMol, chunk.id));
-    hash_file_contents(h, chunk_nbr_path(dir, chunk.id));
-    hash_file_contents(h, chunk_confidence_path(dir, chunk.id));
-    hash_file_contents(h, chunk_labels_path(dir, chunk.id));
+    // The store's fingerprint covers the .mol rows; the fits recorded the
+    // digests of the .nbr, .conf and .labels bytes they wrote.
+    hash_file_contents(h, scratch_path(dir, ScratchKind::StoreFingerprint));
+    h.update(&fits_fields.nbr_digest, sizeof(fits_fields.nbr_digest));
+    h.update(&fits_fields.confidence_digest, sizeof(fits_fields.confidence_digest));
+    h.update(&fits_fields.labels_digest, sizeof(fits_fields.labels_digest));
     // The piece's files, digested once when the piece's inputs were loaded.
     h.update(&section_files_digest, sizeof(section_files_digest));
 
@@ -979,8 +990,8 @@ std::vector<ChunkSegResult> segment_chunks(const std::string& dir,
                 "ncv_color.", chunk.section);
             warned_no_ncv = true;
         }
-        const std::uint64_t fingerprint =
-            chunk_seg_fingerprint(dir, meta, chunk, params, options, section.digest());
+        const std::uint64_t fingerprint = chunk_seg_fingerprint(
+            dir, meta, chunk, params, options, section.digest(), fields->second);
         const bool has_labels = has_file(chunk_labels_path(dir, chunk.id));
 
         run_control::set_stage("segmenting chunk " + std::to_string(chunk.local_id) + "/" +

@@ -62,6 +62,8 @@ struct ChunkPhase1Info {
     double seconds = 0;
     /// The duplicate points the confidence stage's jitter moved.
     int jittered_points = 0;
+    /// The digest of the `.nbr` file's bytes as written.
+    std::uint64_t nbr_digest = 0;
 };
 
 /// Paths of the files a chunked run leaves in the store.
@@ -216,6 +218,9 @@ struct ChunkFitChunk {
     std::int64_t edges = 0;
     int n_cells_init = 0;
     int jittered_points = 0;
+    std::uint64_t nbr_digest = 0;
+    std::uint64_t confidence_digest = 0;
+    std::uint64_t labels_digest = 0;
     int iterations = 0;
     int profile_iterations = 0;  ///< MRF EM iterations of the piece/chunk
     double normalization_factor = 1.0;

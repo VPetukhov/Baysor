@@ -789,6 +789,7 @@ ChunkPhase1Info phase1_one(const std::string& dir, const ChunkStore& store, int 
     out.write(store_row.data(), static_cast<std::size_t>(n * sizeof(std::int32_t)));
     out.set_expected_bytes(header.row_offset + n * static_cast<std::int64_t>(sizeof(std::int32_t)));
     out.commit();
+    info.nbr_digest = out.digest();
 
     // The filtered fit graph depends on this chunk's unfiltered edges and on
     // the quantiles, and the noise fit's cache on its distances and edges;
@@ -1165,8 +1166,9 @@ private:
 // The final confidence of a chunk (`chunk-<id>.conf`, store row order)
 // ============================================================================
 
-void write_chunk_confidence(const std::string& dir, int chunk_id, const NoiseParams& params,
-                            bool has_prior, double prior_confidence) {
+std::uint64_t write_chunk_confidence(const std::string& dir, int chunk_id,
+                                     const NoiseParams& params, bool has_prior,
+                                     double prior_confidence) {
     NbrFile file(chunk_nbr_path(dir, chunk_id));
     const NbrHeader& h = file.header();
     std::vector<double> distances;
@@ -1201,6 +1203,7 @@ void write_chunk_confidence(const std::string& dir, int chunk_id, const NoisePar
     out.set_expected_bytes(static_cast<std::int64_t>(sizeof(ScratchPrefix)) +
                            static_cast<std::int64_t>(confidence.size() * sizeof(double)));
     out.commit();
+    return out.digest();
 }
 
 // ============================================================================
@@ -1842,9 +1845,9 @@ void log_em_residency(const char* loop, const char* probabilities, const char* c
                  format_bytes(static_cast<double>(r.streamed_bytes)));
 }
 
-void write_chunk_labels(const std::string& dir, int chunk_id, std::int64_t n_rows,
-                        const std::vector<std::int32_t>& store_row, const float* probs,
-                        int n_clusters) {
+std::uint64_t write_chunk_labels(const std::string& dir, int chunk_id, std::int64_t n_rows,
+                                 const std::vector<std::int32_t>& store_row, const float* probs,
+                                 int n_clusters) {
     std::vector<std::int32_t> labels(static_cast<std::size_t>(n_rows));
     for (std::int64_t i = 0; i < n_rows; ++i)
         labels[static_cast<std::size_t>(store_row[static_cast<std::size_t>(i)])] =
@@ -1856,12 +1859,13 @@ void write_chunk_labels(const std::string& dir, int chunk_id, std::int64_t n_row
     out.set_expected_bytes(static_cast<std::int64_t>(sizeof(ScratchPrefix)) +
                            static_cast<std::int64_t>(labels.size() * sizeof(std::int32_t)));
     out.commit();
+    return out.digest();
 }
 
-void write_chunk_labels_from_assignment(const std::string& dir, int chunk_id,
-                                        std::int64_t n_rows,
-                                        const std::vector<std::int32_t>& store_row,
-                                        const std::vector<int>& assignment) {
+std::uint64_t write_chunk_labels_from_assignment(const std::string& dir, int chunk_id,
+                                                 std::int64_t n_rows,
+                                                 const std::vector<std::int32_t>& store_row,
+                                                 const std::vector<int>& assignment) {
     std::vector<std::int32_t> labels(static_cast<std::size_t>(n_rows), 0);
     for (std::int64_t i = 0; i < n_rows; ++i) {
         const std::size_t row = static_cast<std::size_t>(store_row[static_cast<std::size_t>(i)]);
@@ -1874,6 +1878,7 @@ void write_chunk_labels_from_assignment(const std::string& dir, int chunk_id,
     out.set_expected_bytes(static_cast<std::int64_t>(sizeof(ScratchPrefix)) +
                            static_cast<std::int64_t>(labels.size() * sizeof(std::int32_t)));
     out.commit();
+    return out.digest();
 }
 
 
@@ -2294,7 +2299,8 @@ ProfileFitResult fit_profile_chunks(const std::string& dir,
                                &streamed_probs);
             probs = streamed_probs.data();
         }
-        write_chunk_labels(dir, info.chunk_id, info.rows, store_row, probs, n_clusters);
+        result.labels_digests[info.chunk_id] =
+            write_chunk_labels(dir, info.chunk_id, info.rows, store_row, probs, n_clusters);
         if (!options.keep_probabilities) {
             std::error_code ec;
             // The probabilities are EM scratch; the labels are the piece's
@@ -2375,6 +2381,7 @@ ChunkFitChunk shared_chunk_entry(const ChunkPhase1Info& info, int n_cells_init,
     out.edges = info.edges;
     out.n_cells_init = n_cells_init;
     out.jittered_points = info.jittered_points;
+    out.nbr_digest = info.nbr_digest;
     out.normalization_factor = info.normalization_factor;
     out.noise = noise;
     return out;
@@ -4084,9 +4091,9 @@ ChunkSectionFit fit_chunk_section(const std::string& dir, int section,
     for (auto& chunk : out.chunks) chunk.noise = fit.params;
     const auto tc = clock_type::now();
     stage.emplace("confidence", section, 0, largest_rows);
-    for (const auto& chunk : out.chunks) {
-        write_chunk_confidence(dir, chunk.chunk_id, chunk.noise, inputs.has_prior,
-                               opts.prior_confidence);
+    for (auto& chunk : out.chunks) {
+        chunk.confidence_digest = write_chunk_confidence(
+            dir, chunk.chunk_id, chunk.noise, inputs.has_prior, opts.prior_confidence);
         if (opts.cluster_method == ClusterMethod::Mrf && opts.n_clusters > 1) {
             write_mrf_input(dir, chunk.chunk_id);
         }
@@ -4166,8 +4173,8 @@ ChunkSectionFit fit_chunk_section(const std::string& dir, int section,
         ClusteringResult result = cluster_molecules<NarrowMoleculeIndex>(
             pos, rows.data.gene, MoleculeGraph{}, rows.confidence, clustering, opts.verbose);
         if (!result.assignment.empty()) {
-            write_chunk_labels_from_assignment(dir, info.chunk_id, n_rows, store_row,
-                                               result.assignment);
+            out.chunks.front().labels_digest = write_chunk_labels_from_assignment(
+                dir, info.chunk_id, n_rows, store_row, result.assignment);
         } else {
             remove_if_exists(chunk_labels_path(dir, info.chunk_id));
         }
@@ -4202,7 +4209,11 @@ ChunkSectionFit fit_chunk_section(const std::string& dir, int section,
         out.profile_stop_iteration = profile.iterations_run;
         out.profile_stopped_at_max_iters = profile.stopped_at_max_iters;
         out.profile_final = std::move(profile.final_exprs);
-        for (auto& chunk : out.chunks) chunk.profile_iterations = profile.iterations;
+        for (auto& chunk : out.chunks) {
+            chunk.profile_iterations = profile.iterations;
+            const auto it = profile.labels_digests.find(chunk.chunk_id);
+            if (it != profile.labels_digests.end()) chunk.labels_digest = it->second;
+        }
         if (monolith_log && profile.iterations > 0) {
             spdlog::info("Molecule clustering complete.");
         }
@@ -4300,6 +4311,9 @@ void write_chunk_fits_json(const std::string& dir, const std::vector<ChunkSectio
                 {"core_molecules", chunk.core_rows},
                 {"halo_molecules", chunk.rows - chunk.core_rows},
                 {"n_cells_init", chunk.n_cells_init},
+                {"nbr_digest", chunk.nbr_digest},
+                {"confidence_digest", chunk.confidence_digest},
+                {"labels_digest", chunk.labels_digest},
                 {"iterations", chunk.iterations},
                 {"profile_iterations", chunk.profile_iterations},
                 {"normalization_factor", chunk.normalization_factor},

@@ -18,6 +18,8 @@
 #include <type_traits>
 #include <vector>
 
+#include "baysor/utils/file_io.h"
+
 namespace baysor {
 
 inline constexpr std::int32_t kScratchVersion = 1;
@@ -154,6 +156,8 @@ public:
     void flush();
     void set_expected_bytes(std::int64_t bytes) { expected_bytes_ = bytes; }
     std::int64_t bytes_written() const { return written_; }
+    /// Digest of every byte written (prefix, header and body).
+    std::uint64_t digest() const { return hasher_.digest(); }
     const std::string& path() const { return path_; }
     const std::string& tmp_path() const { return tmp_; }
     /// Flush, close, verify the size and rename the temporary file.
@@ -170,6 +174,7 @@ private:
     std::int64_t written_ = 0;
     std::int64_t expected_bytes_ = -1;
     bool committed_ = false;
+    Hasher64 hasher_;
 };
 
 /// A checked binary scratch reader: every short read names the file.

@@ -202,6 +202,7 @@ ScratchWriter::~ScratchWriter() {
 
 void ScratchWriter::write(const void* data, std::size_t bytes) {
     if (bytes == 0) return;
+    hasher_.update(data, bytes);
     const char* p = static_cast<const char*>(data);
     if (capacity_ == 0) {
         out_.write(p, static_cast<std::streamsize>(bytes));
