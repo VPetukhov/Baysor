@@ -426,6 +426,68 @@ TEST(ChunkPriorCells, PostSnapRowsStayWithinTheCap) {
     }
 }
 
+// PLAN3-1: the halo of a plan with a prior grows from occupied bins only, as
+// without one. The seam lies in an empty strip whose bins finalize_plan labels
+// as territory; a snapped cell deep inside the left chunk adds nothing near the
+// seam, so the snapped plan's halo is the plain plan's.
+TEST(ChunkPriorCells, SnappedPlanHaloGrowsFromOccupiedBinsOnly) {
+    constexpr std::int64_t nx = 60, ny = 20;
+    ChunkGrid g;
+    g.bin_um = 16;
+    g.nx = nx;
+    g.ny = ny;
+    g.mass.assign(static_cast<std::size_t>(nx * ny), 100);
+    g.signal.assign(static_cast<std::size_t>(nx * ny), 50);
+    g.section.assign(static_cast<std::size_t>(nx * ny), 1);
+    // An empty strip of 4 bins (64 um) along the seam: wider than the halo
+    // from the occupied bins, but each half of it is within the halo of the
+    // other side's occupied bins.
+    for (std::int64_t j = 0; j < ny; ++j) {
+        for (std::int64_t i = 28; i < 32; ++i) {
+            g.mass[static_cast<std::size_t>(j * nx + i)] = 0;
+            g.signal[static_cast<std::size_t>(j * nx + i)] = 0;
+        }
+    }
+    ChunkParams params;
+    params.molecule_budget = 60000;
+    params.row_budget = 0;
+    params.halo_um = 40.0;
+    const ChunkPlan plain = plan_chunks(g, params, -1.0);
+    ASSERT_EQ(plain.chunks.size(), 2u);
+    const auto label = [&](std::int64_t i) {
+        return plain.map.labels[static_cast<std::size_t>(10 * nx + i)];
+    };
+    ASSERT_NE(label(27), label(32)) << "the seam is not in the empty strip";
+    for (const auto& c : plain.chunks) ASSERT_EQ(c.halo_molecules, 0) << "chunk " << c.id;
+
+    // One small cell of 5 molecules in bin (5, 10).
+    ChunkPriorInput prior;
+    ChunkPriorCell cell;
+    cell.section = 1;
+    cell.molecules = 5;
+    cell.x_min = 5 * 16 + 4.0;
+    cell.x_max = 5 * 16 + 8.0;
+    cell.y_min = 10 * 16 + 4.0;
+    cell.y_max = 10 * 16 + 8.0;
+    cell.cx = 5 * 16 + 6.0;
+    cell.cy = 10 * 16 + 6.0;
+    cell.bin_begin = 0;
+    cell.bin_end = 1;
+    prior.cells.push_back(cell);
+    prior.bins.push_back(static_cast<std::int32_t>(10 * nx + 5));
+    prior.bin_counts.push_back(5);
+    const ChunkPlan snapped = plan_chunks(g, params, -1.0, &prior);
+    ASSERT_EQ(snapped.prior_stats.snapped, 1);
+    EXPECT_EQ(snapped.map, plain.map);
+    EXPECT_EQ(snapped.near_other_chunk, plain.near_other_chunk);
+    ASSERT_EQ(snapped.chunks.size(), plain.chunks.size());
+    for (std::size_t i = 0; i < plain.chunks.size(); ++i) {
+        EXPECT_EQ(snapped.chunks[i].core_molecules, plain.chunks[i].core_molecules) << i;
+        EXPECT_EQ(snapped.chunks[i].halo_molecules, plain.chunks[i].halo_molecules) << i;
+        EXPECT_EQ(snapped.chunks[i].halo_bins, plain.chunks[i].halo_bins) << i;
+    }
+}
+
 TEST(ChunkPriorCells, EmptyPriorKeepsThePlanUnchanged) {
     TempDir dir;
     const CellTable t = make_cell_table();

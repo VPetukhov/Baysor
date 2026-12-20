@@ -28,6 +28,10 @@ All notable changes to the C++ line of Baysor are documented here.
   its workers and Eigen's thread pool on the cores it may run on, not on the
   whole node.
 
+- **A chunk plan with a prior counts the same halo as one without.** The
+  halo of each chunk grows from its occupied bins only, so a prior no longer
+  inflates the predicted halo rows and splits chunks that fit.
+
 ### Added
 
 - **Resume from the chunk scratch and `--resume`.** Every run keeps its
