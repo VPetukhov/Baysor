@@ -132,7 +132,6 @@ void check_expected_entries(const std::string& path, const ChunkSegMeta& h,
 /// cells itself, exactly as the monolith does, and this is its count.
 struct ChunkFitsFields {
     int n_cells_init = 0;
-    int jittered_points = 0;
     std::uint64_t nbr_digest = 0;
     std::uint64_t confidence_digest = 0;
     std::uint64_t labels_digest = 0;
@@ -161,7 +160,6 @@ std::map<int, ChunkFitsFields> read_chunk_fits_fields(const std::string& dir) {
         for (const auto& chunk : section["chunks"]) {
             ChunkFitsFields fields;
             fields.n_cells_init = chunk.value("n_cells_init", 0);
-            fields.jittered_points = chunk.value("jittered_points", 0);
             fields.nbr_digest = chunk.value("nbr_digest", std::uint64_t{0});
             fields.confidence_digest = chunk.value("confidence_digest", std::uint64_t{0});
             fields.labels_digest = chunk.value("labels_digest", std::uint64_t{0});
@@ -635,7 +633,7 @@ template <int N>
 ChunkSegResult segment_one(const std::string& dir, const ChunkStore& store,
                            const ChunkStoreChunk& chunk, const ChunkParamsInput& params,
                            const std::vector<SectionCentre>& centres,
-                           int jittered_points, const ChunkSegOptions& options,
+                           const ChunkSegOptions& options,
                            bool one_chunk_log, std::uint64_t fingerprint) {
     ChunkSegResult result;
     result.chunk_id = chunk.id;
@@ -694,29 +692,10 @@ ChunkSegResult segment_one(const std::string& dir, const ChunkStore& store,
     // A one-chunk section logs the monolith's stage lines; a cut section logs the
     // runner's per-chunk lines instead.
     stage_params.log = one_chunk_log;
+    stage_params.after_iteration = []() { run_control::throw_if_stopped(); };
     SegmentationResult seg = run_bmm_stage<N>(
         in.data, std::move(in.graph), stage_params,
-        in.centre_ids.empty() ? nullptr : &in.centre_ids, &in.data.cluster,
-        [&](BmmOptions& bmm_options, BmmData<N>&) {
-            reset_global_xoshiro_rng();
-            // The confidence stage's jitter: `dims` draws per moved duplicate.
-            const std::int64_t draws =
-                static_cast<std::int64_t>(N) * static_cast<std::int64_t>(jittered_points);
-            for (std::int64_t i = 0; i < draws; ++i) global_xoshiro_rng().rand_float64();
-            bmm_options.after_iteration = [&](int, bool) { run_control::throw_if_stopped(); };
-        },
-        [&](const BmmOptions& bmm_options) {
-            if (!one_chunk_log) return;
-            if (options.iters_auto) {
-                spdlog::info("Running segmentation (--iters auto: stop at a plateau, at most {} "
-                             "iters, history_depth={})...", options.iters,
-                             bmm_options.assignment_history_depth);
-            } else {
-                spdlog::info("Running segmentation ({} fixed iters, history_depth={})...",
-                             options.iters, bmm_options.assignment_history_depth);
-            }
-        },
-        /*after_loop=*/[]() {});
+        in.centre_ids.empty() ? nullptr : &in.centre_ids, in.data.cluster);
     result.n_cells = seg.n_cells;
     if (seg.n_cells <= 0) {
         throw InputValidationError(
@@ -1056,12 +1035,10 @@ std::vector<ChunkSegResult> segment_chunks(const std::string& dir,
         const bool one_chunk_log = options.log && n_section_chunks == 1;
         if (section.is_3d()) {
             result = segment_one<3>(dir, store, chunk, params, section.section_centres(),
-                                    fields->second.jittered_points, options,
-                                    one_chunk_log, fingerprint);
+                                    options, one_chunk_log, fingerprint);
         } else {
             result = segment_one<2>(dir, store, chunk, params, section.section_centres(),
-                                    fields->second.jittered_points, options,
-                                    one_chunk_log, fingerprint);
+                                    options, one_chunk_log, fingerprint);
         }
         if (options.log) {
             const std::int64_t peak = process_peak_rss_bytes();

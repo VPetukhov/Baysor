@@ -218,7 +218,6 @@ struct ChunkFitChunk {
     std::int64_t core_rows = 0;
     std::int64_t edges = 0;
     int n_cells_init = 0;
-    int jittered_points = 0;
     std::uint64_t nbr_digest = 0;
     std::uint64_t confidence_digest = 0;
     std::uint64_t labels_digest = 0;

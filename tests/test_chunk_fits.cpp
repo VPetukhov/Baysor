@@ -28,6 +28,7 @@
 #include <memory>
 #include <numeric>
 #include <random>
+#include <set>
 #include <string>
 #include <thread>
 #include <vector>
@@ -487,12 +488,23 @@ TEST(ChunkFits, SingleChunkWithDuplicatePointsUsesTheConfidenceAdjacencyThreshol
     const MoleculeInputOptions mol = fixture_molecule_options();
     const PriorInputOptions prior = fixture_prior_options();
     MoleculeData all = baysor_test::load_with_prior(fixture.csv, mol, prior);
+    bool has_duplicate = false;
+    {
+        std::set<std::pair<double, double>> seen;
+        for (std::int64_t i = 0; i < all.n_molecules(); ++i) {
+            if (!seen.emplace(all.x[static_cast<std::size_t>(i)],
+                              all.y[static_cast<std::size_t>(i)]).second) {
+                has_duplicate = true;
+                break;
+            }
+        }
+    }
+    EXPECT_TRUE(has_duplicate) << "the fixture has no duplicate point";
     const MonolithRun mono = run_monolith(std::move(all), /*nn_id=*/10, 0.2);
 
     const ChunkFitOptions opts = fit_options(10);
     const ChunkSectionFit fit = fit_chunk_section(fixture.store, 1, opts);
     ASSERT_EQ(fit.chunks.size(), 1u);
-    EXPECT_GT(fit.chunks.front().jittered_points, 0) << "the fixture has no duplicate point";
     EXPECT_FALSE(std::filesystem::exists(std::filesystem::path(fixture.store) / "chunk-1.mgraph"));
     const GlobalParams params = read_global_params(chunk_section_params_path(fixture.store, 1));
     ASSERT_TRUE(params.graph.has_value());

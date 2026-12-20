@@ -2273,7 +2273,6 @@ std::vector<ChunkFitChunk> section_chunks_entries(const std::vector<ChunkPhase1I
         // The section's density of initial cells over everything the chunk
         // runs (core and halo).
         chunk.n_cells_init = round_share(info.rows, n_core, section_cells);
-        chunk.jittered_points = info.jittered_points;
         chunk.nbr_digest = info.nbr_digest;
         chunk.normalization_factor = info.normalization_factor;
         out.push_back(chunk);
@@ -4140,7 +4139,6 @@ void write_chunk_fits_json(const std::string& dir, const std::vector<ChunkSectio
             chunks.push_back({
                 {"id", chunk.chunk_id},
                 {"local_id", chunk.local_id},
-                {"jittered_points", chunk.jittered_points},
                 {"core_molecules", chunk.core_rows},
                 {"halo_molecules", chunk.rows - chunk.core_rows},
                 {"n_cells_init", chunk.n_cells_init},
