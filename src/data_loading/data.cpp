@@ -1514,8 +1514,8 @@ MoleculeData load_molecules(
         table.check_input(true);
         filter_genes_by_count(data, opts.min_molecules_per_gene);
     }
-    // One rule for every format (D-13 O1): the z collapse is decided over the
-    // molecules that are kept.
+    // One rule for every format: the z collapse is decided over the molecules
+    // that are kept.
     drop_constant_z(data.z);
     return data;
 }

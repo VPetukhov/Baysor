@@ -232,10 +232,10 @@ TEST(Sections, DenseSectionsJoinedBySparseTissueAreNotSplit) {
         ASSERT_EQ(comps.size(), 2u);
         EXPECT_EQ(comps.at(1) == comps.at(2), joined) << between;
         ASSERT_EQ(det.map.n_sections, joined ? 1 : 2);
-        EXPECT_EQ(det.sections[0].dense_sections, joined ? 2 : 1);
+        EXPECT_EQ(det.sections[0].dense_pieces, joined ? 2 : 1);
         bool reported = false;
         for (const auto& m : section_messages(det, {})) {
-            if (m.text.find("sections of denser tissue joined only by sparse tissue") != std::string::npos) reported = true;
+            if (m.text.find("pieces of denser tissue joined only by sparse tissue") != std::string::npos) reported = true;
         }
         EXPECT_EQ(reported, joined);
         EXPECT_NE(sections_json(det, {}).find("\"dense_sections\": " + std::string(joined ? "2" : "1")),
@@ -947,12 +947,12 @@ TEST(SectionsMask, SectionWithoutDenseTissueIsDebris) {
     const SectionParams params;
     const SectionDetection det = detect_sections(all, &fine, params);
     ASSERT_TRUE(det.mask.applied);
-    EXPECT_EQ(det.demoted_sections, 1);
+    EXPECT_EQ(det.demoted_pieces, 1);
     EXPECT_EQ(det.map.n_sections, 2);
     SectionParams no_rule = params;
     no_rule.mask_require_dense_tissue = false;
     const SectionDetection three = detect_sections(all, &fine, no_rule);
-    EXPECT_EQ(three.demoted_sections, 0);
+    EXPECT_EQ(three.demoted_pieces, 0);
     EXPECT_EQ(three.map.n_sections, 3);
     EXPECT_GT(det.demoted_molecules, 50000);
     EXPECT_LT(det.demoted_molecules, 3 * 50000);
@@ -1092,7 +1092,7 @@ TEST(SectionsMask, GridCapAndDeterminism) {
         const SectionDetection d2 = detect_sections(gs.coarse, &gs.fine, params);
         EXPECT_EQ(d1.map, d2.map);
         EXPECT_EQ(sections_json(d1, {}), sections_json(d2, {}));
-        EXPECT_EQ(d1.demoted_sections, d2.demoted_sections);
+        EXPECT_EQ(d1.demoted_pieces, d2.demoted_pieces);
     }
 }
 

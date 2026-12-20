@@ -1,13 +1,13 @@
 #pragma once
 
-// Disconnected tissue pieces ("components") of a dataset, found from a density
-// map of the kept molecules before they are loaded.
+// Disconnected tissue sections of a dataset, found from a density map of the
+// kept molecules before they are loaded.
 //
-// A component is a function of a molecule's (x, y) only: `ComponentMap`
-// assigns every bin of a regular grid to one component, so the component of
-// any molecule is a grid lookup. The map is a function of the set of kept
-// molecules and the detection parameters: it does not depend on the input row
-// order or the thread count, and its JSON form reproduces it exactly.
+// A section is a function of a molecule's (x, y) only: `SectionMap` assigns
+// every bin of a regular grid to one section, so the section of any molecule
+// is a grid lookup. The map is a function of the set of kept molecules and the
+// detection parameters: it does not depend on the input row order or the
+// thread count, and its JSON form reproduces it exactly.
 
 #include <cstdint>
 #include <optional>
@@ -25,10 +25,10 @@ class ChunkMap;
 struct ChunkPlan;
 
 /// Internal parameters of the detection. The user-facing switches (on/off and
-/// the gap) are in ComponentOptions (options.h).
+/// the gap) are in SectionOptions (options.h).
 struct SectionParams {
     /// Two tissue bins whose centres are at most this far apart belong to one
-    /// component (coordinate units, µm for every documented platform).
+    /// piece (coordinate units, µm for every documented platform).
     double gap = 150.0;
     /// Side of the finest density bin. The grid is coarsened by powers of two
     /// while its bounding box holds more than `max_bins` bins.
@@ -41,10 +41,10 @@ struct SectionParams {
     std::int64_t tissue_min_count = 4;
     /// The partition must hold over a range of density thresholds: tissue is
     /// linked at the lowest one (`tissue_fraction`, the coarsest partition),
-    /// and a component that holds several pieces at `dense_factor` times that
+    /// and a section that holds several pieces at `dense_factor` times that
     /// threshold is reported as dense pieces joined by sparse tissue.
     double dense_factor = 4.0;
-    /// A tissue piece is a component of its own only when it holds at least
+    /// A tissue piece is a section of its own only when it holds at least
     /// the smaller of this fraction of all molecules and this many molecules
     /// (a small core of a tissue microarray holds 0.2 % of its slide) ...
     double min_section_molecule_fraction = 0.01;
@@ -52,12 +52,12 @@ struct SectionParams {
     /// ... and its tissue area is at least the smaller of an absolute area
     /// (coordinate units^2; 0.2 mm^2 for µm) and a fraction of the largest
     /// piece's area (so that a small crop keeps its pieces). Smaller pieces
-    /// are debris, attached to the nearest component. The piece with the most
-    /// molecules is always a component.
+    /// are debris, attached to the nearest section. The piece with the most
+    /// molecules is always a section.
     double min_section_area = 2e5;
     double min_section_area_fraction = 0.1;
 
-    // Grid-only tissue mask (REPORT-2 §3): the sparse molecules of an ambient
+    // Grid-only tissue mask: the sparse molecules of an ambient
     // cloud are removed from the tissue map before the pieces are linked, so
     // that a cloud on the glass does not join separate pieces.
     /// Side of the fine count grid the mask is fitted on (coordinate units).
@@ -68,10 +68,10 @@ struct SectionParams {
     /// Side of the local-count window, in fine cells (3 = 3 x 3 cells).
     int mask_window = 3;
     /// k of the equivalent k-NN distance d_eq = sqrt(k A / (pi L)); the cut is
-    /// at mask_cut_factor x the signal component's mean of d_eq.
+    /// at mask_cut_factor x the signal mode's mean of d_eq.
     double mask_nn_k = 20.0;
     double mask_cut_factor = 4.0;
-    /// A piece is a component only when its tissue at the dense-check threshold
+    /// A piece is a section only when its tissue at the dense-check threshold
     /// (10 % of the reference) covers the size rule's minimum area: a clump of
     /// ambient RNA that passes the size rule is debris, not a piece.
     bool mask_require_dense_tissue = true;
@@ -146,7 +146,7 @@ struct MaskCut {
     bool applied = false;            ///< false when the fit degenerates (no mask)
     std::int64_t local_cut = 0;      ///< keep a cell iff its local count >= this
     double rho_cut = 0.0;            ///< local_cut / (window * fine bin)^2
-    double signal_mean_um = 0.0;     ///< mean d_eq of the fitted signal component
+    double signal_mean_um = 0.0;     ///< mean d_eq of the fitted signal mode
     double factor = 4.0;             ///< the cut is at factor x signal_mean_um
     double bin_um = 2.0;             ///< effective fine bin (coarsened above the cap)
     int window = 3;
@@ -157,7 +157,7 @@ struct MaskCut {
 /// Fit the two-normal model to the molecule-weighted distribution of the
 /// equivalent k-NN distance of every occupied fine cell and cut at
 /// `factor` x the signal mean. Applied only when the fit gives two distinct
-/// components and a cut of at least one molecule per window.
+/// modes and a cut of at least one molecule per window.
 MaskCut mask_cut(const FineGrid& fine, const SectionParams& params,
                  const std::vector<std::uint32_t>* local = nullptr);
 
@@ -167,7 +167,7 @@ MaskCut mask_cut(const FineGrid& fine, const SectionParams& params,
 DensityGrid masked_grid(const DensityGrid& all_molecules, const FineGrid& fine,
                         const MaskCut& cut, const std::vector<std::uint32_t>* local = nullptr);
 
-/// The partition: one component id (1..n_components) per grid bin. Every
+/// The partition: one section id (1..n_sections) per grid bin. Every
 /// coordinate maps to a bin (outside the grid: the nearest edge bin).
 class SectionMap {
 public:
@@ -179,7 +179,7 @@ public:
     std::vector<std::int32_t> labels;  ///< row-major, x fastest
 
     double bin_size() const;
-    /// Component of a molecule at (x, y): 1..n_components, 0 when the map is
+    /// Section of a molecule at (x, y): 1..n_sections, 0 when the map is
     /// empty (no molecules).
     int section_of(double x, double y) const;
     /// Run-length encoded labels and the grid geometry.
@@ -187,19 +187,19 @@ public:
     bool operator==(const SectionMap& other) const;
 };
 
-/// One component of the detection. Components are numbered 1, 2, ... by
-/// decreasing number of molecules (all molecules component_of assigns to
-/// them); ties go to the component whose first tissue bin comes first in the
+/// One section of the detection. Sections are numbered 1, 2, ... by
+/// decreasing number of molecules (all molecules `section_of` assigns to
+/// them); ties go to the section whose first tissue bin comes first in the
 /// grid's row-major order (smaller y, then smaller x).
 struct SectionInfo {
     int id = 0;                          ///< 1 = most molecules
-    std::int64_t n_molecules = 0;        ///< all molecules component_of assigns to it
+    std::int64_t n_molecules = 0;        ///< all molecules section_of assigns to it
     std::int64_t n_tissue_molecules = 0; ///< in its own tissue bins
     double tissue_area = 0;              ///< coordinate units^2 (tissue bins)
     BBox box;                            ///< bounding box of its tissue bins
     BBox mol_box;                        ///< bounding box of its occupied bins
-    int dense_sections = 0;                ///< significant pieces at the dense threshold inside it
-    int nearest = 0;                     ///< nearest other component (0: none)
+    int dense_pieces = 0;                ///< significant pieces at the dense threshold inside it
+    int nearest = 0;                     ///< nearest other section (0: none)
     double nearest_distance = -1;        ///< centre distance of the closest tissue bins
     double label_x = 0, label_y = 0;     ///< where its id is drawn
 };
@@ -209,7 +209,7 @@ struct SectionDetection {
     DensityGrid grid;
     SectionMap map;
     std::vector<SectionInfo> sections;
-    std::vector<std::uint8_t> tissue;    ///< per bin: 1 tissue of a component, 2 debris, 0 background
+    std::vector<std::uint8_t> tissue;    ///< per bin: 1 tissue of a section, 2 debris, 0 background
     double reference_count = 0;          ///< bin count of the median molecule
     double tissue_threshold = 0;         ///< bins with at least this many molecules are tissue
     double dense_threshold = 0;          ///< the higher threshold of the stability check
@@ -221,16 +221,16 @@ struct SectionDetection {
     /// the mask was applied; the chunk plan's signal reads it instead of
     /// computing the mask again.
     std::optional<DensityGrid> masked;
-    int demoted_sections = 0;              ///< significant pieces without dense tissue
+    int demoted_pieces = 0;              ///< significant pieces without dense tissue
     std::int64_t demoted_molecules = 0;  ///< molecules of those pieces
-    /// Pairs of components closer than 2 x gap: (a, b, distance), a < b.
+    /// Pairs of sections closer than 2 x gap: (a, b, distance), a < b.
     struct ClosePair { int a = 0, b = 0; double distance = 0; };
     std::vector<ClosePair> close_pairs;
 
     std::int64_t n_molecules() const { return grid.n_molecules(); }
 };
 
-/// Detect the components of a density grid, with the grid-only tissue mask
+/// Detect the sections of a density grid, with the grid-only tissue mask
 /// when `fine` is given: `grid` holds all molecules (the size rule and every
 /// molecule count), `fine` the 2 µm cells the mask is fitted on and applied to.
 /// The run always passes `fine`; `fine == nullptr` is an internal test form
@@ -238,8 +238,8 @@ struct SectionDetection {
 SectionDetection detect_sections(const DensityGrid& grid, const FineGrid* fine,
                                      const SectionParams& params);
 
-/// One component holding every molecule of the grid: the whole dataset as a
-/// single tissue piece, without running the piece detection (`--no-components`).
+/// One section holding every molecule of the grid: the whole dataset as a
+/// single tissue section, without running the piece detection (`--no-independent-sections`).
 SectionDetection single_section_detection(const DensityGrid& grid);
 
 /// One streaming pass over the input (a `MoleculeTable` pass): the density grid of the
@@ -280,7 +280,7 @@ struct SectionPeaks {
     double whole = 0;
 };
 
-/// Log/stdout lines: one line for a single component, otherwise a table.
+/// Log/stdout lines: one line for a single section, otherwise a table.
 std::vector<std::string> format_section_table(const SectionDetection& det,
                                                 const SectionPeaks& peaks);
 /// A diagnostic line; `warning` lines go to the log as warnings.
@@ -296,19 +296,19 @@ struct SectionMessage {
 std::vector<SectionMessage> section_messages(const SectionDetection& det,
                                                  const SectionPeaks& peaks);
 
-/// components.json: the table, the parameters and the map.
+/// sections.json: the table, the parameters and the map.
 std::string sections_json(const SectionDetection& det, const SectionPeaks& peaks,
                             const ChunkPlan* chunks = nullptr);
 
-/// Schematic of the component locations: every bin of the map in the colour
-/// of its component (debris and background in the colour of the component
-/// they joined), occupied bins shaded by the molecule density, bins below the
-/// tissue density grey, the id of each component at its label position and a
+/// Schematic of the section locations: every bin of the map in the colour
+/// of its section (debris and background in the colour of the section they
+/// joined), occupied bins shaded by the molecule density, bins below the
+/// tissue density grey, the id of each section at its label position and a
 /// scale bar; y grows downwards, as in the HTML reports. With `chunks`, also
 /// the chunk borders and ids.
 Image8 section_schematic(const SectionDetection& det, const ChunkMap* chunks = nullptr);
 
-/// components.png: component_schematic, PNG-encoded.
+/// sections.png: `section_schematic`, PNG-encoded.
 std::vector<std::uint8_t> sections_png(const SectionDetection& det,
                                          const ChunkMap* chunks = nullptr);
 

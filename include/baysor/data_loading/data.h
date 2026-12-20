@@ -19,7 +19,6 @@ class ChunkedArray;
 namespace baysor {
 
 /// Core molecule-level data. Struct-of-arrays layout for cache efficiency.
-/// Replaces Julia's df_spatial DataFrame.
 struct MoleculeData {
     // --- Spatial coordinates ---
     std::vector<double> x;
@@ -200,7 +199,7 @@ enum class OptionalColumn { TranscriptId, Confidence, Cluster };
 /// columns are read as text and parsed per value, every row is validated
 /// (invalid rows are counted and dropped), the static filters of the options
 /// are applied, and optional columns follow the #189 rule. `load_molecules`,
-/// the --dry-run and --crop auto passes, the tissue-piece detection, the
+/// the --dry-run and --crop auto passes, the tissue-section detection, the
 /// chunk tables and the chunk store all read through it.
 class MoleculeTable {
 public:
@@ -270,8 +269,8 @@ std::function<bool(const std::string&)> gene_exclusion_predicate(const std::stri
 
 /// Hand the memory the input readers freed back to the system: Arrow's
 /// default pool (jemalloc) keeps freed reader buffers, about 0.5 GB after a
-/// pass over a 32 M-molecule Parquet file, and a split run reads its input
-/// once per component before segmenting it.
+/// pass over a 32 M-molecule Parquet file, and a run reads its input before
+/// segmenting it, so those buffers would otherwise stay held.
 void release_reader_memory();
 
 /// Value kind of a table column, as `peek_table_columns` sees it.

@@ -2,9 +2,9 @@
 
 // The checks docs/run.md promises for a run's input, as functions of plain
 // numbers: the prior diagnostics and the prior-coverage error, and the
-// scale/unit and scale/parameter warnings. A single run feeds them from the
-// loaded molecules; the chunked run from its tables pass and its per-piece
-// noise fits, so that both paths warn about the same mistakes.
+// scale/unit and scale/parameter warnings. A run feeds them from its tables
+// pass and its per-section noise fits, so that every path warns about the same
+// mistakes.
 
 #include "baysor/utils/options.h"
 
@@ -27,7 +27,7 @@ struct PriorFigures {
 /// list): a label counts when it has at least `min_molecules_per_segment`
 /// stored molecules; index 0 is a label, not an unassigned slot. `total` is
 /// the number of molecules the run has. One implementation for the
-/// single-piece and the per-piece prior checks.
+/// single-section and the per-section prior checks.
 PriorFigures count_active_prior_labels(const std::vector<std::int64_t>& per_label,
                                        int min_molecules_per_segment,
                                        std::int64_t total);
@@ -41,7 +41,7 @@ struct MoleculeBox {
 };
 
 /// The text of the `molecule bbox ...` part of a `Prior diagnostics:` line,
-/// the same wording as the monolith's.
+/// the same wording used by the prior diagnostics.
 std::string format_molecule_bbox(const MoleculeBox& box, bool include_z);
 
 /// The `Prior diagnostics:` line: the prior's type, its segments, the share of

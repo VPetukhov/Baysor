@@ -38,7 +38,7 @@ struct AutoCropResult {
 
 /// Pick a deterministic representative window of about `target_molecules`
 /// molecules: dense, inside tissue, and with a gene composition close to the
-/// whole dataset. Coordinates are in the input units. The row filters in
+/// whole dataset. Coordinates are in the units after `coordinate_scale`. The row filters in
 /// `opts` (--min-qv, coordinate bounds) define the frame the window is chosen
 /// from; `opts` is not modified.
 ///
