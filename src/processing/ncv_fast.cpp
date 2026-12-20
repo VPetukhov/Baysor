@@ -23,7 +23,6 @@ namespace baysor {
 
 namespace {
 
-constexpr double kPi = 3.14159265358979323846;
 constexpr int kFastNcvRotationSearchIterations = 40;
 constexpr std::int64_t kFastNcvRotationSearchSample = 200000;
 constexpr double kFastNcvRotationTieTolerance = 1e-9;

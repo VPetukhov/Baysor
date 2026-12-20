@@ -3,6 +3,7 @@
 
 #include <gtest/gtest.h>
 
+#include "baysor/cli/run_driver.h"
 #include "baysor/data_loading/platform.h"
 #include "baysor/utils/general.h"
 #include "baysor/utils/julia_int_dict.h"
@@ -115,6 +116,29 @@ TEST(Cov1Utils_Format, NumberKeepsTheStreamBytes) {
     EXPECT_EQ(baysor::format_number(-0.25, 6), "-0.25");
     EXPECT_EQ(baysor::format_number(1234567.0, 6), "1.23457e+06");
     EXPECT_EQ(baysor::format_number(1e10, 10), "1e+10");
+    // The shared snprintf helper accepts one double and keeps its exact bytes.
+    EXPECT_EQ(baysor::fmt("%.2f", 1.234), "1.23");
+    EXPECT_EQ(baysor::fmt("%g", 1e-5), "1e-05");
+    EXPECT_EQ(baysor::fmt("%.0f", 123.0), "123");
+}
+
+TEST(Cov1Utils_General, LogLevelNamesMatchTheAcceptedSet) {
+    using Level = spdlog::level::level_enum;
+    const std::pair<const char*, Level> accepted[] = {
+        {"trace", Level::trace},     {"debug", Level::debug},
+        {"info", Level::info},       {"warn", Level::warn},
+        {"warning", Level::warn},    {"error", Level::err},
+        {"critical", Level::critical}, {"off", Level::off},
+        {"DEBUG", Level::debug},     {"Warning", Level::warn},
+    };
+    for (const auto& [name, expected] : accepted) {
+        baysor_test::ScopedEnv guard("BAYSOR_LOG_LEVEL", name);
+        EXPECT_EQ(baysor::resolve_log_level(), expected) << name;
+    }
+    for (const char* name : {"", "err", "verbose", "Info2"}) {
+        baysor_test::ScopedEnv guard("BAYSOR_LOG_LEVEL", name);
+        EXPECT_EQ(baysor::resolve_log_level(), Level::info) << name;
+    }
 }
 
 TEST(Cov1Utils_General, EnvFlagTruthyValues) {

@@ -1,5 +1,6 @@
 #include "baysor/reporting/report_image.h"
 
+#include "baysor/utils/general.h"
 #include "baysor/utils/thread_pool.h"
 
 #include <zlib.h>
@@ -343,7 +344,7 @@ std::vector<uint8_t> encode_jpeg_gray(const Image8& image, int quality) {
     double cosv[8][8];
     for (int u = 0; u < 8; ++u) {
         const double cu = (u == 0) ? std::sqrt(0.125) : 0.5;
-        for (int x = 0; x < 8; ++x) cosv[u][x] = cu * std::cos((2 * x + 1) * u * M_PI / 16.0);
+        for (int x = 0; x < 8; ++x) cosv[u][x] = cu * std::cos((2 * x + 1) * u * kPi / 16.0);
     }
     auto category = [](int v) {
         int a = std::abs(v), n = 0;

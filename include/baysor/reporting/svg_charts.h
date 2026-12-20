@@ -4,8 +4,9 @@
 // charts, labelled scatter plots, colour bars). The SVG is inlined, so the
 // reports need no JavaScript chart library and no network access.
 
+#include "baysor/utils/strings.h"
+
 #include <limits>
-#include <cstdio>
 #include <string>
 #include <vector>
 
@@ -90,14 +91,7 @@ std::string svg_colorbar(double vmin, double vmax, bool reverse, int width = 220
 
 /// Compact number formatting for axis labels and tables (3 significant
 /// digits, k/M suffixes from 10^4).
-std::string format_number(double v);
-
-/// snprintf formatting of one double, for report labels.
-inline std::string fmt(const char* f, double v) {
-    char buf[64];
-    std::snprintf(buf, sizeof buf, f, v);
-    return buf;
-}
+std::string format_axis_number(double v);
 
 /// One-decimal SVG chart number (the helper svg_charts.cpp uses throughout).
 inline std::string fmt(double v) { return fmt("%.1f", v); }

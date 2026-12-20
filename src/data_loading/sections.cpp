@@ -1197,12 +1197,6 @@ SectionDetection single_section_detection(const DensityGrid& grid) {
 
 namespace {
 
-std::string fmt_double(const char* format, double v) {
-    char buf[64];
-    std::snprintf(buf, sizeof(buf), format, v);
-    return buf;
-}
-
 std::string pad_left(const std::string& s, std::size_t w) {
     return s.size() >= w ? s : std::string(w - s.size(), ' ') + s;
 }
@@ -1211,7 +1205,7 @@ std::string pad_right(const std::string& s, std::size_t w) {
     return s.size() >= w ? s : s + std::string(w - s.size(), ' ');
 }
 
-std::string fmt_coord(double v) { return fmt_double("%.0f", v); }
+std::string fmt_coord(double v) { return fmt("%.0f", v); }
 
 } // namespace
 
@@ -1219,8 +1213,8 @@ std::vector<std::string> format_section_table(const SectionDetection& det,
                                                 const SectionPeaks& peaks) {
     std::vector<std::string> lines;
     const double bin = det.grid.bin_size();
-    const std::string geometry = "gap threshold " + fmt_double("%g", det.params.gap) +
-                                 ", bins of " + fmt_double("%g", bin);
+    const std::string geometry = "gap threshold " + fmt("%g", det.params.gap) +
+                                 ", bins of " + fmt("%g", bin);
     if (det.n_molecules() == 0) {
         lines.push_back("Tissue sections: no molecules.");
         return lines;
@@ -1240,10 +1234,10 @@ std::vector<std::string> format_section_table(const SectionDetection& det,
         rows.push_back({
             std::to_string(c.id),
             format_count(c.n_molecules),
-            fmt_double("%.1f", 100.0 * static_cast<double>(c.n_molecules) / total),
+            fmt("%.1f", 100.0 * static_cast<double>(c.n_molecules) / total),
             fmt_coord(c.box.x_min) + ".." + fmt_coord(c.box.x_max),
             fmt_coord(c.box.y_min) + ".." + fmt_coord(c.box.y_max),
-            fmt_double("%.2f", c.tissue_area / 1e6),
+            fmt("%.2f", c.tissue_area / 1e6),
             c.nearest > 0 ? "#" + std::to_string(c.nearest) + " at " + fmt_coord(c.nearest_distance) : "-",
             k < peaks.per_section.size() ? format_bytes(peaks.per_section[k]) : "-",
         });
@@ -1274,15 +1268,15 @@ std::vector<SectionMessage> section_messages(const SectionDetection& det,
         if (det.mask.applied) {
             line += std::to_string(det.mask.window) + "x" + std::to_string(det.mask.window) +
                     " local count >= " + std::to_string(det.mask.local_cut) + " (" +
-                    fmt_double("%.3g", det.mask.rho_cut) + " molecules/um^2, equivalent distance " +
-                    fmt_double("%.2f", det.mask.factor * det.mask.signal_mean_um) + " um, signal mean " +
-                    fmt_double("%.2f", det.mask.signal_mean_um) + " um, f = " +
-                    fmt_double("%g", det.mask.factor) + "), " +
-                    fmt_double("%.1f", 100.0 * det.mask.dropped_fraction) +
+                    fmt("%.3g", det.mask.rho_cut) + " molecules/um^2, equivalent distance " +
+                    fmt("%.2f", det.mask.factor * det.mask.signal_mean_um) + " um, signal mean " +
+                    fmt("%.2f", det.mask.signal_mean_um) + " um, f = " +
+                    fmt("%g", det.mask.factor) + "), " +
+                    fmt("%.1f", 100.0 * det.mask.dropped_fraction) +
                     "% of the molecules dropped from the tissue map.";
             if (det.mask.bin_um > det.params.mask_bin * (1.0 + 1e-9)) {
-                line += " The slide is too large for " + fmt_double("%g", det.params.mask_bin) +
-                        " um cells: the mask was fitted on " + fmt_double("%g", det.mask.bin_um) +
+                line += " The slide is too large for " + fmt("%g", det.params.mask_bin) +
+                        " um cells: the mask was fitted on " + fmt("%g", det.mask.bin_um) +
                         " um cells.";
             }
         } else {
@@ -1293,28 +1287,28 @@ std::vector<SectionMessage> section_messages(const SectionDetection& det,
         if (det.demoted_pieces > 0) {
             out.push_back({false, "Tissue mask: " + std::to_string(det.demoted_pieces) +
                            " piece(s) without the size rule's area of tissue at the dense threshold (" +
-                           fmt_double("%g", 100.0 * det.params.dense_factor * det.params.tissue_fraction) +
+                           fmt("%g", 100.0 * det.params.dense_factor * det.params.tissue_fraction) +
                            "% of the reference density) joined the nearest section (" +
                            format_count(det.demoted_molecules) + " molecules): debris, not a section."});
         }
     }
     if (det.n_molecules() > 0 && bin > det.params.gap / 2) {
-        out.push_back({true, "Tissue sections: the density bins (" + fmt_double("%g", bin) +
-                      ") are coarse for the gap threshold (" + fmt_double("%g", det.params.gap) +
+        out.push_back({true, "Tissue sections: the density bins (" + fmt("%g", bin) +
+                      ") are coarse for the gap threshold (" + fmt("%g", det.params.gap) +
                       "): the extent of the data forced larger bins, so sections are joined or "
                       "separated only at that resolution."});
     }
     for (const auto& p : det.close_pairs) {
         out.push_back({true, "Tissue sections: sections " + std::to_string(p.a) + " and " +
                       std::to_string(p.b) + " are only " + fmt_coord(p.distance) +
-                      " apart (gap threshold " + fmt_double("%g", det.params.gap) +
+                      " apart (gap threshold " + fmt("%g", det.params.gap) +
                       "): borderline, check sections.png; the [sections] gap key joins or separates them."});
     }
     for (const auto& c : det.sections) {
         if (c.dense_pieces < 2) continue;
         out.push_back({false, "Tissue sections: section " + std::to_string(c.id) + " holds " +
                       std::to_string(c.dense_pieces) + " pieces of denser tissue joined only by sparse tissue "
-                      "(below " + fmt_double("%g", 100.0 * det.params.dense_factor * det.params.tissue_fraction) +
+                      "(below " + fmt("%g", 100.0 * det.params.dense_factor * det.params.tissue_fraction) +
                       " % of the reference density); they are kept together, since a split through tissue "
                       "would cut the cells there."});
     }
@@ -1324,12 +1318,12 @@ std::vector<SectionMessage> section_messages(const SectionDetection& det,
         if (det.n_debris > 0) {
             text += std::to_string(det.n_debris) + " small piece" + (det.n_debris > 1 ? "s" : "") +
                     " of debris (" + format_count(det.debris_molecules) + " molecules, " +
-                    fmt_double("%.2f", 100.0 * static_cast<double>(det.debris_molecules) / total) + "%)";
+                    fmt("%.2f", 100.0 * static_cast<double>(det.debris_molecules) / total) + "%)";
             if (det.background_molecules > 0) text += " and ";
         }
         if (det.background_molecules > 0) {
             text += format_count(det.background_molecules) + " molecules in bins below the tissue density (" +
-                    fmt_double("%.2f", 100.0 * static_cast<double>(det.background_molecules) / total) +
+                    fmt("%.2f", 100.0 * static_cast<double>(det.background_molecules) / total) +
                     "%: glass and sparse tissue)";
         }
         out.push_back({static_cast<double>(attached) >= 0.01 * total, text + "."});
@@ -1628,8 +1622,8 @@ Image8 section_schematic(const SectionDetection& det, const ChunkMap* chunks) {
         if (length * m <= extent / 5.0) { length *= m; break; }
     }
     const int bar_px = std::max(1, static_cast<int>(std::lround(length * px_per_unit)));
-    std::string label = length >= 1000.0 ? fmt_double("%g", length / 1000.0) + " mm"
-                                          : fmt_double("%g", length) + " um";
+    std::string label = length >= 1000.0 ? fmt("%g", length / 1000.0) + " mm"
+                                          : fmt("%g", length) + " um";
     const int bar_h = std::max(2, text_scale * 2);
     const int bx = 2 * text_scale + 2, by = height - 2 * text_scale - bar_h - 2;
     for (int y = by - text_scale; y < by + bar_h + text_scale; ++y) {

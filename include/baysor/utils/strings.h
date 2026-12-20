@@ -35,6 +35,13 @@ inline std::string format_number(double value, int significant) {
     return os.str();
 }
 
+/// snprintf formatting of one double, for report labels.
+inline std::string fmt(const char* f, double v) {
+    char buf[64];
+    std::snprintf(buf, sizeof buf, f, v);
+    return buf;
+}
+
 namespace detail {
 
 /// `value` with one to three significant digits (4.56, 45.6, 456) and `unit`.
