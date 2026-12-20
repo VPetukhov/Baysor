@@ -598,14 +598,6 @@ bool read_chunk_convergence(const std::string& path, ChunkReportTrace* trace) {
     }
 }
 
-bool report_sample_keeps(std::int64_t core_index, std::int64_t input_row, std::int64_t stride,
-                         const std::vector<std::int64_t>* extra_rows) {
-    if (stride < 1) stride = 1;
-    if (core_index % stride == 0) return true;
-    return extra_rows != nullptr && !extra_rows->empty() &&
-           std::binary_search(extra_rows->begin(), extra_rows->end(), input_row);
-}
-
 // ============================================================================
 // The report builder
 // ============================================================================

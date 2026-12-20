@@ -47,12 +47,8 @@ struct ChunkFinalizeOptions {
     PolygonStyle polygon_style = PolygonStyle::Compact;
     bool plot = false;
     /// `--plot` writes a report summary per chunk: every this-many-th core row
-    /// is kept in the report sample (1 for a one-chunk piece), plus every row
-    /// whose input row is in `report_extra_rows` (sorted) -- the NCV manifold's
-    /// UMAP sample molecules, which the report's manifold panel needs whether
-    /// or not the uniform stride picked them.
+    /// is kept in the report sample (1 for a one-chunk piece).
     std::int64_t report_sample_stride = 1;
-    const std::vector<std::int64_t>* report_extra_rows = nullptr;
     /// `--plot`: filled while the chunk's rows are finalised (the report sample
     /// and the distances of the noise chart), then written by the finalisation.
     ChunkReportSummary* report_summary = nullptr;

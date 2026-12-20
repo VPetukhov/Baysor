@@ -530,6 +530,7 @@ FinalChunkStats finalize_one_chunk(const std::string& dir, const ChunkStoreChunk
         distances = chunk_phase1_distances(dir, chunk.id);
     }
     FinalChunkStats stats;
+    const std::int64_t stride = std::max<std::int64_t>(1, options.report_sample_stride);
     std::int64_t core_index = 0;
     for (std::size_t i = 0; i < fin.size(); ++i) {
         if (!seg.molecules[i].core) continue;
@@ -540,9 +541,7 @@ FinalChunkStats finalize_one_chunk(const std::string& dir, const ChunkStoreChunk
         }
         if (report != nullptr) {
             ++report->n_core;
-            if (report_sample_keeps(core_index, data.input_row[i],
-                                    std::max<std::int64_t>(1, options.report_sample_stride),
-                                    options.report_extra_rows)) {
+            if (core_index % stride == 0) {
                 const ChunkSegMolecule& mol = seg.molecules[i];
                 ChunkReportMolecule m;
                 m.x = data.x[i];

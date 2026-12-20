@@ -211,23 +211,6 @@ TEST(ChunkReport, OutlinesAreReadForTheWindowsOnly) {
     EXPECT_EQ(read_chunk_outlines_in_windows(tmp.file("absent.outline"), windows, 0, &absent), 0u);
 }
 
-// The report sample: the NCV manifold's UMAP molecules go in even when the
-// one-in-K stride skips their row.
-TEST(ChunkReport, TheReportSampleForcesTheNcvManifoldRows) {
-    const std::vector<std::int64_t> extra = {7, 42};
-    EXPECT_TRUE(report_sample_keeps(0, 1, 1, &extra));
-    // Stride 1000: only row 0, 1000, ... -- but the UMAP rows too.
-    EXPECT_TRUE(report_sample_keeps(0, 5, 1000, nullptr));
-    EXPECT_FALSE(report_sample_keeps(5, 5, 1000, nullptr));
-    EXPECT_TRUE(report_sample_keeps(5, 7, 1000, &extra));
-    EXPECT_TRUE(report_sample_keeps(5, 42, 1000, &extra));
-    EXPECT_FALSE(report_sample_keeps(5, 43, 1000, &extra));
-    // An unsorted or empty list still works for the stride.
-    const std::vector<std::int64_t> empty;
-    EXPECT_TRUE(report_sample_keeps(0, 3, 1, &empty));
-    EXPECT_FALSE(report_sample_keeps(3, 3, 2, &empty));
-}
-
 // STORE-5 (report side): a store opened from disk knows its chunks' boxes, and
 // the inset reader finds the chunks of a window away from the origin. The box is
 // the territory's, so it is padded by the halo: a chunk whose territory box no

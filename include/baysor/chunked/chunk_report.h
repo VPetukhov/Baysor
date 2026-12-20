@@ -113,14 +113,6 @@ ChunkReportSummary read_chunk_report_summary(const std::string& path);
 void write_chunk_convergence(const std::string& path, const ChunkReportTrace& trace);
 bool read_chunk_convergence(const std::string& path, ChunkReportTrace* trace);
 
-/// True when the summary of a chunk keeps the core row with `core_index` (its
-/// rank among the chunk's core rows) and `input_row`: every `stride`-th row,
-/// and every row listed in `extra_rows` (sorted) whether or not the stride
-/// picked it -- the NCV manifold's UMAP sample must survive a one-in-K report
-/// sample.
-bool report_sample_keeps(std::int64_t core_index, std::int64_t input_row, std::int64_t stride,
-                         const std::vector<std::int64_t>* extra_rows);
-
 /// The options of `read_chunk_molecules_in_windows`.
 struct ChunkInsetMoleculeOptions {
     /// Maps a chunk's 1-based gene of `component` to the report's 1-based gene

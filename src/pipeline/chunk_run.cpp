@@ -953,7 +953,6 @@ struct ChunkedRun {
     ChunkStoreMeta store;
     std::vector<SectionRun> runs;
     std::vector<ChunkSectionFit> fits;
-    std::vector<std::int64_t> report_extra_rows;
     std::int64_t report_sample_stride = 1;
     std::int64_t total_core_molecules = 0;
     std::int64_t total_cells = 0;
@@ -1063,19 +1062,8 @@ struct ChunkedRun {
     /// per-cell cost of the streamed cell table and outlines; see
     /// kPieceWideStageModels). The cell count is the plan's predicted initial
     /// cells, which bounds the kept cells. A one-chunk piece writes every
-    /// molecule through its finalisation, so its report is the monolith's. The
-    /// NCV manifold's UMAP sample molecules always go in: the panel draws them,
-    /// and a one-in-K sample would drop 99 % of them.
+    /// molecule through its finalisation, so its report is the monolith's.
     void plan_report_sample() {
-        for (const auto& fit : fits) {
-            if (!fit.params.ncv) continue;
-            report_extra_rows.insert(report_extra_rows.end(), fit.params.ncv->sample_ids.begin(),
-                                     fit.params.ncv->sample_ids.end());
-        }
-        std::sort(report_extra_rows.begin(), report_extra_rows.end());
-        report_extra_rows.erase(std::unique(report_extra_rows.begin(), report_extra_rows.end()),
-                                report_extra_rows.end());
-
         for (const auto& chunk : store.chunks) {
             if (runs[static_cast<std::size_t>(chunk.section - 1)].failure.empty())
                 total_core_molecules += chunk.core_rows;
@@ -1294,7 +1282,6 @@ struct ChunkedRun {
         fin_opts.multi_section = split;
         fin_opts.plot = args.plot;
         fin_opts.report_sample_stride = report_sample_stride;
-        fin_opts.report_extra_rows = &report_extra_rows;
         fin_opts.paths = out_paths;
         std::vector<int> sections;
         sections.reserve(runs.size());
