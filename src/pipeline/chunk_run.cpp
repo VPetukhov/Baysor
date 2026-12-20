@@ -1638,25 +1638,6 @@ int run_chunked_run(
 }
 
 
-/// Removes <output>/components/<id> for every id above `n_pieces` (all of
-/// them for `n_pieces == 0`): what an earlier build's multi-piece run left in
-/// the output directory. Only directories named by a number.
-void remove_stale_section_dirs(const std::string& output, std::size_t n_sections) {
-    namespace fs = std::filesystem;
-    const fs::path dir = fs::path(output) / "sections";
-    std::error_code ec;
-    std::vector<fs::path> stale;
-    for (const auto& entry : fs::directory_iterator(dir, ec)) {
-        const std::string name = entry.path().filename().string();
-        if (!name.empty() && name.size() < 10 && name.find_first_not_of("0123456789") == std::string::npos &&
-            std::stoul(name) > n_sections && entry.is_directory(ec)) {
-            stale.push_back(entry.path());
-        }
-    }
-    for (const auto& path : stale) fs::remove_all(path, ec);
-    if (!stale.empty() && fs::is_empty(dir, ec)) fs::remove(dir, ec);
-}
-
 /// The `.mol` record `write_chunk_store` will write for this input: the
 /// columns the chunk tables pass finds, here from a schema peek (no scan). 72,
 /// the previous fixed guess (an upper bound per record), when the schema

@@ -1630,15 +1630,15 @@ TEST(ChunkCli, MultiSectionRunsGoThroughTheChunkStoreAndMergeDirectly) {
         EXPECT_EQ(read_text_file(nc / file), read_text_file(o / file)) << file;
     }
 
-    // PIECES-4: a run into a directory holding an older multi-piece run's
-    // components/<id>/ removes the numeric directories on a fresh run.
+    // OUT3-3: no build writes <output>/sections/<id>/; a fresh run leaves the
+    // user's numbered directories there.
     fs::create_directories(o / "sections" / "1");
     fs::create_directories(o / "sections" / "2");
     fs::create_directories(o / "sections" / "notes");
     r = run_cli(tmp, "run '" + f + "'" + opts + " -o '" + out + "'");
     ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
-    EXPECT_FALSE(fs::exists(o / "sections" / "1"));
-    EXPECT_FALSE(fs::exists(o / "sections" / "2"));
+    EXPECT_TRUE(fs::exists(o / "sections" / "1"));
+    EXPECT_TRUE(fs::exists(o / "sections" / "2"));
     EXPECT_TRUE(fs::exists(o / "sections" / "notes"));
 }
 

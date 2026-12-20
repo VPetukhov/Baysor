@@ -382,11 +382,6 @@ int cmd_run(
         write_planned_sections(sections, chunk_work.prediction, args.output);
     }
 
-    if (!resume) {
-        // No run writes per-section sections/<id>/ directories any more; a
-        // directory holding an older multi-section run's directories is cleaned.
-        remove_stale_section_dirs(args.output, 0);
-    }
     return run_chunked_run(coordinates, opts, args, out_paths, cli_cmd, resume, resume_cmd,
                            n_threads, stain_specs, sections, chunk_work);
 }

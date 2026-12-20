@@ -70,6 +70,22 @@ TEST(CliResume, NormalRunLeavesNoScratchAndKeepScratchWorks) {
     EXPECT_FALSE(fs::exists(tmp.path / "keep" / "chunks"));
 }
 
+TEST(CliResume, RunKeepsNumberedDirectoriesUnderSections) {
+    // OUT3-3: no build writes <output>/sections/<n>/; a run must not delete the
+    // user's numbered directories there.
+    TempDir tmp("cli_resume_sections_dirs");
+    const auto csv = write_cells_csv(tmp, "mols.csv", 3, 3);
+    const fs::path out = tmp.path / "out";
+    fs::create_directories(out / "sections" / "1");
+    {
+        std::ofstream keep(out / "sections" / "1" / "keep.txt");
+        keep << "keep\n";
+    }
+    const auto r = run_cli(tmp, resume_run_args(csv, out, "", 2));
+    ASSERT_EQ(r.exit_code, 0) << r.all();
+    EXPECT_TRUE(fs::exists(out / "sections" / "1" / "keep.txt"));
+}
+
 TEST(CliResume, RemovedCheckpointOptionsAreRejected) {
     TempDir tmp("cli_resume_removed_options");
     const auto csv = write_cells_csv(tmp, "mols.csv", 3, 3);
