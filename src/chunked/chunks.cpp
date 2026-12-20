@@ -3964,7 +3964,6 @@ ChunkStoreMeta write_chunk_store(const ChunkPlan& plan, const ChunkScanSpec& spe
 
     MoleculeTable input(spec.input, spec.molecules);
     std::int64_t unique_molecules = 0;
-    const bool track_bounds = spec.prior.type != PriorInputType::None;
     meta.section_bounds.assign(static_cast<std::size_t>(max_section) + 1, MoleculeBox{});
     auto add_box = [](MoleculeBox& b, double x, double y, double z) {
         if (!b.valid) {
@@ -4053,10 +4052,8 @@ ChunkStoreMeta write_chunk_store(const ChunkPlan& plan, const ChunkScanSpec& spe
                                      std::to_string(row.y) + ") is in no chunk");
         }
         note_z(kept_z[idx(c)], row.z);
-        if (track_bounds) {
-            add_box(meta.section_bounds[idx(c)], row.x, row.y, row.z);
-            add_box(meta.molecule_bounds, row.x, row.y, row.z);
-        }
+        add_box(meta.section_bounds[idx(c)], row.x, row.y, row.z);
+        add_box(meta.molecule_bounds, row.x, row.y, row.z);
         unique_molecules++;
         ChunkStoreRow record;
         record.x = row.x;
@@ -4196,6 +4193,25 @@ nlohmann::ordered_json prior_stats_json(const ChunkPriorStats& s) {
     };
 }
 
+nlohmann::ordered_json box_json(const MoleculeBox& b) {
+    return nlohmann::ordered_json{
+        {"valid", b.valid}, {"x_min", b.x_min}, {"x_max", b.x_max},
+        {"y_min", b.y_min}, {"y_max", b.y_max}, {"z_min", b.z_min}, {"z_max", b.z_max},
+    };
+}
+
+MoleculeBox read_box(const nlohmann::json& j) {
+    MoleculeBox b;
+    b.valid = j.at("valid").get<bool>();
+    b.x_min = j.at("x_min").get<double>();
+    b.x_max = j.at("x_max").get<double>();
+    b.y_min = j.at("y_min").get<double>();
+    b.y_max = j.at("y_max").get<double>();
+    b.z_min = j.at("z_min").get<double>();
+    b.z_max = j.at("z_max").get<double>();
+    return b;
+}
+
 nlohmann::ordered_json store_json(const ChunkStoreMeta& m) {
     nlohmann::ordered_json sections = nlohmann::ordered_json::array();
     for (const auto& c : m.sections) {
@@ -4215,6 +4231,8 @@ nlohmann::ordered_json store_json(const ChunkStoreMeta& m) {
             {"box", {c.box.x_min, c.box.y_min, c.box.x_max, c.box.y_max}},
         });
     }
+    nlohmann::ordered_json section_bounds = nlohmann::ordered_json::array();
+    for (const MoleculeBox& b : m.section_bounds) section_bounds.push_back(box_json(b));
     return nlohmann::ordered_json{
         {"format", "baysor-chunk-store"},
         {"version", m.format_version},
@@ -4226,6 +4244,8 @@ nlohmann::ordered_json store_json(const ChunkStoreMeta& m) {
         {"n_input_rows", m.n_input_rows},
         {"scratch_bytes", m.scratch_bytes},
         {"map", nlohmann::json(chunk_map_json(m.map))},
+        {"molecule_bounds", box_json(m.molecule_bounds)},
+        {"section_bounds", section_bounds},
         {"sections", sections},
         {"chunks", chunks},
     };
@@ -4248,6 +4268,8 @@ ChunkStoreMeta read_store_json(const nlohmann::json& j) {
     m.n_input_rows = j.at("n_input_rows").get<std::int64_t>();
     m.scratch_bytes = j.at("scratch_bytes").get<std::int64_t>();
     m.map = ChunkMap::from_json(j.at("map"));
+    m.molecule_bounds = read_box(j.at("molecule_bounds"));
+    for (const auto& box : j.at("section_bounds")) m.section_bounds.push_back(read_box(box));
     for (const auto& c : j.at("sections")) {
         ChunkStoreSection section;
         section.id = c.at("id").get<int>();
@@ -4380,38 +4402,6 @@ bool ChunkRowStream::next() {
     layout_.decode(block_.data() + block_pos_ * layout_.bytes, row_);
     ++block_pos_;
     return true;
-}
-
-void compute_chunk_store_bounds(const std::string& dir, ChunkStoreMeta* meta) {
-    meta->molecule_bounds = MoleculeBox{};
-    meta->section_bounds.assign(meta->sections.size() > 0
-                                      ? static_cast<std::size_t>(meta->sections.back().id) + 1
-                                      : 1,
-                                  MoleculeBox{});
-    auto add_box = [](MoleculeBox& b, double x, double y, double z) {
-        if (!b.valid) {
-            b.valid = true;
-            b.x_min = b.x_max = x;
-            b.y_min = b.y_max = y;
-            b.z_min = b.z_max = z;
-            return;
-        }
-        b.x_min = std::min(b.x_min, x); b.x_max = std::max(b.x_max, x);
-        b.y_min = std::min(b.y_min, y); b.y_max = std::max(b.y_max, y);
-        b.z_min = std::min(b.z_min, z); b.z_max = std::max(b.z_max, z);
-    };
-    for (const auto& chunk : meta->chunks) {
-        ChunkRowStream rows(ChunkStore(dir), chunk.id);
-        while (rows.next()) {
-            if (!rows.row().core) continue;
-            const ChunkStoreRow& r = rows.row();
-            if (static_cast<std::size_t>(chunk.section) < meta->section_bounds.size()) {
-                add_box(meta->section_bounds[static_cast<std::size_t>(chunk.section)],
-                        r.x, r.y, r.z);
-            }
-            add_box(meta->molecule_bounds, r.x, r.y, r.z);
-        }
-    }
 }
 
 // ============================================================================

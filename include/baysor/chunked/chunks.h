@@ -898,9 +898,8 @@ struct ChunkStoreMeta {
     ChunkMap map;
     std::vector<ChunkStoreSection> sections;
     std::vector<ChunkStoreChunk> chunks;
-    /// The box of the stored core molecules (all pieces and per piece); not
-    /// written to chunks.json, filled by the store pass or by
-    /// compute_chunk_store_bounds() when a store is reused.
+    /// The box of the stored core molecules (all pieces and per piece),
+    /// written to chunks.json and read back with a reused store.
     MoleculeBox molecule_bounds;
     std::vector<MoleculeBox> section_bounds;
 };
@@ -914,11 +913,6 @@ ChunkStoreMeta write_chunk_store(const ChunkPlan& plan, const ChunkScanSpec& spe
                                  const ChunkTableResult& tables, const std::string& dir,
                                  std::int64_t buffer_rows = 4096,
                                  std::int64_t max_buffered_rows = 1'000'000);
-
-/// Fill the molecule boxes of `meta` from the stored core rows of `dir` (a
-/// reused store carries no boxes): the exact bounding boxes of the monolith's
-/// loaded molecules.
-void compute_chunk_store_bounds(const std::string& dir, ChunkStoreMeta* meta);
 
 /// Fingerprint of the input files (the path, size and modification time of the
 /// input, or of every regular file under it, and of an image or boundary prior

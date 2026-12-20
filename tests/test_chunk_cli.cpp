@@ -1693,6 +1693,36 @@ TEST(ChunkCli, SectionThatFailsADatasetCheckIsReportedAndTheOthersAreMerged) {
     EXPECT_NE((r.out + r.err).find("finished by an earlier run"), std::string::npos) << r.all();
 }
 
+TEST(ChunkCli, ResumedRunPrintsTheSamePriorDiagnosticsAsAFreshRun) {
+    // PLAN3-4: the store keeps the molecule and section boxes, so a resumed
+    // run prints the prior diagnostics from chunks.json instead of re-reading
+    // the whole store.
+    TempDir tmp("chunk_cli_resume_prior_bounds");
+    const std::string f = write_two_prior_blobs(tmp, "two.csv");
+    const std::string cfg = tmp.write("cfg3000.toml", "[sections]\ngap = 50\n[chunks]\nmolecules = 3000\n");
+    const std::string args = "run '" + f + "' :prior -m 5 --iters 8 -t 1 --n-clusters 2 "
+                             "-c '" + cfg + "' --ncv-method no --unassigned-prior-label 0";
+    const std::string fresh = tmp.file("fresh");
+    const auto r1 = run_cli(tmp, args + " --keep-scratch -o '" + fresh + "'",
+                            "BAYSOR_TEST=interrupt_at=fit:1");
+    ASSERT_EQ(r1.exit_code, 143) << r1.out << r1.err;
+    const std::string fresh_log = r1.out + r1.err;
+    const std::size_t fresh_at = fresh_log.find("Prior diagnostics: type=column");
+    ASSERT_NE(fresh_at, std::string::npos) << fresh_log;
+    const std::string fresh_line =
+        fresh_log.substr(fresh_at, fresh_log.find('\n', fresh_at) - fresh_at);
+    const auto r2 = run_cli(tmp, args + " --resume --keep-scratch -o '" + fresh + "'");
+    ASSERT_EQ(r2.exit_code, 0) << r2.out << r2.err;
+    const std::string resumed_log = r2.out + r2.err;
+    EXPECT_NE(resumed_log.find("Chunk store of the earlier attempt reused"), std::string::npos)
+        << resumed_log;
+    const std::size_t resumed_at = resumed_log.find("Prior diagnostics: type=column");
+    ASSERT_NE(resumed_at, std::string::npos) << resumed_log;
+    const std::string resumed_line =
+        resumed_log.substr(resumed_at, resumed_log.find('\n', resumed_at) - resumed_at);
+    EXPECT_EQ(resumed_line, fresh_line);
+}
+
 TEST(ChunkCli, ResumeOfAFinishedMultiSectionRunComparesScratchParameters) {
     TempDir tmp("chunk_cli_resume_params");
     const std::string f = write_two_sections_split(tmp, "m.csv");

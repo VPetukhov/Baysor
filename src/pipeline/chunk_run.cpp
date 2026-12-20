@@ -673,7 +673,6 @@ ChunkStoreMeta store_chunks(
     }
     ChunkStoreMeta meta =
         reused ? *reused : write_chunk_store(chunks.plan, spec, chunks.tables, dir);
-    if (reused && prior_has_labels(opts.prior)) compute_chunk_store_bounds(dir, &meta);
     run_control::test_interrupt_point("store");
     const double seconds = std::chrono::duration<double>(
         std::chrono::steady_clock::now() - t0).count();
