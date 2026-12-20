@@ -180,15 +180,6 @@ struct FastNcvColorMap {
     int light_sign = 1;
 };
 
-/// Largest shared scale s with at most `max_outside_share` of the columns of
-/// `w` outside sRGB after Lab = (l0 + s w_L, s w_a, s w_b). `w` is 3 x n.
-double fast_ncv_fit_scale(
-    const Eigen::MatrixXd& w,
-    double l0 = kFastNcvLabL0,
-    double max_outside_share = kFastNcvGamutOutsideShare,
-    int iterations = kFastNcvScaleSearchIterations
-);
-
 /// Fits `FastNcvColorMap` over all columns of `coords` (3 x n, averaged gene
 /// coordinates). Deterministic: medians, the covariance eigen-decomposition,
 /// each eigenvector's sign, the rotation sample and the tie rule are fixed.

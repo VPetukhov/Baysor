@@ -202,11 +202,11 @@ struct ChunkEmDataBytes {
     std::int64_t resident_bytes = 0;
     std::int64_t stream_bytes = 0;
 };
-/// The MRF fit's compact graph image, core flags, input and resident gene
-/// index (`.mrfg` + `.mrf`).
+/// Test-only: the MRF fit's compact graph image, core flags, input and
+/// resident gene index (`.mrfg` + `.mrf`).
 ChunkEmDataBytes mrf_fit_data_bytes(const std::string& dir, int chunk_id,
                                     std::int64_t core_rows, int n_genes);
-/// The noise fit's graph, distances and masks (`.nzg`).
+/// Test-only: the noise fit's graph, distances and masks (`.nzg`).
 ChunkEmDataBytes noise_fit_data_bytes(const std::string& dir, int chunk_id);
 
 /// The fitted parameters of one chunk.

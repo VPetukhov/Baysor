@@ -72,14 +72,6 @@ inline std::string format_bytes(double bytes) {
     return detail::human(bytes / kGiB, "GiB");
 }
 
-/// "42 s", "16 min", "2.4 h".
-inline std::string format_duration(double seconds) {
-    if (seconds < 0) return "unknown";
-    if (seconds < 120.0) return detail::human(seconds, "s");
-    if (seconds < 7200.0) return detail::human(seconds / 60.0, "min");
-    return detail::human(seconds / 3600.0, "h");
-}
-
 /// "03:07" (minutes and seconds) or "1:02:03"; "--:--" for a negative or
 /// non-finite value. The progress bar's elapsed time and ETA.
 inline std::string format_clock_duration(double seconds) {

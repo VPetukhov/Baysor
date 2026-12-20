@@ -511,12 +511,6 @@ struct ChunkGrid {
     std::vector<std::int32_t> section;  ///< section of the bin; 0 outside
 
     std::int64_t n_bins() const { return nx * ny; }
-    std::int64_t mass_at(std::int64_t i, std::int64_t j) const {
-        return mass[static_cast<std::size_t>(j * nx + i)];
-    }
-    std::int64_t signal_at(std::int64_t i, std::int64_t j) const {
-        return signal[static_cast<std::size_t>(j * nx + i)];
-    }
     std::int32_t section_at(std::int64_t i, std::int64_t j) const {
         return section[static_cast<std::size_t>(j * nx + i)];
     }

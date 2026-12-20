@@ -621,20 +621,6 @@ std::size_t ImagePriorLabeler::area(int label) const {
     if (label <= 0 || static_cast<std::size_t>(label) >= impl_->label_area.size()) return 0;
     return impl_->label_area[static_cast<std::size_t>(label)];
 }
-std::vector<std::pair<int, std::size_t>> ImagePriorLabeler::label_areas() const {
-    std::vector<std::pair<int, std::size_t>> out;
-    if (!impl_->prepared || impl_->empty_) return out;
-    if (impl_->multi) {
-        out.reserve(impl_->raw_area.size());
-        for (const auto& [label, area] : impl_->raw_area) out.emplace_back(label, area);
-    } else {
-        out.reserve(static_cast<std::size_t>(impl_->next_label));
-        for (int label = 1; label <= impl_->next_label; ++label) {
-            out.emplace_back(label, impl_->label_area[static_cast<std::size_t>(label)]);
-        }
-    }
-    return out;
-}
 bool ImagePriorLabeler::multi_label() const { return impl_->multi; }
 bool ImagePriorLabeler::empty() const { return !impl_->prepared || impl_->empty_; }
 

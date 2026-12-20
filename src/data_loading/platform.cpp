@@ -632,27 +632,18 @@ std::string xenium_transcripts_beside(const std::string& manifest) {
 
 namespace {
 
-/// The CLI flag and the display name of every platform, by `Platform`.
-struct PlatformText { const char* flag; const char* name; };
-constexpr PlatformText kPlatformText[] = {
-    {"--xenium", "Xenium"},
-    {"--merscope", "MERSCOPE"},
-    {"--cosmx", "CosMx"},
-    {"--atera", "Atera"},
+/// The CLI flag of every platform, by `Platform`.
+constexpr const char* kPlatformText[] = {
+    "--xenium",
+    "--merscope",
+    "--cosmx",
+    "--atera",
 };
-
-const PlatformText& platform_text(Platform platform) {
-    return kPlatformText[static_cast<std::size_t>(platform)];
-}
 
 }  // namespace
 
 std::string platform_flag(Platform platform) {
-    return platform_text(platform).flag;
-}
-
-std::string platform_name(Platform platform) {
-    return platform_text(platform).name;
+    return kPlatformText[static_cast<std::size_t>(platform)];
 }
 
 PlatformPreset detect_platform_bundle(Platform platform, const std::string& path) {

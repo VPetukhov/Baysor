@@ -785,25 +785,24 @@ inline DirectImagePriorResult direct_load_prior_from_image(
     std::unordered_map<int, std::int64_t> counts;
     for (int lab : labels) if (lab > 0) ++counts[lab];
     filter_segmentation_labels(labels, min_molecules_per_segment);
-    const auto all_areas = labeler.label_areas();
     std::vector<std::size_t> pixel_areas;
     if (labeler.multi_label()) {
-        pixel_areas.reserve(all_areas.size());
-        for (const auto& [lab, area] : all_areas) {
-            const auto it = counts.find(lab);
-            if (it != counts.end() && it->second >= min_molecules_per_segment)
-                pixel_areas.push_back(area);
+        std::vector<int> labels_seen;
+        for (const auto& [lab, count] : counts) {
+            if (lab > 0 && count >= min_molecules_per_segment) labels_seen.push_back(lab);
         }
+        std::sort(labels_seen.begin(), labels_seen.end());
+        pixel_areas.reserve(labels_seen.size());
+        for (int lab : labels_seen) pixel_areas.push_back(labeler.area(lab));
     } else {
         int max_label = 0;
-        for (const auto& [lab, area] : all_areas) max_label = std::max(max_label, lab);
-        (void)max_label;
+        for (const auto& [lab, count] : counts) max_label = std::max(max_label, lab);
         pixel_areas.assign(static_cast<std::size_t>(max_label), 0);
-        for (const auto& [lab, area] : all_areas) {
+        for (int lab = 1; lab <= max_label; ++lab) {
             const auto it = counts.find(lab);
             const bool kept = min_molecules_per_segment <= 0 ||
                               (it != counts.end() && it->second >= min_molecules_per_segment);
-            if (kept && lab >= 1) pixel_areas[static_cast<std::size_t>(lab - 1)] = area;
+            if (kept) pixel_areas[static_cast<std::size_t>(lab - 1)] = labeler.area(lab);
         }
     }
     return {labels, pixel_areas};

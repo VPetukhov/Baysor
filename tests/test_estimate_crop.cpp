@@ -41,6 +41,14 @@ using baysor_test::toml_value;
 using baysor_test::write_cells_csv;
 using namespace baysor_test::arrow_test;
 
+/// "42 s", "16 min", "2.4 h" (test helper; the production caller was removed).
+std::string format_duration(double seconds) {
+    if (seconds < 0) return "unknown";
+    if (seconds < 120.0) return baysor::detail::human(seconds, "s");
+    if (seconds < 7200.0) return baysor::detail::human(seconds / 60.0, "min");
+    return baysor::detail::human(seconds / 3600.0, "h");
+}
+
 // ---------------------------------------------------------------------------
 // Synthetic molecule tables
 // ---------------------------------------------------------------------------
@@ -157,9 +165,9 @@ TEST(EstimateFormatting, CountsBytesAndDurations) {
     EXPECT_EQ(baysor::format_bytes(2 * 1048576.0), "2.00 MiB");
     EXPECT_EQ(baysor::format_bytes(1.5 * 1073741824.0), "1.50 GiB");
 
-    EXPECT_EQ(baysor::format_duration(42), "42.0 s");
-    EXPECT_EQ(baysor::format_duration(600), "10.0 min");
-    EXPECT_EQ(baysor::format_duration(7200), "2.00 h");
+    EXPECT_EQ(format_duration(42), "42.0 s");
+    EXPECT_EQ(format_duration(600), "10.0 min");
+    EXPECT_EQ(format_duration(7200), "2.00 h");
 }
 
 TEST(MemoryBudgetParsing, Meminfo) {

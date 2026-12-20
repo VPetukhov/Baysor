@@ -80,8 +80,6 @@ public:
     /// The pixel area of a label (binary components: the assigned label;
     /// multi-label masks: the raw pixel value).
     std::size_t area(int label) const;
-    /// Every (label, pixel area) pair the window holds.
-    std::vector<std::pair<int, std::size_t>> label_areas() const;
     bool multi_label() const;
     bool empty() const;
 

@@ -473,16 +473,6 @@ double fit_scale(std::int64_t n, const W& w, double l0, double max_outside_share
 
 } // namespace
 
-double fast_ncv_fit_scale(
-    const Eigen::MatrixXd& w,
-    double l0,
-    double max_outside_share,
-    int iterations
-) {
-    return fit_scale(static_cast<std::int64_t>(w.cols()), w, l0, max_outside_share,
-                     iterations);
-}
-
 FastNcvColorMap fit_fast_ncv_color_map(
     const Eigen::MatrixXf& coords,
     double l0,
