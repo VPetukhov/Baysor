@@ -354,16 +354,17 @@ ChunkNcvFitResult fit_chunk_ncv_model(const std::string& dir, int section,
                          result.model.fast_gene_used_count,
                          result.model.fast_gene_pca ? "PCA" : "UMAP", result.colour_seconds);
             const double ratio = cal.target_spread > 0 ? cal.graph_spread / cal.target_spread : 0.0;
-            spdlog::info("Chunk NCV: section {}: T={} averaging rounds from {} molecules of {} "
-                         "chunk(s) over the chunks' graphs (spread {:.4g} vs {:.4g}, ratio "
-                         "{:.3f}); {:.1f} s.", section, cal.rounds, cal.sample_size,
-                         calibration_chunks, cal.graph_spread, cal.target_spread, ratio,
-                         calibration_seconds);
             if (one_chunk_log) {
                 spdlog::info("NCV colours (fast): T={} averaging rounds; mean squared spread "
                              "{:.4g} (averaging) vs {:.4g} (k={} neighbourhood), ratio {:.3f}, "
                              "over {} molecules.", cal.rounds, cal.graph_spread,
                              cal.target_spread, spatial_k, ratio, cal.sample_size);
+            } else {
+                spdlog::info("Chunk NCV: section {}: T={} averaging rounds from {} molecules of {} "
+                             "chunk(s) over the chunks' graphs (spread {:.4g} vs {:.4g}, ratio "
+                             "{:.3f}); {:.1f} s.", section, cal.rounds, cal.sample_size,
+                             calibration_chunks, cal.graph_spread, cal.target_spread, ratio,
+                             calibration_seconds);
             }
         }
     };
@@ -752,10 +753,10 @@ ChunkNcvColorsResult apply_chunk_ncv_colors(const std::string& dir, int section,
     result.sample_rows = std::min<std::int64_t>(result.core_rows, kFastNcvLabSample);
     Eigen::MatrixXf sample;
     std::int64_t n_sample = 0;
-    // A one-chunk section has: its Lab map
-    // sampled the averaged coordinates in the chunk's processing (spatial)
-    // order, before they were scattered to the store's row order. A cut or
-    // multi-section section keeps the chunk line's store-order sample.
+    // A one-chunk single-section run samples the averaged coordinates in the
+    // chunk's processing (spatial) order, before they were scattered to the
+    // store's row order. A cut or multi-section run keeps the chunk line's
+    // store-order sample.
     if (chunks.size() == 1 && store.meta().sections.size() == 1) {
         const ChunkStoreChunk& chunk = chunks.front();
         const ChunkProcessingRowOrder order = load_chunk_processing_row_order(
@@ -803,16 +804,23 @@ ChunkNcvColorsResult apply_chunk_ncv_colors(const std::string& dir, int section,
     sample = Eigen::MatrixXf();
     result.fit_seconds = seconds_since(t_fit);
     if (log) {
-        spdlog::info("Section {}: fast NCV Lab map from an even sample of {} of {} core molecules: "
-                     "rotation {} deg, L sign {:+d}, shared scale {:.6g}, {:.1f}% of the sample "
-                     "outside sRGB before clipping (target <= {:g}%); {:.1f} s.",
-                     section, n_sample, result.core_rows, map.angle_degrees,
-                     map.light_sign, map.scale, 100.0 * outside_share,
-                     100.0 * kFastNcvGamutOutsideShare, result.fit_seconds);
-        spdlog::info("NCV colours (fast): Lab map rotated by {} deg, L sign {:+d}, shared scale "
-                     "{:.6g}; {:.1f}% of the molecules outside sRGB before clipping (target <= "
-                     "{:g}%).", map.angle_degrees, map.light_sign, map.scale,
-                     100.0 * outside_share, 100.0 * kFastNcvGamutOutsideShare);
+        const bool one_chunk_section =
+            chunks.size() == 1 && store.meta().sections.size() == 1;
+        if (one_chunk_section) {
+            spdlog::info("NCV colours (fast): Lab map rotated by {} deg, L sign {:+d}, shared "
+                         "scale {:.6g}; {:.1f}% of the molecules outside sRGB before clipping "
+                         "(target <= {:g}%); an even sample of {} of {} core molecules, {:.1f} s.",
+                         map.angle_degrees, map.light_sign, map.scale,
+                         100.0 * outside_share, 100.0 * kFastNcvGamutOutsideShare,
+                         n_sample, result.core_rows, result.fit_seconds);
+        } else {
+            spdlog::info("Section {}: fast NCV Lab map from an even sample of {} of {} core "
+                         "molecules: rotation {} deg, L sign {:+d}, shared scale {:.6g}, {:.1f}% "
+                         "of the sample outside sRGB before clipping (target <= {:g}%); {:.1f} s.",
+                         section, n_sample, result.core_rows, map.angle_degrees,
+                         map.light_sign, map.scale, 100.0 * outside_share,
+                         100.0 * kFastNcvGamutOutsideShare, result.fit_seconds);
+        }
     }
 
     // The hex colours into every chunk's .seg.

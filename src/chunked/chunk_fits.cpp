@@ -2192,12 +2192,6 @@ ProfileFitResult fit_profile_chunks(const std::string& dir,
         }
         if (detail::mrf_quantile_stop_reached(above_tol_counts, n_core, stop_window)) {
             converged = true;
-            if (options.log)
-                spdlog::info("Chunk profile fit converged after {} iterations. Max diff: {:.4f}. "
-                             "Share changed by >= {}: {:.2e}.", result.iterations, total.max_diff,
-                             options.cluster_tolerance,
-                             static_cast<double>(total.above_tol_counted) /
-                                 static_cast<double>(n_core));
             break;
         }
     }
@@ -2209,11 +2203,6 @@ ProfileFitResult fit_profile_chunks(const std::string& dir,
                               result.max_diffs.back(), result.above_tol_fracs.back(),
                               result.change_fracs.back()));
     }
-    if (!converged && options.log)
-        spdlog::info("Chunk profile fit stopped at the iteration cap ({}). Share changed by >= {}: "
-                     "{:.2e}.", result.iterations, options.cluster_tolerance,
-                     above_tol_counts.empty() ? 0.0 :
-                     static_cast<double>(above_tol_counts.back()) / static_cast<double>(n_core));
     // The final profiles without the pseudocount, exactly as a one-chunk section.
     exprs = sums;
     detail::mrf_normalise_profiles(&exprs, /*pseudocount=*/false);
@@ -3816,11 +3805,6 @@ void fit_section_noise(const std::string& dir, int section, const SectionInputs&
     out->noise_bytes_read = fit.bytes_read;
     out->fit_seconds = seconds_since(t3);
     stage.reset();
-    if (one_chunk_log) {
-        spdlog::info("Noise estimation: signal mu={:.4g}, sigma={:.4g}; noise mu={:.4g}, "
-                     "sigma={:.4g}", fit.params.signal_mu, fit.params.signal_sigma,
-                     fit.params.noise_mu, fit.params.noise_sigma);
-    }
     if (p1mem_ok) {
         noise_memory_graph = MoleculeGraph();
         std::vector<double>().swap(noise_memory_floor);
@@ -3867,7 +3851,7 @@ void select_section_centres(const std::string& dir, int section, int section_cel
         out->centres = std::min<std::int64_t>(section_cells, out->centre_candidates);
         out->centres_seconds = seconds_since(tcen);
         if (log) {
-            spdlog::info("Initial cells of section {}: the monolith's {} centres among {} "
+            spdlog::info("Initial cells of section {}: the section's {} centres among {} "
                          "molecules with confidence >= {}; {:.1f} s.", section,
                          format_count(out->centres), format_count(out->centre_candidates),
                          kCentreConfidence, out->centres_seconds);
@@ -3938,9 +3922,6 @@ std::shared_ptr<NcvProjectedModel> cluster_section(
         }
         clustering_projected = std::move(result.ncv_projected_model);
         out->profile_seconds = seconds_since(tp);
-        if (one_chunk_log && !result.assignment.empty()) {
-            spdlog::info("Molecule clustering complete.");
-        }
     } else if (opts.cluster_method == ClusterMethod::Mrf && opts.n_clusters > 1) {
         const auto tp = clock_type::now();
         const MemoryStage mrf_stage("mrf fit", section, 0, largest_rows);
@@ -3949,9 +3930,6 @@ std::shared_ptr<NcvProjectedModel> cluster_section(
         for (auto& chunk : out->chunks) {
             const auto it = out->profile.labels_digests.find(chunk.chunk_id);
             if (it != out->profile.labels_digests.end()) chunk.labels_digest = it->second;
-        }
-        if (one_chunk_log && out->profile.iterations > 0) {
-            spdlog::info("Molecule clustering complete.");
         }
     }
     return clustering_projected;
@@ -4142,7 +4120,8 @@ ChunkSectionFit fit_chunk_section(const std::string& dir, int section,
     out.params_path = chunk_section_params_path(dir, section);
     write_global_params(out.params_path, out.params);
     if (opts.log) {
-        log_noise("Noise model of section " + std::to_string(section) + ":",
+        log_noise(one_chunk_log ? std::string("Noise estimation:")
+                                : "Noise model of section " + std::to_string(section) + ":",
                   *out.params.noise, out.noise_iterations);
         spdlog::info("Section {}: {} molecules in {} chunk(s), n_cells_init={} "
                      "({} prior label(s)), {} MRF iteration(s), parameters written to '{}'.",
