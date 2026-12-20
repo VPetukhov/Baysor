@@ -2248,44 +2248,6 @@ ProfileFitResult fit_profile_chunks(const std::string& dir,
 }
 
 
-/// The section's dense gene-pair matrix, for the single-chunk control.
-Eigen::MatrixXd chunk_gene_pair_matrix_dense(
-    const std::string& dir, const std::vector<ChunkPhase1Info>& chunks,
-    const ChunkQuantiles&, int n_genes, int dense_whitening_max_genes) {
-    if (chunks.empty()) return {};
-    if (n_genes > dense_whitening_max_genes)
-        throw std::invalid_argument("chunk fits: the gene-pair matrix is too large to be dense");
-    Eigen::MatrixXd matrix;
-    for (const auto& info : chunks) {
-        MrfInput input = read_mrf_input(dir, info.chunk_id, info.rows);
-        MrfChunkGraph chunk = read_mrf_fit_graph(dir, info);
-        Eigen::MatrixXd part = detail::dense_gene_pair_weights(
-            input.genes, input.confidence, chunk.graph, &chunk.core, 0.95, n_genes);
-        if (matrix.size() == 0) matrix = std::move(part);
-        else matrix += part;
-    }
-    detail::normalize_gene_pair_weights(&matrix);
-    return matrix;
-}
-
-Eigen::SparseMatrix<double> chunk_gene_pair_matrix_sparse(
-    const std::string& dir, const std::vector<ChunkPhase1Info>& chunks,
-    const ChunkQuantiles&, int n_genes) {
-    if (chunks.empty()) return {};
-    Eigen::SparseMatrix<double> matrix;
-    for (const auto& info : chunks) {
-        MrfInput input = read_mrf_input(dir, info.chunk_id, info.rows);
-        MrfChunkGraph chunk = read_mrf_fit_graph(dir, info);
-        Eigen::SparseMatrix<double> part = detail::sparse_gene_pair_weights(
-            input.genes, input.confidence, chunk.graph, &chunk.core, 0.95, n_genes);
-        if (matrix.size() == 0) matrix = std::move(part);
-        else matrix += part;
-    }
-    const std::vector<double> sum_weight = detail::sparse_gene_pair_sum_weight(matrix);
-    detail::normalize_gene_pair_weights(&matrix, sum_weight);
-    return matrix;
-}
-
 int round_share(std::int64_t part, std::int64_t whole, int total) {
     if (whole <= 0 || total <= 0) return std::max(total, 1);
     const long double scaled = static_cast<long double>(total) *
@@ -2950,6 +2912,44 @@ ChunkEdgeFile load_chunk_edge_file(const std::string& dir, int chunk_id) {
     nbr.read(h.core_offset, 0, h.n_rows, &out.core);
     read_unfiltered_edges(dir, chunk_id, &out);
     return out;
+}
+
+/// The section's dense gene-pair matrix, for the single-chunk control.
+Eigen::MatrixXd chunk_gene_pair_matrix_dense(
+    const std::string& dir, const std::vector<ChunkPhase1Info>& chunks,
+    const ChunkQuantiles&, int n_genes, int dense_whitening_max_genes) {
+    if (chunks.empty()) return {};
+    if (n_genes > dense_whitening_max_genes)
+        throw std::invalid_argument("chunk fits: the gene-pair matrix is too large to be dense");
+    Eigen::MatrixXd matrix;
+    for (const auto& info : chunks) {
+        MrfInput input = read_mrf_input(dir, info.chunk_id, info.rows);
+        MrfChunkGraph chunk = read_mrf_fit_graph(dir, info);
+        Eigen::MatrixXd part = detail::dense_gene_pair_weights(
+            input.genes, input.confidence, chunk.graph, &chunk.core, 0.95, n_genes);
+        if (matrix.size() == 0) matrix = std::move(part);
+        else matrix += part;
+    }
+    detail::normalize_gene_pair_weights(&matrix);
+    return matrix;
+}
+
+Eigen::SparseMatrix<double> chunk_gene_pair_matrix_sparse(
+    const std::string& dir, const std::vector<ChunkPhase1Info>& chunks,
+    const ChunkQuantiles&, int n_genes) {
+    if (chunks.empty()) return {};
+    Eigen::SparseMatrix<double> matrix;
+    for (const auto& info : chunks) {
+        MrfInput input = read_mrf_input(dir, info.chunk_id, info.rows);
+        MrfChunkGraph chunk = read_mrf_fit_graph(dir, info);
+        Eigen::SparseMatrix<double> part = detail::sparse_gene_pair_weights(
+            input.genes, input.confidence, chunk.graph, &chunk.core, 0.95, n_genes);
+        if (matrix.size() == 0) matrix = std::move(part);
+        else matrix += part;
+    }
+    const std::vector<double> sum_weight = detail::sparse_gene_pair_sum_weight(matrix);
+    detail::normalize_gene_pair_weights(&matrix, sum_weight);
+    return matrix;
 }
 
 int section_n_cells_init(std::int64_t n_molecules,
