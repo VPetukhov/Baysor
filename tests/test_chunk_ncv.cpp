@@ -145,6 +145,22 @@ TEST(ChunkNcv, ModelRoundTripsThroughGlobalParams) {
     const std::string path = tmp.file("params.json");
     baysor::write_global_params(path, params);
     EXPECT_TRUE(std::filesystem::exists(baysor::global_params_ncv_path(path)));
+    {
+        // A relative parameters path (a run with a relative -o, including the
+        // default `segmentation`) writes the companion next to the JSON and
+        // reads it back (BMM3-1).
+        TempDir rel("chunk_ncv_params_rel");
+        std::filesystem::create_directories(rel.file("sub"));
+        const std::filesystem::path cwd = std::filesystem::current_path();
+        std::filesystem::current_path(rel.file(""));
+        baysor::write_global_params("sub/global-params-1.json", params);
+        const bool written = std::filesystem::exists("sub/global-params-1.ncv.bin");
+        const baysor::GlobalParams back = baysor::read_global_params("sub/global-params-1.json");
+        std::filesystem::current_path(cwd);
+        EXPECT_TRUE(written);
+        ASSERT_TRUE(back.ncv.has_value());
+        EXPECT_EQ(back.ncv->anchor_ids, model.anchor_ids);
+    }
     const baysor::GlobalParams read = baysor::read_global_params(path);
 
     ASSERT_TRUE(read.ncv.has_value());

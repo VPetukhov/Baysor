@@ -303,7 +303,10 @@ void write_global_params(const std::string& path, const GlobalParams& params) {
     else j["graph"] = nullptr;
 
     if (params.cluster_profiles && !params.cluster_profiles->steps.empty()) {
-        const std::string file_name = global_params_trajectory_path(path);
+        // The JSON names the companion by its bare file name; readers join it to
+        // the directory of the parameters file.
+        const std::string file_name =
+            fs::path(global_params_trajectory_path(path)).filename().string();
         write_trajectory((fs::path(path).parent_path() / file_name).string(),
                          *params.cluster_profiles);
         j["cluster_profiles"] = {
@@ -320,7 +323,7 @@ void write_global_params(const std::string& path, const GlobalParams& params) {
     }
 
     if (params.ncv) {
-        const std::string file_name = global_params_ncv_path(path);
+        const std::string file_name = fs::path(global_params_ncv_path(path)).filename().string();
         const std::string model_path = (fs::path(path).parent_path() / file_name).string();
         write_ncv_model(model_path, *params.ncv);
         j["ncv"] = {
