@@ -315,7 +315,7 @@ void merge_geojson_polygons(const std::vector<SectionFile>& inputs, const std::s
         return;
     }
 
-    // 3D: {layer: collection}. Each component's file is read once; the
+    // 3D: {layer: collection}. Each section's file is read once; the
     // members of each layer go to a scratch file next to the output, which
     // is then copied under its key (in key order, as nlohmann writes them).
     std::map<std::string, std::string> layer_files;

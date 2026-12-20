@@ -1,8 +1,8 @@
 #pragma once
 
-// Polygon fragments of the chunks of a piece, written into the run's output
-// files: Parquet polygon tables (merged with the `component` column and cell
-// offsets for several pieces, concatenated for one piece), GeoJSON polygons
+// Polygon fragments of the chunks of a section, written into the run's output
+// files: Parquet polygon tables (merged with the `section` column and cell
+// offsets for several sections, concatenated for one section), GeoJSON polygons
 // and the gene union of the count matrices. The run's writers take the merged
 // output files from these helpers once, directly from the finalisation
 // fragments.
@@ -15,11 +15,11 @@
 
 namespace baysor {
 
-/// One piece's polygon fragment of a given kind.
+/// One section's polygon fragment of a given kind.
 struct SectionFile {
     std::string path;
-    int section = 0;            ///< component id, written to the `component` column
-    std::int64_t cell_offset = 0; ///< added to the component's cell numbers
+    int section = 0;            ///< section id, written to the `section` column
+    std::int64_t cell_offset = 0; ///< added to the section's cell numbers
 };
 
 /// `cell_<n>` -> `cell_<n + offset>`; `0` and the empty string stay as they

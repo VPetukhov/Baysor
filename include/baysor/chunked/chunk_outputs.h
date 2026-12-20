@@ -1,9 +1,9 @@
 #pragma once
 
-// Finalising the stitched chunks of a tissue piece and writing the run's
-// outputs (notes/limited-memory/design.md §3.6; C5b in impl-stitch.md).
+// Finalising the stitched chunks of a tissue section and writing the run's
+// outputs (the chunk finalisation and output writers).
 //
-// Every piece is finalised chunk by chunk (a piece of one chunk included):
+// Every section is finalised chunk by chunk (a section of one chunk included):
 //
 // - the chunk loads its core and halo rows with the final labels of the stitch
 //   (`chunk-<id>.fin`) and computes today's per-cell numbers for the cells it
@@ -11,12 +11,12 @@
 //   inputs, the gene counts, the expected-count rows of its versions and the
 //   polygons;
 // - the run's output files are then written directly from the chunks'
-//   fragments, one set for every piece (cell ids of piece c offset by the
-//   cells of pieces 1..c-1; the union gene list; a `component` column and
-//   offsets for several pieces): the molecule table streams the chunks of
-//   each piece in input row order, the cell stats are ordered by cell, the
+//   fragments, one set for every section (cell ids of section c offset by the
+//   cells of sections 1..c-1; the union gene list; a `section` column and
+//   offsets for several sections): the molecule table streams the chunks of
+//   each section in input row order, the cell stats are ordered by cell, the
 //   count matrix rows are the chunks' rows and the expected rows are summed
-//   over the versions of a cell, the polygons are merged. No per-piece copies
+//   over the versions of a cell, the polygons are merged. No per-section copies
 //   are written.
 //
 // The fragments live in `<store>/final/`: `final-<id>.cells`, the polygon
@@ -45,7 +45,7 @@ struct ChunkFinalizeOptions {
     PolygonStyle polygon_style = PolygonStyle::Compact;
     bool plot = false;
     /// `--plot` writes a report summary per chunk: every this-many-th core row
-    /// is kept in the report sample (1 for a one-chunk piece), plus every row
+    /// is kept in the report sample (1 for a one-chunk section), plus every row
     /// whose input row is in `report_extra_rows` (sorted) -- the NCV manifold's
     /// UMAP sample molecules, which the report's manifold panel needs whether
     /// or not the uniform stride picked them.
@@ -54,12 +54,12 @@ struct ChunkFinalizeOptions {
     /// `--resume`: keep the fragments and the stitch of an earlier run whose
     /// fingerprint matches.
     bool resume = false;
-    /// The run has several tissue pieces even if only one of them is written
-    /// (the others failed a dataset-level check): write the `component` column
-    /// and the union gene list of a multi-piece run.
+    /// The run has several tissue sections even if only one of them is written
+    /// (the others failed a dataset-level check): write the `section` column
+    /// and the union gene list of a multi-section run.
     bool multi_section = false;
     /// Where the run's output files go (the top-level files; the same paths
-    /// are fed with every piece of a multi-piece run).
+    /// are fed with every section of a multi-section run).
     OutputPaths paths;
 };
 
@@ -70,7 +70,7 @@ struct ChunkFinalizeChunk {
     /// consecutive ids from here.
     std::int32_t first_cell = 0;
     /// The non-zeros of its cell-stats rows in the count matrix and in the
-    /// expected layer (the piece's totals must be known before the first row
+    /// expected layer (the section's totals must be known before the first row
     /// of either matrix is written).
     std::int64_t counts = 0;
     std::int64_t expected = 0;
@@ -88,18 +88,18 @@ struct ChunkFinalizeResult {
     QcFlagSummary qc_summary;
 };
 
-/// The finalisation of every piece of a run: the pieces' results and the
+/// The finalisation of every section of a run: the sections' results and the
 /// run's optional-stage failures (a chunk's polygons, the polygon merge).
 struct ChunkFinalizeRunResult {
     std::vector<ChunkFinalizeResult> sections;
     int n_optional_failures = 0;
 };
 
-/// Finalise the stitched pieces `components` of the store in `dir` and write
-/// the run's output files once, piece after piece, into `options.paths`. The
-/// pieces must have been stitched (`chunk_stitch.h`). Several pieces get the
-/// `component` column in the tables, the union gene list in the count
-/// matrices and the pieces' cell ids offset in sequence. Throws
+/// Finalise the stitched sections `sections` of the store in `dir` and write
+/// the run's output files once, section after section, into `options.paths`. The
+/// sections must have been stitched (`chunk_stitch.h`). Several sections get the
+/// `section` column in the tables, the union gene list in the count
+/// matrices and the sections' cell ids offset in sequence. Throws
 /// std::runtime_error on a missing stitch, a missing `.seg` or an inconsistent
 /// fragment.
 ChunkFinalizeRunResult finalize_chunk_run(const std::string& dir,
@@ -113,11 +113,11 @@ struct ChunkFinalCell {
     CellStatsRow row;
 };
 
-/// The cell-stats columns of a piece (the run's column rules, from the piece's
+/// The cell-stats columns of a section (the run's column rules, from the section's
 /// flags): the report writes the cells' values in this order.
 CellStatsColumns chunk_cell_stats_columns(const std::string& dir, int section);
 
-/// Stream the kept cells of a piece in cell order from its `.cells` fragments.
+/// Stream the kept cells of a section in cell order from its `.cells` fragments.
 /// The exact doubles, as the finalisation computed them.
 void for_each_final_cell(const std::string& dir, int section,
                          const std::function<void(const ChunkFinalCell&)>& fn);

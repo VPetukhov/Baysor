@@ -64,7 +64,7 @@ bool read_label_header(std::istream& in, ScratchKind kind, LabelHeader* h, std::
 
 /// Checks a label file's header and size without reading its values: the
 /// stitch's resume check (whole `.fin` files are 4 B per molecule of the
-/// piece, 4.5 GB on the kidney).
+/// section, 4.5 GB on the kidney).
 bool check_label_file(const std::string& path, ScratchKind kind, std::int64_t expected_count,
                       std::uint64_t expected_fingerprint, std::string* why) {
     std::ifstream in(path, std::ios::binary);
@@ -175,7 +175,7 @@ private:
 // The merge of the chunks' rows
 // ============================================================================
 
-/// The rows of every chunk of a piece merged by input row: the store writes the
+/// The rows of every chunk of a section merged by input row: the store writes the
 /// rows of a chunk in input row order, so one buffered stream per chunk is a
 /// k-way merge. Every molecule appears once per chunk that processed it, with
 /// exactly one core row (its owner); it is the stitch's molecule source.
@@ -202,7 +202,7 @@ private:
             s.dense = static_cast<int>(c);
             s.rows = std::make_unique<ChunkRowStream>(*store_, id);
             // Collecting the rows synchronises the two streams; the .seg blocks
-            // are small (128 KiB) because every chunk of the piece is open.
+            // are small (128 KiB) because every chunk of the section is open.
             s.seg = std::make_unique<ChunkSegMoleculeStream>(chunk_seg_path(dir_, id), 4096);
             if (s.rows->rows() != s.seg->rows()) {
                 throw std::runtime_error(
@@ -369,7 +369,7 @@ ChunkStitchResult result_from_json(int section, const nlohmann::json& j) {
 }  // namespace
 
 // ============================================================================
-// The pure rules of §3.5
+// The pure stitch rules
 // ============================================================================
 
 StitchLabeling stitch_labeling(
@@ -419,7 +419,7 @@ StitchLabeling stitch_labeling(
         size[static_cast<std::size_t>(idx)] = v.size;
         cx[static_cast<std::size_t>(idx)] = v.x;
         cy[static_cast<std::size_t>(idx)] = v.y;
-        // A centroid in no chunk of the piece (a hole in the tissue, a bin of another piece)
+        // A centroid in no chunk of the section (a hole in the tissue, a bin of another section)
         // has no home: the version is kept by the run that produced it.
         const int home_chunk = chunk_of(v.x, v.y);
         home[static_cast<std::size_t>(idx)] =
@@ -842,7 +842,7 @@ ChunkStitchResult stitch_chunks(const std::string& dir, int section,
     chunk_ids.reserve(chunks.size());
     chunk_rows.reserve(chunks.size());
 
-    // The cell tables of the piece become the version table.
+    // The cell tables of the section become the version table.
     std::vector<StitchVersion> versions;
     for (std::size_t c = 0; c < chunks.size(); ++c) {
         const int id = chunks[c].id;
@@ -889,7 +889,7 @@ ChunkStitchResult stitch_chunks(const std::string& dir, int section,
     const auto chunk_of = [&map, &dense_of_chunk](double x, double y) {
         const int id = map.chunk_of(x, y);
         if (id <= 0 || static_cast<std::size_t>(id) >= dense_of_chunk.size()) return -1;
-        return dense_of_chunk[static_cast<std::size_t>(id)];  // -1: a bin of another piece
+        return dense_of_chunk[static_cast<std::size_t>(id)];  // -1: a bin of another section
     };
 
     // The fingerprint of the inputs and the options.
@@ -911,7 +911,7 @@ ChunkStitchResult stitch_chunks(const std::string& dir, int section,
     }
     result.fingerprint = hasher.digest();
 
-    // Resume: a complete, matching stitch of this piece.
+    // Resume: a complete, matching stitch of this section.
     const nlohmann::json stitch_json = read_stitch_json(dir);
     if (options.resume) {
         const std::string key = std::to_string(section);
@@ -1035,7 +1035,7 @@ ChunkStitchResult stitch_chunks(const std::string& dir, int section,
     }
     result.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
 
-    // stitch.json: this piece's record (the others are kept).
+    // stitch.json: this section's record (the others are kept).
     nlohmann::json j = stitch_json;
     j["sections"][std::to_string(section)] = stitch_record_json(result);
     write_text_file_atomically(chunk_stitch_json_path(dir), j.dump(2) + "\n");

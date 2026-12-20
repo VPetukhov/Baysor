@@ -63,7 +63,7 @@ static bool prior_has_labels(const PriorInputOptions& prior) {
     return prior.type == PriorInputType::Image || prior.type == PriorInputType::Boundary;
 }
 
-/// The input pass of the chunk tables and of the store: every piece of the
+/// The input pass of the chunk tables and of the store: every section of the
 /// detection, the run's filters and prior.
 static ChunkScanSpec chunk_scan_spec(const TissueSections& tissue,
                                      const std::string& coordinates, const RunOptions& opts) {
@@ -80,10 +80,10 @@ static ChunkScanSpec chunk_scan_spec(const TissueSections& tissue,
     return spec;
 }
 
-/// The initial cells per core molecule of the chunked pieces: the planner's
-/// per-cell term. The fits compute a piece's `n_cells_init` from the prior
+/// The initial cells per core molecule of the chunked sections: the planner's
+/// per-cell term. The fits compute a section's `n_cells_init` from the prior
 /// counts (or the CLI default without a prior column) and give every chunk its
-/// share by row count, so the largest piece ratio bounds every chunk's.
+/// share by row count, so the largest section ratio bounds every chunk's.
 static double chunk_cells_per_row(const std::vector<std::int64_t>& masses,
                                   const std::vector<int>& above, const ChunkTableResult& tables,
                                   const RunOptions& opts,
@@ -104,8 +104,8 @@ static double chunk_cells_per_row(const std::vector<std::int64_t>& masses,
         const bool has_counts = !prior_counts.empty();
         if (has_counts) {
             // The tables pass counts the unassigned rows once for the whole
-            // input (they carry no prior label to split by); the piece's share
-            // is proportional to its molecules. The fits' piece_n_cells_init
+            // input (they carry no prior label to split by); the section's share
+            // is proportional to its molecules. The fits' section_n_cells_init
             // reads the same number from the stored rows.
             prior_counts[0] = above_mass > 0
                 ? static_cast<std::int64_t>(std::llround(
@@ -396,8 +396,8 @@ ChunkPreparation prepare_chunks(
                                   opts.segmentation.cluster_method == ClusterMethod::Leiden;
 
     // The cap has a per-cell term (the segmentation and the finalisation hold
-    // state per initial cell), so it needs the piece's initial cells per
-    // molecule. That comes from the tables pass (the same `piece_n_cells_init`
+    // state per initial cell), so it needs the section's initial cells per
+    // molecule. That comes from the tables pass (the same `section_n_cells_init`
     // the fits use).
     ChunkModelInputs model_inputs =
         chunk_model_inputs(opts, tissue.n_genes, tissue.n_dims, plot);
@@ -454,11 +454,11 @@ ChunkPreparation prepare_chunks(
         largest_section_mass = std::max(largest_section_mass, masses[static_cast<std::size_t>(c)]);
     }
     model_inputs.prior_labels = total_prior_labels;
-    // The compact polygon term is charged on whole-slide pieces: a
-    // multi-section run or a piece above the fitted 130 k-4.4 M ladder.
+    // The compact polygon term is charged on whole-slide sections: a
+    // multi-section run or a section above the fitted 130 k-4.4 M ladder.
     constexpr std::int64_t kSlideFinalisationMinRows = 4'500'000;
     model_inputs.large_section = multi_section || largest_section_mass > kSlideFinalisationMinRows;
-    // The prior cells of the chunked pieces: the snapping reads them from the
+    // The prior cells of the chunked sections: the snapping reads them from the
     // table geometry of the same pass.
     ChunkPriorInput prior_input;
     if (need_prior_cells && out.has_tables) {
@@ -628,8 +628,8 @@ ChunkPreparation prepare_chunks(
     return out;
 }
 
-/// True when some piece of the plan holds more than one chunk: only then do
-/// components.json / .png describe the chunk layer and the plan notes.
+/// True when some section of the plan holds more than one chunk: only then do
+/// sections.json / .png describe the chunk layer and the plan notes.
 static bool plan_has_multi_chunk_section(const ChunkPlan& plan) {
     std::map<int, int> chunks_per_section;
     for (const auto& chunk : plan.chunks) ++chunks_per_section[chunk.section];
@@ -641,7 +641,7 @@ static bool plan_has_multi_chunk_section(const ChunkPlan& plan) {
 
 /// Write the store of a prepared plan (with `reuse`, a resumed run, keep the
 /// store of the earlier attempt when it was written for the same input, options
-/// and plan) and refresh components.json / .png with the chunk layout. Returns
+/// and plan) and refresh sections.json / .png with the chunk layout. Returns
 /// the store metadata.
 ChunkStoreMeta store_chunks(
     const TissueSections& tissue,
@@ -802,7 +802,7 @@ std::map<int, std::string> check_chunked_prior_per_section(
 }
 
 /// The scale/unit and scale/parameter warnings of docs/run.md for one chunked
-/// piece: its fitted scale, the signal mean of its noise fit (the chunked path
+/// section: its fitted scale, the signal mean of its noise fit (the chunked path
 /// keeps no per-edge distances) and its plan territory box.
 void check_chunked_scale(const ChunkSectionFit& fit, const ChunkStoreSection& section,
                          const ChunkPlan& plan, const RunOptions& opts) {
@@ -821,7 +821,7 @@ void check_chunked_scale(const ChunkSectionFit& fit, const ChunkStoreSection& se
         extent.dx = std::max(extent.dx, chunk.x_max - chunk.x_min);
         extent.dy = std::max(extent.dy, chunk.y_max - chunk.y_min);
     }
-    // The plan's territory boxes are 2D; a 3D piece has no z extent here.
+    // The plan's territory boxes are 2D; a 3D section has no z extent here.
     warn_about_scale(fit.params.scale > 0 ? fit.params.scale : opts.segmentation.scale,
                      fit.params.noise->signal_mu, section.n_molecules, extent,
                      opts.molecules.min_molecules_per_cell);
@@ -842,9 +842,9 @@ void remove_scratch(const std::string& dir, bool whole) {
     }
 }
 
-/// One tissue piece of the run: its summary, the offset of its cell numbers in
+/// One tissue section of the run: its summary, the offset of its cell numbers in
 /// the shared output files and, when a dataset-level check failed for it, the
-/// message (the piece is absent from the outputs and recorded in run_info.json).
+/// message (the section is absent from the outputs and recorded in run_info.json).
 struct SectionRun {
     int id = 0;
     SegmentationSummary summary;
@@ -854,7 +854,7 @@ struct SectionRun {
     QcFlagSummary qc;
 };
 
-/// The summary fields of one piece in run_info.json.
+/// The summary fields of one section in run_info.json.
 static nlohmann::json summary_to_json(const SegmentationSummary& s) {
     return {{"molecules", s.n_molecules}, {"genes", s.n_genes}, {"dims", s.n_dims},
             {"cells", s.n_cells}, {"max_cell_label", s.max_cell_label}, {"scale", s.scale},
@@ -862,7 +862,7 @@ static nlohmann::json summary_to_json(const SegmentationSummary& s) {
             {"iterations", s.n_iters}, {"seconds", s.seconds}};
 }
 
-/// Cells of piece c are numbered after those of pieces 1..c-1.
+/// Cells of section c are numbered after those of sections 1..c-1.
 static void assign_cell_offsets(std::vector<SectionRun>& runs) {
     std::int64_t offset = 0;
     for (auto& run : runs) {
@@ -871,7 +871,7 @@ static void assign_cell_offsets(std::vector<SectionRun>& runs) {
     }
 }
 
-/// The fits of a chunked run and the report sample: everything every piece's
+/// The fits of a chunked run and the report sample: everything every section's
 /// stage needs and the report reads, computed once for the whole run.
 struct ChunkedRun {
     const std::string& coordinates;
@@ -899,7 +899,7 @@ struct ChunkedRun {
     bool reuse_chunks = false;  ///< --resume and the chunk results are usable
     std::chrono::steady_clock::time_point run_started = std::chrono::steady_clock::now();
 
-    /// The run's pieces: they share the top-level output files (no per-piece
+    /// The run's sections: they share the top-level output files (no per-section
     /// directory, log or parameter dump).
     void create_runs() {
         const int n_sections = static_cast<int>(tissue.det.sections.size());
@@ -911,8 +911,8 @@ struct ChunkedRun {
         }
     }
 
-    /// The options of one piece's fit, from the run's options and the tables
-    /// pass (the scale a piece's prior cells give).
+    /// The options of one section's fit, from the run's options and the tables
+    /// pass (the scale a section's prior cells give).
     ChunkFitOptions fit_options_for(int section) const {
         ChunkFitOptions fit_opts;
         fit_opts.nn_id = opts.molecules.confidence_nn_id;
@@ -934,21 +934,21 @@ struct ChunkedRun {
         fit_opts.cluster_n_dims = opts.segmentation.cluster_n_dims;
         fit_opts.cluster_basis_sample_size = opts.segmentation.cluster_basis_sample_size;
         fit_opts.dense_whitening_max_genes = ica_dense_whitening_max_genes;
-        // The piece's shared NCV colour model: anchors over the whole piece,
+        // The section's shared NCV colour model: anchors over the whole section,
         // fitted once, then projected by every chunk.
         fit_opts.ncv = opts.plotting.ncv_method != "no";
         fit_opts.ncv_fast = opts.plotting.ncv_method == "fast";
         fit_opts.ncv_spatial_k = spatial_k;
         fit_opts.ncv_graph_k = opts.segmentation.cluster_graph_k;
         fit_opts.memory_limit_bytes = opts.chunks.memory_limit;
-        // The run's fits log the monolith's user-facing lines (the confidence,
+        // The run's fits log the user-facing lines (the confidence,
         // noise, clustering and NCV stage summaries).
         fit_opts.verbose = true;
         for (const auto& table : chunk_work.tables.sections) {
             if (table.section != section) continue;
             if (fit_opts.scale <= 0 && table.scale > 0) {
                 fit_opts.scale = table.scale;
-                // The monolith rule: an estimated prior scale sets scale_std
+                // The run rule: an estimated prior scale sets scale_std
                 // also when its std is 0 (and overwrites a user --scale-std).
                 fit_opts.scale_std = std::to_string(table.scale_std);
             }
@@ -956,17 +956,17 @@ struct ChunkedRun {
         return fit_opts;
     }
 
-    /// The shared (or per chunk) parameters of every piece: phase 1, the exact
+    /// The shared (or per chunk) parameters of every section: phase 1, the exact
     /// graph thresholds, the noise model and the MRF profile trajectory. The
     /// fits are recomputed on every run, resumed or not, so the fit files an
     /// earlier run left in the scratch are removed first: a fit that does not
     /// write a `.labels` or a centres file would leave the old one to the runner.
     void fit_sections() {
         run_control::set_stage("fitting the chunk parameters");
-        // The NCV colours of a chunked piece: one model per piece. With
+        // The NCV colours of a chunked section: one model per section. With
         // --ncv-method full every chunk projects its core rows with it; with
         // fast every chunk averages its gene coordinates over its own graph and
-        // a piece-wide pass fits the Lab map (docs/reports.md#ncv-colours).
+        // a section-wide pass fits the Lab map (docs/reports.md#ncv-colours).
         if (opts.plotting.ncv_method == "fast") {
             spdlog::info("NCV colours: the chunked sections use --ncv-method fast (one set of gene "
                          "vectors and gene coordinates per section, T calibrated over the chunks' "
@@ -998,8 +998,8 @@ struct ChunkedRun {
     /// report's model (its fixed block, the measured per-sample-row cost and the
     /// per-cell cost of the streamed cell table and outlines; see
     /// kSectionWideStageModels). The cell count is the plan's predicted initial
-    /// cells, which bounds the kept cells. A one-chunk piece writes every
-    /// molecule through its finalisation, so its report is the monolith's. The
+    /// cells, which bounds the kept cells. A one-chunk section writes every
+    /// molecule through its finalisation, so its report covers the whole section. The
     /// NCV manifold's UMAP sample molecules always go in: the panel draws them,
     /// and a one-in-K sample would drop 99 % of them.
     void plan_report_sample() {
@@ -1054,7 +1054,7 @@ struct ChunkedRun {
 
     /// The fast colours of a section: every chunk averaged its core molecules over
     /// its own graph in its segmentation run; the Lab map is fitted once over
-    /// the piece's averaged coordinates and the colours go into the `.seg` files,
+    /// the section's averaged coordinates and the colours go into the `.seg` files,
     /// before the stitch and the outputs read them.
     void fit_fast_colours(int c, const ChunkSectionFit& fit) {
         run_control::set_stage("fitting the fast NCV colours of section " + std::to_string(c));
@@ -1080,7 +1080,7 @@ struct ChunkedRun {
         }
     }
 
-    /// Mark a piece that failed a dataset-level check: absent from the shared
+    /// Mark a section that failed a dataset-level check: absent from the shared
     /// outputs, recorded in run_info.json.
     void mark_failed(int c, const std::string& message) {
         SectionRun& run = runs[static_cast<std::size_t>(c - 1)];
@@ -1103,8 +1103,8 @@ struct ChunkedRun {
             std::chrono::steady_clock::now() - run_started).count();
     }
 
-    /// One piece: segment its chunks, its fast colours and the stitch. The
-    /// run's output files are written once for every piece afterwards.
+    /// One section: segment its chunks, its fast colours and the stitch. The
+    /// run's output files are written once for every section afterwards.
     void run_section(int c) {
         using run_control::set_stage;
         SectionRun& run = runs[static_cast<std::size_t>(c - 1)];
@@ -1113,9 +1113,9 @@ struct ChunkedRun {
         const auto section_start = std::chrono::steady_clock::now();
         const ChunkStoreSection& section = section_of(c);
         const ChunkSectionFit* fit = fit_of(c);
-        // The piece's own parameters: the user's scale, else the one its prior
-        // cells give, and the initial cells of its fit. A single-piece run's
-        // dump states them, as the monolith's does.
+        // The section's own parameters: the user's scale, else the one its prior
+        // cells give, and the initial cells of its fit. A single-section run's
+        // dump states them.
         const double section_scale = fit && fit->params.scale > 0 ? fit->params.scale
                                                                 : opts.segmentation.scale;
         const std::string section_scale_std = fit && !fit->params.scale_std.empty()
@@ -1126,7 +1126,7 @@ struct ChunkedRun {
         if (fit && fit->n_cells_init > 0) section_opts.segmentation.n_cells_init = fit->n_cells_init;
         if (fit) check_chunked_scale(*fit, section, chunk_work.plan, opts);
         if (!split) save_params_toml(section_opts, cli_cmd, out_paths.params_dump);
-        // Phase 2: the segmentation of every chunk of this piece.
+        // Phase 2: the segmentation of every chunk of this section.
         ChunkStitchResult stitch;
         try {
             ChunkSegOptions seg_opts;
@@ -1146,7 +1146,7 @@ struct ChunkedRun {
                 fit->params.ncv->fast) {
                 fit_fast_colours(c, *fit);
             }
-            // The stitch of the piece's cell versions.
+            // The stitch of the section's cell versions.
             set_stage("stitching the chunks of section " + std::to_string(c));
             ChunkStitchOptions stitch_opts;
             stitch_opts.resume = reuse_chunks;
@@ -1203,7 +1203,7 @@ struct ChunkedRun {
         release_free_heap();
     }
 
-    /// Finalise every piece's chunks and write the run's shared output files
+    /// Finalise every section's chunks and write the run's shared output files
     /// directly (molecule table, cell stats, polygons and count matrix). The
     /// chunks' fragments are kept in the scratch, so a resumed run reuses
     /// finished chunks and writes the same files again.
@@ -1275,7 +1275,7 @@ struct ChunkedRun {
                 ri.input_path = coordinates;
                 ri.command = cli_cmd;
                 ri.stains = stain_specs;
-                // The report states one scale: the run's (--scale), else the largest piece's.
+                // The report states one scale: the run's (--scale), else the largest section's.
                 ri.scale = opts.segmentation.scale;
                 ri.min_molecules_per_cell = opts.molecules.min_molecules_per_cell;
                 ri.confidence_nn_id = opts.molecules.confidence_nn_id;
@@ -1318,14 +1318,14 @@ struct ChunkedRun {
         return true;
     }
 
-    /// The run's provenance record: the chunks block and, for several pieces,
-    /// the pieces' summaries and their cell offsets. The data files were
+    /// The run's provenance record: the chunks block and, for several sections,
+    /// the sections' summaries and their cell offsets. The data files were
     /// written directly by `finalize_outputs`.
     int finish_run() {
         const nlohmann::json chunks =
             nlohmann::json::parse(chunks_run_info_json(chunk_work.plan, &store));
         if (!split) {
-            // One piece: its outputs are the top-level files.
+            // One section: its outputs are the top-level files.
             write_run_info(out_paths.run_info, cli_cmd, n_threads, coordinates, opts.prior,
                            {{"chunks", chunks},
                             {"peak_rss_bytes", process_peak_rss_bytes()}});
@@ -1367,7 +1367,7 @@ struct ChunkedRun {
     }
 
     /// A run with a failed step keeps its scratch: --resume reuses the chunk
-    /// results, the stitch and the finalisation of the pieces and redoes only
+    /// results, the stitch and the finalisation of the sections and redoes only
     /// what failed.
     void clean_scratch(bool failed) {
         if (!opts.chunks.keep_scratch && !failed) {
@@ -1378,7 +1378,7 @@ struct ChunkedRun {
         }
     }
 
-    /// The whole chunked run: the store, the fits, every piece, the reports, the
+    /// The whole chunked run: the store, the fits, every section, the reports, the
     /// merge and the scratch.
     int run() {
         using run_control::set_stage;
@@ -1506,10 +1506,10 @@ struct ChunkedRun {
         fit_sections();
         plan_report_sample();
 
-        // Every piece: segment its chunks, fit its fast colours and stitch it.
+        // Every section: segment its chunks, fit its fast colours and stitch it.
         for (int c = 1; c <= static_cast<int>(runs.size()); ++c) run_section(c);
         // The run's shared output files, written once from the chunks'
-        // fragments; then the pieces' cell offsets (the same numbering) for the
+        // fragments; then the sections' cell offsets (the same numbering) for the
         // report and run_info.
         const int finalize_rc = finalize_outputs();
         assign_cell_offsets(runs);

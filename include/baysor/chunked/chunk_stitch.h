@@ -1,6 +1,6 @@
 #pragma once
 
-// Stitching the chunk runs of one tissue piece: which versions of a cell are
+// Stitching the chunk runs of one tissue section: which versions of a cell are
 // the same cell, which one is kept, and the final label of every molecule.
 //
 // Every molecule is processed by the chunk that owns it and by the chunks
@@ -67,7 +67,7 @@ struct StitchMolecule {
     std::array<std::pair<int, int>, kMaxMembers> members{};  ///< (chunk, local cell)
 };
 
-/// A pass over the molecules of one piece: `next` fills the next molecule and
+/// A pass over the molecules of one section: `next` fills the next molecule and
 /// returns false after the last one; `restart` begins the pass again (the
 /// stitch makes two or three passes over the same rows).
 class StitchMoleculeSource {
@@ -77,13 +77,13 @@ public:
     virtual void restart() = 0;
 };
 
-/// The rules of §3.5.
+/// The stitch rules above.
 struct StitchRules {
     /// The Jaccard index a mutual best pair needs.
     double min_jaccard = 0.5;
 };
 
-/// What the stitches of one piece measured.
+/// What the stitches of one section measured.
 struct StitchDiagnostics {
     std::int64_t molecules = 0;
     std::int64_t versions = 0;
@@ -105,7 +105,7 @@ struct StitchDiagnostics {
     std::int64_t empty_cells = 0;
 };
 
-/// The result of `stitch_labeling()` over one piece.
+/// The result of `stitch_labeling()` over one section.
 struct StitchLabeling {
     int n_cells = 0;
     /// Per version index (see `version_index()`): the final global cell of a
@@ -126,7 +126,7 @@ struct StitchLabeling {
     StitchDiagnostics diag;
 };
 
-/// The final label of one molecule under the rules of §3.5: the kept version of
+/// The final label of one molecule under the stitch rules above: the kept version of
 /// the group of its cell in the run that owns it; for an unmatched version
 /// that lives mostly across the seam, the largest kept (or translated) cell of
 /// the other runs that processed it; else 0 (noise). `owner_version`, when not
@@ -136,14 +136,14 @@ std::int32_t stitch_molecule_label(const StitchLabeling& labeling,
                                    const StitchMolecule& molecule,
                                    std::int64_t* owner_version = nullptr);
 
-/// The pure rules of §3.5 over the versions and the molecules of one piece.
+/// The pure stitch rules over the versions and the molecules of one section.
 ///
 /// `versions` are the cell tables of all `n_chunks` chunks (their `chunk` fields
 /// are dense indices; a chunk may have none). `molecules` yields every molecule
 /// once per pass, in any order; it is restarted for the second pass (and a
 /// third) when a kept version might end without a molecule. `chunk_of` maps a
 /// point to the dense index of the chunk whose territory holds it (the plan's
-/// map); -1: no chunk of the piece.
+/// map); -1: no chunk of the section.
 StitchLabeling stitch_labeling(
     const std::vector<StitchVersion>& versions,
     int n_chunks,
@@ -151,7 +151,7 @@ StitchLabeling stitch_labeling(
     const std::function<int(double, double)>& chunk_of,
     const StitchRules& rules = {});
 
-/// The results of stitching one piece from a store.
+/// The results of stitching one section from a store.
 struct ChunkStitchOptions {
     StitchRules rules;
     /// `--resume`: keep a complete stitch whose fingerprint matches.
@@ -183,11 +183,11 @@ std::string chunk_fin_path(const std::string& dir, int chunk_id);
 /// `chunk-<id>.map`: one int32 per local cell, the global cell when this chunk
 /// keeps the version.
 std::string chunk_map_path(const std::string& dir, int chunk_id);
-/// `<store>/stitch.json`: the stitch of every piece of the store.
+/// `<store>/stitch.json`: the stitch of every section of the store.
 std::string chunk_stitch_json_path(const std::string& dir);
 
 /// Read a `chunk-<id>.fin` file. `rows` is the expected row count and
-/// `fingerprint` the stitch of the piece (0 = do not check). Throws
+/// `fingerprint` the stitch of the section (0 = do not check). Throws
 /// std::runtime_error on a missing, truncated or foreign file.
 std::vector<std::int32_t> read_chunk_fin(const std::string& dir, int chunk_id,
                                          std::int64_t rows, std::uint64_t fingerprint = 0);
@@ -220,16 +220,16 @@ private:
 std::vector<std::int32_t> read_chunk_map(const std::string& dir, int chunk_id, int n_cells,
                                          std::uint64_t fingerprint = 0);
 
-/// Stitch `component` of the store in `dir`: read the `.seg` header and cell
+/// Stitch `section` of the store in `dir`: read the `.seg` header and cell
 /// tables, stream the chunks' rows in input-row order to match the versions,
-/// then write `chunk-<id>.fin` and `chunk-<id>.map` for the piece's chunks and
+/// then write `chunk-<id>.fin` and `chunk-<id>.map` for the section's chunks and
 /// record the result in `stitch.json`. Throws std::runtime_error on a missing
 /// or inconsistent `.seg`, and on a `.fin`/`.map` of another run when
 /// `resume` is set.
 ChunkStitchResult stitch_chunks(const std::string& dir, int section,
                                 const ChunkStitchOptions& options = {});
 
-/// The stitch record of a piece from `stitch.json` (nullopt when the piece has
+/// The stitch record of a section from `stitch.json` (nullopt when the section has
 /// not been stitched).
 std::optional<ChunkStitchResult> read_stitch_record(const std::string& dir, int section);
 

@@ -97,7 +97,7 @@ struct FinalCellRecord {
 };
 
 /// One cell of a `final-<id>.cells` fragment: the cell-stats row plus the QC
-/// inputs. `global` is the piece's cell id (1-based).
+/// inputs. `global` is the section's cell id (1-based).
 struct FinalCell : FinalCellRecord {
     std::vector<std::pair<std::int32_t, std::int32_t>> prior_counts;
 
@@ -144,7 +144,7 @@ void write_cells_fragment(const std::string& path, const std::vector<FinalCell>&
 }
 
 /// Reads the cell records of one `final-<id>.cells` fragment one at a time, so
-/// the piece's cell table is never held in memory.
+/// the section's cell table is never held in memory.
 class CellFragmentReader {
 public:
     CellFragmentReader(const std::string& path, std::uint64_t fingerprint) : path_(path) {
@@ -198,10 +198,10 @@ std::string polygon_fragment_path(const std::string& dir, int chunk_id, bool sta
 }
 
 // ============================================================================
-// One chunk of a multi-chunk piece: the fragments
+// One chunk of a multi-chunk section: the fragments
 // ============================================================================
 
-/// The fingerprint shared by every chunk of a piece's finalisation (the
+/// The fingerprint shared by every chunk of a section's finalisation (the
 /// stitch and the output options): a merge refuses fragments of another run.
 std::uint64_t section_final_fingerprint(std::uint64_t stitch_fingerprint,
                                       const ChunkFinalizeOptions& options) {
@@ -231,10 +231,10 @@ std::uint64_t final_fingerprint(std::uint64_t stitch_fingerprint, const ChunkSeg
     return hasher.digest();
 }
 
-/// CHUNKOUT-3: the z layers of a 3D piece, so that every chunk bins its rows by the same
-/// breaks. Empty when the piece has at most `max_z_slices` distinct z values (the chunks then
-/// name a layer by its value, as the monolith does); otherwise the `max_z_slices + 1` breaks
-/// the monolith derives from the clip quantiles of the piece's z values. The quantiles are
+/// The z layers of a 3D section, so that every chunk bins its rows by the same
+/// breaks. Empty when the section has at most `max_z_slices` distinct z values (the chunks then
+/// name a layer by its value, as a one-chunk section does); otherwise the `max_z_slices + 1` breaks
+/// the one-chunk path derives from the clip quantiles of the section's z values. The quantiles are
 /// exact and need no more than a 2^20-bin histogram and the distinct values of its two bins
 /// (three streaming passes over the core rows).
 std::vector<double> section_z_breaks(const std::string& dir, const std::vector<int>& chunk_ids,
@@ -466,7 +466,7 @@ FinalChunkStats finalize_one_chunk(const std::string& dir, const ChunkStoreChunk
 
     // The count matrix rows of the cells this chunk keeps: only their sizes are
     // recorded here. The rows themselves are written once, straight from the
-    // chunk streams, after every chunk has told the piece how many non-zeros
+    // chunk streams, after every chunk has told the section how many non-zeros
     // its matrix has (chunk_counts_rows below). Only the 10x layout needs the
     // size before its first row; the distinct genes of a cell are counted with
     // a stamp array over the gene ids, in one pass.
@@ -542,7 +542,7 @@ FinalChunkStats finalize_one_chunk(const std::string& dir, const ChunkStoreChunk
                          "option to use more layers.",
                          options.max_z_slices, options.max_z_slices);
         }
-        // An optional stage like the monolith's: a failure is logged and the piece's other
+        // An optional stage: a failure is logged and the section's other
         // outputs are written; the marker then says so, and --resume traces the polygons of
         // the chunk again.
         const bool polygons_ok = run_optional_output_stage(
@@ -566,7 +566,7 @@ FinalChunkStats finalize_one_chunk(const std::string& dir, const ChunkStoreChunk
         }
         // The report's outlines: a compact per-chunk sidecar, so that the
         // report stage merges chunk outlines instead of parsing a whole
-        // piece's GeoJSON (and it does not depend on the output style).
+        // section's GeoJSON (and it does not depend on the output style).
         if (options.plot) {
             try {
                 write_chunk_outlines(chunk_outline_path(dir, chunk.id), joined);
@@ -611,10 +611,10 @@ FinalChunkStats finalize_one_chunk(const std::string& dir, const ChunkStoreChunk
 }
 
 // ============================================================================
-// The piece's files from the fragments
+// The section's files from the fragments
 // ============================================================================
 
-/// The core rows of every chunk of a piece in input row order.
+/// The core rows of every chunk of a section in input row order.
 class MoleculeTableStream {
 public:
     MoleculeTableStream(const std::string& dir, const std::vector<int>& chunk_ids)
@@ -684,8 +684,8 @@ private:
     int current_chunk_ = 0;
 };
 
-/// The piece's cell-stats columns: the run's shared column rules, from the
-/// piece's own flags.
+/// The section's cell-stats columns: the run's shared column rules, from the
+/// section's own flags.
 CellStatsColumns cell_stat_columns(const ChunkSegMeta& first, const ChunkStoreMeta& meta,
                                    bool is_3d) {
     CellStatsColumns out;
@@ -737,7 +737,7 @@ public:
         }
     }
 
-    /// Validates that the fragments covered every cell of the piece.
+    /// Validates that the fragments covered every cell of the section.
     void finish() const {
         if (expected_next_ != n_cells_ + 1) {
             throw std::runtime_error("chunk finalize: " +
@@ -780,9 +780,9 @@ CellStatsRow final_cell_row(const FinalCell& cell) {
     return row;
 }
 
-/// One piece's cell stats as a streaming row source: the rows are built from
-/// the `.cells` fragments one block at a time, with the piece's cell id offset
-/// and `component` value (the run's one table).
+/// One section's cell stats as a streaming row source: the rows are built from
+/// the `.cells` fragments one block at a time, with the section's cell id offset
+/// and `section` value (the run's one table).
 class ChunkCellStatsRows : public CellStatsRowSource {
 public:
     ChunkCellStatsRows(const std::string& dir, const std::vector<int>& chunk_ids,
@@ -841,8 +841,8 @@ private:
     ChunkCellRows rows_;
 };
 
-/// The cell-stats rows of every piece, piece after piece: one source for the
-/// run's table writer. Each piece's QC prepass and its row source are created
+/// The cell-stats rows of every section, section after section: one source for the
+/// run's table writer. Each section's QC prepass and its row source are created
 /// when the writer reaches it.
 class RunCellStatsRows : public CellStatsRowSource {
 public:
@@ -912,12 +912,12 @@ struct ChunkStreamCellRange {
     int n_cells = 0;
 };
 
-/// The rows of one piece's count (or expected-count) matrix, rebuilt from the
+/// The rows of one section's count (or expected-count) matrix, rebuilt from the
 /// chunk streams and written once: the finalisation records only how many
 /// non-zeros each of its cells has (the 10x layout needs the total before the
 /// first row), the rows themselves come from `chunk-<id>.fin` plus the store's
 /// gene column, or from the `.seg` expected-count block. Gene ids are mapped
-/// to the run's gene list and cells shifted by the piece's cell offset.
+/// to the run's gene list and cells shifted by the section's cell offset.
 class ChunkStreamMatrixRows : public CountMatrixRowSource {
 public:
     enum class Kind { Counts, Expected };
@@ -1082,7 +1082,7 @@ private:
     CountMatrixRow row_;
 };
 
-/// The count-matrix rows of every piece, piece after piece.
+/// The count-matrix rows of every section, section after section.
 class RunMatrixRows : public CountMatrixRowSource {
 public:
     explicit RunMatrixRows(std::vector<std::unique_ptr<ChunkStreamMatrixRows>> sources)
@@ -1103,7 +1103,7 @@ private:
     std::size_t at_ = 0;
 };
 
-/// One stitched piece prepared for the run's output stage.
+/// One stitched section prepared for the run's output stage.
 struct FinalizeSectionState {
     int section = 0;
     const ChunkStoreSection* info = nullptr;
@@ -1281,7 +1281,7 @@ ChunkFinalizeRunResult finalize_chunk_run(const std::string& dir,
         }
     }
 
-    // The order of the monolith's output stage: the molecule table, the cell
+    // The output stage order: the molecule table, the cell
     // stats, the polygons and the count matrix last (pipelines such as sopa
     // take it as the sign of a finished run).
     int merge_failures = 0;

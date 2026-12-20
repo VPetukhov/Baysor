@@ -22,8 +22,8 @@ enum class OutputStyle {
 
 OutputStyle parse_output_style(const std::string& style);
 
-/// The row-group length of the Parquet tables of both run modes (E-26): the
-/// molecule table and the cell stats of a monolith and of a chunked run.
+/// The row-group length of the Parquet tables of both run modes: the
+/// molecule table and the cell stats of a run.
 constexpr std::int64_t kParquetRowGroupRows = std::int64_t{1} << 20;
 std::string to_string(OutputStyle style);
 
@@ -62,7 +62,7 @@ OutputPaths get_output_paths(const std::string& base_path,
                              const std::string& count_matrix_format);
 
 /// The optional columns of the molecule table, the same in both run modes and
-/// both styles (D-15).
+/// both styles.
 struct MoleculeTableColumns {
     bool transcript_id = false;
     bool z = false;
@@ -71,7 +71,7 @@ struct MoleculeTableColumns {
     bool ncv_color = false;
     bool assignment_confidence = false;
     bool prior = false;
-    bool section = false;  ///< multi-piece run: the `component` column before `is_noise`
+    bool section = false;  ///< multi-section run: the `section` column before `is_noise`
 };
 
 /// One molecule of the table; `cell` 0 is noise, `gene` is 1-based into the
@@ -107,8 +107,8 @@ public:
 
     void add(const MoleculeTableRow& row);
     /// Flush the buffered record batch (row-group rows are unaffected; the
-    /// writer of a multi-piece run uses it at a piece boundary so its batches
-    /// match the merge of the pieces' rows).
+    /// writer of a multi-section run uses it at a section boundary so its batches
+    /// match the merge of the sections' rows).
     void flush_batch() { flush(); }
     void finish();
 
@@ -222,7 +222,7 @@ void save_matrix_to_loom(const Eigen::SparseMatrix<float>& matrix,
                          const LoomColAttrs& col_attrs = {});
 
 /// The text before the first and after the last member of a GeoJSON document
-/// of `format` (nlohmann's sorted-key layout, the same as a split run's merge).
+/// of `format` (nlohmann's sorted-key layout, the same as the polygon merge).
 std::string geojson_head(PolygonFormat format);
 std::string geojson_tail(PolygonFormat format);
 

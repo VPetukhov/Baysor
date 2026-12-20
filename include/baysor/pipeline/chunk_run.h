@@ -1,10 +1,10 @@
 #pragma once
 
-// The chunked run: the plan of a tissue piece's chunks, the scratch store that
+// The chunked run: the plan of a tissue section's chunks, the scratch store that
 // holds their core and halo rows, the shared fits, the per-chunk segmentation,
-// the stitch, the finalisation of every piece and the reports of the run. The
-// run's output files are written once for all pieces, directly from the chunk
-// fragments (no per-piece copies under components/<id>/).
+// the stitch, the finalisation of every section and the reports of the run. The
+// run's output files are written once for all sections, directly from the chunk
+// fragments (no per-section copies under sections/<id>/).
 
 #include "baysor/cli/run_driver.h"
 #include "baysor/chunked/chunks.h"
@@ -24,14 +24,14 @@ struct ChunkPreparation {
     ChunkTableResult tables;  ///< the tables pass (empty when it did not run)
     bool has_tables = false;
     /// The run did not configure `[plotting] gene_composition_neighborhood`:
-    /// the parameter dump records the resolved value (the monolith's rule on
-    /// the whole dataset), while each piece's fit keeps the per-piece default
-    /// (its own gene panel), so a multi-piece run's data stays as before.
+    /// the parameter dump records the resolved value (the whole-dataset rule),
+    /// while each section's fit keeps the per-section default (its own gene
+    /// panel), so a multi-section run's data stays as before.
     bool auto_composition_neighborhood = false;
 };
 
-/// Plan the chunks of every piece of the dataset: a piece at or below the core
-/// cap is one chunk without halo, a larger piece is cut into chunks. For a
+/// Plan the chunks of every section of the dataset: a section at or below the core
+/// cap is one chunk without halo, a larger section is cut into chunks. For a
 /// store (`need_tables`) the gene and
 /// prior tables and, when the halo needs it, the scale are computed in
 /// streaming passes over the input. For --dry-run the tables are read only
@@ -46,7 +46,7 @@ ChunkPreparation prepare_chunks(
 
 /// Write the store of a prepared plan (with `reuse`, a resumed run, keep the
 /// store of the earlier attempt when it was written for the same input, options
-/// and plan) and refresh components.json / .png with the chunk layout. Returns
+/// and plan) and refresh sections.json / .png with the chunk layout. Returns
 /// the store metadata.
 ChunkStoreMeta store_chunks(
     const TissueSections& tissue,
@@ -56,9 +56,9 @@ ChunkStoreMeta store_chunks(
     const std::string& output,
     bool reuse = false);
 
-/// The chunked path: every piece of the dataset goes through the chunk store,
+/// The chunked path: every section of the dataset goes through the chunk store,
 /// the shared fits, the per-chunk segmentation, the stitch and the finalisation
-/// of its chunks; the run's output files are then written once for all pieces.
+/// of its chunks; the run's output files are then written once for all sections.
 /// `--resume` restarts at the last completed step (finished chunks are not
 /// segmented again, a finished stitch and the chunk finalisation fragments are
 /// kept; the shared output files are written again from them).

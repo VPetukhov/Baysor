@@ -95,7 +95,7 @@ std::shared_ptr<arrow::KeyValueMetadata> make_geoparquet_metadata(const std::str
 }
 
 // The GeoParquet polygon files: one Arrow binary array for the whole file
-// holds at most 2^31 - 2 bytes of WKB, and one `smooth` polygon of 40 vertices
+// holds at most 2^31 - 2 bytes of WKB, and one polygon of 40 vertices
 // is 669 bytes, so a whole-slide 3D file (320,000 cells x 10 layers) would not
 // fit. Both writers therefore stream record batches of this many polygons.
 constexpr std::int64_t kGeoParquetPolygonBatch = 65536;
@@ -192,7 +192,7 @@ const char* to_string(PolygonFormat format) {
 }
 
 /// One polygon as the GeoJSON member of `format`; nlohmann's keys are sorted,
-/// as the hand-written merge of a split run writes them.
+/// as the polygon merge writes them.
 nlohmann::json polygon_to_geojson_member(std::int64_t cell_id, const Eigen::MatrixXd& poly,
                                          PolygonFormat format) {
     const auto vertices = polygon_vertices(poly);
@@ -892,7 +892,7 @@ void MoleculeTableWriter::finish() {
 }
 
 // ============================================================================
-// The cell-stats table: one writer, from the run's matrix or a piece's cells
+// The cell-stats table: one writer, from the run's cell rows
 // ============================================================================
 
 void save_cell_stats_rows(CellStatsRowSource& rows, const std::vector<std::string>& col_names,
