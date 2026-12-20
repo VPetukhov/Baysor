@@ -1,9 +1,9 @@
 #pragma once
 
-// Global parameters of a tissue piece: the values every molecule of the piece
-// shares, estimated once from the data. The chunked run writes them into its
-// scratch (`global-params-<section>.json`, plus its `.ncv.bin` companion for
-// the NCV colour model) and its chunks read them.
+// Global parameters of a tissue section: the values every molecule of the
+// section shares, estimated once from the data. The chunked run writes them
+// into its scratch (`global-params-<section>.json`, plus its `.ncv.bin`
+// companion for the NCV colour model) and its chunks read them.
 
 #include "baysor/processing/ncv_model.h"
 
@@ -22,8 +22,8 @@ inline constexpr int kGlobalParamsVersion = 1;
 
 /// Two-component noise model of the confidence stage. `signal_count` and
 /// `molecule_count` are the mixture weights the posterior was computed with;
-/// a run that injects the model keeps the source's weights, so a chunk gets
-/// the same posterior function as the tissue piece it came from.
+/// a chunk reads the section's stored weights, so it gets the same posterior
+/// function as the section the model came from.
 struct NoiseParams {
     double signal_mu = 0.0;
     double signal_sigma = 0.0;
@@ -36,10 +36,9 @@ struct NoiseParams {
 };
 
 /// Graph thresholds in the normalised coordinates of `normalization_factor`
-/// (the divisor normalize_points_inplace() applied). A run that injects them
-/// multiplies them by (source factor / its own factor), so the same run
-/// reproduces its own values exactly (ratio 1) and a chunk gets the same
-/// length in micrometres.
+/// (the divisor normalize_points_inplace() applied). A chunk scales them by
+/// (source factor / its own factor), so the same section reproduces its own
+/// values exactly (ratio 1) and a chunk gets the same length in micrometres.
 struct GraphParams {
     /// Long-edge filter threshold, log10 of the normalised edge length.
     double long_edge_threshold_log = 0.0;
@@ -64,13 +63,12 @@ struct GlobalParams {
     double scale = -1.0;
     std::string scale_std;
     int n_cells_init = 0;
-    /// Molecule count `n_cells_init` refers to. An injecting run scales the
-    /// count by its own molecule count.
+    /// Molecule count `n_cells_init` refers to.
     std::int64_t molecule_count = 0;
 
     std::optional<NoiseParams> noise;
     std::optional<GraphParams> graph;
-    /// The NCV colour model of the piece (absent with --skip-ncv-color).
+    /// The NCV colour model of the section (absent with --skip-ncv-color).
     std::optional<NcvColorModel> ncv;
 };
 

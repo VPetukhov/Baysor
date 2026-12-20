@@ -60,8 +60,8 @@ struct CellStatsColumns {
 std::vector<double> cell_stats_values(const CellStatsRow& row, const CellStatsColumns& columns);
 
 /// Compute one CellStatsRow per cell from the run's output-stage inputs, on
-/// the thread pool. `ids_by_cell` are the cell's molecule IDs (split_ids of the
-/// final assignment); `assignment_confidence` may be null and
+/// the thread pool. `ids_by_cell` are the cell's molecule IDs, grouped by the
+/// caller; `assignment_confidence` may be null and
 /// `cluster_per_molecule`, `cluster_per_cell` and `cell_lifespan` empty, which
 /// drops the same optional columns as the CSV writer does.
 std::vector<CellStatsRow> compute_cell_stats_rows(

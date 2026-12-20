@@ -1,4 +1,4 @@
-// ICA initialisation of the MRF molecule clustering (cluster_molecules_ica):
+// ICA initialisation of the MRF molecule clustering:
 // gene co-occurrence matrix -> whitening -> FastICA -> initial expression
 // profiles. Kept apart from the MRF EM (molecule_clustering.cpp) so that the
 // irlba templates do not change how the EM loop is compiled.

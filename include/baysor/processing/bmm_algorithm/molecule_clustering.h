@@ -128,11 +128,10 @@ Eigen::MatrixXd ica_initial_profiles(const Eigen::MatrixXd& cor_mat, int n_genes
 Eigen::MatrixXd ica_initial_profiles(const Eigen::SparseMatrix<double>& cor_mat, int n_genes,
                                     int n_clusters, bool verbose = true);
 
-/// The deterministic hash-perturbed gene-frequency initialisation of
-/// cluster_molecules_on_mrf() when no ICA start is available. `gene_counts`
-/// holds one count per gene of the panel (entry 0 = gene 1): the monolith counts
-/// the genes of every molecule, the chunk fit the core rows of its chunks, so
-/// both start from the same frequencies.
+/// The deterministic hash-perturbed gene-frequency initialisation of the MRF
+/// clustering when no ICA start is available. `gene_counts` holds one count per
+/// gene of the panel (entry 0 = gene 1): the chunked fit passes the core rows
+/// of its chunks, so the start follows the frequencies of the rows it sees.
 Eigen::MatrixXd hash_initial_profiles(const std::vector<std::int64_t>& gene_counts,
                                       int n_clusters);
 
@@ -147,7 +146,7 @@ bool mrf_quantile_stop_reached(const std::vector<std::int64_t>& above_tol_counts
 /// 1e-5 cut-off of the neighbour sum (level 1 is 1.53e-5).
 std::uint16_t mrf_quantise(float p);
 
-// The MRF EM kernel, shared by cluster_molecules_on_mrf() and the chunked fit
+// The MRF EM kernel, shared by the test reference and the chunked fit
 // (chunk_fits.cpp). `probs` is n_clusters x n with the cluster fastest (the
 // column-major `Eigen::MatrixXf(n_clusters, n)`), `genes` are 1-based (0: no
 // gene), `exprs` is n_clusters x n_genes.

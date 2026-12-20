@@ -56,9 +56,8 @@ struct TypeTag {
 };
 
 /// Runs `callback(TypeTag<IdxT>{})` with the molecule-ID type of a run with
-/// `n` molecules and returns its result. The one dispatch of the monolith's
-/// pipeline, the preview, the duplicate search, the NCV basis and the fast
-/// colour calibration.
+/// `n` molecules and returns its result. The single dispatch is `preview`'s
+/// entry point (main.cpp).
 template<class Callback>
 auto with_molecule_index(std::int64_t n, Callback&& callback) {
     if (use_wide_molecule_ids(n)) return callback(TypeTag<WideMoleculeIndex>{});

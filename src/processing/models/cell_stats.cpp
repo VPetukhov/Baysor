@@ -223,7 +223,7 @@ std::vector<double> cell_stats_values(const CellStatsRow& row, const CellStatsCo
     values.push_back(row.avg_confidence);
     if (columns.assignment_confidence) values.push_back(row.avg_assignment_confidence);
     if (columns.molecule_clusters) {
-        // The monolith's rule: only a cell with molecules has a cluster fraction.
+        // Only a cell with molecules has a cluster fraction.
         values.push_back(row.n_transcripts > 0 ? row.max_cluster_frac
                                                : std::numeric_limits<double>::quiet_NaN());
     }
