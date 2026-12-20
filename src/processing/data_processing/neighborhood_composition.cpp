@@ -252,29 +252,6 @@ void for_each_neighborhood_block(
         });
 }
 
-/// One dispatch on the molecule-ID type: the KD-tree stores one index per
-/// molecule, so a slide above 2^31 molecules needs 64-bit indices.
-template<class Callback>
-void for_each_neighborhood_block(
-    const Eigen::MatrixXd& pos_data,
-    const std::vector<int>& genes,
-    const std::vector<std::int64_t>* query_ids,
-    int k,
-    int n_genes,
-    double distance_floor,
-    Callback&& callback
-) {
-    const double med_closest_dist = distance_floor > 0.0 ? distance_floor : 1e-15;
-    with_molecule_index(static_cast<std::int64_t>(pos_data.cols()), [&](auto tag) {
-        using IndexT = typename decltype(tag)::type;
-        std::vector<IndexT> basis;
-        const QueryIds<IndexT> view = make_query_view<IndexT>(
-            query_ids, basis, static_cast<std::int64_t>(pos_data.cols()));
-        for_each_neighborhood_block<IndexT>(pos_data, genes, view, k, n_genes,
-                                            med_closest_dist, std::forward<Callback>(callback));
-    });
-}
-
 } // namespace
 
 Eigen::MatrixXf dense_times_sparse(
@@ -372,6 +349,7 @@ namespace {
 /// Shared body of the two public builders: `query_ids == nullptr` means all
 /// molecules, generated per block instead of materialised. Returns an
 /// n_genes x n_query matrix with 32-bit sparse indices.
+template<class IndexT>
 Eigen::SparseMatrix<float> neighborhood_count_matrix_impl(
     const Eigen::MatrixXd& pos_data,
     const std::vector<int>& genes,
@@ -387,14 +365,17 @@ Eigen::SparseMatrix<float> neighborhood_count_matrix_impl(
 
     if (k < 3) k = 3;
     k = static_cast<int>(std::min<std::int64_t>(k, n_total));
+    const double med_closest_dist = distance_floor > 0.0 ? distance_floor : 1e-15;
+    std::vector<IndexT> basis;
+    const QueryIds<IndexT> view = make_query_view<IndexT>(query_ids, basis, n_total);
 
     // CSC arrays assembled directly in the result's storage, growing it
     // geometrically across blocks.
     Eigen::SparseMatrix<float> result(n_genes, static_cast<Eigen::Index>(n_query));
     Eigen::Index nnz = 0;
 
-    for_each_neighborhood_block(
-        pos_data, genes, query_ids, k, n_genes, distance_floor,
+    for_each_neighborhood_block<IndexT>(
+        pos_data, genes, view, k, n_genes, med_closest_dist,
         [&](std::int64_t block_start, const auto& block_rows, const auto& block_vals) {
             size_t block_nnz = 0;
             for (const auto& rows : block_rows) block_nnz += rows.size();
@@ -431,10 +412,12 @@ Eigen::SparseMatrix<float> neighborhood_count_matrix(
 ) {
     const std::int64_t n = static_cast<std::int64_t>(pos_data.cols());
     if (n == 0) return Eigen::SparseMatrix<float>(n_genes, 0);
-    return neighborhood_count_matrix_impl(pos_data, genes, nullptr, k, n_genes,
-                                          sampled_distance_floor(pos_data));
+    return neighborhood_count_matrix_impl<NarrowMoleculeIndex>(
+        pos_data, genes, nullptr, k, n_genes,
+        sampled_distance_floor<NarrowMoleculeIndex>(pos_data));
 }
 
+template<class IdxT>
 Eigen::SparseMatrix<float> neighborhood_count_matrix_subset(
     const Eigen::MatrixXd& pos_data,
     const std::vector<int>& genes,
@@ -443,10 +426,11 @@ Eigen::SparseMatrix<float> neighborhood_count_matrix_subset(
     int n_genes,
     double distance_floor
 ) {
-    return neighborhood_count_matrix_impl(pos_data, genes, &query_ids, k, n_genes, distance_floor);
+    return neighborhood_count_matrix_impl<IdxT>(pos_data, genes, &query_ids, k, n_genes,
+                                                distance_floor);
 }
 
-
+template<class IdxT>
 std::vector<double> closest_nonzero_distances(
     const Eigen::MatrixXd& pos_data,
     const std::vector<std::int64_t>& query_ids
@@ -454,12 +438,9 @@ std::vector<double> closest_nonzero_distances(
     const std::int64_t n = static_cast<std::int64_t>(pos_data.cols());
     if (n == 0 || query_ids.empty()) return {};
     constexpr int block_size = 32768;
-    return with_molecule_index(n, [&](auto tag) {
-        using IndexT = typename decltype(tag)::type;
-        std::vector<IndexT> basis;
-        return exact_closest_nonzero_distances<IndexT>(
-            pos_data, make_query_view<IndexT>(&query_ids, basis, n), block_size);
-    });
+    std::vector<IdxT> basis;
+    return exact_closest_nonzero_distances<IdxT>(
+        pos_data, make_query_view<IdxT>(&query_ids, basis, n), block_size);
 }
 
 double median_closest_nonzero_distances(std::vector<double> distances) {
@@ -470,11 +451,12 @@ double median_closest_nonzero_distances(std::vector<double> distances) {
     return upper_median(std::move(distances));
 }
 
+template<class IdxT>
 double sampled_distance_floor(const Eigen::MatrixXd& pos_data) {
     const std::int64_t n = static_cast<std::int64_t>(pos_data.cols());
     if (n == 0) return 1e-15;
     return median_closest_nonzero_distances(
-        closest_nonzero_distances(pos_data, even_sample_ids(n, kNcvFloorSample)));
+        closest_nonzero_distances<IdxT>(pos_data, even_sample_ids(n, kNcvFloorSample)));
 }
 
 // ============================================================================
@@ -544,6 +526,7 @@ Eigen::MatrixXf estimate_gene_vectors(
     return gene_emb_t;  // n_components x n_genes
 }
 
+template<class IdxT>
 Eigen::MatrixXf project_neighborhood_vectors(
     const Eigen::MatrixXd& pos_data,
     const std::vector<int>& genes,
@@ -559,7 +542,7 @@ Eigen::MatrixXf project_neighborhood_vectors(
     if (n_query == 0) return Eigen::MatrixXf(gene_emb_t.rows(), 0);
     Eigen::MatrixXf out = Eigen::MatrixXf::Zero(gene_emb_t.rows(),
                                                static_cast<Eigen::Index>(n_query));
-    stream_projected_neighborhood_vectors(
+    stream_projected_neighborhood_vectors<IdxT>(
         pos_data, genes, k, gene_emb_t, n_genes, query_ids,
         distance_floor, knn_block_size(k),
         [&](std::int64_t block_start, const std::vector<std::int64_t>&,
@@ -616,6 +599,7 @@ void stream_projected_typed(
         });
 }
 
+template<class IndexT>
 void stream_projected_neighborhood_vectors(
     const Eigen::MatrixXd& pos_data,
     const std::vector<int>& genes,
@@ -635,14 +619,32 @@ void stream_projected_neighborhood_vectors(
     k = static_cast<int>(std::min<std::int64_t>(std::max(k, 3), n_total));
     const double med_closest_dist = distance_floor > 0.0 ? distance_floor : 1e-15;
 
-    with_molecule_index(n_total, [&](auto tag) {
-        using IndexT = typename decltype(tag)::type;
-        std::vector<IndexT> basis;
-        stream_projected_typed<IndexT>(
-            pos_data, genes, k, gene_emb_t, n_genes,
-            make_query_view<IndexT>(query_ids, basis, n_total),
-            med_closest_dist, block_size, callback);
-    });
+    std::vector<IndexT> basis;
+    stream_projected_typed<IndexT>(
+        pos_data, genes, k, gene_emb_t, n_genes,
+        make_query_view<IndexT>(query_ids, basis, n_total),
+        med_closest_dist, block_size, callback);
 }
+
+#define BAYSOR_INSTANTIATE_NEIGHBORHOOD(IDXT)                                             \
+    template Eigen::SparseMatrix<float> neighborhood_count_matrix_subset<IDXT>(            \
+        const Eigen::MatrixXd&, const std::vector<int>&, const std::vector<std::int64_t>&, \
+        int, int, double);                                                                 \
+    template std::vector<double> closest_nonzero_distances<IDXT>(                          \
+        const Eigen::MatrixXd&, const std::vector<std::int64_t>&);                         \
+    template double sampled_distance_floor<IDXT>(const Eigen::MatrixXd&);                  \
+    template Eigen::MatrixXf project_neighborhood_vectors<IDXT>(                           \
+        const Eigen::MatrixXd&, const std::vector<int>&, int, const Eigen::MatrixXf&, int, \
+        const std::vector<std::int64_t>*, double);                                         \
+    template void stream_projected_neighborhood_vectors<IDXT>(                             \
+        const Eigen::MatrixXd&, const std::vector<int>&, int, const Eigen::MatrixXf&, int, \
+        const std::vector<std::int64_t>*, double, int,                                     \
+        const std::function<void(std::int64_t, const std::vector<std::int64_t>&,          \
+                                 const Eigen::MatrixXf&)>&);
+
+BAYSOR_INSTANTIATE_NEIGHBORHOOD(NarrowMoleculeIndex)
+BAYSOR_INSTANTIATE_NEIGHBORHOOD(WideMoleculeIndex)
+
+#undef BAYSOR_INSTANTIATE_NEIGHBORHOOD
 
 } // namespace baysor

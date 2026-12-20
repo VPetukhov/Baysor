@@ -250,6 +250,7 @@ FastNcvGeneCoordinates fast_ncv_gene_coordinates(
     return result;
 }
 
+template<class IdxT>
 double fast_ncv_target_spread_sum(
     const Eigen::MatrixXd& pos,
     const std::vector<std::int64_t>& sample,
@@ -270,19 +271,16 @@ double fast_ncv_target_spread_sum(
     // n_sample neighbour table is never held (k comes from -m and can be
     // thousands: 20,000 x 2,000 x 12 B is 480 MiB).
     std::vector<double> spread(static_cast<std::size_t>(n_sample), 0.0);
-    with_molecule_index(n, [&](auto tag) {
-        using IdxT = typename decltype(tag)::type;
-        knn_distance_rows<IdxT>(pos, sample_pos, k,
-            [&](std::int64_t s, const double* dist, int k_used) {
-                double w_sum = 0.0, wd2 = 0.0;
-                for (int j = 0; j < k_used; ++j) {
-                    const double w = 1.0 / std::max(dist[j], floor);
-                    w_sum += w;
-                    wd2 += w * dist[j] * dist[j];
-                }
-                if (w_sum > 0) spread[static_cast<std::size_t>(s)] = wd2 / w_sum;
-            });
-    });
+    knn_distance_rows<IdxT>(pos, sample_pos, k,
+        [&](std::int64_t s, const double* dist, int k_used) {
+            double w_sum = 0.0, wd2 = 0.0;
+            for (int j = 0; j < k_used; ++j) {
+                const double w = 1.0 / std::max(dist[j], floor);
+                w_sum += w;
+                wd2 += w * dist[j] * dist[j];
+            }
+            if (w_sum > 0) spread[static_cast<std::size_t>(s)] = wd2 / w_sum;
+        });
     double target = 0.0;
     for (const double value : spread) target += value;
     return target;
@@ -596,6 +594,7 @@ double fast_ncv_outside_gamut_share(const Eigen::MatrixXd& lab) {
     return static_cast<double>(outside) / static_cast<double>(n);
 }
 
+template<class IdxT>
 std::vector<std::uint32_t> fast_ncv_colors(
     const MoleculeData& data,
     Eigen::MatrixXd pos,
@@ -608,8 +607,9 @@ std::vector<std::uint32_t> fast_ncv_colors(
                  "{} basis anchors x {} = {:.3g}M pairs.",
                  gene_k, k_neighbors, anchors, gene_k,
                  static_cast<double>(anchors) * gene_k / 1e6);
-    NcvBasisModel basis = fit_ncv_basis_model(pos, data.gene, data.n_genes(), data.confidence,
-                                              gene_k, anchors, 20, /*project_basis=*/false);
+    NcvBasisModel basis = fit_ncv_basis_model<IdxT>(
+        pos, data.gene, data.n_genes(), data.confidence, gene_k, anchors, 20,
+        /*project_basis=*/false);
     const double dist_floor = basis.distance_floor;
     Eigen::MatrixXf gene_vecs = std::move(basis.gene_emb_t);
     if (gene_vecs.cols() == 0) {
@@ -629,7 +629,7 @@ std::vector<std::uint32_t> fast_ncv_colors(
     const std::vector<std::int64_t> sample =
         even_sample_ids(data.n_molecules(), kFastNcvCalibrationSample);
     FastNcvCalibrationCurve curve;
-    curve.target_sum = fast_ncv_target_spread_sum(pos, sample, k_neighbors, dist_floor);
+    curve.target_sum = fast_ncv_target_spread_sum<IdxT>(pos, sample, k_neighbors, dist_floor);
     pos = Eigen::MatrixXd();
     release_free_heap();
 
@@ -687,5 +687,16 @@ std::vector<std::uint32_t> fast_ncv_colors(
                  100.0 * kFastNcvGamutOutsideShare);
     return colors;
 }
+
+#define BAYSOR_INSTANTIATE_FAST_NCV(IDXT)                                                 \
+    template double fast_ncv_target_spread_sum<IDXT>(                                      \
+        const Eigen::MatrixXd&, const std::vector<std::int64_t>&, int, double);            \
+    template std::vector<std::uint32_t> fast_ncv_colors<IDXT>(                             \
+        const MoleculeData&, Eigen::MatrixXd, int, const MoleculeGraph&);
+
+BAYSOR_INSTANTIATE_FAST_NCV(NarrowMoleculeIndex)
+BAYSOR_INSTANTIATE_FAST_NCV(WideMoleculeIndex)
+
+#undef BAYSOR_INSTANTIATE_FAST_NCV
 
 } // namespace baysor

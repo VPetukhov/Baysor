@@ -401,6 +401,7 @@ NcvColorModel finalize_ncv_color_model(
     return model;
 }
 
+template<class IdxT>
 void project_ncv_colors_streaming(
     const NcvColorModel& model,
     const Eigen::MatrixXd& pos_data,
@@ -434,7 +435,7 @@ void project_ncv_colors_streaming(
     // the colours of a molecule depend only on its own neighbourhood and the
     // fixed model. The anchor index is built once, not once per block.
     const KnnIndex anchor_index(model.interp_anchor_pca);
-    stream_projected_neighborhood_vectors(
+    stream_projected_neighborhood_vectors<IdxT>(
         pos_data, genes, model.spatial_k, model.gene_emb_t, n_genes, query_ids,
         model.distance_floor, block_size > 0 ? block_size : knn_block_size(model.spatial_k),
         [&](std::int64_t block_start, const std::vector<std::int64_t>& block_ids,
@@ -497,6 +498,7 @@ void fill_gene_report_points(const NcvColorModel& model,
     }
 }
 
+template<class IdxT>
 std::vector<std::uint32_t> ncv_full_colors(
     const Eigen::MatrixXd& pos_data,
     const std::vector<int>& genes,
@@ -509,8 +511,8 @@ std::vector<std::uint32_t> ncv_full_colors(
     std::vector<std::uint32_t> colors(static_cast<std::size_t>(n_mols), kNcvFallbackColor);
     if (n_mols == 0 || n_genes <= 0) return colors;
 
-    NcvBasisModel basis = fit_ncv_basis_model(pos_data, genes, n_genes, confidence, k_neighbors,
-                                              opts.basis_sample_size, 20);
+    NcvBasisModel basis = fit_ncv_basis_model<IdxT>(
+        pos_data, genes, n_genes, confidence, k_neighbors, opts.basis_sample_size, 20);
     if (basis.basis_ids.size() <= 1) return colors;
 
     std::vector<double> basis_conf(basis.basis_ids.size());
@@ -529,7 +531,7 @@ std::vector<std::uint32_t> ncv_full_colors(
     }
 
     const int model_genes = static_cast<int>(model.gene_emb_t.cols());
-    project_ncv_colors_streaming(
+    project_ncv_colors_streaming<IdxT>(
         model, pos_data, genes, model_genes, nullptr,
         [&](std::int64_t first, const std::vector<std::uint32_t>& block) {
             std::copy(block.begin(), block.end(),
@@ -563,6 +565,7 @@ std::vector<std::uint32_t> ncv_colors_of_vectors(
     return embedding_to_rgb(lab);
 }
 
+template<class IdxT>
 NcvBasisModel fit_ncv_basis_model(
     const Eigen::MatrixXd& pos_data,
     const std::vector<int>& genes,
@@ -620,8 +623,8 @@ NcvBasisModel fit_ncv_basis_model(
     if (static_cast<std::int64_t>(model.basis_ids.size()) <= 1) return model;
 
     spdlog::info("NCV basis anchors: selected {} molecules for basis learning.", model.basis_ids.size());
-    model.distance_floor = sampled_distance_floor(pos_data);
-    auto anchor_cm = neighborhood_count_matrix_subset(
+    model.distance_floor = sampled_distance_floor<IdxT>(pos_data);
+    auto anchor_cm = neighborhood_count_matrix_subset<IdxT>(
         pos_data, genes, model.basis_ids, k_neighbors, n_genes, model.distance_floor
     );
     for (int k = 0; k < anchor_cm.outerSize(); ++k) {
@@ -635,6 +638,7 @@ NcvBasisModel fit_ncv_basis_model(
     return model;
 }
 
+template<class IdxT>
 NcvProjectedModel fit_ncv_projected_model(
     const Eigen::MatrixXd& pos_data,
     const std::vector<int>& genes,
@@ -646,16 +650,35 @@ NcvProjectedModel fit_ncv_projected_model(
     bool include_full_projection
 ) {
     NcvProjectedModel model;
-    model.basis = fit_ncv_basis_model(
+    model.basis = fit_ncv_basis_model<IdxT>(
         pos_data, genes, n_genes, confidence, k_neighbors, basis_sample_size, n_components
     );
     if (!include_full_projection || model.basis.gene_emb_t.cols() == 0) return model;
 
-    model.mol_vecs = project_neighborhood_vectors(
+    model.mol_vecs = project_neighborhood_vectors<IdxT>(
         pos_data, genes, k_neighbors, model.basis.gene_emb_t, n_genes,
         nullptr, model.basis.distance_floor
     );
     return model;
 }
+
+#define BAYSOR_INSTANTIATE_COLOR(IDXT)                                                    \
+    template void project_ncv_colors_streaming<IDXT>(                                      \
+        const NcvColorModel&, const Eigen::MatrixXd&, const std::vector<int>&, int,        \
+        const std::vector<std::int64_t>*, const NcvColorSink&, const NcvVectorSink&, int); \
+    template std::vector<std::uint32_t> ncv_full_colors<IDXT>(                             \
+        const Eigen::MatrixXd&, const std::vector<int>&, int, const std::vector<double>&,  \
+        int, const NcvFullOptions&);                                                        \
+    template NcvBasisModel fit_ncv_basis_model<IDXT>(                                      \
+        const Eigen::MatrixXd&, const std::vector<int>&, int, const std::vector<double>&,  \
+        int, int, int, bool);                                                               \
+    template NcvProjectedModel fit_ncv_projected_model<IDXT>(                              \
+        const Eigen::MatrixXd&, const std::vector<int>&, int, const std::vector<double>&,  \
+        int, int, int, bool);
+
+BAYSOR_INSTANTIATE_COLOR(NarrowMoleculeIndex)
+BAYSOR_INSTANTIATE_COLOR(WideMoleculeIndex)
+
+#undef BAYSOR_INSTANTIATE_COLOR
 
 } // namespace baysor

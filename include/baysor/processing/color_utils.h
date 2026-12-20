@@ -1,6 +1,7 @@
 #pragma once
 
 #include "baysor/processing/ncv_model.h"
+#include "baysor/processing/models/molecule_index.h"
 
 #include <Eigen/Dense>
 #include <algorithm>
@@ -103,6 +104,7 @@ using NcvVectorSink = std::function<void(std::int64_t first,
 /// use the model's spatial k, gene embedding and distance floor, the colours
 /// its interpolation and Lab ranges. Without a usable model every molecule
 /// gets the fallback colour. `block_size` 0: knn_block_size(spatial k).
+template<class IdxT = NarrowMoleculeIndex>
 void project_ncv_colors_streaming(
     const NcvColorModel& model,
     const Eigen::MatrixXd& pos_data,
@@ -137,6 +139,7 @@ void fill_gene_report_points(const NcvColorModel& model,
 /// The `--ncv-method full` colours of every molecule, in `pos_data` order:
 /// the NCV basis, the colour model on its anchors and the projection of every
 /// molecule.
+template<class IdxT = NarrowMoleculeIndex>
 std::vector<std::uint32_t> ncv_full_colors(
     const Eigen::MatrixXd& pos_data,
     const std::vector<int>& genes,
@@ -231,6 +234,7 @@ private:
     std::vector<std::vector<NcvAnchorCandidate>> bins_;
 };
 
+template<class IdxT = NarrowMoleculeIndex>
 NcvBasisModel fit_ncv_basis_model(
     const Eigen::MatrixXd& pos_data,
     const std::vector<int>& genes,
@@ -244,6 +248,7 @@ NcvBasisModel fit_ncv_basis_model(
     bool project_basis = true
 );
 
+template<class IdxT = NarrowMoleculeIndex>
 NcvProjectedModel fit_ncv_projected_model(
     const Eigen::MatrixXd& pos_data,
     const std::vector<int>& genes,

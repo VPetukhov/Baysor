@@ -518,7 +518,7 @@ std::vector<NcvHex> project_full_ncv(const std::string& dir, const ChunkStoreChu
         gene_sums = Eigen::MatrixXd::Zero(model.n_components, n_genes);
         gene_molecules.assign(static_cast<std::size_t>(n_genes), 0);
     }
-    project_ncv_colors_streaming(
+    project_ncv_colors_streaming<NarrowMoleculeIndex>(
         model, pos, in.data.gene, n_genes, &core_ids,
         [&](std::int64_t first, const std::vector<std::uint32_t>& block) {
             for (std::size_t j = 0; j < block.size(); ++j) {

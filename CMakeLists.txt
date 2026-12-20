@@ -413,7 +413,7 @@ if(BAYSOR_WITH_TESTS)
     # time with 64-bit molecule indices (the wide instantiations, the test
     # part of D-3). `run_cli` passes the environment on to the `baysor` child.
     add_test(NAME baysor_resume_wide
-        COMMAND baysor_tests --gtest_filter=CliResume.*:BmmHistorySummary.*:BmmAutoStop.*)
+        COMMAND baysor_tests --gtest_filter=CliResume.*:Cov5CliPreview.*:NcvFastCli.Preview*)
     set_tests_properties(baysor_resume_wide PROPERTIES TIMEOUT 900
         ENVIRONMENT "TMPDIR=${CMAKE_BINARY_DIR}/test-tmp;BAYSOR_FORCE_WIDE_INDICES=1")
 endif()

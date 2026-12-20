@@ -240,18 +240,16 @@ TEST(MoleculeIdDispatch, WideNcvMatchesNarrow) {
         for (int i = 0; i < 144; ++i) g[static_cast<std::size_t>(i)] = (i % 5) + 1;
         return g;
     }();
-    baysor_test::ScopedEnv narrow_default("BAYSOR_FORCE_WIDE_INDICES", nullptr);
-    const auto narrow_cm = baysor::neighborhood_count_matrix_subset(
+    const auto narrow_cm = baysor::neighborhood_count_matrix_subset<NarrowMoleculeIndex>(
         pts, genes, std::vector<std::int64_t>{0, 5, 130}, 6, 5);
-    const auto narrow_floor = baysor::sampled_distance_floor(pts);
-    const auto narrow_vecs = baysor::project_neighborhood_vectors(
+    const auto narrow_floor = baysor::sampled_distance_floor<NarrowMoleculeIndex>(pts);
+    const auto narrow_vecs = baysor::project_neighborhood_vectors<NarrowMoleculeIndex>(
         pts, genes, 6, Eigen::MatrixXf::Constant(3, 5, 0.5f), 5, nullptr, narrow_floor);
 
-    baysor_test::ScopedEnv guard("BAYSOR_FORCE_WIDE_INDICES", "1");   // restores narrow_default's state first
-    const auto wide_cm = baysor::neighborhood_count_matrix_subset(
+    const auto wide_cm = baysor::neighborhood_count_matrix_subset<WideMoleculeIndex>(
         pts, genes, std::vector<std::int64_t>{0, 5, 130}, 6, 5);
-    const auto wide_floor = baysor::sampled_distance_floor(pts);
-    const auto wide_vecs = baysor::project_neighborhood_vectors(
+    const auto wide_floor = baysor::sampled_distance_floor<WideMoleculeIndex>(pts);
+    const auto wide_vecs = baysor::project_neighborhood_vectors<WideMoleculeIndex>(
         pts, genes, 6, Eigen::MatrixXf::Constant(3, 5, 0.5f), 5, nullptr, wide_floor);
 
     ASSERT_EQ(narrow_cm.rows(), wide_cm.rows());

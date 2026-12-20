@@ -148,14 +148,14 @@ int cmd_preview(
         if (opts.plotting.ncv_method == "fast") {
             spdlog::info("Estimating local colors...");
             // The preview's own molecule graph (unfiltered).
-            gene_colors = fast_ncv_colors(data, std::move(pos), ncv_spatial_k, adj_list);
+            gene_colors = fast_ncv_colors<IdxT>(data, std::move(pos), ncv_spatial_k, adj_list);
             spdlog::info("Done.");
         } else if (opts.plotting.ncv_method == "full") {
             spdlog::info("Estimating local colors...");
             NcvFullOptions full_opts;
             full_opts.graph_k = opts.segmentation.cluster_graph_k;
-            gene_colors = ncv_full_colors(pos, data.gene, data.n_genes(), data.confidence,
-                                          ncv_spatial_k, full_opts);
+            gene_colors = ncv_full_colors<IdxT>(
+                pos, data.gene, data.n_genes(), data.confidence, ncv_spatial_k, full_opts);
             spdlog::info("Done.");
         }
 
