@@ -455,7 +455,7 @@ ChunkPreparation prepare_chunks(
     // The compact polygon term is charged on whole-slide pieces: a
     // multi-section run or a piece above the fitted 130 k-4.4 M ladder.
     constexpr std::int64_t kSlideFinalisationMinRows = 4'500'000;
-    model_inputs.large_piece = multi_section || largest_section_mass > kSlideFinalisationMinRows;
+    model_inputs.large_section = multi_section || largest_section_mass > kSlideFinalisationMinRows;
     // The prior cells of the chunked pieces: the snapping reads them from the
     // table geometry of the same pass.
     ChunkPriorInput prior_input;
@@ -548,8 +548,8 @@ ChunkPreparation prepare_chunks(
                 *model, tissue.n_genes, model_inputs.prior, model_inputs.prior_labels);
             min.row_bytes = model->bytes_per_row +
                             model->bytes_per_cell * cells_per_row +
-                            (model_inputs.large_piece ? model->slide_bytes_per_row : 0.0) +
-                            (model_inputs.large_piece && !model_inputs.prior
+                            (model_inputs.large_section ? model->slide_bytes_per_row : 0.0) +
+                            (model_inputs.large_section && !model_inputs.prior
                                  ? model->slide_bytes_per_cell_no_prior * cells_per_row : 0.0);
         } else {
             min.fixed_bytes = quick_need.fixed_bytes;
@@ -1040,7 +1040,7 @@ struct ChunkedRun {
     /// The report sample: a chunked run keeps one in K core rows, bounded by the
     /// report's model (its fixed block, the measured per-sample-row cost and the
     /// per-cell cost of the streamed cell table and outlines; see
-    /// kPieceWideStageModels). The cell count is the plan's predicted initial
+    /// kSectionWideStageModels). The cell count is the plan's predicted initial
     /// cells, which bounds the kept cells. A one-chunk piece writes every
     /// molecule through its finalisation, so its report is the monolith's. The
     /// NCV manifold's UMAP sample molecules always go in: the panel draws them,

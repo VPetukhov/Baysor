@@ -99,9 +99,9 @@ std::string scratch_file_name(ScratchKind kind, int id = 0);
 
 /// Remove every scratch file of the stages in `mask` from `dir` (and its
 /// `final/` subdirectory), including uncommitted `<name>.tmp` files. The
-/// `final/` directory goes when it is left empty. `piece` (non-zero) limits
-/// the piece-level files (`global-params-<id>.json`, `centres-<id>.bin`) to
-/// that piece; per-chunk files are matched for every id.
+/// `final/` directory goes when it is left empty. `section` (non-zero) limits
+/// the section-level files (`global-params-<id>.json`, `centres-<id>.bin`) to
+/// that section; per-chunk files are matched for every id.
 void remove_scratch_files(const std::string& dir, unsigned stage_mask = kScratchAll,
                           int section = 0);
 

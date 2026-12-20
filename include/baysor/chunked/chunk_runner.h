@@ -1,21 +1,21 @@
 #pragma once
 
-// Phase 2 of a chunked piece: the segmentation of one chunk in memory with the
-// piece's fitted parameters: the rows of the chunk, its confidence and graph,
+// Phase 2 of a chunked section: the segmentation of one chunk in memory with the
+// section's fitted parameters: the rows of the chunk, its confidence and graph,
 // the BMM loop, and `chunk-<id>.seg` for the stitch (next).
 //
 // A chunk run is the monolith's segmentation stage on the chunk's rows, with
-// nothing estimated that the piece already fitted:
+// nothing estimated that the section already fitted:
 //
 // - the molecules come from the store (`chunk-<id>.mol`) in the chunk's
 //   processing (Morton) order, i.e. exactly the order phase 1 used;
 // - the confidence is the stored posterior of the noise fit (`chunk-<id>.conf`);
 //   there is no neighbour search and no EM;
 // - the graph is the phase-1 unfiltered graph (`.nbr`), filtered with the
-//   piece's thresholds;
-// - the molecule clusters are the final MRF labels of the piece's fit
+//   section's thresholds;
+// - the molecule clusters are the final MRF labels of the section's fit
 //   (`chunk-<id>.labels`); there is no ICA and no MRF EM;
-// - `n_cells_init` is the chunk's share of the piece's count (`fits.json`).
+// - `n_cells_init` is the chunk's share of the section's count (`fits.json`).
 //
 // Then run_bmm_stage() runs the same segmentation and result stage as the
 // monolith (initialize_bmm_data, bmm(), make_segmentation_result(),
@@ -36,11 +36,11 @@
 //
 // Molecule record (32 bytes, in store row order):
 //   int32 local_cell (1-based, 0 = noise)
-//   int32 cluster (the MRF cluster; 0 when the piece has no molecule clustering)
+//   int32 cluster (the MRF cluster; 0 when the section has no molecule clustering)
 //   double assignment_confidence
 //   double confidence (the noise fit's posterior)
 //   uint8 core flag (1 = the row is a core molecule of this chunk)
-//   char ncv_color[7] (`#RRGGBB` of the piece's shared NCV model; zero before
+//   char ncv_color[7] (`#RRGGBB` of the section's shared NCV model; zero before
 //   the colours are applied, `#808080` for a halo row after; `kSegHasNcv` says
 //   whether a model was applied, and halo colours are informational only)
 //
@@ -57,7 +57,7 @@
 // membership.
 //
 // Expected-count entry (12 bytes, cell-major, genes ascending): int32 local
-// cell (1-based), int32 gene (0-based in the piece's gene list), float weight.
+// cell (1-based), int32 gene (0-based in the section's gene list), float weight.
 // The matrix is expected_count_matrix() of the chunk's run.
 
 #include "baysor/processing/ncv_fast.h"
@@ -121,7 +121,7 @@ static_assert(sizeof(ChunkSegExpected) == 12, "the .seg expected-count entry is 
 struct ChunkSegMeta {
     std::int64_t chunk_id = 0;
     std::int64_t section = 0;
-    std::int64_t local_id = 0;      ///< the chunk's id in its piece
+    std::int64_t local_id = 0;      ///< the chunk's id in its section
     std::int64_t flags = 0;         ///< ChunkSegFlags
     std::uint64_t fingerprint = 0;  ///< of the inputs, see chunk_seg_fingerprint()
     std::int64_t n_rows = 0;
@@ -145,7 +145,7 @@ struct ChunkSegFile : ChunkSegMeta {
     bool has_ncv() const { return (flags & kSegHasNcv) != 0; }
 };
 
-/// Read and validate the header of a `.seg` file (the first 72 bytes). Throws
+/// Read and validate the header of a `.seg` file (the first 96 bytes). Throws
 /// std::runtime_error on a missing, truncated or foreign file.
 ChunkSegMeta read_chunk_seg_meta(const std::string& path);
 
@@ -157,7 +157,7 @@ void read_chunk_seg_cells(const std::string& path, ChunkSegMeta* meta,
 
 /// Read the expected-count section of a `.seg` file (and, when `meta` is not
 /// null, its header) without loading the molecule and cell sections: the chunk
-/// finaliser writes the piece's expected layer from it.
+/// finaliser writes the section's expected layer from it.
 void read_chunk_seg_expected(const std::string& path, ChunkSegMeta* meta,
                              std::vector<ChunkSegExpected>* expected);
 
@@ -193,7 +193,7 @@ ChunkSegFile read_chunk_seg(const std::string& path);
 
 /// Writes the fast colours of `--ncv-method fast` into one chunk's `.seg`: the
 /// averaged gene coordinates of its core rows (`chunk-<id>.ncvavg`, 3 float32
-/// per core row in the store's row order) are mapped to Lab with the piece's
+/// per core row in the store's row order) are mapped to Lab with the section's
 /// fitted map and written as `#RRGGBB` into the molecule records' colour field;
 /// halo rows get `#808080`. The records are patched in place and `kSegHasNcv`
 /// is set last, so an interrupted patch leaves a `.seg` without the flag and
@@ -204,25 +204,25 @@ std::int64_t patch_chunk_seg_ncv_colors(const std::string& dir, int chunk_id,
 
 /// The options of a chunk segmentation run.
 struct ChunkSegOptions {
-    double scale = -1.0;               ///< the piece's scale (molecules per cell)
+    double scale = -1.0;               ///< the section's scale (molecules per cell)
     std::string scale_std = "25%";
     double prior_confidence = 0.2;     ///< the prior-confidence floor (psc)
     int min_molecules_per_cell = 3;
     int iters = 500;
     bool iters_auto = true;
     bool expected_counts = true;
-    /// The run asked for NCV colours (the default); a chunked piece's model is
+    /// The run asked for NCV colours (the default); a chunked section's model is
     /// either the full one (every chunk projects its own rows) or the fast one
-    /// (every chunk averages its rows over the chunk's graph, and a piece-wide
+    /// (every chunk averages its rows over the chunk's graph, and a section-wide
     /// pass fits the Lab map).
     bool ncv = true;
     /// `--resume`: keep a finished `chunk-<id>.seg` whose fingerprint matches.
     bool resume = false;
-    /// `--plot`: also write the per-gene NCV sums the whole-piece gene manifold
+    /// `--plot`: also write the per-gene NCV sums the whole-section gene manifold
     /// is built from (`chunk-<id>.ncs`).
     bool plot = false;
-    /// Segment only the chunks of this tissue piece (0 = every chunk of the
-    /// store). A run resumes piece by piece after its stitch and finalisation.
+    /// Segment only the chunks of this tissue section (0 = every chunk of the
+    /// store). A run resumes section by section after its stitch and finalisation.
     int section = 0;
     bool verbose = true;
     bool log = true;
@@ -250,10 +250,10 @@ struct ChunkSegResult {
     std::uint64_t fingerprint = 0;
 };
 
-/// Segment the chunks of the store `dir` whose piece is `options.component`
+/// Segment the chunks of the store `dir` whose section is `options.section`
 /// (all of them when it is 0), one at a time, and write `chunk-<id>.seg` next
-/// to the store files. The driver calls it once per piece. Reads
-/// `chunks.json`, `fits.json` and the piece's parameter file; throws
+/// to the store files. The driver calls it once per section. Reads
+/// `chunks.json`, `fits.json` and the section's parameter file; throws
 /// std::runtime_error on a missing fit or a resume fingerprint mismatch.
 std::vector<ChunkSegResult> segment_chunks(const std::string& dir,
                                            const ChunkSegOptions& options);

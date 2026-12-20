@@ -1,4 +1,4 @@
-// Phase 2 of a chunked piece: the segmentation of one chunk with the piece's
+// Phase 2 of a chunked section: the segmentation of one chunk with the section's
 // fitted parameters, and the per-chunk result file (see chunk_runner.h).
 
 #include "baysor/chunked/chunk_runner.h"
@@ -127,8 +127,8 @@ void check_expected_entries(const std::string& path, const ChunkSegMeta& h,
 
 /// The per-chunk fields of fits.json: `n_cells_init` and the duplicate points
 /// the confidence stage's jitter moved (the BMM loop consumes their draws). A
-/// chunk of several chunks starts from the piece's centres and its own count
-/// replaces `n_cells_init` (see segment_one); a piece of one chunk selects its
+/// chunk of several chunks starts from the section's centres and its own count
+/// replaces `n_cells_init` (see segment_one); a section of one chunk selects its
 /// cells itself, exactly as the monolith does, and this is its count.
 struct ChunkFitsFields {
     int n_cells_init = 0;
@@ -206,14 +206,13 @@ void hash_file_contents(Hasher64& h, const std::string& path) {
     }
 }
 
-/// The store files of one piece that every chunk of it shares: the parameter
-/// file with its NCV model, the centres and the digest of those files. They
-/// used to be read and hashed once per chunk, so the set-up of a chunk grew
-/// with the size of its piece (the kidney's 7.7 M centres twice per chunk).
+/// The store files of one section that every chunk of it shares: the parameter
+/// file with its NCV model, the centres and the digest of those files; they are
+/// read and hashed once per section.
 class SectionInputs {
 public:
-    /// The inputs of `component`: parsed and digested on the first chunk of the
-    /// piece, kept for the next ones.
+    /// The inputs of `section`: parsed and digested on the first chunk of the
+    /// section, kept for the next ones.
     void load(const std::string& dir, const ChunkStoreMeta& meta, int section,
               int n_cells, const ChunkSegOptions& options) {
         section_ = section;
@@ -235,8 +234,8 @@ public:
         for (const auto& c : meta.sections) {
             if (c.id == section) is_3d_ = c.is_3d;
         }
-        // The piece's files (the parameter file, its NCV model and, when the
-        // piece selected them, the centres) are hashed once per piece.
+        // The section's files (the parameter file, its NCV model and, when the
+        // section selected them, the centres) are hashed once per section.
         Hasher64 hasher;
         hash_file_contents(hasher, path);
         hash_file_contents(hasher, global_params_ncv_path(path));
@@ -282,7 +281,7 @@ std::uint64_t chunk_seg_fingerprint(const std::string& dir, const ChunkStoreMeta
     h.update(&fits_fields.nbr_digest, sizeof(fits_fields.nbr_digest));
     h.update(&fits_fields.confidence_digest, sizeof(fits_fields.confidence_digest));
     h.update(&fits_fields.labels_digest, sizeof(fits_fields.labels_digest));
-    // The piece's files, digested once when the piece's inputs were loaded.
+    // The section's files, digested once when the section's inputs were loaded.
     h.update(&section_files_digest, sizeof(section_files_digest));
 
     const std::int64_t n_genes = static_cast<std::int64_t>(params.params.genes.size());
@@ -330,7 +329,7 @@ using IdxT = NarrowMoleculeIndex;
 using NcvHex = std::array<char, 7>;
 
 /// The chunk's rows in their processing order, the phase-1 core flags, the
-/// piece's centres among the rows and the graph the segmentation uses.
+/// section's centres among the rows and the graph the segmentation uses.
 struct ChunkInputs {
     MoleculeData data;
     std::vector<std::uint8_t> core;
@@ -342,8 +341,8 @@ struct ChunkInputs {
     std::int64_t n() const { return data.n_molecules(); }
 };
 
-/// Step 1: the chunk's rows, its fitted confidence and the piece's MRF labels
-/// (both in the store's order), the chunk's processing order, the piece's
+/// Step 1: the chunk's rows, its fitted confidence and the section's MRF labels
+/// (both in the store's order), the chunk's processing order, the section's
 /// centres among its rows and the graph built from the phase-1 edges.
 ChunkInputs load_chunk_inputs(const std::string& dir, const ChunkStore& store,
                               const ChunkStoreChunk& chunk,
@@ -377,7 +376,7 @@ ChunkInputs load_chunk_inputs(const std::string& dir, const ChunkStore& store,
     in.core = std::move(edge_file.core);
     result->core_rows = static_cast<std::int64_t>(std::count_if(
         in.core.begin(), in.core.end(), [](std::uint8_t c) { return c != 0; }));
-    // The piece's initial cells (a piece of several chunks): the chunk's rows
+    // The section's initial cells (a section of several chunks): the chunk's rows
     // that are centres of the monolith's selection, by input row, with their
     // rank (the order of the monolith's initial cells).
     std::vector<std::int64_t> centre_rank;
@@ -397,8 +396,8 @@ ChunkInputs load_chunk_inputs(const std::string& dir, const ChunkStore& store,
     // written in the store's row order and nothing maps back to the input.
     std::vector<std::int64_t>().swap(in.data.input_row);
 
-    // The fitted confidence and the piece's final MRF labels, both in the
-    // store's row order. A piece without molecule clustering has no .labels.
+    // The fitted confidence and the section's final MRF labels, both in the
+    // store's row order. A section without molecule clustering has no .labels.
     in.data.confidence =
         read_pod_file<double>(chunk_confidence_path(dir, chunk.id), ScratchKind::ChunkConfidence,
                               n, "confidence");
@@ -428,7 +427,7 @@ ChunkInputs load_chunk_inputs(const std::string& dir, const ChunkStore& store,
     }
 
     // The graph: the unfiltered phase-1 edges, filtered and weighted with the
-    // piece's thresholds in the chunk's normalised units (ratio 1 for a piece
+    // section's thresholds in the chunk's normalised units (ratio 1 for a section
     // that fits one chunk, so that case is the monolith's graph bitwise).
     AdjacencyResult<IdxT> edges;
     edges.edge_src = std::move(edge_file.src);
@@ -441,7 +440,7 @@ ChunkInputs load_chunk_inputs(const std::string& dir, const ChunkStore& store,
 }
 
 /// Step 2 (fast colours): average the gene coordinates over the chunk's graph
-/// with the piece's calibrated number of rounds and write the core rows to
+/// with the section's calibrated number of rounds and write the core rows to
 /// `chunk-<id>.ncvavg` in the store's row order.
 void average_fast_colours(const std::string& dir, const ChunkStoreChunk& chunk,
                           const NcvColorModel& model, const ChunkInputs& in, bool log,
@@ -496,9 +495,9 @@ void average_fast_colours(const std::string& dir, const ChunkStoreChunk& chunk,
     }
 }
 
-/// Step 2 (full colours): project the piece's fixed model on the chunk's core
+/// Step 2 (full colours): project the section's fixed model on the chunk's core
 /// molecules, a block of molecules at a time. With `plot`, also accumulate and
-/// write the per-gene sums of the report's whole-piece manifold.
+/// write the per-gene sums of the report's whole-section manifold.
 std::vector<NcvHex> project_full_ncv(const std::string& dir, const ChunkStoreChunk& chunk,
                                      const NcvColorModel& model, const ChunkInputs& in,
                                      bool plot, double* seconds) {
@@ -673,15 +672,15 @@ ChunkSegResult segment_one(const std::string& dir, const ChunkStore& store,
     }
 
     // The segmentation stage, exactly the calls of the monolith after its
-    // graph stage; the parameters the piece fitted replace the estimates. The
+    // graph stage; the parameters the section fitted replace the estimates. The
     // chunk's random stream starts where a separate run's does, so a .seg does
     // not depend on the chunks before it: reset it after the state is built
     // and consume the duplicate-point jitter draws the monolith's confidence
     // stage made before its loop.
     BmmStageParams stage_params;
-    // The chunk's initial cells: the piece's centres among its rows (their
-    // count is the chunk's `n_cells_init`), or the piece's own count for a
-    // piece that selected no centres (one chunk, exactly as the monolith).
+    // The chunk's initial cells: the section's centres among its rows (their
+    // count is the chunk's `n_cells_init`), or the section's own count for a
+    // section that selected no centres (one chunk, exactly as the monolith).
     stage_params.n_cells = in.centre_ids.empty() ? params.n_cells
                                                  : static_cast<int>(in.centre_ids.size());
     stage_params.scale = params.scale;
@@ -692,7 +691,7 @@ ChunkSegResult segment_one(const std::string& dir, const ChunkStore& store,
     stage_params.iters_auto = options.iters_auto;
     stage_params.expected_counts = options.expected_counts;
     stage_params.verbose = options.verbose;
-    // A one-chunk piece logs the monolith's stage lines; a cut piece logs the
+    // A one-chunk section logs the monolith's stage lines; a cut section logs the
     // runner's per-chunk lines instead.
     stage_params.log = monolith_log;
     SegmentationResult seg = run_bmm_stage<N, IdxT>(
@@ -727,7 +726,7 @@ ChunkSegResult segment_one(const std::string& dir, const ChunkStore& store,
             "Stopping before writing the segmentation outputs.");
     }
     // The per-chunk convergence trace of the HTML report (the report sums the
-    // chunks' traces; a one-chunk piece gets the monolith's trace exactly).
+    // chunks' traces; a one-chunk section gets the monolith's trace exactly).
     try {
         ChunkReportTrace trace;
         trace.n_components = seg.n_components_trace;
@@ -737,11 +736,11 @@ ChunkSegResult segment_one(const std::string& dir, const ChunkStore& store,
         spdlog::warn("Chunk {}: cannot write the report convergence trace: {}", chunk.id, e.what());
     }
 
-    // The shared NCV colour of the piece, projected for this chunk's core
-    // molecules with the piece's fixed model (`--ncv-method full`). It runs
+    // The shared NCV colour of the section, projected for this chunk's core
+    // molecules with the section's fixed model (`--ncv-method full`). It runs
     // after the loop, as in the monolith (the loop owns the position matrix
     // and hands it back); the fast colours averaged the gene coordinates
-    // before the loop and take the piece-wide Lab map later.
+    // before the loop and take the section-wide Lab map later.
     std::vector<NcvHex> ncv_colors;
     if (has_ncv_model && !params.params.ncv->fast) {
         stage.emplace("ncv projection", chunk.section, chunk.id, n);
@@ -932,8 +931,8 @@ std::vector<ChunkSegResult> segment_chunks(const std::string& dir,
     const ChunkStoreMeta& meta = store.meta();
     const std::map<int, ChunkFitsFields> chunk_fits_fields = read_chunk_fits_fields(dir);
     SectionInputs section;
-    // The chunks this call segments (one piece) and their local numbering: the
-    // finalisation numbers a piece's chunks the same way.
+    // The chunks this call segments (one section) and their local numbering: the
+    // finalisation numbers a section's chunks the same way.
     std::size_t n_section_chunks = 0;
     for (const auto& c : meta.chunks) {
         if (options.section == 0 || c.section == options.section) ++n_section_chunks;
@@ -971,8 +970,8 @@ std::vector<ChunkSegResult> segment_chunks(const std::string& dir,
         const ChunkStoreChunk& chunk = meta.chunks[ci];
         if (options.section > 0 && chunk.section != options.section) continue;
         run_control::throw_if_stopped();
-        // The piece's own files are read and digested once per piece, not
-        // once per chunk (the set-up used to grow with the piece's size).
+        // The section's own files are read and digested once per section, not
+        // once per chunk (the set-up used to grow with the section's size).
         const auto fields = chunk_fits_fields.find(chunk.id);
         if (fields == chunk_fits_fields.end()) {
             throw std::runtime_error("chunk runner: fits.json has no n_cells_init for "
