@@ -696,78 +696,23 @@ static PriorFigures chunk_prior_figures(const ChunkSectionTable& table,
                                      opts.prior.min_molecules_per_segment, total);
 }
 
-/// The box of one component's stored molecules, for the prior diagnostics.
-static std::string chunk_prior_bbox(const ChunkStoreMeta& store, int section_id,
-                                    bool is_3d) {
-    const MoleculeBox* box = nullptr;
+/// The box of one section's stored molecules, for the prior diagnostics.
+static const MoleculeBox* chunk_prior_box(const ChunkStoreMeta& store, int section_id) {
     if (section_id >= 0 && static_cast<std::size_t>(section_id) <
-                                 store.section_bounds.size() &&
+                               store.section_bounds.size() &&
         store.section_bounds[static_cast<std::size_t>(section_id)].valid) {
-        box = &store.section_bounds[static_cast<std::size_t>(section_id)];
-    } else if (store.molecule_bounds.valid) {
-        box = &store.molecule_bounds;
+        return &store.section_bounds[static_cast<std::size_t>(section_id)];
     }
-    return box != nullptr ? format_molecule_bbox(*box, is_3d) : std::string();
+    return store.molecule_bounds.valid ? &store.molecule_bounds : nullptr;
 }
 
-/// The prior checks of docs/run.md for a single-piece chunked run: the load
-/// lines, the diagnostics line with the molecule box and the coverage error,
-/// from the molecules of the tables pass (`store`: the stored molecules) and
-/// the store's component tables. The pieces above the cap are every piece of
-/// the dataset, so these are the run's numbers.
-void check_chunked_prior(const ChunkStoreMeta& store, const ChunkPreparation& chunk_work,
-                         const RunOptions& opts) {
-    if (!prior_has_labels(opts.prior)) return;
-    const std::int64_t total = std::accumulate(
-        store.sections.begin(), store.sections.end(), std::int64_t{0},
-        [](std::int64_t n, const ChunkStoreSection& c) { return n + c.n_molecules; });
-    const ChunkSectionTable* table =
-        chunk_work.tables.sections.empty() ? nullptr : &chunk_work.tables.sections.front();
-    const PriorFigures figures = table != nullptr
-        ? chunk_prior_figures(*table, opts, total)
-        : PriorFigures{};
-    const bool is_3d = store.sections.size() == 1 && store.sections.front().is_3d;
-    const std::string extent = chunk_prior_bbox(store, 1, is_3d);
-    const MoleculeBox* box = !store.section_bounds.empty() &&
-                                     store.section_bounds.size() > 1 &&
-                                     store.section_bounds[1].valid
-                                 ? &store.section_bounds[1]
-                                 : &store.molecule_bounds;
-    if (opts.prior.type == PriorInputType::Column && table != nullptr) {
-        // The loader's lines: the labels present before the segment size filter
-        // and the molecules with no label at all.
-        std::int64_t labelled_rows = 0;
-        for (const std::int64_t count : table->prior_counts) labelled_rows += count;
-        const std::int64_t unassigned = total - labelled_rows;
-        if (unassigned == 0) {
-            spdlog::warn("No unassigned molecules found in the prior segmentation. Did you "
-                         "specify the unassigned label correctly ('{}')?",
-                         opts.prior.unassigned_label);
-        }
-        spdlog::info("Parsed {} prior segments ({} unassigned molecules)",
-                     table->prior_names.size(), unassigned);
-    } else if (opts.prior.type == PriorInputType::Image && table != nullptr) {
-        if (box != nullptr && box->valid && table->image_window.full_width > 0) {
-            spdlog::info("Prior image '{}': mask {}x{} px; molecules span "
-                         "x=[{:.4g}, {:.4g}], y=[{:.4g}, {:.4g}]",
-                         opts.prior.path, table->image_window.full_width,
-                         table->image_window.full_height, box->x_min, box->x_max,
-                         box->y_min, box->y_max);
-        }
-        if (chunk_work.tables.image_multi_label) {
-            std::int64_t assigned = 0;
-            for (const std::int64_t count : table->prior_counts) assigned += count;
-            spdlog::info("{}/{} molecules overlap a prior segment", assigned, total);
-        }
-    }
-    log_prior_diagnostics(opts.prior.type, figures, extent);
-    check_prior_coverage(figures, opts.segmentation.scale, opts.molecules.ignore_input_errors);
-}
-
-/// The prior check of a multi-piece run, per piece: a piece whose prior covers
-/// less than 1 % of its molecules fails its own dataset-level check; the others
-/// are segmented and written and the failed piece is reported in run_info.json.
-std::map<int, std::string> check_chunked_prior_per_section(
+/// The prior checks of docs/run.md for every tissue section: the loader lines,
+/// the diagnostics line with the molecule box and the coverage error, from the
+/// molecules of the tables pass (`store`: the stored molecules) and the store's
+/// section tables. A section whose prior covers too little is returned as a
+/// failure; a single-section run throws it, a multi-section run marks the
+/// section failed and writes the others.
+static std::map<int, std::string> check_chunked_prior_sections(
     const ChunkStoreMeta& store, const ChunkPreparation& chunk_work, const RunOptions& opts) {
     std::map<int, std::string> failures;
     if (!prior_has_labels(opts.prior)) return failures;
@@ -786,16 +731,48 @@ std::map<int, std::string> check_chunked_prior_per_section(
             total = 0;
             for (const std::int64_t count : table.prior_counts) total += count;
         }
+        const MoleculeBox* box = chunk_prior_box(store, table.section);
+        if (opts.prior.type == PriorInputType::Column) {
+            // The loader's lines: the labels present before the segment size
+            // filter and the molecules with no label at all.
+            std::int64_t labelled_rows = 0;
+            for (const std::int64_t count : table.prior_counts) labelled_rows += count;
+            const std::int64_t unassigned = total - labelled_rows;
+            if (unassigned == 0) {
+                spdlog::warn("No unassigned molecules found in the prior segmentation. Did you "
+                             "specify the unassigned label correctly ('{}')?",
+                             opts.prior.unassigned_label);
+            }
+            spdlog::info("Parsed {} prior segments ({} unassigned molecules)",
+                         table.prior_names.size(), unassigned);
+        } else if (opts.prior.type == PriorInputType::Image) {
+            if (box != nullptr && box->valid && table.image_window.full_width > 0) {
+                spdlog::info("Prior image '{}': mask {}x{} px; molecules span "
+                             "x=[{:.4g}, {:.4g}], y=[{:.4g}, {:.4g}]",
+                             opts.prior.path, table.image_window.full_width,
+                             table.image_window.full_height, box->x_min, box->x_max,
+                             box->y_min, box->y_max);
+            }
+            if (chunk_work.tables.image_multi_label) {
+                std::int64_t assigned = 0;
+                for (const std::int64_t count : table.prior_counts) assigned += count;
+                spdlog::info("{}/{} molecules overlap a prior segment", assigned, total);
+            }
+        }
         const PriorFigures figures = chunk_prior_figures(table, opts, total);
         log_prior_diagnostics(opts.prior.type, figures,
-                              chunk_prior_bbox(store, table.section, is_3d));
+                              box != nullptr ? format_molecule_bbox(*box, is_3d)
+                                             : std::string());
         try {
-            check_prior_coverage(figures, opts.segmentation.scale, opts.molecules.ignore_input_errors);
+            check_prior_coverage(figures, opts.segmentation.scale,
+                                 opts.molecules.ignore_input_errors);
         } catch (const InputValidationError& e) {
             failures[table.section] = e.what();
-            spdlog::error("Section {}/{} failed during loading the prior segmentation: {} (this "
-                          "check was applied to tissue section {} alone.)", table.section,
-                          n_sections, e.what(), table.section);
+            if (n_sections > 1) {
+                spdlog::error("Section {}/{} failed during loading the prior segmentation: {} "
+                              "(this check was applied to tissue section {} alone.)",
+                              table.section, n_sections, e.what(), table.section);
+            }
         }
     }
     return failures;
@@ -1485,22 +1462,22 @@ struct ChunkedRun {
         release_reader_memory();
         release_free_heap();
         create_runs();
-        if (split) {
-            // The prior checks per piece in a multi-piece run: a piece that
-            // covers less than 1 % of its molecules fails its own check; the
-            // others are written and the failed piece is reported.
-            const auto failures =
-                check_chunked_prior_per_section(store, chunk_work, opts);
-            for (const auto& [c, message] : failures) mark_failed(c, message);
-            if (!failures.empty() && failures.size() == runs.size()) {
-                spdlog::error("Every section failed a check of its input; nothing is merged.");
-                return 1;
+        {
+            const auto failures = check_chunked_prior_sections(store, chunk_work, opts);
+            if (split) {
+                // A section that covers less than 1 % of its molecules fails
+                // its own check; the others are written and the failed section
+                // is reported in run_info.json.
+                for (const auto& [c, message] : failures) mark_failed(c, message);
+                if (!failures.empty() && failures.size() == runs.size()) {
+                    spdlog::error("Every section failed a check of its input; nothing is merged.");
+                    return 1;
+                }
+            } else if (!failures.empty()) {
+                // A prior that covers almost no molecule stops the run here,
+                // before the fits.
+                throw InputValidationError(failures.begin()->second);
             }
-        } else {
-            // The prior checks docs/run.md promises for every run with a prior,
-            // on the numbers of the tables pass: a prior that covers almost no
-            // molecule stops the run here, before the fits.
-            check_chunked_prior(store, chunk_work, opts);
         }
 
         fit_sections();
