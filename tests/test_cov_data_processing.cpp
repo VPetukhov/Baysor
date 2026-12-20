@@ -543,14 +543,7 @@ TEST(Cov3Data_Initialization, CellCenters2DUsesIsotropicCovarianceWithConfidence
 
     ASSERT_EQ(init.centers.rows(), 3);
     ASSERT_EQ(init.centers.cols(), 2);
-    EXPECT_EQ(init.covs.size(), 3u);
     ASSERT_EQ(init.assignment.size(), 10u);
-
-    // scale > 0 => every covariance is exactly scale^2 * I.
-    const Eigen::Matrix2d expected_cov = Eigen::Matrix2d::Identity() * scale * scale;
-    for (const auto& cov : init.covs) {
-        EXPECT_TRUE(cov.isApprox(expected_cov, 1e-15));
-    }
 
     // Centers: one low-sum molecule from group A, another A molecule, and the
     // max-sum molecule of group B (index 8 — index 9 has low confidence).
@@ -567,7 +560,6 @@ TEST(Cov3Data_Initialization, CellCentersUniformlyWithOneClusterReturnsOneCenter
     auto init = baysor::cell_centers_uniformly<2>(pos, /*n_clusters=*/1, nullptr, 1.0);
     EXPECT_EQ(init.centers.rows(), 1);
     EXPECT_EQ(init.centers.cols(), 2);
-    EXPECT_EQ(init.covs.size(), 1u);
     ASSERT_EQ(init.assignment.size(), 4u);
     for (int a : init.assignment) EXPECT_EQ(a, 1);
 }
@@ -585,7 +577,6 @@ TEST(Cov3Data_Initialization, CellCentersDegenerateWhenAllConfidencesAreLow) {
 
     EXPECT_EQ(init.centers.rows(), 0);
     EXPECT_EQ(init.centers.cols(), 2);
-    EXPECT_TRUE(init.covs.empty());
     ASSERT_EQ(init.assignment.size(), 4u);
     for (int a : init.assignment) EXPECT_EQ(a, 1);
 }
@@ -751,7 +742,7 @@ void check_initialize_bmm_data_hand_over() {
     ASSERT_EQ(bm.position_data.cols(), pos.cols());
     EXPECT_EQ(std::memcmp(bm.position_data.data(), pos.data(), sizeof(double) * pos.size()), 0);
     EXPECT_EQ(bm.assignment, ref.assignment);
-    EXPECT_EQ(bm.n_components(), static_cast<int>(ref.covs.size()));
+    EXPECT_EQ(bm.n_components(), static_cast<int>(ref.centers.rows()));
 }
 
 TEST(Cov3Data_Initialization, InitializeBmmDataHandsOverPositionsAndAssignment) {

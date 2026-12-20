@@ -18,7 +18,6 @@ template<int N>
 struct InitialParams {
     using Mat = Eigen::Matrix<double, N, N>;
     Eigen::MatrixXd centers;             // n_cells x N
-    std::vector<Mat> covs;               // per-cell covariance
     std::vector<int> assignment;          // per-molecule initial cell ID
 };
 

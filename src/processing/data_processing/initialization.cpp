@@ -192,14 +192,8 @@ InitialParams<N> cell_centers_uniformly(
             static_cast<int>(knn.idx_row(i)[0]) + 1;  // 1-based
     }
 
-    // Isotropic covariances: scale^2 * Identity. Production always has a
-    // positive scale (main.cpp and the chunk runner take it from the data or
-    // the piece), so a per-cluster sample covariance is never estimated.
-    std::vector<Mat> covs(n_clusters, Mat::Identity() * (scale * scale));
-
     InitialParams<N> result;
     result.centers = center_mat.transpose();  // n_clusters x N
-    result.covs    = std::move(covs);
     result.assignment = std::move(cluster_labels);
     return result;
 }
@@ -249,7 +243,7 @@ BmmData<N> initialize_bmm_data(
     auto init = cell_centers_uniformly<N>(pos, n_cells_init, conf_ptr, scale,
                                                initial_center_ids);
 
-    int actual_n_cells = static_cast<int>(init.covs.size());
+    const int actual_n_cells = static_cast<int>(init.centers.rows());
 
     // noise_position_density = pdf of N(0, scale^2 * I) at (3*scale, ..., 3*scale)
     // = 1 / ((2π*scale^2)^(N/2)) * exp(-0.5 * N * 9)
@@ -267,7 +261,8 @@ BmmData<N> initialize_bmm_data(
 
     for (int ci = 0; ci < actual_n_cells; ++ci) {
         Eigen::Matrix<double, N, 1> center = init.centers.row(ci).transpose();
-        MvNormal<N> pos_params(center, init.covs[ci]);
+        using Mat = Eigen::Matrix<double, N, N>;
+        MvNormal<N> pos_params(center, Mat::Identity() * (scale * scale));
 
         // Components start with empty composition counts: pdf() is uniform
         // until the first M-step.
