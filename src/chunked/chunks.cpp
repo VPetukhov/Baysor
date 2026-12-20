@@ -2429,6 +2429,12 @@ ChunkMinMemoryLimit chunk_min_memory_limit(std::int64_t min_rows, double cells_p
     return out;
 }
 
+/// The most sample rows the report keeps, whatever the limit.
+constexpr std::int64_t kReportSampleCap = 6'000'000;
+/// The least, so that a tight limit still reports the data (the cell and
+/// polygon parts are streamed and do not grow with the sample).
+constexpr std::int64_t kReportSampleFloor = 500'000;
+
 std::int64_t report_sample_stride_for(double memory_limit, std::int64_t core_molecules,
                                       std::int64_t cells, std::int64_t n_genes,
                                       bool one_section_one_chunk) {
@@ -2442,12 +2448,6 @@ std::int64_t report_sample_stride_for(double memory_limit, std::int64_t core_mol
 }
 
 namespace {
-
-/// The most sample rows the report keeps, whatever the limit.
-constexpr std::int64_t kReportSampleCap = 6'000'000;
-/// The least, so that a tight limit still reports the data (the cell and
-/// polygon parts are streamed and do not grow with the sample).
-constexpr std::int64_t kReportSampleFloor = 500'000;
 
 /// The report sample rows for a scope with `core` rows, `cells` cells and the
 /// run's memory limit: ceil(core / stride), with the run's one stride rule.
