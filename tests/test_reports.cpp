@@ -1832,6 +1832,31 @@ TEST(Reports, SampledInsetsUseTheCompleteWindowRows) {
     }
 }
 
+// REPORT3-1: a sampled report has only the inset windows' outlines; the
+// overview must not draw them as if they were the whole tissue.
+TEST(Reports, SampledReportOverviewHasNoOutlineLayer) {
+    const Synthetic s = make_synthetic(true, 7, 400, 300);
+    auto in = run_inputs(s);
+    in.polygons = nullptr;
+    in.polygon_loader = [&](const std::vector<baysor::BBox>&, baysor::PolygonCollection& out) {
+        out = s.polygons;
+    };
+    in.molecule_weight = 10.0;
+    in.total_molecules = static_cast<std::int64_t>(s.data.n_molecules()) * 10;
+    const auto out = baysor::generate_report(in);
+    const std::string ds = report_tab(out, "tab-dataset");
+    const std::size_t ov = ds.find("id=\"ds-overview\"");
+    const std::size_t insets = ds.find("id=\"ds-insets\"");
+    ASSERT_NE(ov, std::string::npos);
+    ASSERT_NE(insets, std::string::npos);
+    EXPECT_GT(insets, ov);
+    const std::string overview = ds.substr(ov, insets - ov);
+    EXPECT_EQ(overview.find("class=\"poly"), std::string::npos) << overview.substr(0, 400);
+    EXPECT_EQ(overview.find("data-g=\"poly\""), std::string::npos);
+    const std::string inset_html = ds.substr(insets);
+    EXPECT_NE(inset_html.find("<path d="), std::string::npos);
+}
+
 // A window above the per-window cap says how many of its molecules it draws.
 TEST(Reports, CappedInsetCaptionSaysHowManyAreDrawn) {
     const Synthetic s = make_synthetic();
