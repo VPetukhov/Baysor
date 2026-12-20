@@ -384,7 +384,7 @@ FinalChunkStats finalize_one_chunk(const std::string& dir, const ChunkStoreChunk
     double t_load = 0, t_rows = 0, t_cells = 0, t_counts = 0, t_expected = 0, t_polygons = 0;
     MoleculeData data = ChunkStore(dir).load_chunk(chunk.id);
     ChunkSegFile seg = read_chunk_seg(chunk_seg_path(dir, chunk.id));
-    const std::vector<std::int32_t> fin =
+    std::vector<std::int32_t> fin =
         read_chunk_fin(dir, chunk.id, seg.n_rows, stitch_fingerprint);
     const std::vector<std::int32_t> map =
         read_chunk_map(dir, chunk.id, seg.n_cells, stitch_fingerprint);
@@ -538,10 +538,10 @@ FinalChunkStats finalize_one_chunk(const std::string& dir, const ChunkStoreChunk
     release_free_heap();
 
     // The polygons of the cells this chunk keeps. Molecules with another
-    // chunk's kept cell are left out of the hulls here.
-    std::vector<int> poly_assign(fin.size(), 0);
-    for (std::size_t i = 0; i < fin.size(); ++i) {
-        if (fin[i] >= g_first && fin[i] <= g_last) poly_assign[i] = fin[i];
+    // chunk's kept cell are left out of the hulls here; the labels are
+    // rewritten in place so the copy is not held next to them.
+    for (std::int32_t& g : fin) {
+        if (g < g_first || g > g_last) g = 0;
     }
     const bool parquet = options.output_style == OutputStyle::Parquet;
     if (parquet || options.polygon_format != PolygonFormat::None || options.plot) {
@@ -557,8 +557,8 @@ FinalChunkStats finalize_one_chunk(const std::string& dir, const ChunkStoreChunk
         const bool polygons_ok = run_optional_output_stage(
             "polygons", "cell polygons", "The polygon files are not written.", [&]() {
         PolygonStack stack = boundary_polygons_auto<NarrowMoleculeIndex>(
-            pos, poly_assign, /*estimate_per_z=*/is_3d,
-            /*verbose=*/options.log && n_chunks == 1,
+            pos, fin, /*estimate_per_z=*/is_3d,
+            /*verbose=*/n_chunks == 1,
             options.max_z_slices, options.polygon_style,
             z_breaks.empty() ? nullptr : &z_breaks);
         const PolygonCollection& joined = stack.front().second;
