@@ -32,8 +32,6 @@ void install_signal_handling();
 /// that reach a safe point within seconds).
 void set_deferrable(bool deferrable);
 
-bool stop_requested();
-int stop_signal();
 
 /// Throws RunInterrupted when a signal asked the run to stop at the next safe
 /// point (see set_deferrable()).

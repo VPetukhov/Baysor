@@ -44,7 +44,6 @@ enum class ScratchKind : int {
     SectionCentres,
     SectionParams,
     SectionNcvModel,
-    SectionTrajectory,
     SectionFits,
     // stitch
     ChunkFin,
@@ -114,7 +113,6 @@ static_assert(sizeof(ScratchPrefix) == 16, "the scratch prefix is 16 bytes");
 /// The prefix of `kind` (throws when the kind is a JSON file).
 ScratchPrefix make_scratch_prefix(ScratchKind kind);
 /// Write the prefix of `kind` (throws when the kind is a JSON file).
-void write_scratch_prefix(std::ostream& out, ScratchKind kind);
 /// Read and validate the prefix of `kind`: a foreign magic names the file and
 /// its kind; another version gives the one "written by another build" message.
 void read_scratch_prefix(std::istream& in, ScratchKind kind, const std::string& path);
@@ -190,7 +188,6 @@ public:
         return h;
     }
     /// Read the header into `out` after the checked prefix.
-    void read_header(ScratchKind kind, void* out, std::size_t bytes);
     void read(void* data, std::size_t bytes, const char* what);
     template <class T>
     T get(const char* what) {
@@ -208,7 +205,6 @@ public:
     }
     /// Throw when bytes remain after the expected payload.
     void expect_end(const char* what);
-    std::ifstream& stream() { return in_; }
     const std::string& path() const { return path_; }
     std::int64_t bytes() const;
 

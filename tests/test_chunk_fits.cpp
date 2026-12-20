@@ -773,10 +773,10 @@ TEST(MrfChunks, SingleChunkMatchesMonolithTrajectoryLabelsAndMatrix) {
     ASSERT_EQ(fit.chunks.size(), 1u);
 
     expect_trajectory_bitwise(chunk_trajectory, monolith_trajectory, "single chunk trajectory");
-    // E-13: the fit records no trajectory in the piece's parameters.
+    // E-13: the fit records no trajectory in the section's parameters.
     const std::string params_path = chunk_section_params_path(fixture.store, 1);
-    EXPECT_FALSE(read_global_params(params_path).cluster_profiles.has_value());
-    EXPECT_FALSE(std::filesystem::exists(global_params_trajectory_path(params_path)));
+    EXPECT_EQ(baysor_test::read_text_file(params_path).find("cluster_profiles"),
+              std::string::npos);
     EXPECT_EQ(fit.profile_iterations, static_cast<int>(monolith_trajectory.size()));
     expect_labels_match(fixture.store, fit.chunks.front().chunk_id, mono.data,
                         expected.assignment);

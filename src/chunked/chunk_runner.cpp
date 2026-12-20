@@ -547,7 +547,6 @@ void write_chunk_seg(const std::string& dir, const ChunkStoreChunk& chunk, const
                      const SegmentationResult& seg, const std::vector<NcvHex>& ncv_colors,
                      std::uint64_t fingerprint, ChunkSegResult* result) {
     const std::int64_t n = in.n();
-    const bool has_z = in.data.is_3d();
     const bool has_lifespan = !seg.cell_lifespan.empty();
     const bool has_ac = !seg.assignment_confidence.empty();
     const bool has_cell_cluster = !seg.cluster_per_cell.empty();
@@ -583,7 +582,7 @@ void write_chunk_seg(const std::string& dir, const ChunkStoreChunk& chunk, const
     meta.n_genes = in.data.n_genes();
     meta.n_expected = seg.expected_counts ? count_matrix_nnz(*seg.expected_counts) : 0;
     meta.n_core = result->core_rows;
-    meta.flags = (has_z ? kSegHasZ : 0) | (in.has_labels ? kSegHasCluster : 0) |
+    meta.flags = (in.has_labels ? kSegHasCluster : 0) |
                  (seg.expected_counts ? kSegHasExpectedCounts : 0) |
                  (has_lifespan ? kSegHasLifespan : 0) |
                  (has_ac ? kSegHasAssignmentConfidence : 0) |
@@ -625,7 +624,7 @@ void write_chunk_seg(const std::string& dir, const ChunkStoreChunk& chunk, const
 template <int N>
 ChunkSegResult segment_one(const std::string& dir, const ChunkStore& store,
                            const ChunkStoreChunk& chunk, const ChunkParamsInput& params,
-                           const std::vector<SectionCentre>& centres, bool is_3d,
+                           const std::vector<SectionCentre>& centres,
                            int jittered_points, const ChunkSegOptions& options,
                            bool monolith_log, std::uint64_t fingerprint) {
     ChunkSegResult result;
@@ -909,11 +908,7 @@ ChunkSegFile read_chunk_seg(const std::string& path) {
     if (!in) throw std::runtime_error("chunk runner: cannot open '" + path + "'");
     ChunkSegFile out;
     static_cast<ChunkSegMeta&>(out) = read_seg_header(in, path);
-    {
-        std::vector<ChunkSegMolecule> molecules;
-        read_records(in, path, kSegHeaderBytes, out.n_rows, &molecules);
-        out.molecules = std::move(molecules);
-    }
+    read_records(in, path, kSegHeaderBytes, out.n_rows, &out.molecules);
     read_records(in, path, seg_cell_offset(out), out.n_cells, &out.cells);
     read_records(in, path, seg_expected_offset(out), out.n_expected, &out.expected);
     check_expected_entries(path, out, out.expected);
@@ -1039,7 +1034,6 @@ std::vector<ChunkSegResult> segment_chunks(const std::string& dir,
             }
         }
 
-        release_free_heap();
         if (options.log) {
             spdlog::info("Chunk {}/{} (section {}, {} rows: {} core + {} halo): segmenting with "
                          "the section's parameters ({} initial cells, {}).",
@@ -1052,11 +1046,11 @@ std::vector<ChunkSegResult> segment_chunks(const std::string& dir,
         const bool monolith_log = options.log && n_section_chunks == 1;
         if (section.is_3d()) {
             result = segment_one<3>(dir, store, chunk, params, section.section_centres(),
-                                    section.is_3d(), fields->second.jittered_points, options,
+                                    fields->second.jittered_points, options,
                                     monolith_log, fingerprint);
         } else {
             result = segment_one<2>(dir, store, chunk, params, section.section_centres(),
-                                    section.is_3d(), fields->second.jittered_points, options,
+                                    fields->second.jittered_points, options,
                                     monolith_log, fingerprint);
         }
         if (options.log) {

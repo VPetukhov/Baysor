@@ -1,6 +1,5 @@
-// Global parameters of a tissue piece (the chunked run's fit files): the noise
-// posterior and the graph thresholds are reproducible from the file, which
-// also stores the MRF profile trajectory.
+// Global parameters of a tissue section (the chunked run's fit files): the
+// noise posterior and the graph thresholds are reproducible from the file.
 #include <gtest/gtest.h>
 
 #include "baysor/processing/global_params.h"
@@ -120,7 +119,7 @@ TEST(GlobalParamsGraph, RecordedThresholdsRebuildTheSameGraphBitwise) {
     }
 }
 
-TEST(GlobalParamsIo, JsonAndTrajectoryRoundTripIncludesTheVersion) {
+TEST(GlobalParamsIo, JsonRoundTripIncludesTheVersion) {
     baysor_test::TempDir tmp("global_params");
     const std::string path = tmp.file("params.json");
 
@@ -136,19 +135,8 @@ TEST(GlobalParamsIo, JsonAndTrajectoryRoundTripIncludesTheVersion) {
     params.noise = baysor::NoiseParams{1.25, 0.4, 9.5, 2.0, 700.5, 1000.0, 0.7, 8.0};
     params.graph = baysor::GraphParams{-0.375, 0.0125, 84.0};
 
-    baysor::ProfileTrajectory trajectory;
-    trajectory.gene_names = params.genes;
-    Eigen::MatrixXd first(2, 3);
-    first << 0.1, 0.2, 0.7,
-             0.6, 0.3, 0.1;
-    Eigen::MatrixXd second = first;
-    second(0, 0) = 0.123456789012345;
-    trajectory.steps = {first, second};
-    params.cluster_profiles = trajectory;
-
     baysor::write_global_params(path, params);
     ASSERT_TRUE(std::filesystem::exists(path));
-    ASSERT_TRUE(std::filesystem::exists(baysor::global_params_trajectory_path(path)));
 
     const std::string text = baysor_test::read_text_file(path);
     EXPECT_NE(text.find("\"version\": 1"), std::string::npos);
@@ -168,34 +156,6 @@ TEST(GlobalParamsIo, JsonAndTrajectoryRoundTripIncludesTheVersion) {
     EXPECT_EQ(std::memcmp(&*read.noise, &*params.noise, sizeof(baysor::NoiseParams)), 0);
     ASSERT_TRUE(read.graph.has_value());
     EXPECT_EQ(std::memcmp(&*read.graph, &*params.graph, sizeof(baysor::GraphParams)), 0);
-    ASSERT_TRUE(read.cluster_profiles.has_value());
-    EXPECT_EQ(read.cluster_profiles->gene_names, params.cluster_profiles->gene_names);
-    ASSERT_EQ(read.cluster_profiles->steps.size(), 2u);
-    for (std::size_t i = 0; i < 2; ++i)
-        baysor_test::expect_probs_bitwise(read.cluster_profiles->steps[i], params.cluster_profiles->steps[i]);
-}
-
-// FITSB-5: the parameters written without a trajectory remove the one of an
-// earlier write, and a truncated NCV model is reported as a truncated file
-// (`read_pod` called every payload a "trajectory file").
-TEST(GlobalParamsIo, ParametersWithoutATrajectoryRemoveTheOldFile) {
-    baysor_test::TempDir tmp("global_params_stale");
-    const std::string path = tmp.file("params.json");
-    baysor::GlobalParams params;
-    params.version = baysor::kGlobalParamsVersion;
-    params.genes = {"ACTB", "CD3E"};
-    baysor::ProfileTrajectory trajectory;
-    trajectory.gene_names = params.genes;
-    trajectory.steps = {Eigen::MatrixXd::Constant(2, 2, 0.5)};
-    params.cluster_profiles = trajectory;
-    baysor::write_global_params(path, params);
-    const std::string profiles = baysor::global_params_trajectory_path(path);
-    ASSERT_TRUE(std::filesystem::exists(profiles));
-    params.cluster_profiles.reset();
-    baysor::write_global_params(path, params);
-    EXPECT_FALSE(std::filesystem::exists(profiles));
-    EXPECT_NE(baysor_test::read_text_file(path).find("\"cluster_profiles\": null"),
-              std::string::npos);
 }
 
 TEST(GlobalParamsIo, ATruncatedNcvModelIsReportedAsATruncatedFile) {
@@ -214,30 +174,6 @@ TEST(GlobalParamsIo, ATruncatedNcvModelIsReportedAsATruncatedFile) {
     // The magic, the version and the first field: the next one is cut.
     std::filesystem::resize_file(ncv, 20);
     EXPECT_THROW_MSG(baysor::read_global_params(path), std::runtime_error, "truncated");
-}
-
-TEST(GlobalParamsIo, OlderNcvModelVersionIsRejected) {
-    baysor_test::TempDir tmp("global_params_ncv_version");
-    const std::string path = tmp.file("params.json");
-    baysor::GlobalParams params;
-    params.version = baysor::kGlobalParamsVersion;
-    params.genes = {"ACTB"};
-    baysor::NcvColorModel model;
-    model.spatial_k = 5;
-    model.n_components = 1;
-    params.ncv = model;
-    baysor::write_global_params(path, params);
-    const std::string text = baysor_test::read_text_file(path);
-    const std::string old_ncv = "\"version\": " + std::to_string(baysor::kNcvModelVersion);
-    ASSERT_NE(text.find(old_ncv), std::string::npos);
-    std::string older = text;
-    older.replace(older.find(old_ncv), old_ncv.size(),
-                  "\"version\": " + std::to_string(baysor::kNcvModelVersion - 1));
-    {
-        std::ofstream out(path, std::ios::binary | std::ios::trunc);
-        out << older;
-    }
-    EXPECT_THROW_MSG(baysor::read_global_params(path), std::runtime_error, "NCV model version");
 }
 
 TEST(GlobalParamsIo, NewerVersionIsRejected) {

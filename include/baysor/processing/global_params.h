@@ -2,9 +2,8 @@
 
 // Global parameters of a tissue piece: the values every molecule of the piece
 // shares, estimated once from the data. The chunked run writes them into its
-// scratch (`global-params-<piece>.json`, plus up to two binary files next to
-// it: `<name>.profiles.bin` for the cluster-profile trajectory and
-// `<name>.ncv.bin` for the NCV colour model) and its chunks read them.
+// scratch (`global-params-<section>.json`, plus its `.ncv.bin` companion for
+// the NCV colour model) and its chunks read them.
 
 #include "baysor/processing/ncv_model.h"
 
@@ -50,13 +49,6 @@ struct GraphParams {
     double normalization_factor = 1.0;
 };
 
-/// Cluster profiles of every E-step of the MRF EM, in the gene order of
-/// `gene_names` (the source run's gene list).
-struct ProfileTrajectory {
-    std::vector<std::string> gene_names;
-    std::vector<Eigen::MatrixXd> steps;  // each n_clusters x gene_names.size()
-};
-
 /// Everything a run estimates from its molecules and can share with another
 /// run. Optional parts are absent for stages that did not run (e.g. no MRF
 /// clustering or a graph from another run).
@@ -78,14 +70,12 @@ struct GlobalParams {
 
     std::optional<NoiseParams> noise;
     std::optional<GraphParams> graph;
-    std::optional<ProfileTrajectory> cluster_profiles;
     /// The NCV colour model of the piece (absent with --skip-ncv-color).
     std::optional<NcvColorModel> ncv;
 };
 
-/// Write the JSON file at `path` and, when cluster profiles are present, the
-/// companion binary trajectory next to it. Throws std::runtime_error on I/O
-/// or serialisation errors.
+/// Write the JSON file at `path` and its companion NCV model next to it when
+/// present. Throws std::runtime_error on I/O or serialisation errors.
 void write_global_params(const std::string& path, const GlobalParams& params);
 
 /// Read a file written by write_global_params(). The version must not be
@@ -97,10 +87,6 @@ GlobalParams read_global_params(const std::string& path);
 /// `write_global_params()` writes them; `fits.json` uses the same objects.
 nlohmann::ordered_json noise_params_json(const NoiseParams& noise);
 nlohmann::ordered_json graph_params_json(const GraphParams& graph);
-
-/// Path of the binary trajectory written next to `json_path`:
-/// `foo.json` -> `foo.profiles.bin`, `foo` -> `foo.profiles.bin`.
-std::string global_params_trajectory_path(const std::string& json_path);
 
 /// Path of the NCV model binary written next to `json_path`:
 /// `foo.json` -> `foo.ncv.bin`, `foo` -> `foo.ncv.bin`.

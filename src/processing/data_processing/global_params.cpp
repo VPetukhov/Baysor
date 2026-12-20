@@ -54,36 +54,6 @@ MatrixT read_eigen_matrix(ScratchReader& in, const std::string& path, const char
     return matrix;
 }
 
-void write_trajectory(const std::string& path, const ProfileTrajectory& trajectory) {
-    ScratchWriter out(path, std::size_t{1} << 20);
-    out.prefix(ScratchKind::SectionTrajectory);
-    out.put(static_cast<std::int64_t>(trajectory.steps.size()));
-    for (const auto& m : trajectory.steps) write_eigen_matrix(out, m);
-    out.commit();
-}
-
-ProfileTrajectory read_trajectory(const std::string& path,
-                                  const std::vector<std::string>& gene_names) {
-    ScratchReader in(path);
-    in.prefix(ScratchKind::SectionTrajectory);
-    const auto n_steps = in.get<std::int64_t>("trajectory file");
-    if (n_steps < 0) throw std::runtime_error("global params: negative step count in '" + path + "'");
-
-    ProfileTrajectory trajectory;
-    trajectory.gene_names = gene_names;
-    trajectory.steps.reserve(static_cast<std::size_t>(n_steps));
-    for (std::int64_t step = 0; step < n_steps; ++step) {
-        Eigen::MatrixXd m = read_eigen_matrix<Eigen::MatrixXd>(in, path, "trajectory matrix");
-        if (m.cols() != static_cast<Eigen::Index>(gene_names.size()))
-            throw std::runtime_error("global params: trajectory file '" + path + "' has " +
-                                     std::to_string(m.cols()) + " genes, the JSON lists " +
-                                     std::to_string(gene_names.size()));
-        trajectory.steps.push_back(std::move(m));
-    }
-    in.expect_end("the trajectory");
-    return trajectory;
-}
-
 template<class T>
 void write_vector(ScratchWriter& out, const std::vector<T>& values) {
     if (!values.empty()) out.write(values.data(), values.size() * sizeof(T));
@@ -115,7 +85,6 @@ Eigen::VectorXf read_float_vector(ScratchReader& in, const std::string& path, co
 void write_ncv_model(const std::string& path, const NcvColorModel& model) {
     ScratchWriter out(path, std::size_t{1} << 20);
     out.prefix(ScratchKind::SectionNcvModel);
-    out.put(model.version);
     out.put(model.spatial_k);
     out.put(model.n_components);
     out.put(model.sample_size);
@@ -170,12 +139,6 @@ NcvColorModel read_ncv_model(const std::string& path) {
     ScratchReader in(path);
     in.prefix(ScratchKind::SectionNcvModel);
     NcvColorModel model;
-    model.version = in.get<std::int32_t>("NCV model file");
-    if (model.version != kNcvModelVersion) {
-        throw std::runtime_error("NCV model version " + std::to_string(model.version) +
-                                 " is not supported by this Baysor (expected " +
-                                 std::to_string(kNcvModelVersion) + ")");
-    }
     model.spatial_k = in.get<std::int32_t>("NCV model file");
     model.n_components = in.get<std::int32_t>("NCV model file");
     model.sample_size = in.get<std::int32_t>("NCV model file");
@@ -272,12 +235,6 @@ GraphParams read_graph(const ojson& j) {
     return graph;
 }
 
-std::string global_params_trajectory_path(const std::string& json_path) {
-    fs::path p(json_path);
-    p.replace_extension();
-    return (p.parent_path() / (p.filename().string() + ".profiles.bin")).string();
-}
-
 std::string global_params_ncv_path(const std::string& json_path) {
     fs::path p(json_path);
     p.replace_extension();
@@ -302,32 +259,11 @@ void write_global_params(const std::string& path, const GlobalParams& params) {
     if (params.graph) j["graph"] = graph_params_json(*params.graph);
     else j["graph"] = nullptr;
 
-    if (params.cluster_profiles && !params.cluster_profiles->steps.empty()) {
-        // The JSON names the companion by its bare file name; readers join it to
-        // the directory of the parameters file.
-        const std::string file_name =
-            fs::path(global_params_trajectory_path(path)).filename().string();
-        write_trajectory((fs::path(path).parent_path() / file_name).string(),
-                         *params.cluster_profiles);
-        j["cluster_profiles"] = {
-            {"gene_names", params.cluster_profiles->gene_names},
-            {"steps", static_cast<std::int64_t>(params.cluster_profiles->steps.size())},
-            {"trajectory_file", file_name},
-        };
-    } else {
-        j["cluster_profiles"] = nullptr;
-        // A trajectory of an earlier write would sit next to the parameters as
-        // a stale companion (the NCV branch removes its own).
-        std::error_code ec;
-        fs::remove(global_params_trajectory_path(path), ec);
-    }
-
     if (params.ncv) {
         const std::string file_name = fs::path(global_params_ncv_path(path)).filename().string();
         const std::string model_path = (fs::path(path).parent_path() / file_name).string();
         write_ncv_model(model_path, *params.ncv);
         j["ncv"] = {
-            {"version", params.ncv->version},
             {"spatial_k", params.ncv->spatial_k},
             {"n_components", params.ncv->n_components},
             {"distance_floor", params.ncv->distance_floor},
@@ -388,12 +324,6 @@ GlobalParams read_global_params(const std::string& path) {
 
         if (j.contains("ncv") && !j["ncv"].is_null()) {
             const auto& ncv = j["ncv"];
-            const int ncv_version = ncv.value("version", 1);
-            if (ncv_version != kNcvModelVersion) {
-                throw std::runtime_error("NCV model version " + std::to_string(ncv_version) +
-                                         " is not supported by this Baysor (expected " +
-                                         std::to_string(kNcvModelVersion) + ")");
-            }
             const std::string file_name = ncv.at("model_file").get<std::string>();
             const fs::path model_path = fs::path(path).parent_path() / file_name;
             NcvColorModel model = read_ncv_model(model_path.string());
@@ -407,20 +337,6 @@ GlobalParams read_global_params(const std::string& path) {
             params.ncv = std::move(model);
         }
 
-        if (j.contains("cluster_profiles") && !j["cluster_profiles"].is_null()) {
-            const auto& cp = j["cluster_profiles"];
-            ProfileTrajectory trajectory;
-            trajectory.gene_names = cp.value("gene_names", std::vector<std::string>{});
-            const std::string file_name = cp.at("trajectory_file").get<std::string>();
-            const fs::path trajectory_path = fs::path(path).parent_path() / file_name;
-            trajectory = read_trajectory(trajectory_path.string(), trajectory.gene_names);
-            const auto expected = cp.value("steps", static_cast<std::int64_t>(trajectory.steps.size()));
-            if (expected != static_cast<std::int64_t>(trajectory.steps.size()))
-                throw std::runtime_error("the JSON lists " + std::to_string(expected) +
-                                         " profile steps, the trajectory file has " +
-                                         std::to_string(trajectory.steps.size()));
-            if (!trajectory.steps.empty()) params.cluster_profiles = std::move(trajectory);
-        }
     } catch (const std::exception& e) {
         throw std::runtime_error("global params: invalid '" + path + "': " + e.what());
     }

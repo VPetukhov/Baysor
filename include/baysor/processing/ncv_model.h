@@ -3,12 +3,11 @@
 // The NCV colour model of a tissue piece: the anchor basis, the UMAP
 // interpolation fitted on its anchors, the LAB normalisation and the report
 // anchors. A chunked piece fits it once from anchors sampled over the whole
-// piece (fit_chunk_ncv_model()) and every chunk projects its core molecules
-// with it (project_ncv_colors()); a monolith run uses the same structures for
-// its own fit.
+// section (fit_chunk_ncv_model()) and every chunk projects its core molecules
+// with it (project_ncv_colors()).
 //
-// The struct is plain data so that GlobalParams can store it in the piece's
-// parameters (global-params-<component>.json plus the companion .ncv.bin).
+// The struct is plain data so that GlobalParams can store it in the section's
+// parameters (global-params-<section>.json plus the companion .ncv.bin).
 
 #include <Eigen/Dense>
 
@@ -24,9 +23,6 @@ namespace baysor {
 inline float ncv_log_transform(float value) {
     return std::log(value * 10000.0f + 1e-5f);
 }
-
-/// Format version of the NCV model stored with a piece's parameters.
-inline constexpr int kNcvModelVersion = 2;
 
 /// The LAB normalisation of `fit_lab_normalization_params` /
 /// `apply_lab_normalization_params`, stored so that a chunk applies the
@@ -46,8 +42,6 @@ struct NcvLabParams {
 /// and the fitting order. `sample_ids` are the input rows of the sampled
 /// anchors (what the HTML dataset report maps into the molecule table).
 struct NcvColorModel {
-    int version = kNcvModelVersion;
-
     /// Neighbourhood size of the NCV vectors (`gene_composition_neighborhood`).
     int spatial_k = 0;
     /// Randomized-index dimensions of the gene embedding.

@@ -1919,12 +1919,6 @@ void ChunkHaloProbe::chunks_near(double x, double y, std::vector<int>& out) cons
     }
 }
 
-bool chunk_halo_contains(const ChunkPlan& plan, int chunk, double x, double y) {
-    std::vector<int> near;
-    ChunkHaloProbe(plan).chunks_near(x, y, near);
-    return std::find(near.begin(), near.end(), chunk) != near.end();
-}
-
 // ============================================================================
 // Detection -> plan grid
 // ============================================================================
@@ -2304,22 +2298,6 @@ std::vector<std::string> format_chunk_em_residency(const ChunkPlan& plan, int n_
     return lines;
 }
 
-const ChunkStageModel& chunk_peak_stage(std::int64_t rows, std::int64_t cells, int dims,
-                                        std::int64_t n_genes) {
-    const ChunkStageModel* top = nullptr;
-    std::int64_t top_peak = 0;
-    for (const auto& stage : kChunkStageModels) {
-        const std::int64_t peak = chunk_stage_peak_bytes(stage, rows, cells, dims, n_genes);
-        if (peak < 0) continue;
-        if (top == nullptr || peak > top_peak) {
-            top = &stage;
-            top_peak = peak;
-        }
-    }
-    if (top == nullptr) throw std::invalid_argument("chunk memory model: no stage for the dims");
-    return *top;
-}
-
 const ChunkStageModel& chunk_peak_stage_for(std::int64_t rows, std::int64_t cells,
                                             const ChunkModelInputs& inputs,
                                             std::int64_t n_genes) {
@@ -2338,12 +2316,6 @@ const ChunkStageModel& chunk_peak_stage_for(std::int64_t rows, std::int64_t cell
     }
     if (top == nullptr) throw std::invalid_argument("chunk memory model: no stage for the dims");
     return *top;
-}
-
-std::int64_t chunk_peak_bytes(std::int64_t rows, std::int64_t cells, int dims,
-                              std::int64_t n_genes) {
-    return chunk_stage_peak_bytes(chunk_peak_stage(rows, cells, dims, n_genes), rows, cells, dims,
-                                  n_genes);
 }
 
 std::int64_t report_sample_row_budget(double memory_limit_bytes, std::int64_t cells,

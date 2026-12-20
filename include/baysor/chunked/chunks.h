@@ -271,11 +271,6 @@ bool chunk_stage_gate_open(const ChunkStageModel& stage, const ChunkModelInputs&
                            bool multi_chunk_section, bool multi_section);
 /// Fill ChunkModelInputs from a run's options.
 ChunkModelInputs chunk_model_inputs(const RunOptions& opts, int n_genes, int n_dims, bool plot);
-/// The per-chunk stage with the largest predicted peak for a chunk of `rows`
-/// rows and `cells` initial cells in `dims` (0: ignore the dimension-specific
-/// rows and use the larger of the two phase-1 rows).
-const ChunkStageModel& chunk_peak_stage(std::int64_t rows, std::int64_t cells = 0, int dims = 0,
-                                        std::int64_t n_genes = 0);
 /// The applicable per-chunk stage with the largest predicted peak for `inputs`.
 const ChunkStageModel& chunk_peak_stage_for(std::int64_t rows, std::int64_t cells,
                                             const ChunkModelInputs& inputs,
@@ -430,15 +425,10 @@ ChunkEmLoopResidency plan_chunk_em_residency(
 /// (plan_chunks).
 inline constexpr double kChunkHaloReserve = 0.20;
 
-/// The predicted peak of one chunk with `rows` core + halo rows and `cells`
-/// initial cells: the largest of its stages.
-std::int64_t chunk_peak_bytes(std::int64_t rows, std::int64_t cells = 0, int dims = 0,
-                              std::int64_t n_genes = 0);
 /// The largest number of (core + halo) rows a chunk may hold within
 /// `memory_limit_bytes` by every stage of the model above, when the piece has
 /// `cells_per_row` initial cells per core molecule. 0 when the limit does not
-/// cover a stage's fixed part and one row: no chunk fits it (a nonzero cap
-/// always has `chunk_peak_bytes(cap) <= memory_limit_bytes`).
+/// cover a stage's fixed part and one row: no chunk fits it.
 std::int64_t chunk_row_cap(double memory_limit_bytes, double cells_per_row = 0.0,
                            int dims = 0, std::int64_t n_genes = 0,
                            const ChunkModelInputs* inputs = nullptr);
@@ -723,10 +713,6 @@ private:
     std::vector<std::array<int, 2>> offsets_;
     int radius_ = 0;
 };
-
-/// True when the point (x, y) is within `halo_um` of a core source of `chunk`
-/// (the tests' form of ChunkHaloProbe::chunks_near).
-bool chunk_halo_contains(const ChunkPlan& plan, int chunk, double x, double y);
 
 /// Fill `predicted_peak_bytes`, `predicted_cells_init` and
 /// `predicted_binding_stage` of every chunk (its share of the piece's initial

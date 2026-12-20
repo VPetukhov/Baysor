@@ -74,7 +74,7 @@ namespace baysor {
 
 /// Bit flags of the `.seg` header.
 enum ChunkSegFlags : std::int32_t {
-    kSegHasZ = 1 << 0,
+    // 1 << 0 is unused.
     kSegHasCluster = 1 << 1,                ///< MRF labels in the molecule records
     kSegHasExpectedCounts = 1 << 2,
     kSegHasLifespan = 1 << 3,

@@ -234,7 +234,6 @@ TEST(ChunkNcv, FastModelRoundTripsThroughGlobalParams) {
     EXPECT_EQ(got.fast_calibration_molecules, 1234);
     EXPECT_EQ(got.fast_gene_used, model.fast_gene_used);
     EXPECT_EQ(got.fast_gene_fallback, model.fast_gene_fallback);
-    EXPECT_EQ(got.version, baysor::kNcvModelVersion);
     ASSERT_EQ(got.fast_gene_coords.rows(), 3);
     ASSERT_EQ(got.fast_gene_coords.cols(), 2);
     EXPECT_EQ(std::memcmp(got.fast_gene_coords.data(), model.fast_gene_coords.data(),

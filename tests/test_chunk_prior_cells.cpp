@@ -28,6 +28,14 @@ namespace {
 using namespace baysor;
 using baysor_test::TempDir;
 
+/// The tests' form of ChunkHaloProbe::chunks_near: whether (x, y) is in the
+/// halo of chunk.
+bool chunk_halo_contains(const ChunkPlan& plan, int chunk, double x, double y) {
+    std::vector<int> near;
+    ChunkHaloProbe(plan).chunks_near(x, y, near);
+    return std::find(near.begin(), near.end(), chunk) != near.end();
+}
+
 /// A dense grid of prior cells: 8 x 8 cells on a 40 unit lattice, 100
 /// molecules each with a Gaussian jitter, plus unassigned noise. The cells
 /// straddle the 16 unit bins, so the geometric seams cannot pass between them.

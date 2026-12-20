@@ -33,6 +33,27 @@
 
 namespace {
 
+const ChunkStageModel& test_peak_stage(std::int64_t rows, std::int64_t cells = 0,
+                                       int dims = 0, std::int64_t n_genes = 0) {
+    ChunkModelInputs inputs;
+    inputs.dims = dims;
+    return chunk_peak_stage_for(rows, cells, inputs, n_genes);
+}
+
+std::int64_t test_peak_bytes(std::int64_t rows, std::int64_t cells = 0, int dims = 0,
+                             std::int64_t n_genes = 0) {
+    return chunk_stage_peak_bytes(test_peak_stage(rows, cells, dims, n_genes), rows, cells, dims,
+                                 n_genes);
+}
+
+/// The tests' form of ChunkHaloProbe::chunks_near: whether (x, y) is in the
+/// halo of chunk.
+bool chunk_halo_contains(const ChunkPlan& plan, int chunk, double x, double y) {
+    std::vector<int> near;
+    ChunkHaloProbe(plan).chunks_near(x, y, near);
+    return std::find(near.begin(), near.end(), chunk) != near.end();
+}
+
 using namespace baysor;
 using baysor_test::TempDir;
 using baysor_test::GridFixture;
@@ -1129,8 +1150,8 @@ TEST(ChunksPlanner, PostHaloSplitMakesEveryChunkFitTheMemoryLimit) {
         sum += c.core_molecules;
         EXPECT_LE(c.core_molecules + c.halo_molecules, row_budget)
             << "chunk " << c.id;
-        EXPECT_LE(static_cast<double>(chunk_peak_bytes(c.core_molecules + c.halo_molecules)),
-                  static_cast<double>(chunk_peak_bytes(row_budget)));
+        EXPECT_LE(static_cast<double>(test_peak_bytes(c.core_molecules + c.halo_molecules)),
+                  static_cast<double>(test_peak_bytes(row_budget)));
     }
     std::int64_t mass = 0;
     for (std::int32_t m : f.mass) mass += m;

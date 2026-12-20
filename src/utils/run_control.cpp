@@ -90,8 +90,6 @@ void install_signal_handling() {
 }
 
 void set_deferrable(bool deferrable) { g_deferrable.store(deferrable); }
-bool stop_requested() { return g_stop.load(); }
-int stop_signal() { return g_stop_signal.load(); }
 
 void throw_if_stopped() {
     if (g_stop.load()) throw RunInterrupted{g_stop_signal.load()};
