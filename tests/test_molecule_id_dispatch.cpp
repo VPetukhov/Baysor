@@ -300,13 +300,17 @@ TEST(MoleculeIdDispatch, Int64CountMatrixWritersMatchInt32) {
     const auto m64 = fill(TypeTag<std::int64_t>{});
 
     // Loom (+ an expected layer), 10x HDF5 and TSV: same values, same order.
-    baysor::LoomLayersT<std::int32_t> layers32;
-    layers32.emplace_back("expected", &m32);
-    baysor::LoomLayersT<std::int64_t> layers64;
-    layers64.emplace_back("expected", &m64);
     const std::string loom32 = dir.file("a.loom"), loom64 = dir.file("b.loom");
-    baysor::save_matrix_to_loom(m32, genes, cells, loom32, {}, layers32);
-    baysor::save_matrix_to_loom(m64, genes, cells, loom64, {}, layers64);
+    {
+        baysor_test::MatrixCountRows<decltype(m32)> rows32(m32), expected32(m32);
+        baysor_test::MatrixCountRows<decltype(m64)> rows64(m64), expected64(m64);
+        baysor::LoomLayerRows layers32{{"expected", &expected32}};
+        baysor::LoomLayerRows layers64{{"expected", &expected64}};
+        baysor::save_matrix_rows_to_loom(rows32, layers32, m32.rows(),
+                                         static_cast<int>(m32.cols()), genes, cells, loom32);
+        baysor::save_matrix_rows_to_loom(rows64, layers64, m64.rows(),
+                                         static_cast<int>(m64.cols()), genes, cells, loom64);
+    }
     auto read_floats = [](const std::string& p, const char* name) {
         const auto f = baysor_test::h5_open(p);
         EXPECT_GE(f.id, 0) << p;
@@ -317,13 +321,27 @@ TEST(MoleculeIdDispatch, Int64CountMatrixWritersMatchInt32) {
     EXPECT_FALSE(read_floats(loom64, "/matrix").empty());
 
     const std::string h5_32 = dir.file("a.h5"), h5_64 = dir.file("b.h5");
-    baysor::save_matrix_to_10x_h5(m32, genes, cells, h5_32, /*integer_values=*/false);
-    baysor::save_matrix_to_10x_h5(m64, genes, cells, h5_64, /*integer_values=*/false);
+    {
+        baysor_test::MatrixCountRows<decltype(m32)> rows32(m32);
+        baysor_test::MatrixCountRows<decltype(m64)> rows64(m64);
+        baysor::save_matrix_rows_to_10x_h5(rows32, m32.nonZeros(), m32.rows(),
+                                           static_cast<int>(m32.cols()), genes, cells, h5_32,
+                                           /*integer_values=*/false);
+        baysor::save_matrix_rows_to_10x_h5(rows64, m64.nonZeros(), m64.rows(),
+                                           static_cast<int>(m64.cols()), genes, cells, h5_64,
+                                           /*integer_values=*/false);
+    }
     EXPECT_EQ(read_floats(h5_32, "/matrix/data"), read_floats(h5_64, "/matrix/data"));
 
     const std::string tsv32 = dir.file("a.tsv"), tsv64 = dir.file("b.tsv");
-    baysor::save_matrix_to_tsv(m32, genes, cells, tsv32);
-    baysor::save_matrix_to_tsv(m64, genes, cells, tsv64);
+    {
+        baysor_test::MatrixCountRows<decltype(m32)> rows32(m32);
+        baysor_test::MatrixCountRows<decltype(m64)> rows64(m64);
+        baysor::save_matrix_rows_to_tsv(rows32, m32.rows(), static_cast<int>(m32.cols()),
+                                        genes, cells, tsv32);
+        baysor::save_matrix_rows_to_tsv(rows64, m64.rows(), static_cast<int>(m64.cols()),
+                                        genes, cells, tsv64);
+    }
     EXPECT_EQ(baysor_test::read_text_file(tsv32), baysor_test::read_text_file(tsv64));
 
     // as_count_matrix: promoting the narrow matrix keeps every entry.

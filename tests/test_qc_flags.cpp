@@ -160,7 +160,7 @@ TEST(QcFlags, CellStatsCsvWritesFlags) {
     std::vector<std::string> cols{"n_transcripts"};
     std::vector<std::string> flags{"", "fragment_unstable;admixed"};
 
-    baysor::CellStatsMatrixRows rows(stats, names, &flags);
+    baysor_test::MatrixCellStatsRows rows(stats, names, &flags);
     baysor::save_cell_stats_rows(rows, cols, baysor::OutputStyle::Legacy, tmp.file("cells.csv"));
 
     const auto text = baysor_test::read_text_file(tmp.file("cells.csv"));
@@ -211,7 +211,7 @@ TEST(QcFlags, StreamingCellStatsMatchTheDenseWriter) {
         stats(r, 2) = (r == 3) ? kNaN : 2.5 * r;
         flags.push_back(r % 2 == 0 ? "" : "admixed");
     }
-    baysor::CellStatsMatrixRows matrix_rows(stats, names, &flags);
+    baysor_test::MatrixCellStatsRows matrix_rows(stats, names, &flags);
     baysor::save_cell_stats_rows(matrix_rows, cols, baysor::OutputStyle::Legacy,
                                  tmp.file("dense.csv"));
 

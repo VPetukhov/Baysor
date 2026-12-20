@@ -216,7 +216,7 @@ TEST_F(Cov4OutputFiles, SaveSegmentedDf2DWithoutOptionalColumns) {
 
     std::vector<int> assignment = {1, 0, 2};
     const std::string out = path("seg.csv");
-    baysor::save_molecule_table(data, assignment, data.gene_names, baysor::OutputStyle::Legacy, out);
+    baysor_test::write_molecule_table(data, assignment, data.gene_names, baysor::OutputStyle::Legacy, out);
 
     const std::string content = read_text_file(out);
     EXPECT_EQ(content,
@@ -242,7 +242,7 @@ TEST_F(Cov4OutputFiles, SaveSegmentedDf3DWithAllOptionalColumns) {
     std::vector<int> cluster = {3, 0};
 
     const std::string out = path("seg3d.csv");
-    baysor::save_molecule_table(data, assignment, data.gene_names, baysor::OutputStyle::Legacy, out,
+    baysor_test::write_molecule_table(data, assignment, data.gene_names, baysor::OutputStyle::Legacy, out,
                               &ncv_color, &assign_conf, &cluster);
 
     const std::string content = read_text_file(out);
@@ -265,7 +265,7 @@ TEST_F(Cov4OutputFiles, SaveSegmentedDfWritesWideTranscriptIds) {
 
     std::vector<int> assignment = {1, 0};
     const std::string out = path("wide_ids.csv");
-    baysor::save_molecule_table(data, assignment, data.gene_names, baysor::OutputStyle::Legacy, out);
+    baysor_test::write_molecule_table(data, assignment, data.gene_names, baysor::OutputStyle::Legacy, out);
 
     EXPECT_EQ(read_text_file(out),
               "transcript_id,cell,gene,x,y,is_noise\n"
@@ -289,7 +289,7 @@ TEST_F(Cov4OutputFiles, SaveSegmentedDfWritesPriorSegmentation) {
     std::vector<int> cluster = {3, 0, 3};
 
     const std::string out = path("seg_prior.csv");
-    baysor::save_molecule_table(data, assignment, data.gene_names, baysor::OutputStyle::Legacy, out,
+    baysor_test::write_molecule_table(data, assignment, data.gene_names, baysor::OutputStyle::Legacy, out,
                               &ncv_color, &assign_conf, &cluster);
 
     EXPECT_EQ(read_text_file(out),
@@ -320,7 +320,7 @@ TEST_F(Cov4OutputFiles, SaveSegmentedDfParquetWritesAllColumnsIn3D) {
     std::vector<int> cluster = {3, 0};
 
     const std::string out = path("molecules.parquet");
-    baysor::save_molecule_table(data, assignment, data.gene_names, baysor::OutputStyle::Parquet, out,
+    baysor_test::write_molecule_table(data, assignment, data.gene_names, baysor::OutputStyle::Parquet, out,
                                       &ncv_color, &assign_conf, &cluster);
 
     auto table = read_parquet(out);
@@ -358,7 +358,7 @@ TEST_F(Cov4OutputFiles, SaveSegmentedDfParquetMinimal2D) {
 
     std::vector<int> assignment = {0, 2};
     const std::string out = path("molecules_min.parquet");
-    baysor::save_molecule_table(data, assignment, data.gene_names, baysor::OutputStyle::Parquet, out);
+    baysor_test::write_molecule_table(data, assignment, data.gene_names, baysor::OutputStyle::Parquet, out);
 
     auto table = read_parquet(out);
     ASSERT_NE(table, nullptr);
@@ -387,7 +387,7 @@ TEST_F(Cov4OutputFiles, SaveSegmentedDfParquetWritesPriorSegmentation) {
     std::vector<int> cluster = {3, 0, 3};
 
     const std::string out = path("molecules_prior.parquet");
-    baysor::save_molecule_table(data, assignment, data.gene_names, baysor::OutputStyle::Parquet, out,
+    baysor_test::write_molecule_table(data, assignment, data.gene_names, baysor::OutputStyle::Parquet, out,
                                       &ncv_color, &assign_conf, &cluster);
 
     auto table = read_parquet(out);
@@ -413,7 +413,7 @@ TEST_F(Cov4OutputFiles, SaveCellStatDfCsvWritesHeaderAndRows) {
     std::vector<std::string> cols = {"area", "density", "elongation"};
 
     const std::string out = path("stats.csv");
-    baysor::CellStatsMatrixRows rows(stats, cells);
+    baysor_test::MatrixCellStatsRows rows(stats, cells);
     baysor::save_cell_stats_rows(rows, cols, baysor::OutputStyle::Legacy, out);
     EXPECT_EQ(read_text_file(out),
               "cell,area,density,elongation,qc_flags\n"
@@ -424,7 +424,7 @@ TEST_F(Cov4OutputFiles, SaveCellStatDfCsvWritesHeaderAndRows) {
     Eigen::MatrixXd empty_stats(0, 2);
     const std::vector<std::string> no_names;
     const std::string out_empty = path("stats_empty.csv");
-    baysor::CellStatsMatrixRows empty_rows(empty_stats, no_names);
+    baysor_test::MatrixCellStatsRows empty_rows(empty_stats, no_names);
     baysor::save_cell_stats_rows(empty_rows, {"area", "density"}, baysor::OutputStyle::Legacy,
                                  out_empty);
     EXPECT_EQ(read_text_file(out_empty), "cell,area,density,qc_flags\n");
@@ -438,7 +438,7 @@ TEST_F(Cov4OutputFiles, SaveCellStatDfParquetWritesColumns) {
     std::vector<std::string> cols = {"area", "density"};
 
     const std::string out = path("cells.parquet");
-    baysor::CellStatsMatrixRows rows(stats, cells);
+    baysor_test::MatrixCellStatsRows rows(stats, cells);
     baysor::save_cell_stats_rows(rows, cols, baysor::OutputStyle::Parquet, out);
 
     auto table = read_parquet(out);
@@ -466,7 +466,9 @@ TEST_F(Cov4OutputFiles, SaveMatrixToTsvWritesDenseGeneRows) {
     std::vector<std::string> cells = {"c1", "c2", "c3"};
 
     const std::string out = path("counts.tsv");
-    baysor::save_matrix_to_tsv(matrix, genes, cells, out);
+    baysor_test::MatrixCountRows<decltype(matrix)> rows(matrix);
+    baysor::save_matrix_rows_to_tsv(rows, matrix.rows(), static_cast<int>(matrix.cols()),
+                                    genes, cells, out);
     EXPECT_EQ(read_text_file(out),
               "gene\tc1\tc2\tc3\n"
               "G1\t2\t0\t0\n"
@@ -479,13 +481,23 @@ TEST_F(Cov4OutputFiles, SaveMatrixToTsvRejectsMismatchedNames) {
     matrix.makeCompressed();
 
     const std::string out = path("counts_bad.tsv");
-    EXPECT_THROW_MSG(baysor::save_matrix_to_tsv(matrix, {"G1", "G2"}, {"c1", "c2"}, out),
-                     std::runtime_error, "save_matrix_to_tsv: gene_names length mismatch");
-    EXPECT_THROW_MSG(baysor::save_matrix_to_tsv(matrix, {"G1"}, {"c1", "c2", "c3"}, out),
-                     std::runtime_error, "save_matrix_to_tsv: cell_names length mismatch");
+    {
+        baysor_test::MatrixCountRows<decltype(matrix)> rows(matrix);
+        EXPECT_THROW_MSG(baysor::save_matrix_rows_to_tsv(rows, 2, 1, {"G1", "G2"}, {"c1", "c2"}, out),
+                         std::runtime_error, "save_matrix_to_tsv: gene_names length mismatch");
+    }
+    {
+        baysor_test::MatrixCountRows<decltype(matrix)> rows(matrix);
+        EXPECT_THROW_MSG(baysor::save_matrix_rows_to_tsv(rows, 2, 1, {"G1"}, {"c1", "c2", "c3"}, out),
+                         std::runtime_error, "save_matrix_to_tsv: cell_names length mismatch");
+    }
     // Unwritable target (parent directory does not exist).
-    EXPECT_THROW_MSG(baysor::save_matrix_to_tsv(matrix, {"G1"}, {"c1", "c2"}, path("no_such_dir/counts.tsv")),
-                     std::runtime_error, "save_matrix_to_tsv: cannot open");
+    {
+        baysor_test::MatrixCountRows<decltype(matrix)> rows(matrix);
+        EXPECT_THROW_MSG(baysor::save_matrix_rows_to_tsv(rows, 2, 1, {"G1"}, {"c1", "c2"},
+                                                         path("no_such_dir/counts.tsv")),
+                         std::runtime_error, "save_matrix_to_tsv: cannot open");
+    }
 }
 
 // ============================================================================
@@ -804,7 +816,9 @@ TEST_F(Cov4OutputFiles, SaveLoomWithColAttrsWritesStringAndDoubleDatasets) {
     col_attrs["confidence"] = std::vector<double>{0.9, 0.1};
 
     const std::string out = path("counts.loom");
-    baysor::save_matrix_to_loom(matrix, genes, cells, out, col_attrs);
+    baysor_test::MatrixCountRows<decltype(matrix)> rows(matrix);
+    baysor::save_matrix_rows_to_loom(rows, {}, matrix.rows(), static_cast<int>(matrix.cols()),
+                                     genes, cells, out, col_attrs);
 
     baysor_test::H5Handle fid = baysor_test::h5_open(out);
     ASSERT_GE(fid.id, 0);
@@ -879,7 +893,10 @@ TEST_F(Cov4OutputFiles, SaveMatrixTo10xH5WritesExpectedStructure) {
     matrix.makeCompressed();
 
     const std::string out = path("counts.h5");
-    baysor::save_matrix_to_10x_h5(matrix, {"G1", "G2", "G3"}, {"cell_1", "cell_2"}, out);
+    baysor_test::MatrixCountRows<decltype(matrix)> rows(matrix);
+    baysor::save_matrix_rows_to_10x_h5(rows, matrix.nonZeros(), matrix.rows(),
+                                       static_cast<int>(matrix.cols()),
+                                       {"G1", "G2", "G3"}, {"cell_1", "cell_2"}, out);
 
     baysor_test::H5Handle fid = baysor_test::h5_open(out);
     ASSERT_GE(fid.id, 0);
@@ -896,7 +913,7 @@ TEST_F(Cov4OutputFiles, ParquetOpenFailureThrowsRuntimeError) {
     Eigen::MatrixXd stats(1, 1);
     stats << 1.0;
     const std::vector<std::string> cells{"c1"};
-    baysor::CellStatsMatrixRows rows(stats, cells);
+    baysor_test::MatrixCellStatsRows rows(stats, cells);
     EXPECT_THROW_MSG(baysor::save_cell_stats_rows(rows, {"area"}, baysor::OutputStyle::Parquet,
                                                   path("no_such_dir/cells.parquet")),
                      std::runtime_error,
@@ -922,7 +939,7 @@ TEST_F(Cov4OutputFiles, ParquetMidStreamWriteFailureThrowsRuntimeError) {
     std::vector<std::string> cells(5000, "cell");
 
     const std::string out = path("too_big.parquet");
-    baysor::CellStatsMatrixRows rows(stats, cells);
+    baysor_test::MatrixCellStatsRows rows(stats, cells);
     try {
         baysor::save_cell_stats_rows(rows, {"area"}, baysor::OutputStyle::Parquet, out);
         FAIL() << "expected std::runtime_error once the file-size limit is hit";
@@ -964,10 +981,11 @@ private:
 
 }  // namespace
 
-// WRITE-1 / WRITE-18: the streaming 10x writer gives the arrays of the in-memory writer, with
-// empty rows at the start, in the middle and at the end, and cell counts around the 65,536
+// WRITE-1 / WRITE-18: the streaming 10x writer gives the same arrays from a
+// matrix row source and from a hand-written source, with empty rows at the
+// start, in the middle and at the end, and cell counts around the 65,536
 // entries of its `indptr` block.
-TEST_F(Cov4OutputFiles, StreamedTenXMatrixEqualsTheInMemoryWriter) {
+TEST_F(Cov4OutputFiles, StreamedTenXMatrixMatchesTheMatrixRowSource) {
     for (const int n_cells : {3, 65535, 65536, 70001}) {
         const int n_genes = 5;
         std::vector<Eigen::Triplet<float>> triplets;
@@ -984,9 +1002,11 @@ TEST_F(Cov4OutputFiles, StreamedTenXMatrixEqualsTheInMemoryWriter) {
         for (int g = 0; g < n_genes; ++g) genes.push_back("G" + std::to_string(g));
         for (int c = 0; c < n_cells; ++c) cells.push_back("cell_" + std::to_string(c + 1));
 
-        const std::string dense = path("memory_" + std::to_string(n_cells) + ".h5");
+        const std::string dense = path("matrix_rows_" + std::to_string(n_cells) + ".h5");
         const std::string streamed = path("streamed_" + std::to_string(n_cells) + ".h5");
-        baysor::save_matrix_to_10x_h5(matrix, genes, cells, dense);
+        baysor_test::MatrixCountRows<decltype(matrix)> matrix_rows(matrix);
+        baysor::save_matrix_rows_to_10x_h5(matrix_rows, matrix.nonZeros(), n_cells, n_genes,
+                                           genes, cells, dense);
         MatrixRows rows(matrix);
         baysor::save_matrix_rows_to_10x_h5(rows, matrix.nonZeros(), n_cells, n_genes, genes, cells,
                                            streamed);
@@ -1056,7 +1076,7 @@ TEST_F(Cov4OutputFiles, ParquetTablesHaveOneRowGroupLength) {
         const Eigen::MatrixXd stats = Eigen::MatrixXd::Zero(n, 1);
         const std::vector<std::string> cells(static_cast<std::size_t>(n), "cell_1");
         const std::string in_memory = path("memory_" + std::to_string(n) + ".parquet");
-        baysor::CellStatsMatrixRows matrix_rows(stats, cells);
+        baysor_test::MatrixCellStatsRows matrix_rows(stats, cells);
         baysor::save_cell_stats_rows(matrix_rows, {"area"}, baysor::OutputStyle::Parquet, in_memory);
         EXPECT_EQ(parquet_row_groups(in_memory), expected) << n;
 
@@ -1081,7 +1101,7 @@ TEST_F(Cov4OutputFiles, MoleculeTableNumbersAreTheStreamText) {
     data.gene_names = {"A"};
     const std::vector<int> assignment(values.size(), 1);
     const std::string out = path("numbers.csv");
-    baysor::save_molecule_table(data, assignment, data.gene_names, baysor::OutputStyle::Legacy, out);
+    baysor_test::write_molecule_table(data, assignment, data.gene_names, baysor::OutputStyle::Legacy, out);
 
     std::ostringstream expected;
     expected << "cell,gene,x,y,confidence,is_noise\n";
@@ -1100,7 +1120,7 @@ TEST_F(Cov4OutputFiles, MoleculeTableRowGroupsAtTheBoundary) {
         data.gene_names = {"A"};
         const std::vector<int> assignment(static_cast<std::size_t>(n), 0);
         const std::string out = path("rows_" + std::to_string(n) + ".parquet");
-        baysor::save_molecule_table(data, assignment, data.gene_names, baysor::OutputStyle::Parquet, out);
+        baysor_test::write_molecule_table(data, assignment, data.gene_names, baysor::OutputStyle::Parquet, out);
         const std::vector<std::int64_t> expected =
             n == k ? std::vector<std::int64_t>{k} : std::vector<std::int64_t>{k, 1};
         EXPECT_EQ(parquet_row_groups(out), expected);

@@ -81,7 +81,7 @@ TEST(Cov165PolygonFormat, LegacyWritesIntegerCellIdsAndKeepsCellSetConsistent) {
     const std::vector<int> assignment = {1, 1, 1, 1, 2, 2, 2, 3, 3};
 
     const std::string csv_path = tmp.file("segmentation.csv");
-    baysor::save_molecule_table(data, assignment, data.gene_names, baysor::OutputStyle::Legacy, csv_path);
+    baysor_test::write_molecule_table(data, assignment, data.gene_names, baysor::OutputStyle::Legacy, csv_path);
     const auto csv_cells = csv_assigned_cells(csv_path);
 
     const auto joined = baysor::boundary_polygons_auto(

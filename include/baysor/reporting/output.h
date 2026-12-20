@@ -127,19 +127,6 @@ private:
     bool finished_ = false;
 };
 
-/// The molecule table of a run held in memory (the molecules in input order).
-/// `ncv_color` (packed 0xRRGGBB), `assignment_confidence` and `cluster` are
-/// optional columns (null or empty: absent); `transcript_id`, `confidence`, `z`
-/// and `prior_segmentation` come from `data` when it has them.
-void save_molecule_table(const MoleculeData& data,
-                         const std::vector<int>& assignment,
-                         const std::vector<std::string>& gene_names,
-                         OutputStyle style,
-                         const std::string& path,
-                         const std::vector<std::uint32_t>* ncv_color = nullptr,
-                         const std::vector<double>* assignment_confidence = nullptr,
-                         const std::vector<int>* cluster = nullptr);
-
 /// `cell_<id>`, or `0` for noise (id 0): the cell names of every output.
 std::string cell_name(std::int64_t id);
 
@@ -165,23 +152,7 @@ public:
     virtual bool next(std::vector<CellStatsTableRow>* rows, std::size_t max_rows) = 0;
 };
 
-/// The rows of an in-memory cell-stats matrix (the monolith's table), named by
-/// cell id: `names[i]` is cell `i + 1` and may be longer than the table (the
-/// polygons use the names of every assigned label). `qc_flags` is optional.
-class CellStatsMatrixRows : public CellStatsRowSource {
-public:
-    CellStatsMatrixRows(const Eigen::MatrixXd& stats, const std::vector<std::string>& names,
-                        const std::vector<std::string>* qc_flags = nullptr);
-    bool next(std::vector<CellStatsTableRow>* rows, std::size_t max_rows) override;
-
-private:
-    const Eigen::MatrixXd& stats_;
-    const std::vector<std::string>& names_;
-    const std::vector<std::string>* qc_flags_ = nullptr;
-    Eigen::Index row_ = 0;
-};
-
-/// The one cell-stats writer (the monolith's table and a piece's merged table):
+/// The one cell-stats writer (the run's cell table):
 /// the rows in cell order, the columns in `col_names` order, a final `qc_flags`
 /// string column (empty for clean cells) and row groups of
 /// `kParquetRowGroupRows`.
@@ -209,32 +180,6 @@ public:
     /// Advance to the next row; false after the last one.
     virtual bool next() = 0;
     virtual const CountMatrixRow& row() const = 0;
-};
-
-/// The rows of an Eigen row-major cells x genes matrix.
-template<class StorageIndex>
-class SparseMatrixRows : public CountMatrixRowSource {
-public:
-    using Matrix = Eigen::SparseMatrix<float, Eigen::RowMajor, StorageIndex>;
-    explicit SparseMatrixRows(const Matrix& m) : m_(m) {}
-    bool next() override {
-        if (at_ >= m_.rows()) return false;
-        row_.cell = static_cast<std::int32_t>(at_ + 1);
-        row_.genes.clear();
-        row_.values.clear();
-        for (typename Matrix::InnerIterator it(m_, at_); it; ++it) {
-            row_.genes.push_back(static_cast<std::int32_t>(it.col()));
-            row_.values.push_back(it.value());
-        }
-        ++at_;
-        return true;
-    }
-    const CountMatrixRow& row() const override { return row_; }
-
-private:
-    const Matrix& m_;
-    Eigen::Index at_ = 0;
-    CountMatrixRow row_;
 };
 
 /// Extra Loom layers (/layers/<name>), each a row source of the matrix's shape.
@@ -269,41 +214,12 @@ void save_matrix_rows_to_tsv(CountMatrixRowSource& matrix, std::int64_t n_cells,
                              const std::vector<std::string>& cell_names,
                              const std::string& path);
 
-/// The same writers for an in-memory n_cells x n_genes matrix. The count-matrix
-/// entry type is the sparse StorageIndex: Eigen's default int32 cannot hold more
-/// than 2^31 - 1 non-zeros, which whole slides can exceed.
-template<class StorageIndex>
-using LoomLayersT = std::vector<
-    std::pair<std::string, const Eigen::SparseMatrix<float, Eigen::RowMajor, StorageIndex>*>>;
-
-template<class StorageIndex>
-void save_matrix_to_loom(const Eigen::SparseMatrix<float, Eigen::RowMajor, StorageIndex>& matrix,
-                         const std::vector<std::string>& gene_names,
-                         const std::vector<std::string>& cell_names,
-                         const std::string& path,
-                         const LoomColAttrs& col_attrs = {},
-                         const LoomLayersT<StorageIndex>& layers = {});
-
 /// A column-major matrix (the neighbourhood matrix of `segfree`).
 void save_matrix_to_loom(const Eigen::SparseMatrix<float>& matrix,
                          const std::vector<std::string>& gene_names,
                          const std::vector<std::string>& cell_names,
                          const std::string& path,
                          const LoomColAttrs& col_attrs = {});
-
-template<class StorageIndex>
-void save_matrix_to_10x_h5(
-    const Eigen::SparseMatrix<float, Eigen::RowMajor, StorageIndex>& matrix,
-    const std::vector<std::string>& gene_names,
-    const std::vector<std::string>& cell_names,
-    const std::string& path,
-    bool integer_values = true);
-
-template<class StorageIndex>
-void save_matrix_to_tsv(const Eigen::SparseMatrix<float, Eigen::RowMajor, StorageIndex>& matrix,
-                        const std::vector<std::string>& gene_names,
-                        const std::vector<std::string>& cell_names,
-                        const std::string& path);
 
 /// The text before the first and after the last member of a GeoJSON document
 /// of `format` (nlohmann's sorted-key layout, the same as a split run's merge).

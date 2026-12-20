@@ -263,8 +263,18 @@ TEST(ExpectedCounts, LoomLayerAndFloat10xH5) {
 
     const std::string with_layer = (dir.path / "with.loom").string();
     const std::string without = (dir.path / "without.loom").string();
-    baysor::save_matrix_to_loom(hard, genes, cells, with_layer, {}, {{"expected", &exp}});
-    baysor::save_matrix_to_loom(hard, genes, cells, without);
+    {
+        baysor_test::MatrixCountRows<decltype(hard)> hard_rows(hard);
+        baysor_test::MatrixCountRows<decltype(exp)> exp_rows(exp);
+        baysor::LoomLayerRows layers{{"expected", &exp_rows}};
+        baysor::save_matrix_rows_to_loom(hard_rows, layers, hard.rows(),
+                                         static_cast<int>(hard.cols()), genes, cells, with_layer);
+    }
+    {
+        baysor_test::MatrixCountRows<decltype(hard)> hard_rows(hard);
+        baysor::save_matrix_rows_to_loom(hard_rows, {}, hard.rows(),
+                                         static_cast<int>(hard.cols()), genes, cells, without);
+    }
 
     auto read_2d = [](const std::string& path, const char* ds_name) {
         const auto f = baysor_test::h5_open(path);
@@ -278,11 +288,23 @@ TEST(ExpectedCounts, LoomLayerAndFloat10xH5) {
     EXPECT_TRUE(read_2d(without, "/layers/expected").empty());   // no /layers group
 
     Eigen::SparseMatrix<float, Eigen::RowMajor> bad(3, 3);
-    EXPECT_THROW(baysor::save_matrix_to_loom(hard, genes, cells, without, {}, {{"expected", &bad}}),
-                 std::runtime_error);
+    {
+        baysor_test::MatrixCountRows<decltype(hard)> hard_rows(hard);
+        baysor_test::MatrixCountRows<decltype(bad)> bad_rows(bad);
+        baysor::LoomLayerRows layers{{"expected", &bad_rows}};
+        EXPECT_THROW(baysor::save_matrix_rows_to_loom(hard_rows, layers, hard.rows(),
+                                                      static_cast<int>(hard.cols()), genes, cells,
+                                                      without),
+                     std::runtime_error);
+    }
 
     const std::string h5 = (dir.path / "expected.h5").string();
-    baysor::save_matrix_to_10x_h5(exp, genes, cells, h5, /*integer_values=*/false);
+    {
+        baysor_test::MatrixCountRows<decltype(exp)> exp_rows(exp);
+        baysor::save_matrix_rows_to_10x_h5(exp_rows, exp.nonZeros(), exp.rows(),
+                                           static_cast<int>(exp.cols()), genes, cells, h5,
+                                           /*integer_values=*/false);
+    }
     hid_t f = H5Fopen(h5.c_str(), H5F_ACC_RDONLY, H5P_DEFAULT);
     ASSERT_GE(f, 0);
     hid_t ds = H5Dopen2(f, "/matrix/data", H5P_DEFAULT);

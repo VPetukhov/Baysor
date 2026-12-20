@@ -79,18 +79,6 @@ int legacy_polygon_cell_id(std::int64_t id) {
     return static_cast<int>(id);
 }
 
-void write_parquet_table(const std::shared_ptr<arrow::Schema>& schema,
-                         const std::vector<std::shared_ptr<arrow::Array>>& arrays,
-                         const std::string& final_path) {
-    const auto table = arrow::Table::Make(schema, arrays);
-    write_file_atomically(final_path, [&](const std::string& path) {
-        ParquetFile file(path, schema);
-        arrow_check(file.writer->WriteTable(*table, std::max<int64_t>(1, std::min(table->num_rows(), kParquetRowGroupRows))),
-                    "Write parquet table");
-        file.close();
-    });
-}
-
 std::shared_ptr<arrow::KeyValueMetadata> make_geoparquet_metadata(const std::string& geometry_name) {
     nlohmann::json geo = {
         {"version", "1.1.0"},
@@ -613,67 +601,45 @@ void save_matrix_rows_to_tsv(CountMatrixRowSource& matrix, std::int64_t n_cells,
     });
 }
 
-template<class StorageIndex>
-void save_matrix_to_loom(const Eigen::SparseMatrix<float, Eigen::RowMajor, StorageIndex>& matrix,
-                         const std::vector<std::string>& gene_names,
-                         const std::vector<std::string>& cell_names, const std::string& path,
-                         const LoomColAttrs& col_attrs, const LoomLayersT<StorageIndex>& layers) {
-    SparseMatrixRows<StorageIndex> rows(matrix);
-    std::vector<SparseMatrixRows<StorageIndex>> layer_rows;
-    layer_rows.reserve(layers.size());
-    LoomLayerRows sources;
-    for (const auto& [name, layer] : layers) {
-        if (layer->rows() != matrix.rows() || layer->cols() != matrix.cols())
-            throw std::runtime_error("save_matrix_to_loom: layer '" + name + "' shape mismatch");
-        sources.emplace_back(name, &layer_rows.emplace_back(*layer));
+namespace {
+
+/// The rows of an Eigen row-major cells x genes matrix for `segfree`'s
+/// column-major neighbourhood matrix.
+class RowMajorMatrixRows : public CountMatrixRowSource {
+public:
+    using Matrix = Eigen::SparseMatrix<float, Eigen::RowMajor>;
+    explicit RowMajorMatrixRows(const Matrix& matrix) : matrix_(matrix) {}
+    bool next() override {
+        if (at_ >= matrix_.rows()) return false;
+        row_.cell = static_cast<std::int32_t>(at_ + 1);
+        row_.genes.clear();
+        row_.values.clear();
+        for (Matrix::InnerIterator it(matrix_, at_); it; ++it) {
+            row_.genes.push_back(static_cast<std::int32_t>(it.col()));
+            row_.values.push_back(it.value());
+        }
+        ++at_;
+        return true;
     }
-    save_matrix_rows_to_loom(rows, sources, matrix.rows(), static_cast<int>(matrix.cols()),
-                             gene_names, cell_names, path, col_attrs);
-}
+    const CountMatrixRow& row() const override { return row_; }
+
+private:
+    const Matrix& matrix_;
+    Eigen::Index at_ = 0;
+    CountMatrixRow row_;
+};
+
+}  // namespace
 
 void save_matrix_to_loom(const Eigen::SparseMatrix<float>& matrix,
                          const std::vector<std::string>& gene_names,
                          const std::vector<std::string>& cell_names, const std::string& path,
                          const LoomColAttrs& col_attrs) {
     const Eigen::SparseMatrix<float, Eigen::RowMajor> row_major(matrix);
-    save_matrix_to_loom(row_major, gene_names, cell_names, path, col_attrs);
+    RowMajorMatrixRows rows(row_major);
+    save_matrix_rows_to_loom(rows, {}, matrix.rows(), static_cast<int>(matrix.cols()),
+                             gene_names, cell_names, path, col_attrs);
 }
-
-template<class StorageIndex>
-void save_matrix_to_10x_h5(const Eigen::SparseMatrix<float, Eigen::RowMajor, StorageIndex>& matrix,
-                           const std::vector<std::string>& gene_names,
-                           const std::vector<std::string>& cell_names, const std::string& path,
-                           bool integer_values) {
-    SparseMatrixRows<StorageIndex> rows(matrix);
-    save_matrix_rows_to_10x_h5(rows, matrix.nonZeros(), matrix.rows(),
-                               static_cast<int>(matrix.cols()), gene_names, cell_names, path,
-                               integer_values);
-}
-
-template<class StorageIndex>
-void save_matrix_to_tsv(const Eigen::SparseMatrix<float, Eigen::RowMajor, StorageIndex>& matrix,
-                        const std::vector<std::string>& gene_names,
-                        const std::vector<std::string>& cell_names, const std::string& path) {
-    SparseMatrixRows<StorageIndex> rows(matrix);
-    save_matrix_rows_to_tsv(rows, matrix.rows(), static_cast<int>(matrix.cols()), gene_names,
-                            cell_names, path);
-}
-
-#define BAYSOR_INSTANTIATE_MATRIX_WRITERS(SI)                                                     \
-    template void save_matrix_to_loom<SI>(const Eigen::SparseMatrix<float, Eigen::RowMajor, SI>&, \
-                                          const std::vector<std::string>&,                        \
-                                          const std::vector<std::string>&, const std::string&,    \
-                                          const LoomColAttrs&, const LoomLayersT<SI>&);           \
-    template void save_matrix_to_10x_h5<SI>(const Eigen::SparseMatrix<float, Eigen::RowMajor, SI>&, \
-                                            const std::vector<std::string>&,                      \
-                                            const std::vector<std::string>&, const std::string&,  \
-                                            bool);                                                \
-    template void save_matrix_to_tsv<SI>(const Eigen::SparseMatrix<float, Eigen::RowMajor, SI>&,  \
-                                         const std::vector<std::string>&,                         \
-                                         const std::vector<std::string>&, const std::string&);
-BAYSOR_INSTANTIATE_MATRIX_WRITERS(int)
-BAYSOR_INSTANTIATE_MATRIX_WRITERS(std::int64_t)
-#undef BAYSOR_INSTANTIATE_MATRIX_WRITERS
 
 // ============================================================================
 // get_output_paths
@@ -925,64 +891,9 @@ void MoleculeTableWriter::finish() {
     finished_ = true;
 }
 
-void save_molecule_table(const MoleculeData& data, const std::vector<int>& assignment,
-                         const std::vector<std::string>& gene_names, OutputStyle style,
-                         const std::string& path, const std::vector<std::uint32_t>* ncv_color,
-                         const std::vector<double>* assignment_confidence,
-                         const std::vector<int>* cluster) {
-    const std::size_t n = static_cast<std::size_t>(data.n_molecules());
-    MoleculeTableColumns c;
-    c.transcript_id = data.source_transcript_id.size() == n;
-    c.z = data.is_3d();
-    c.confidence = !data.confidence.empty();
-    c.cluster = cluster && !cluster->empty();
-    c.ncv_color = ncv_color && !ncv_color->empty();
-    c.assignment_confidence = assignment_confidence && !assignment_confidence->empty();
-    // The prior label every molecule was loaded with, as the segmentation used
-    // it (0 = no prior label).
-    c.prior = !data.prior_segmentation.empty() && data.prior_segmentation.size() == n;
-    MoleculeTableWriter writer(path, style, gene_names, c);
-    MoleculeTableRow row;
-    for (std::size_t i = 0; i < n; ++i) {
-        if (c.transcript_id) row.transcript_id = data.source_transcript_id[i];
-        row.cell = assignment[i];
-        row.gene = data.gene[i];
-        row.x = data.x[i];
-        row.y = data.y[i];
-        if (c.z) row.z = data.z[i];
-        if (c.confidence) row.confidence = data.confidence[i];
-        if (c.cluster) row.cluster = (*cluster)[i];
-        if (c.ncv_color) row.ncv_color = (*ncv_color)[i];
-        if (c.assignment_confidence) row.assignment_confidence = (*assignment_confidence)[i];
-        if (c.prior) row.prior = data.prior_segmentation[i];
-        writer.add(row);
-    }
-    writer.finish();
-}
-
 // ============================================================================
 // The cell-stats table: one writer, from the run's matrix or a piece's cells
 // ============================================================================
-
-CellStatsMatrixRows::CellStatsMatrixRows(const Eigen::MatrixXd& stats,
-                                         const std::vector<std::string>& names,
-                                         const std::vector<std::string>* qc_flags)
-    : stats_(stats), names_(names), qc_flags_(qc_flags) {}
-
-bool CellStatsMatrixRows::next(std::vector<CellStatsTableRow>* rows, std::size_t max_rows) {
-    rows->clear();
-    while (row_ < stats_.rows() && rows->size() < max_rows) {
-        CellStatsTableRow row;
-        const std::size_t r = static_cast<std::size_t>(row_);
-        row.name = r < names_.size() ? names_[r] : cell_name(row_ + 1);
-        row.values.resize(static_cast<std::size_t>(stats_.cols()));
-        for (Eigen::Index c = 0; c < stats_.cols(); ++c) row.values[static_cast<std::size_t>(c)] = stats_(row_, c);
-        if (qc_flags_ != nullptr && r < qc_flags_->size()) row.qc_flags = (*qc_flags_)[r];
-        rows->push_back(std::move(row));
-        ++row_;
-    }
-    return !rows->empty();
-}
 
 void save_cell_stats_rows(CellStatsRowSource& rows, const std::vector<std::string>& col_names,
                           OutputStyle style, const std::string& path, bool with_section) {

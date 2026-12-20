@@ -40,6 +40,7 @@
 #include "baysor/processing/models/molecule_graph.h"
 #include "baysor/utils/general.h"
 #include "baysor/reporting/report_image.h"
+#include "baysor/reporting/output.h"
 #include "baysor/utils/thread_pool.h"
 
 #include <sys/wait.h>
@@ -180,6 +181,99 @@ inline std::vector<std::string> csv_column(const fs::path& p, const std::string&
     }
     return values;
 }
+
+/// One molecule table written through the production row writer: the test
+/// helper for the in-memory tables of the monolith (the columns follow the
+/// same optional-column rules as the writer).
+inline void write_molecule_table(const baysor::MoleculeData& data,
+                                 const std::vector<int>& assignment,
+                                 const std::vector<std::string>& gene_names,
+                                 baysor::OutputStyle style, const std::string& path,
+                                 const std::vector<std::uint32_t>* ncv_color = nullptr,
+                                 const std::vector<double>* assignment_confidence = nullptr,
+                                 const std::vector<int>* cluster = nullptr) {
+    const std::size_t n = static_cast<std::size_t>(data.n_molecules());
+    baysor::MoleculeTableColumns c;
+    c.transcript_id = data.source_transcript_id.size() == n;
+    c.z = data.is_3d();
+    c.confidence = !data.confidence.empty();
+    c.cluster = cluster && !cluster->empty();
+    c.ncv_color = ncv_color && !ncv_color->empty();
+    c.assignment_confidence = assignment_confidence && !assignment_confidence->empty();
+    c.prior = !data.prior_segmentation.empty() && data.prior_segmentation.size() == n;
+    baysor::MoleculeTableWriter writer(path, style, gene_names, c);
+    baysor::MoleculeTableRow row;
+    for (std::size_t i = 0; i < n; ++i) {
+        if (c.transcript_id) row.transcript_id = data.source_transcript_id[i];
+        row.cell = assignment[i];
+        row.gene = data.gene[i];
+        row.x = data.x[i];
+        row.y = data.y[i];
+        if (c.z) row.z = data.z[i];
+        if (c.confidence) row.confidence = data.confidence[i];
+        if (c.cluster) row.cluster = (*cluster)[i];
+        if (c.ncv_color) row.ncv_color = (*ncv_color)[i];
+        if (c.assignment_confidence) row.assignment_confidence = (*assignment_confidence)[i];
+        if (c.prior) row.prior = data.prior_segmentation[i];
+        writer.add(row);
+    }
+    writer.finish();
+}
+
+/// The rows of a dense Eigen cell-stats matrix, named by cell id.
+class MatrixCellStatsRows : public baysor::CellStatsRowSource {
+public:
+    MatrixCellStatsRows(const Eigen::MatrixXd& stats, const std::vector<std::string>& names,
+                        const std::vector<std::string>* qc_flags = nullptr)
+        : stats_(stats), names_(names), qc_flags_(qc_flags) {}
+    bool next(std::vector<baysor::CellStatsTableRow>* rows, std::size_t max_rows) override {
+        rows->clear();
+        while (row_ < stats_.rows() && rows->size() < max_rows) {
+            baysor::CellStatsTableRow row;
+            const std::size_t r = static_cast<std::size_t>(row_);
+            row.name = r < names_.size() ? names_[r] : baysor::cell_name(row_ + 1);
+            row.values.resize(static_cast<std::size_t>(stats_.cols()));
+            for (Eigen::Index c = 0; c < stats_.cols(); ++c) {
+                row.values[static_cast<std::size_t>(c)] = stats_(row_, c);
+            }
+            if (qc_flags_ != nullptr && r < qc_flags_->size()) row.qc_flags = (*qc_flags_)[r];
+            rows->push_back(std::move(row));
+            ++row_;
+        }
+        return !rows->empty();
+    }
+
+private:
+    const Eigen::MatrixXd& stats_;
+    const std::vector<std::string>& names_;
+    const std::vector<std::string>* qc_flags_ = nullptr;
+    Eigen::Index row_ = 0;
+};
+
+/// The rows of a row-major Eigen sparse matrix for the count-matrix writers.
+template<class Matrix>
+class MatrixCountRows : public baysor::CountMatrixRowSource {
+public:
+    explicit MatrixCountRows(const Matrix& matrix) : matrix_(matrix) {}
+    bool next() override {
+        if (at_ >= matrix_.rows()) return false;
+        row_.cell = static_cast<std::int32_t>(at_ + 1);
+        row_.genes.clear();
+        row_.values.clear();
+        for (typename Matrix::InnerIterator it(matrix_, at_); it; ++it) {
+            row_.genes.push_back(static_cast<std::int32_t>(it.col()));
+            row_.values.push_back(it.value());
+        }
+        ++at_;
+        return true;
+    }
+    const baysor::CountMatrixRow& row() const override { return row_; }
+
+private:
+    const Matrix& matrix_;
+    Eigen::Index at_ = 0;
+    baysor::CountMatrixRow row_;
+};
 
 /// Value of "key = value" in a TOML dump ("" when absent).
 inline std::string toml_value(const std::string& toml, const std::string& key) {
