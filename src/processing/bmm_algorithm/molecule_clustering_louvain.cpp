@@ -822,44 +822,24 @@ static ClusteringResult cluster_molecules_graph_backend(
     };
 }
 
-template<class IdxT>
 ClusteringResult cluster_molecules(
     const Eigen::MatrixXd& pos_data,
     const std::vector<int>& genes,
-    const MoleculeGraph& adj_list,
     const std::vector<double>& confidence,
     const ClusteringOptions& options,
     bool verbose
 ) {
     switch (options.method) {
-        case ClusterMethod::None:
-            return {};
-        case ClusterMethod::Mrf:
-            if (options.n_clusters <= 1) return {};
-            return cluster_molecules_ica<IdxT>(
-                genes, adj_list, confidence,
-                options.n_clusters, options.tolerance, options.mrf_weight,
-                options.max_iters, verbose, ica_dense_whitening_max_genes,
-                options.recorded_trajectory
-            );
         case ClusterMethod::Louvain:
         case ClusterMethod::Leiden:
-            // Graph clustering runs on the NCV basis anchors, not on the
-            // molecule graph, so it takes no molecule-ID-typed input.
             return cluster_molecules_graph_backend(
                 options.method, pos_data, genes, confidence, options.resolution,
                 options.graph_k, options.spatial_k, options.n_clusters, options.n_dims,
                 options.basis_sample_size, verbose
             );
+        default:
+            return {};
     }
-    return {};
 }
-
-template ClusteringResult cluster_molecules<NarrowMoleculeIndex>(
-    const Eigen::MatrixXd&, const std::vector<int>&, const MoleculeGraph&,
-    const std::vector<double>&, const ClusteringOptions&, bool);
-template ClusteringResult cluster_molecules<WideMoleculeIndex>(
-    const Eigen::MatrixXd&, const std::vector<int>&, const MoleculeGraph&,
-    const std::vector<double>&, const ClusteringOptions&, bool);
 
 } // namespace baysor

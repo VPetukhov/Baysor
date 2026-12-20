@@ -3909,12 +3909,9 @@ std::shared_ptr<NcvProjectedModel> cluster_section(
                                   static_cast<int>(inputs.gene_names.size()));
         clustering.n_dims = opts.cluster_n_dims;
         clustering.basis_sample_size = opts.cluster_basis_sample_size;
-        clustering.tolerance = opts.cluster_tolerance;
-        clustering.mrf_weight = opts.cluster_mrf_weight;
-        clustering.max_iters = opts.cluster_max_iters;
         const Eigen::MatrixXd pos = rows.data.position_matrix();
-        ClusteringResult result = cluster_molecules<NarrowMoleculeIndex>(
-            pos, rows.data.gene, MoleculeGraph{}, rows.confidence, clustering, opts.verbose);
+        ClusteringResult result = cluster_molecules(
+            pos, rows.data.gene, rows.confidence, clustering, opts.verbose);
         if (!result.assignment.empty()) {
             out->chunks.front().labels_digest = write_chunk_labels_from_assignment(
                 dir, info.chunk_id, n_rows, store_row, result.assignment);

@@ -43,6 +43,7 @@
 #include "baysor/utils/thread_pool.h"
 #include "test_chunk_helpers.h"
 #include "test_cov_helpers.h"
+#include "test_mrf_reference.h"
 #include "test_prior_helpers.h"
 
 namespace {
@@ -118,13 +119,9 @@ MonolithReference run_monolith(MoleculeData data, int nn_id, double psc, int n_c
         data, /*filter=*/true, std::move(details.adjacency),
         nullptr, &graph_params);
 
-    ClusteringOptions clustering_opts;
-    clustering_opts.method = ClusterMethod::Mrf;
-    clustering_opts.n_clusters = 4;
-    clustering_opts.tolerance = 0.01;
-    clustering_opts.mrf_weight = 1.0;
-    ClusteringResult clustering = cluster_molecules<NarrowMoleculeIndex>(
-        Eigen::MatrixXd(), data.gene, graph, data.confidence, clustering_opts, /*verbose=*/false);
+    ClusteringResult clustering = cluster_molecules_ica(
+        data.gene, graph, data.confidence, /*n_clusters=*/4, /*tolerance=*/0.01,
+        /*mrf_weight=*/1.0, /*max_iters=*/-1, /*verbose=*/false);
     if (clustering.assignment.empty()) throw std::runtime_error("the MRF clustering is empty");
 
     BmmData<2, NarrowMoleculeIndex> bm_data = initialize_bmm_data<2, NarrowMoleculeIndex>(

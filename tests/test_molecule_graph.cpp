@@ -33,6 +33,7 @@
 #include "baysor/utils/thread_pool.h"
 #include "test_compare_helpers.h"
 #include "test_cov_helpers.h"
+#include "test_mrf_reference.h"
 
 namespace {
 

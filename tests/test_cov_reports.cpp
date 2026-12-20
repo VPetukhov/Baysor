@@ -21,6 +21,7 @@
 #include "baysor/reporting/report_image.h"
 
 #include "test_cov_helpers.h"
+#include "test_mrf_reference.h"
 
 namespace {
 

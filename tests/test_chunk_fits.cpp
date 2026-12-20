@@ -52,6 +52,7 @@
 #include "baysor/utils/thread_pool.h"
 #include "test_chunk_helpers.h"
 #include "test_cov_helpers.h"
+#include "test_mrf_reference.h"
 #include "test_prior_helpers.h"
 
 namespace {
@@ -769,14 +770,11 @@ TEST(MrfChunks, SingleChunkMatchesMonolithTrajectoryLabelsAndMatrix) {
     MoleculeData all = baysor_test::load_with_prior(fixture.csv, mol, prior);
     const MonolithRun mono = run_monolith(std::move(all), /*nn_id=*/10, 0.2);
 
-    ClusteringOptions clustering;
-    clustering.method = ClusterMethod::Mrf;
-    clustering.n_clusters = 4;
     std::vector<Eigen::MatrixXd> monolith_trajectory;
-    clustering.recorded_trajectory = &monolith_trajectory;
-    const ClusteringResult expected = cluster_molecules(
-        Eigen::MatrixXd(), mono.data.gene, mono.molecule_graph, mono.data.confidence, clustering,
-        /*verbose=*/false);
+    const ClusteringResult expected = cluster_molecules_ica(
+        mono.data.gene, mono.molecule_graph, mono.data.confidence, /*n_clusters=*/4,
+        /*tolerance=*/0.01, /*mrf_weight=*/1.0, /*max_iters=*/-1, /*verbose=*/false,
+        ica_dense_whitening_max_genes, &monolith_trajectory);
     ASSERT_FALSE(expected.assignment.empty());
 
     // The summed gene-pair matrix of the single chunk is the monolith's own;

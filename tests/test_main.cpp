@@ -44,6 +44,7 @@
 
 #include "test_arrow_helpers.h"
 #include "test_cov_helpers.h"
+#include "test_mrf_reference.h"
 #include "test_prior_helpers.h"
 #include "test_image_helpers.h"
 
@@ -2026,8 +2027,7 @@ TEST(MoleculeClustering, DispatcherReturnsEmptyForNoneMethod) {
     baysor::ClusteringOptions opts;
     opts.method = baysor::ClusterMethod::None;
 
-    auto result = baysor::cluster_molecules(pos, genes, baysor_test::as_graph(adj), confidence, opts,
-                                            /*verbose=*/false);
+    auto result = baysor::cluster_molecules(pos, genes, confidence, opts, /*verbose=*/false);
     EXPECT_TRUE(result.assignment.empty());
     EXPECT_TRUE(result.diffs.empty());
 }
