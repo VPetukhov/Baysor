@@ -322,16 +322,17 @@ bool chunk_meets_windows(const ChunkStoreChunk& chunk, double pad,
     return false;
 }
 
-/// The chunk store's rows of one piece (or of every piece for `component < 0`):
-/// the store is the fallback when the piece has no readable molecule table.
-std::size_t read_store_insets(const std::string& dir, const ChunkStoreMeta& meta, int section,
+/// The chunk store's rows of the run's sections: the store is the fallback when
+/// the run has no readable molecule table.
+std::size_t read_store_insets(const std::string& dir, const ChunkStoreMeta& meta,
+                              const std::vector<int>& sections,
                               const std::vector<BBox>& windows, const std::vector<BBox>& drawn,
                               const ChunkInsetMoleculeOptions& options, InsetMolecules* out,
                               InsetWindowAccumulator* acc) {
     std::size_t kept = 0;
     const double pad = std::max(0.0, meta.halo_um);
     for (const auto& chunk : meta.chunks) {
-        if (section >= 0 && chunk.section != section) continue;
+        if (std::find(sections.begin(), sections.end(), chunk.section) == sections.end()) continue;
         if (!chunk_meets_windows(chunk, pad, drawn)) continue;
         const std::int64_t n_rows = chunk.core_rows + chunk.halo_rows;
         const ChunkStore store(dir);
@@ -520,7 +521,8 @@ std::size_t read_table_insets(const std::string& path, const std::vector<BBox>& 
 }  // namespace
 
 std::size_t read_inset_molecules(const std::string& dir, const ChunkStoreMeta& meta,
-                                 const std::vector<ChunkInsetMoleculeSource>& sources,
+                                 const std::string& molecules,
+                                 const std::vector<int>& sections,
                                  const std::vector<BBox>& windows,
                                  const std::vector<BBox>& drawn,
                                  const ChunkInsetMoleculeOptions& options,
@@ -529,24 +531,21 @@ std::size_t read_inset_molecules(const std::string& dir, const ChunkStoreMeta& m
     if (windows.empty() || drawn.size() != windows.size()) return 0;
     InsetWindowAccumulator acc(windows, drawn, options, out);
     std::size_t kept = 0;
-    for (const auto& source : sources) {
-        bool from_table = false;
-        const std::string ext = fs::path(source.molecules).extension().string();
-        if (ext == ".parquet" || ext == ".pq") {
-            try {
-                kept += read_table_insets(source.molecules, drawn, options, &acc);
-                from_table = true;
-            } catch (const std::exception& e) {
-                // The table is the run's own output; a store written next to
-                // it holds the same molecules and is the fallback.
-                spdlog::warn("Report insets: '{}' is not usable ({}); reading the chunk store "
-                             "instead.", source.molecules, e.what());
-            }
+    bool from_table = false;
+    const std::string ext = fs::path(molecules).extension().string();
+    if (ext == ".parquet" || ext == ".pq") {
+        try {
+            kept += read_table_insets(molecules, drawn, options, &acc);
+            from_table = true;
+        } catch (const std::exception& e) {
+            // The table is the run's own output; a store written next to it
+            // holds the same molecules and is the fallback.
+            spdlog::warn("Report insets: '{}' is not usable ({}); reading the chunk store "
+                         "instead.", molecules, e.what());
         }
-        if (!from_table) {
-            kept += read_store_insets(dir, meta, source.section, windows, drawn, options, out,
-                                      &acc);
-        }
+    }
+    if (!from_table) {
+        kept += read_store_insets(dir, meta, sections, windows, drawn, options, out, &acc);
     }
     // The parquet reader leaves its decompression buffers in Arrow's pool; the
     // report's rasters allocate next and would sit on them.
@@ -1242,17 +1241,13 @@ ChunkedReportOutputs generate_chunked_reports(const ChunkedReportInputs& inputs)
             opt.n_clusters = n_clusters;
             opt.want_ncv = any_ncv;
             opt.want_clusters = any_cluster;
-            std::vector<ChunkInsetMoleculeSource> sources;
-            if (!inputs.molecules.empty()) {
-                sources.push_back({-1, inputs.molecules});
-            } else {
-                for (const auto& c : inputs.sections) {
-                    if (!in_run(c.section)) continue;
-                    sources.push_back({c.section, c.molecules});
-                }
+            std::vector<int> run_sections;
+            for (const auto& c : inputs.sections) {
+                if (in_run(c.section)) run_sections.push_back(c.section);
             }
             const auto t_inset = clock::now();
-            const std::size_t rows = read_inset_molecules(inputs.scratch_dir, meta, sources,
+            const std::size_t rows = read_inset_molecules(inputs.scratch_dir, meta,
+                                                          inputs.molecules, run_sections,
                                                           windows, drawn, opt, &out);
             const double inset_seconds =
                 std::chrono::duration<double>(clock::now() - t_inset).count();

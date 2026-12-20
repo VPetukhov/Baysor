@@ -272,10 +272,10 @@ TEST(ChunkReport, StoreInsetsReadTheChunkBoxesFromDisk) {
         options.n_report_genes = 4;
         options.n_clusters = 2;
         InsetMolecules rows;
-        ChunkInsetMoleculeSource source;
-        source.section = 1;  // no molecule table: the store is the fallback
+        const std::vector<int> sections{1};
+        const std::string no_table;  // no molecule table: the store is the fallback
         const std::size_t kept =
-            read_inset_molecules(scratch, m, {source}, windows, drawn, options, &rows);
+            read_inset_molecules(scratch, m, no_table, sections, windows, drawn, options, &rows);
         EXPECT_EQ(rows.x.size(), kept);
         for (std::size_t i = 0; i < rows.x.size(); ++i) {
             EXPECT_GE(rows.x[i], w.x_min);
@@ -346,16 +346,28 @@ TEST(ChunkReport, StoreInsetsReadTheChunkBoxesFromDisk) {
     ChunkInsetMoleculeOptions overlap_options;
     overlap_options.n_report_genes = 4;
     overlap_options.n_clusters = 2;
-    ChunkInsetMoleculeSource overlap_source;
-    overlap_source.section = 1;
+    const std::vector<int> overlap_sections{1};
     const std::vector<BBox> overlap_windows{overlap_a, overlap_b};
     const std::size_t overlap_kept = read_inset_molecules(
-        scratch, meta, {overlap_source}, overlap_windows, overlap_windows, overlap_options,
+        scratch, meta, "", overlap_sections, overlap_windows, overlap_windows, overlap_options,
         &overlap_rows);
     EXPECT_EQ(overlap_rows.x.size(), overlap_kept);
     EXPECT_EQ(overlap_kept, in_union);
     EXPECT_EQ(overlap_rows.windows[0].molecules, static_cast<std::int64_t>(in_a));
     EXPECT_EQ(overlap_rows.windows[1].molecules, static_cast<std::int64_t>(in_b));
+
+    // A section set that leaves out a chunk whose .seg is deleted must not
+    // read it (a failed section keeps no .seg).
+    const ChunkStoreChunk& excluded_chunk = meta.chunks.back();
+    fs::remove(fs::path(scratch) / ("chunk-" + std::to_string(excluded_chunk.id) + ".seg"));
+    InsetMolecules excluded_rows;
+    ChunkInsetMoleculeOptions excluded_options;
+    excluded_options.n_report_genes = 4;
+    excluded_options.n_clusters = 2;
+    const std::vector<int> excluded_sections{excluded_chunk.section + 1};
+    EXPECT_NO_THROW(read_inset_molecules(scratch, meta, "", excluded_sections, {middle}, {middle},
+                                         excluded_options, &excluded_rows));
+    EXPECT_TRUE(excluded_rows.x.empty());
 }
 
 // One chunked piece against the monolith: with the full NCV colours both
