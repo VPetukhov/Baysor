@@ -1012,23 +1012,34 @@ namespace {
 constexpr std::array<const char*, 3> kOptionalNames = {"transcript_id", "confidence", "cluster"};
 constexpr std::array<Role, 3> kOptionalRoles = {kTranscriptId, kConfidence, kCluster};
 
-/// A streaming CSV reader of the projected columns, every column as text:
-/// numbers are parsed per value, so a late exponent, null or malformed value
-/// cannot break a type Arrow inferred from the first block.
-std::shared_ptr<arrow::RecordBatchReader> open_csv_stream(const std::string& path, const InputFormat& fmt,
-                                                          const Projection& p) {
+/// Read options of the streaming CSV reader and of a probe that takes its
+/// first batch: no read-ahead threads and the same 8 MiB block.
+arrow::csv::ReadOptions csv_read_options() {
+    auto read = arrow::csv::ReadOptions::Defaults();
+    read.use_threads = false;  // no unbounded read-ahead, independent of file size
+    read.block_size = 1 << 23;
+    return read;
+}
+
+/// The projected columns of a CSV read as text: numbers are parsed per value,
+/// so a late exponent, null or malformed value cannot break a type Arrow
+/// inferred from the first block.
+arrow::csv::ConvertOptions csv_convert_options(const Projection& p) {
     auto convert = arrow::csv::ConvertOptions::Defaults();
     for (const auto& name : p.names) {
         if (name.empty() || convert.column_types.count(name)) continue;
         convert.include_columns.push_back(name);
         convert.column_types[name] = arrow::utf8();
     }
-    auto read = arrow::csv::ReadOptions::Defaults();
-    read.use_threads = false;  // no unbounded read-ahead, independent of file size
-    read.block_size = 1 << 23;
+    return convert;
+}
+
+/// A streaming CSV reader of the projected columns.
+std::shared_ptr<arrow::RecordBatchReader> open_csv_stream(const std::string& path, const InputFormat& fmt,
+                                                          const Projection& p) {
     return arrow_unwrap(arrow::csv::StreamingReader::Make(
-        arrow::io::default_io_context(), open_input_stream(path, fmt.compression), read,
-        fmt.parse_options(), convert));
+        arrow::io::default_io_context(), open_input_stream(path, fmt.compression),
+        csv_read_options(), fmt.parse_options(), csv_convert_options(p)));
 }
 
 }  // namespace
@@ -1059,7 +1070,7 @@ OptionalColumns probe_optional_columns(const std::string& path) {
     if (present.empty()) return columns;
     std::shared_ptr<arrow::RecordBatchReader> stream;
     if (fmt.parquet()) stream = p.read(*parquet_reader, schema);
-    else stream = open_csv_stream(path, fmt, p);
+    else stream = arrow_unwrap(probe_csv(path, fmt, csv_read_options(), csv_convert_options(p)));
     std::shared_ptr<arrow::RecordBatch> batch;
     arrow_unwrap(stream->ReadNext(&batch));
     if (!fmt.parquet()) drain(*stream);   // no read-ahead outlives the probe
