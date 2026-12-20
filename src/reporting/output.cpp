@@ -2,6 +2,7 @@
 #include "baysor/data_loading/data.h"
 #include "baysor/reporting/report_image.h"
 #include "baysor/utils/file_io.h"
+#include "baysor/utils/thread_pool.h"
 
 #include "output_internal.h"
 
@@ -10,6 +11,7 @@
 #include <parquet/arrow/writer.h>
 #include <hdf5.h>
 #include <nlohmann/json.hpp>
+#include <zlib.h>
 
 #include <algorithm>
 #include <array>
@@ -298,16 +300,17 @@ public:
         return &row;
     }
 
-    /// Fill `block` (gene-major, n_genes x n_block) with the rows of cells
-    /// block_start + 1 .. block_start + n_block.
-    void fill_block(std::int64_t block_start, std::int64_t n_block, float* block) {
-        std::fill(block, block + static_cast<std::size_t>(n_genes_) * static_cast<std::size_t>(n_block),
+    /// Fill `block` (gene-major, n_genes x `stride`) with the rows of cells
+    /// block_start + 1 .. block_start + n_block; columns n_block .. stride-1 stay 0.
+    void fill_block(std::int64_t block_start, std::int64_t n_block, float* block,
+                    std::int64_t stride) {
+        std::fill(block, block + static_cast<std::size_t>(n_genes_) * static_cast<std::size_t>(stride),
                   0.0f);
         while (const CountMatrixRow* row = next_until(block_start + n_block)) {
             if (row->cell <= block_start) out_of_range();
             const std::size_t local = static_cast<std::size_t>(row->cell - 1 - block_start);
             for (std::size_t i = 0; i < row->genes.size(); ++i) {
-                block[static_cast<std::size_t>(row->genes[i]) * static_cast<std::size_t>(n_block) +
+                block[static_cast<std::size_t>(row->genes[i]) * static_cast<std::size_t>(stride) +
                       local] = row->values[i];
             }
         }
@@ -333,9 +336,10 @@ private:
 void write_loom_matrix(hid_t loc, const std::string& name, CountMatrixRowSource& rows,
                        std::int64_t n_cells, int n_genes) {
     constexpr std::int64_t kCellBlock = 128;
+    constexpr std::int64_t kGeneBlock = 256;
     const hsize_t dims[2] = {static_cast<hsize_t>(n_genes), static_cast<hsize_t>(n_cells)};
-    const hsize_t chunk[2] = {static_cast<hsize_t>(std::min(n_genes, 256)),
-                              static_cast<hsize_t>(std::min(n_cells, kCellBlock))};
+    const hsize_t chunk[2] = {static_cast<hsize_t>(std::min<std::int64_t>(n_genes, kGeneBlock)),
+                              static_cast<hsize_t>(std::min<std::int64_t>(n_cells, kCellBlock))};
     H5Handle space(H5Screate_simple(2, dims, nullptr));
     h5check(space, "space of " + name);
     H5Handle plist(H5Pcreate(H5P_DATASET_CREATE));
@@ -345,14 +349,53 @@ void write_loom_matrix(hid_t loc, const std::string& name, CountMatrixRowSource&
     H5Handle ds(H5Dcreate2(loc, name.c_str(), H5T_NATIVE_FLOAT, space, H5P_DEFAULT, plist, H5P_DEFAULT));
     h5check(ds, "create " + name);
 
-    std::vector<float> block(static_cast<std::size_t>(n_genes) * static_cast<std::size_t>(kCellBlock));
+    const std::int64_t chunk_cells = static_cast<std::int64_t>(chunk[1]);
+    const std::int64_t chunk_genes = static_cast<std::int64_t>(chunk[0]);
+    const std::int64_t gene_chunks = (static_cast<std::int64_t>(n_genes) + chunk_genes - 1) / chunk_genes;
+    std::vector<float> block(static_cast<std::size_t>(n_genes) * static_cast<std::size_t>(chunk_cells));
+    std::vector<std::vector<unsigned char>> compressed(static_cast<std::size_t>(gene_chunks));
+    const int n_workers = thread_pool_size();
+    std::vector<std::vector<unsigned char>> shuffle_scratch(static_cast<std::size_t>(n_workers));
+    std::vector<std::vector<float>> pad_scratch(static_cast<std::size_t>(n_workers));
     RowReader reader(rows, n_cells, n_genes);
     for (std::int64_t block_start = 0; block_start < n_cells; block_start += kCellBlock) {
         const std::int64_t n_block = std::min(kCellBlock, n_cells - block_start);
-        reader.fill_block(block_start, n_block, block.data());
-        const hsize_t offset[2] = {0, static_cast<hsize_t>(block_start)};
-        const hsize_t count[2] = {static_cast<hsize_t>(n_genes), static_cast<hsize_t>(n_block)};
-        write_block(ds, H5T_NATIVE_FLOAT, 2, offset, count, block.data(), name);
+        reader.fill_block(block_start, n_block, block.data(), chunk_cells);
+        parallel_for(0, gene_chunks, 1, [&](std::int64_t gc, int worker) {
+            const std::int64_t g0 = gc * chunk_genes;
+            const std::int64_t valid_genes = std::min(chunk_genes, static_cast<std::int64_t>(n_genes) - g0);
+            const std::size_t n_elements =
+                static_cast<std::size_t>(chunk_genes) * static_cast<std::size_t>(chunk_cells);
+            const float* src = block.data() + g0 * chunk_cells;
+            if (valid_genes < chunk_genes) {
+                auto& pad = pad_scratch[static_cast<std::size_t>(worker)];
+                pad.assign(n_elements, 0.0f);
+                std::copy(src, src + valid_genes * chunk_cells, pad.begin());
+                src = pad.data();
+            }
+            auto& shuffled = shuffle_scratch[static_cast<std::size_t>(worker)];
+            shuffled.resize(n_elements * sizeof(float));
+            const auto* bytes = reinterpret_cast<const unsigned char*>(src);
+            for (std::size_t b = 0; b < sizeof(float); ++b) {
+                for (std::size_t e = 0; e < n_elements; ++e) {
+                    shuffled[b * n_elements + e] = bytes[e * sizeof(float) + b];
+                }
+            }
+            auto& out = compressed[static_cast<std::size_t>(gc)];
+            out.resize(compressBound(static_cast<uLong>(shuffled.size())));
+            uLongf out_len = static_cast<uLongf>(out.size());
+            const int zrc = compress2(out.data(), &out_len, shuffled.data(),
+                                      static_cast<uLong>(shuffled.size()), 3);
+            if (zrc != Z_OK) throw std::runtime_error("loom: deflate failed for " + name);
+            out.resize(static_cast<std::size_t>(out_len));
+        });
+        for (std::int64_t gc = 0; gc < gene_chunks; ++gc) {
+            const hsize_t offset[2] = {static_cast<hsize_t>(gc * chunk_genes),
+                                       static_cast<hsize_t>(block_start)};
+            const auto& out = compressed[static_cast<std::size_t>(gc)];
+            h5check(H5Dwrite_chunk(ds, H5P_DEFAULT, 0, offset, out.size(), out.data()),
+                    "write chunk of " + name);
+        }
     }
     reader.finish();
 }
@@ -496,7 +539,7 @@ void write_matrix_tsv(CountMatrixRowSource& rows, std::int64_t n_cells, int n_ge
             RowReader reader(rows, n_cells, n_genes);
             for (std::int64_t block_start = 0; block_start < n_cells; block_start += block_cells) {
                 const std::int64_t n_block = std::min(block_cells, n_cells - block_start);
-                reader.fill_block(block_start, n_block, block.data());
+                reader.fill_block(block_start, n_block, block.data(), n_block);
                 blocks.write(reinterpret_cast<const char*>(block.data()),
                              static_cast<std::streamsize>(sizeof(float) * static_cast<std::size_t>(n_genes) *
                                                           static_cast<std::size_t>(n_block)));
