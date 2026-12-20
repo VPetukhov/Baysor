@@ -145,11 +145,11 @@ ConfidenceEstimationDetails<IdxT> estimate_confidence_details(
         return details;
     }
 
-    // Build molecule graph (unfiltered, matching Julia); the edges are
-    // returned for reuse by the segmentation graph, so build them from the
-    // matrix above, which is not read again.
+    // Build the unfiltered molecule graph (matching Julia) once and return it
+    // for reuse; the edges are released before the EM runs.
     auto adj_edges = adjacency_list<IdxT>(std::move(pos), /*filter=*/false);
-    auto adj_list = build_molecule_graph_compact_from_edges<IdxT>(adj_edges, n);
+    MoleculeGraph adj_list = build_molecule_graph_compact_from_edges<IdxT>(adj_edges, n);
+    adj_edges = AdjacencyResult<IdxT>();
 
     // Fit noise model
     auto result = fit_noise_probabilities(mean_dists, adj_list, min_conf_ptr,
@@ -163,7 +163,7 @@ ConfidenceEstimationDetails<IdxT> estimate_confidence_details(
     details.edge_lengths = std::move(mean_dists);
     details.fit_result = std::move(result);
     details.nn_id = nn_id;
-    details.adjacency = std::move(adj_edges);
+    details.graph = std::move(adj_list);
     return details;
 }
 

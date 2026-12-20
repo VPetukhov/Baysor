@@ -151,14 +151,16 @@ MonolithRun run_monolith(MoleculeData data, int nn_id, double prior_confidence) 
     MonolithRun out;
     out.order = spatial_molecule_order<NarrowMoleculeIndex>(data);
     if (!out.order.empty()) permute_molecules(data, out.order);
+    const auto saved_rng = global_xoshiro_rng().state();
+    auto ref_edges = adjacency_list<NarrowMoleculeIndex>(data.position_matrix(), /*filter=*/false);
+    global_xoshiro_rng().set_state(saved_rng);
     auto details = estimate_confidence_details<NarrowMoleculeIndex>(
         data, nn_id, prior_confidence);
-    out.unfiltered_lengths = details.adjacency.edge_dists;
+    out.unfiltered_lengths = ref_edges.edge_dists;
     out.fit = std::move(details.fit_result);
     GraphParams graph;
     MoleculeGraph adj = baysor_test::build_graph_for_test<NarrowMoleculeIndex>(
-        data, /*filter=*/true, std::move(details.adjacency),
-        nullptr, &graph);
+        data, /*filter=*/true, std::move(ref_edges), nullptr, &graph);
     out.graph = graph;
     out.molecule_graph = std::move(adj);
     // What cmd_run() hands to the clustering: the posterior of the fit.

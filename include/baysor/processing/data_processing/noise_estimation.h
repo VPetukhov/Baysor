@@ -32,9 +32,8 @@ struct ConfidenceEstimationDetails {
     std::vector<double> edge_lengths;
     NoiseFitResult fit_result;
     int nn_id = 0;
-    /// Unfiltered molecule-graph edges of the noise-model MRF, for reuse by
-    /// build_molecule_graph_compact_from_edges()
-    AdjacencyResult<IdxT> adjacency;
+    /// Unfiltered molecule graph of the noise-model MRF, for reuse.
+    MoleculeGraph graph;
 };
 
 /// Closed-form signal probability of the two-component noise model for

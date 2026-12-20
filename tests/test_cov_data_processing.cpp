@@ -1025,16 +1025,14 @@ void check_confidence_details_against_steps(const baysor::MoleculeData& data, bo
     EXPECT_EQ(next, ref_next);
     EXPECT_EQ(details.edge_lengths, ref_dists);
     EXPECT_EQ(details.nn_id, nn_id);
-    EXPECT_EQ(details.adjacency.duplicates, ref_edges.duplicates);
     ASSERT_EQ(details.fit_result.signal_probs.size(), ref_fit.signal_probs.size());
     for (std::size_t i = 0; i < ref_fit.signal_probs.size(); ++i) {
         ASSERT_EQ(details.fit_result.signal_probs[i], ref_fit.signal_probs[i]) << i;
     }
     EXPECT_EQ(details.fit_result.params.signal_mu, ref_fit.params.signal_mu);
     EXPECT_EQ(details.fit_result.params.noise_mu, ref_fit.params.noise_mu);
-    EXPECT_EQ(details.adjacency.edge_src, ref_edges.edge_src);
-    EXPECT_EQ(details.adjacency.edge_dst, ref_edges.edge_dst);
-    EXPECT_EQ(details.adjacency.edge_dists, ref_edges.edge_dists);
+    baysor_test::expect_same_adj(details.graph.template to_adj_list<IdxT>(),
+                                 ref_adj.template to_adj_list<IdxT>());
 }
 
 TEST(Cov3Data_GraphReuse, ConfidenceDetailsMatchTheStepByStepComputation) {

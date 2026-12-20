@@ -112,12 +112,14 @@ MonolithReference run_monolith(MoleculeData data, int nn_id, double psc, int n_c
     std::vector<NarrowMoleculeIndex> order = spatial_molecule_order<NarrowMoleculeIndex>(data);
     if (!order.empty()) permute_molecules(data, order);
     const std::int64_t n = data.n_molecules();
+    const auto saved_rng = global_xoshiro_rng().state();
+    auto ref_edges = adjacency_list<NarrowMoleculeIndex>(data.position_matrix(), /*filter=*/false);
+    global_xoshiro_rng().set_state(saved_rng);
     auto details = estimate_confidence_details<NarrowMoleculeIndex>(data, nn_id, psc);
     data.confidence = details.fit_result.signal_probs;
     GraphParams graph_params;
     MoleculeGraph graph = baysor_test::build_graph_for_test<NarrowMoleculeIndex>(
-        data, /*filter=*/true, std::move(details.adjacency),
-        nullptr, &graph_params);
+        data, /*filter=*/true, std::move(ref_edges), nullptr, &graph_params);
 
     ClusteringResult clustering = cluster_molecules_ica(
         data.gene, graph, data.confidence, /*n_clusters=*/4, /*tolerance=*/0.01,

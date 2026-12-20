@@ -140,11 +140,7 @@ int cmd_preview(
         data.confidence = std::move(noise_result->signal_probs);
         spdlog::info("Done. Noise estimation complete.");
 
-        auto adj_list = build_molecule_graph_compact_from_edges<IdxT>(
-            details.adjacency, data.n_molecules());
-        // The edges are read: release them before the colours (the run's
-        // graph stage hands them to the build the same way).
-        details.adjacency = {};
+        MoleculeGraph adj_list = std::move(details.graph);
         Eigen::MatrixXd pos = data.position_matrix();
 
         // Gene composition colors
