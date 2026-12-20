@@ -71,7 +71,7 @@ struct InsetWindowStats {
 };
 
 /// The rows the dataset insets draw when the report's own molecules are a
-/// sample (a chunked piece cut into several chunks). The maps, the overview,
+/// sample (a chunked section cut into several chunks). The maps, the overview,
 /// the charts and the NCV manifold keep the sample; only the insets read every
 /// molecule of their windows from the run's molecule table (or, for a legacy
 /// output, from the chunk store) again.
@@ -100,13 +100,15 @@ struct ReportInputs {
     const std::vector<int>* assignment = nullptr;
     const std::vector<int>* molecule_clusters = nullptr;
     const std::vector<double>* assignment_confidence = nullptr;
-    const PolygonCollection* polygons = nullptr;
-    /// A streaming source of the cell outlines: called once with the windows
-    /// the report draws magnified (the dataset and QC insets) and fills `out`
-    /// with only the outlines that intersect them. A chunked run sets it so
-    /// that a 1.8 M-cell piece does not materialise every outline; `polygons`
-    /// then stays null.
+    /// A source of the cell outlines: called once with the windows the report
+    /// draws magnified (the dataset and QC insets) and fills `out` with the
+    /// outlines. A chunked run sets it so that a 1.8 M-cell section does not
+    /// materialise every outline.
     std::function<void(const std::vector<BBox>&, PolygonCollection&)> polygon_loader;
+    /// The loader returned every outline of the run: the whole-tissue outline
+    /// layers draw them. False for a sampled report, whose outlines are only
+    /// its inset windows' and must not appear in the overview.
+    bool outlines_complete = false;
     /// A streaming source of the inset molecules: called once with the exact
     /// windows the report draws magnified and the same windows widened by the
     /// raster's disc radius (a dot on the edge is drawn whole), and fills `out`
@@ -135,7 +137,7 @@ struct ReportInputs {
 
     /// Chunked/split reports are built from a sample of the molecules, one
     /// chunk at a time. `molecule_weight` is the number of real molecules one
-    /// report row stands for (1 for a monolith or a one-chunk report), and
+    /// report row stands for (1 for an unsampled or a one-chunk report), and
     /// `total_molecules` is the run's exact core-molecule count (0: the rows
     /// of `data`). Densities and displayed counts are scaled by the weight.
     double molecule_weight = 1.0;

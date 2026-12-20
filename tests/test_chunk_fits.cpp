@@ -970,7 +970,7 @@ TEST(MrfChunks, MrfInputStoresTheExactGenesAndConfidences) {
         const std::int64_t chunk_id = f[0], gene_bytes = f[1], index_bytes = f[2], n_rows = f[3];
         const std::int64_t n_confidence = f[4], gene_offset = f[5], conf_offset = f[6];
         const std::int64_t table_offset = f[7], stored_bytes = f[8];
-        EXPECT_EQ(version, 1) << path;
+        EXPECT_EQ(version, kScratchVersion) << path;
         EXPECT_EQ(gene_bytes, 2) << path;
         EXPECT_EQ(index_bytes, 2) << path;
         EXPECT_EQ(chunk_id, info.chunk_id) << path;
@@ -1130,7 +1130,7 @@ TEST(MrfChunks, TheCacheStoresTheImageAndItsCounts) {
         const std::int64_t table_bytes = at_i64(152);
         const std::int64_t end_offset = at_i64(160);
         const std::int64_t file_bytes = end_offset;
-        EXPECT_EQ(version, 1) << path;
+        EXPECT_EQ(version, kScratchVersion) << path;
         EXPECT_EQ(n_rows, info.rows) << path;
         EXPECT_GT(n_edges, 0) << path;
         EXPECT_GE(index_bytes, 2) << path;

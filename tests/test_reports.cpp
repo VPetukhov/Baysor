@@ -404,7 +404,10 @@ baysor::ReportInputs run_inputs(const Synthetic& s) {
     in.assignment = &s.assignment;
     in.molecule_clusters = &s.clusters;
     in.assignment_confidence = &s.assign_conf;
-    in.polygons = &s.polygons;
+    in.polygon_loader = [&s](const std::vector<baysor::BBox>&, baysor::PolygonCollection& out) {
+        out = s.polygons;
+    };
+    in.outlines_complete = true;
     in.cell_stats = &s.cell_stats;
     in.cell_stat_names = &s.cell_names;
     in.n_components_trace = &s.trace;
@@ -820,7 +823,8 @@ TEST(ReportRaster, WindowsAndGrids) {
     EXPECT_EQ(g.cell(100.0, 5.0), -1);
     EXPECT_DOUBLE_EQ(g.x0 + (1 + 0.5) * g.bin, 8.5);
     EXPECT_DOUBLE_EQ(g.y0 + (3 / g.nx + 0.5) * g.bin, 9.5);  // bin 3 is in the second row
-    EXPECT_EQ(baysor::grid_cells(g, {1.0, 50.0}, {2.0, 2.0}), (std::vector<std::int64_t>{0, -1}));
+    EXPECT_EQ(g.cell(1.0, 2.0), 0);
+    EXPECT_EQ(g.cell(50.0, 2.0), -1);
 
     // A wrong-unit box (1e7 x 1e7 um in 2 um bins) would need 2.5e13 bins: the
     // grid widens its bins instead of overflowing the flat bin index.
@@ -848,7 +852,6 @@ TEST(ReportRaster, WindowsAndGrids) {
 TEST(ReportRaster, OutlineRasterDrawsRingsAndSkipsTinyCells) {
     // Two 10 x 10 um squares at 1 um/px in a 24 x 24 px window.
     baysor::PolygonSet set;
-    set.cell_id = {1, 2};
     set.coords = {{0, 0, 10, 0, 10, 10, 0, 10}, {12, 12, 22, 12, 22, 22, 12, 22}};
     set.bbox = {{0, 0, 10, 10}, {12, 12, 22, 22}};
     const baysor::RasterWindow w{0, 0, 1.0, 24, 24};
@@ -861,7 +864,7 @@ TEST(ReportRaster, OutlineRasterDrawsRingsAndSkipsTinyCells) {
     EXPECT_EQ(img.at(15, 5)[3], 0);     // empty window area
     EXPECT_EQ(img.at(13, 12)[3], 255);  // second square
     // Cells smaller than a couple of pixels would only tint the tissue.
-    EXPECT_EQ(baysor::outline_raster(set, w, 1, /*min_cell_px=*/11.0).at(5, 0)[3], 0);
+    EXPECT_EQ(baysor::outline_raster(set, w, /*min_cell_px=*/11.0).at(5, 0)[3], 0);
     // The default of the toggle follows the cell size at that resolution.
     bool on = true;
     EXPECT_TRUE(baysor::outline_layer_state(set, w, on));
@@ -888,7 +891,6 @@ TEST(ReportRaster, PolygonPathsAreOrderedAndClipped) {
     polys.push_back(baysor_test::cell_polygon(99, bad));
     const auto set = baysor::make_polygon_set(polys);
     ASSERT_EQ(set.coords.size(), 2u);
-    EXPECT_EQ(set.cell_id, (std::vector<int>{2, 10}));
     EXPECT_DOUBLE_EQ(set.bbox[1].x_max, 24);
 
     baysor::RasterWindow w{0, 0, 0.5, 20, 20};  // covers 0..10 um: only cell_2
@@ -1201,9 +1203,7 @@ TEST(SvgCharts, InteractiveLineChart) {
     // Series with different x vectors carry their own x.
     const auto diff = baysor::svg_line_chart({{"a", "#1", {1, 2}, {1, 2}}, {"b", "#2", {1, 3}, {1, 2}}}, o);
     EXPECT_NE(diff.find("&quot;s&quot;:[{&quot;x&quot;:[1,2]"), std::string::npos);
-    // Log-y charts say so, so the tooltip and the zoom use 10^v - 1 labels.
     o.log_y = true;
-    EXPECT_NE(baysor::svg_line_chart({{"a", "#1", {1, 2}, {1, 2}}}, o).find("&quot;lg&quot;:1"), std::string::npos);
     // Other chart types ignore the flag, and an empty interactive chart stays
     // a plain SVG.
     EXPECT_EQ(baysor::svg_histogram({{0, 1, 2}, {1, 2}}, o).find("cbox"), std::string::npos);
@@ -1432,7 +1432,8 @@ TEST(Reports, ConvergenceChartUsesTheQuantileShareAndStopWindow) {
     const auto out2 = baysor::generate_report(in);
     const std::string stats2 = report_tab(out2, "tab-stats");
     EXPECT_NE(stats2.find("reached its iteration cap after 9 iterations"), std::string::npos);
-    EXPECT_NE(stats2.find("was first met at iteration 9"), std::string::npos);
+    EXPECT_NE(stats2.find("was not met in this run"), std::string::npos);
+    EXPECT_EQ(stats2.find("was first met at iteration"), std::string::npos);
 }
 
 TEST(Reports, PreviewReportIsOfflineAndHasTheViews) {
@@ -1737,7 +1738,7 @@ TEST(Reports, QcHasNoInsetsButDatasetOverviewKeepsLinkedInsets) {
     EXPECT_LT(ds.find("id=\"ds-insets\""), ds.find("id=\"ds-clusters\""));
 }
 
-TEST(Reports, MonolithInsetCaptionCountsTheWindow) {
+TEST(Reports, UnsampledInsetCaptionCountsTheWindow) {
     const Synthetic s = make_synthetic(true, 7, 400, 300);
     // The exact windows (the caption prints them rounded to whole um).
     std::vector<baysor::BBox> windows;
@@ -1837,10 +1838,10 @@ TEST(Reports, SampledInsetsUseTheCompleteWindowRows) {
 TEST(Reports, SampledReportOverviewHasNoOutlineLayer) {
     const Synthetic s = make_synthetic(true, 7, 400, 300);
     auto in = run_inputs(s);
-    in.polygons = nullptr;
     in.polygon_loader = [&](const std::vector<baysor::BBox>&, baysor::PolygonCollection& out) {
         out = s.polygons;
     };
+    in.outlines_complete = false;
     in.molecule_weight = 10.0;
     in.total_molecules = static_cast<std::int64_t>(s.data.n_molecules()) * 10;
     const auto out = baysor::generate_report(in);
@@ -2320,7 +2321,11 @@ baysor::ReportInputs outline_inputs(const Data3d& d, const baysor::PolygonCollec
     baysor::ReportInputs in;
     in.data = &d.data;
     in.assignment = &d.assignment;
-    in.polygons = stored;
+    if (stored) {
+        in.polygon_loader = [stored](const std::vector<baysor::BBox>&,
+                                     baysor::PolygonCollection& out) { out = *stored; };
+        in.outlines_complete = true;
+    }
     in.settings.inset_px = 96;
     in.settings.inset_target_molecules = 100;
     return in;

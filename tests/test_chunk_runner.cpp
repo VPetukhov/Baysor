@@ -559,10 +559,10 @@ TEST(ChunkRunner, TheSegFormatVersionIsChecked) {
     EXPECT_THROW_MSG(read_chunk_seg_meta(path), std::runtime_error,
                      "is truncated or has a size that does not match its header");
 
-    // A file of another build (version 2): refused with the one message.
+    // A file of another build: refused with the one message.
     {
         std::string old = bytes;
-        const std::int32_t version = 2;
+        const std::int32_t version = kScratchVersion + 1;
         std::memcpy(old.data() + 12, &version, sizeof(version));
         std::ofstream out(path, std::ios::binary | std::ios::trunc);
         out.write(old.data(), static_cast<std::streamsize>(old.size()));

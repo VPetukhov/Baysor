@@ -1,6 +1,6 @@
 #pragma once
 
-// Internal pieces shared by reports.cpp, dataset_report.cpp,
+// Internal parts shared by reports.cpp, dataset_report.cpp,
 // segmentation_report.cpp and report_html.cpp.
 
 #include "baysor/reporting/kernel_maps.h"
@@ -73,6 +73,10 @@ struct SupportLayer {
     std::vector<std::pair<RasterWindow, std::string>> tiles;  ///< encoded tiles on the map raster
 };
 
+/// The cell-statistics columns the report reads (`Context::Context`).
+inline constexpr const char* kReportCellStatNames[] = {
+    "x", "y", "n_transcripts", "area", "elongation", "density", "max_cluster_frac"};
+
 struct Context {
     const ReportInputs& in;
     const MoleculeData& d;
@@ -86,7 +90,7 @@ struct Context {
     MoleculeMaps maps;               ///< the fused molecule map rasters
     bool has_ncv = false, has_clusters = false, has_assignment = false;
     int n_clusters = 0;
-    std::vector<uint32_t> ncv_rgb;      ///< per molecule
+    const std::vector<uint32_t>* ncv_rgb = nullptr;  ///< per molecule
     std::vector<uint32_t> cluster_rgb;  ///< per molecule; noise molecules grey
     PolygonSet polys;
     CellTable cells;
@@ -97,13 +101,13 @@ struct Context {
     int inset_radius = 1;         ///< molecule disc radius in insets, px
 
     /// A chunked report holds a sample: one row stands for this many real
-    /// molecules. 1 for a monolith or a one-chunk piece.
+    /// molecules. 1 for an unsampled or a one-chunk section.
     double molecule_weight = 1.0;
     std::int64_t total_molecules = 0;  ///< exact core molecules of the run
 
     /// The inset windows' complete molecules, when `d` is a sample (see
-    /// `ReportInputs::inset_molecule_loader`); null for a monolith or a
-    /// one-chunk piece, whose `d` already holds every molecule. The overview,
+    /// `ReportInputs::inset_molecule_loader`); null for an unsampled or a
+    /// one-chunk section, whose `d` already holds every molecule. The overview,
     /// maps and charts always use `d` and `index`; only the insets use these.
     const InsetMolecules* inset_molecules = nullptr;
     SpatialIndex inset_index;
@@ -120,8 +124,8 @@ struct Context {
 
     explicit Context(const ReportInputs& inputs);
     int add_stain_window(const RasterWindow& w);
-    /// The stored outlines, unless a chunked run streams them.
-    const PolygonSet* outlines() const { return in.polygon_loader ? nullptr : &polys; }
+    /// The stored outlines when the loader returned every one of them.
+    const PolygonSet* outlines() const { return in.outlines_complete ? &polys : nullptr; }
 };
 
 /// Raster and bandwidths of the smoothed maps (the Reports page, "Maps").
@@ -204,7 +208,6 @@ std::string section_start(const std::string& id, const std::string& title, bool 
 
 /// Intern identical image payloads in the assembled page, without changing renderers.
 std::string share_images(const std::string& html);
-using ::baysor::esc;  ///< svg_charts.h: escape &, <, >, " and ' for HTML / SVG text
 
 /// Integer with thousands separators ("17,648"), for the cell counts of the
 /// summaries (format_number() is too compact for a count that must be checked

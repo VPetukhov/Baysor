@@ -11,8 +11,6 @@ namespace baysor {
 
 namespace {
 
-constexpr double kPi = 3.14159265358979323846;
-
 // Box widths of an n-pass box cascade approximating a Gaussian (Kovesi,
 // "Fast almost-Gaussian filtering", 2010).
 std::array<int, 3> box_widths(double sigma) {
@@ -85,7 +83,7 @@ BlurredCounts blur_splats(const RasterWindow& win, SplatCounts counts, double h_
         gaussian_blur(s2, win.width, win.height, sigma / std::sqrt(2.0));
         gaussian_blur(counts.total, win.width, win.height, sigma);
         b.n_eff.resize(n_px);
-        const double c = 4.0 * kPi * h_um * h_um / (p * p);
+        const double c = 4.0 * M_PI * h_um * h_um / (p * p);
         for (size_t k = 0; k < n_px; ++k) {
             b.n_eff[k] = s2[k] > 1e-9f ? static_cast<float>(static_cast<double>(counts.total[k]) * counts.total[k] * c / s2[k]) : 0.0f;
         }

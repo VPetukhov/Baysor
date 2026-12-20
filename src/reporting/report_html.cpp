@@ -19,10 +19,9 @@ const char* kCss = R"CSS(
 *{box-sizing:border-box}
 html{-webkit-text-size-adjust:100%;text-size-adjust:100%}
 body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;color:var(--fg);margin:0;background:#fff;font-size:14px;line-height:1.45}
-header.top{position:sticky;top:0;z-index:20;background:#fff;border-bottom:1px solid var(--line);padding:8px 20px;display:flex;gap:6px 18px;align-items:baseline;flex-wrap:wrap}
+header.top{position:sticky;top:0;z-index:20;background:#fff;border-bottom:1px solid var(--line);padding:8px 20px}
 header.top b{font-size:16px}
 header.top a{color:var(--accent);text-decoration:none;font-size:13px}
-header.top{display:block}
 .tabs{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}
 header.top .tab{display:flex;align-items:center;justify-content:center;min-height:44px;padding:7px 14px;border:2px solid var(--accent);border-radius:6px;font-size:15px;font-weight:650;text-align:center}
 header.top .tab[aria-selected="true"]{color:#fff;background:var(--accent)}
@@ -91,16 +90,15 @@ svg.boxes text{fill:#ff2d55;font-weight:700;paint-order:stroke;stroke:#fff;font-
 .composite>img.s0{filter:url(#tint0)}.composite>img.s1{filter:url(#tint1)}
 .composite>img.s2{filter:url(#tint2)}.composite>img.s3{filter:url(#tint3)}
 svg.poly path{fill:none;stroke:#111;stroke-width:1;vector-effect:non-scaling-stroke;stroke-opacity:.85}
-.dark svg.poly path,.layers.dark svg.poly path{stroke:#fff}
+.dark svg.poly path{stroke:#fff}
 img.poly{opacity:.85}
-.dark img.poly,.layers.dark img.poly{filter:invert(1)}
+.dark img.poly{filter:invert(1)}
 [id]{scroll-margin-top:calc(var(--header-height,120px) + 12px)}
 figure.inset{margin:0}
 figure.inset figcaption{font-size:12.5px;margin-top:4px;overflow-wrap:anywhere}
 figure.inset figcaption b{color:var(--accent)}
 .sw{display:inline-block;width:10px;height:10px;border-radius:2px;margin:0 3px 0 1px;vertical-align:-1px}
-.mapcard h4,.thumb .t{margin:0 0 4px;font-size:13.5px;font-weight:600}
-.mapcard img{display:block;width:100%;height:auto;background:#fff;border:1px solid var(--line)}
+.thumb .t{margin:0 0 4px;font-size:13.5px;font-weight:600}
 .maplegend{display:flex;flex-wrap:wrap;gap:4px 12px;align-items:center;margin:4px 0}
 .maplegend>div{max-width:100%}
 .thumbs{--min:150px;margin-top:10px}
@@ -412,10 +410,10 @@ function initChart(box){
   var ml=+D.px[0], mt=+D.px[1], pw=+D.px[2], ph=+D.px[3];
   var vb=(svg.getAttribute('viewBox')||'').split(/[ ,]+/).map(Number);
   var VW=vb[2]>0?vb[2]:(ml+pw), VH=vb[3]>0?vb[3]:(mt+ph);
-  var LOG=!!D.lg, L10=!!D.lg10, LF=+D.fl||1e-12, X0=+D.x0, X1=+D.x1, XS=(X1>X0?X1-X0:1);
+  var L10=!!D.lg10, LF=+D.fl||1e-12, X0=+D.x0, X1=+D.x1, XS=(X1>X0?X1-X0:1);
   var full=[X0,X1], dom=[X0,X1], yt0=0, yt1=1;
-  function ty(v){ if(L10) return Math.log10(Math.max(+v,LF)); return LOG?Math.log10(1+Math.max(0,v)):v; }
-  function unty(t){ if(L10) return Math.pow(10,t); return LOG?Math.pow(10,t)-1:t; }
+  function ty(v){ return L10?Math.log10(Math.max(+v,LF)):v; }
+  function unty(t){ return L10?Math.pow(10,t):t; }
   function resetY(){ yt0=ty(+D.y0); yt1=ty(+D.y1); if(!(yt1>yt0)){ yt0=Math.min(0,yt0); yt1=yt0+1; } }
   resetY();
   var ser=D.s.map(function(s){ return {x:(s.x||D.x||[]), y:s.y||[], c:s.c||'#2f6db5', n:s.n||D.yl||'value'}; });
@@ -462,9 +460,7 @@ R"JS(
   function uy(clientY){ var r=svg.getBoundingClientRect(); return (clientY-r.top)*(VH/(r.height||VH)); }
   function yTicks(){ if(L10){ var t=[], e0=Math.ceil(yt0-1e-9), e1=Math.floor(yt1+1e-9);
       for(var e=e0;e<=e1;e++) t.push(e); return t; }
-    if(!LOG) return nice(yt0,yt1,5);
-    var t=[],p=1; for(;Math.log10(1+p)<=yt1+1e-9;p*=10) t.push(Math.log10(1+p));
-    if(yt0<=1e-9) t.unshift(0); return t; }
+    return nice(yt0,yt1,5); }
   function points(s){
     var lo=-1, hi=-1, i;
     for(i=0;i<s.x.length;i++) if(s.x[i]>=dom[0]){ lo=i; break; }
@@ -619,12 +615,6 @@ if(document.readyState==='loading') document.addEventListener('DOMContentLoaded'
 })();
 )JS";
 
-std::string px(double v) {
-    char buf[32];
-    std::snprintf(buf, sizeof buf, "%.2f", v);
-    return buf;
-}
-
 } // namespace
 
 std::string how_to_read(const std::string& text) {
@@ -776,8 +766,8 @@ std::string stage_open(const std::string& id, const std::string& css_class,
                        const RasterWindow& win, const char* vh, int height_px) {
     return "<div class=\"" + css_class + "\" id=\"" + id + "\" style=\"height:min(" + vh + "," +
            std::to_string(height_px) + "px)\"><div class=\"stage\" data-w=\"" + std::to_string(win.width) +
-           "\" data-h=\"" + std::to_string(win.height) + "\" data-x0=\"" + px(win.x0) + "\" data-y0=\"" +
-           px(win.y0) + "\" data-p=\"" + px(win.um_per_px) + "\" style=\"width:" + std::to_string(win.width) +
+           "\" data-h=\"" + std::to_string(win.height) + "\" data-x0=\"" + fmt("%.2f", win.x0) + "\" data-y0=\"" +
+           fmt("%.2f", win.y0) + "\" data-p=\"" + fmt("%.2f", win.um_per_px) + "\" style=\"width:" + std::to_string(win.width) +
            "px;height:" + std::to_string(win.height) + "px\">";
 }
 
@@ -799,7 +789,7 @@ OutlineLayer build_outline_layer(const PolygonSet* polygons, const RasterWindow&
     OutlineLayer out;
     if (!polygons || polygons->empty()) return out;
     if ((out.show = outline_layer_state(*polygons, win, out.on)))
-        out.uri = outline_uri(outline_raster(*polygons, win, /*line_px=*/1, /*min_cell_px=*/2.0));
+        out.uri = outline_uri(outline_raster(*polygons, win, /*min_cell_px=*/2.0));
     return out;
 }
 
@@ -840,8 +830,8 @@ std::string inset_layers(const Context& c, const Inset& inset, const std::vector
                          const std::vector<std::string>& stain_uris) {
     const RasterWindow& w = inset.win;
     std::string s = "<div class=\"layers\" data-w=\"" + std::to_string(w.width) + "\" data-h=\"" +
-                    std::to_string(w.height) + "\" data-x0=\"" + px(w.x0) + "\" data-y0=\"" + px(w.y0) +
-                    "\" data-p=\"" + px(w.um_per_px) + "\" style=\"aspect-ratio:" + std::to_string(w.width) + "/" +
+                    std::to_string(w.height) + "\" data-x0=\"" + fmt("%.2f", w.x0) + "\" data-y0=\"" + fmt("%.2f", w.y0) +
+                    "\" data-p=\"" + fmt("%.2f", w.um_per_px) + "\" style=\"aspect-ratio:" + std::to_string(w.width) + "/" +
                     std::to_string(w.height) + "\">";
     for (size_t i = 0; i < stain_uris.size() && i < c.stains.size(); ++i) {
         if (stain_uris[i].empty()) continue;
@@ -874,10 +864,10 @@ std::string inset_gallery(const Context& c, const std::vector<Inset>& insets, co
     const std::vector<double>& ys = c.inset_molecules ? c.inset_molecules->y : c.d.y;
     const SpatialIndex& index = c.inset_molecules ? c.inset_index : c.index;
     const std::vector<uint32_t>* ncv_rgb = c.inset_molecules ? &c.inset_molecules->ncv_rgb
-                                                            : &c.ncv_rgb;
+                                                            : c.ncv_rgb;
     const std::vector<uint32_t>* cluster_rgb = c.inset_molecules
         ? &c.inset_molecules->cluster_rgb : &c.cluster_rgb;
-    if (ncv_rgb->size() != xs.size()) ncv_rgb = nullptr;
+    if (!ncv_rgb || ncv_rgb->size() != xs.size()) ncv_rgb = nullptr;
     if (cluster_rgb->size() != xs.size()) cluster_rgb = nullptr;
     if (c.has_ncv) layers.push_back({"ncv", ncv_rgb});
     if (c.has_clusters) layers.push_back({"cluster", cluster_rgb});
@@ -987,12 +977,12 @@ std::string overview_viewer(const Context& c, const std::string& id, const Raste
     };
     auto place = [&](const RasterWindow& w) {
         const auto g = geom(w);
-        return "left:" + px(g[0]) + "px;top:" + px(g[1]) + "px;width:" + px(g[2]) + "px;height:" + px(g[3]) + "px";
+        return "left:" + fmt("%.2f", g[0]) + "px;top:" + fmt("%.2f", g[1]) + "px;width:" + fmt("%.2f", g[2]) + "px;height:" + fmt("%.2f", g[3]) + "px";
     };
     auto boxattrs = [&](const RasterWindow& w) {
         const auto g = geom(w);
-        return " data-x=\"" + px(g[0]) + "\" data-y=\"" + px(g[1]) + "\" data-w=\"" + px(g[2]) +
-               "\" data-h=\"" + px(g[3]) + "\"";
+        return " data-x=\"" + fmt("%.2f", g[0]) + "\" data-y=\"" + fmt("%.2f", g[1]) + "\" data-w=\"" + fmt("%.2f", g[2]) +
+               "\" data-h=\"" + fmt("%.2f", g[3]) + "\"";
     };
     std::string metas;
     for (const auto& L : layers) {
@@ -1031,9 +1021,9 @@ std::string overview_viewer(const Context& c, const std::string& id, const Raste
             const auto g = geom(w);
             s += "<a class=\"spot\" href=\"#" + inset_id_prefix + std::to_string(q + 1) +
                  "\" pointer-events=\"all\"><title>#" + std::to_string(q + 1) + " " +
-                 esc(insets[q].title) + "</title><rect x=\"" + px(g[0]) + "\" y=\"" + px(g[1]) + "\" width=\"" + px(g[2]) +
-                 "\" height=\"" + px(g[2]) + "\"/><text x=\"" + px(g[0]) + "\" y=\"" + px(g[1]) + "\" dx=\"0.25em\" dy=\"1em\" font-size=\"" +
-                 px(fs) + "\">" + std::to_string(q + 1) + "</text></a>";
+                 esc(insets[q].title) + "</title><rect x=\"" + fmt("%.2f", g[0]) + "\" y=\"" + fmt("%.2f", g[1]) + "\" width=\"" + fmt("%.2f", g[2]) +
+                 "\" height=\"" + fmt("%.2f", g[3]) + "\"/><text x=\"" + fmt("%.2f", g[0]) + "\" y=\"" + fmt("%.2f", g[1]) + "\" dx=\"0.25em\" dy=\"1em\" font-size=\"" +
+                 fmt("%.2f", fs) + "\">" + std::to_string(q + 1) + "</text></a>";
         }
         s += "</g></svg>";
     }

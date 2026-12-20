@@ -164,9 +164,6 @@ struct Grid {
 
 Grid make_grid(const BBox& box, double bin);
 
-/// Bin index of every point (-1 outside).
-std::vector<std::int64_t> grid_cells(const Grid& grid, const std::vector<double>& x, const std::vector<double>& y);
-
 /// Quantile (linear interpolation) of the finite values; NaN when there are none.
 double finite_quantile(const std::vector<double>& values, double q);
 
@@ -175,7 +172,6 @@ std::vector<double> finite_quantiles(const std::vector<double>& values, const st
 
 /// Cell polygons with their bounding boxes, ordered by cell id.
 struct PolygonSet {
-    std::vector<int> cell_id;     ///< cell id (1-based)
     std::vector<std::vector<double>> coords;  ///< x0, y0, x1, y1, ... per polygon
     std::vector<BBox> bbox;
     bool empty() const { return coords.empty(); }
@@ -188,13 +184,12 @@ PolygonSet make_polygon_set(const PolygonCollection& polygons);
 std::string polygons_svg_path(const PolygonSet& polygons, const RasterWindow& win);
 
 /// Cell outlines as one raster layer, for the whole-tissue overview and the
-/// map views: the ring of every polygon that intersects the window, drawn
-/// black on a transparent background in `line_px` px lines (1 = hairlines).
-/// Polygons smaller than `min_cell_px` pixels are skipped, so that a whole
-/// slide with millions of tiny cells does not turn into a solid tint. The
-/// report shows the layer white on dark backgrounds with a CSS filter.
-Image8 outline_raster(const PolygonSet& polygons, const RasterWindow& win, int line_px = 1,
-                      double min_cell_px = 0.0);
+/// map views: the hairline ring of every polygon that intersects the window,
+/// drawn black on a transparent background. Polygons smaller than
+/// `min_cell_px` pixels are skipped, so that a whole slide with millions of
+/// tiny cells does not turn into a solid tint. The report shows the layer
+/// white on dark backgrounds with a CSS filter.
+Image8 outline_raster(const PolygonSet& polygons, const RasterWindow& win, double min_cell_px = 0.0);
 
 /// Whether the outline layer of a whole-tissue view is worth drawing, and
 /// whether its toggle starts on: cells must be at least 3 px wide for an
