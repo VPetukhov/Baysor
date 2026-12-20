@@ -2429,23 +2429,33 @@ ChunkMinMemoryLimit chunk_min_memory_limit(std::int64_t min_rows, double cells_p
     return out;
 }
 
+std::int64_t report_sample_stride_for(double memory_limit, std::int64_t core_molecules,
+                                      std::int64_t cells, std::int64_t n_genes,
+                                      bool one_section_one_chunk) {
+    const std::int64_t budget = memory_limit > 0
+        ? report_sample_row_budget(memory_limit, cells, n_genes) : kReportSampleCap;
+    const std::int64_t model_rows = budget > 0 ? budget : 0;
+    const std::int64_t cap = std::max<std::int64_t>(
+        kReportSampleFloor,
+        one_section_one_chunk ? model_rows : std::min(kReportSampleCap, model_rows));
+    return core_molecules <= cap ? 1 : (core_molecules + cap - 1) / cap;
+}
+
 namespace {
 
+/// The most sample rows the report keeps, whatever the limit.
+constexpr std::int64_t kReportSampleCap = 6'000'000;
+/// The least, so that a tight limit still reports the data (the cell and
+/// polygon parts are streamed and do not grow with the sample).
+constexpr std::int64_t kReportSampleFloor = 500'000;
+
 /// The report sample rows for a scope with `core` rows, `cells` cells and the
-/// run's memory limit: the same rule `report_sample_stride_for` applies, used
-/// here so a piece-wide report prediction knows its sample size.
+/// run's memory limit: ceil(core / stride), with the run's one stride rule.
 std::int64_t report_sample_rows_for(double memory_limit_bytes, std::int64_t core,
                                     std::int64_t cells, std::int64_t n_genes,
                                     bool one_section_one_chunk) {
-    constexpr std::int64_t kCap = 6'000'000;
-    constexpr std::int64_t kFloor = 500'000;
-    const std::int64_t budget = memory_limit_bytes > 0
-        ? report_sample_row_budget(memory_limit_bytes, cells, n_genes) : kCap;
-    const std::int64_t model_rows = budget > 0 ? budget : 0;
-    const std::int64_t cap = std::max<std::int64_t>(
-        kFloor, one_section_one_chunk ? model_rows : std::min(kCap, model_rows));
-    if (core <= cap) return core;
-    const std::int64_t stride = (core + cap - 1) / cap;
+    const std::int64_t stride = report_sample_stride_for(
+        memory_limit_bytes, core, cells, n_genes, one_section_one_chunk);
     return (core + stride - 1) / stride;
 }
 
@@ -2583,6 +2593,8 @@ ChunkPlanPrediction predict_chunk_peaks(ChunkPlan& plan, const ChunkModelInputs&
     std::int64_t total_core = 0, total_cells = 0;
     for (const auto& chunk : plan.chunks) total_core += chunk.core_molecules;
     const std::int64_t prior_labels = plan.prior_stats.cells;
+    std::vector<PeakScope> scopes;
+    scopes.reserve(sections.size());
     for (int section : sections) {
         std::int64_t section_core = 0, section_chunks = 0;
         std::int64_t section_halo = 0, largest_chunk_rows = 0;
@@ -2611,6 +2623,12 @@ ChunkPlanPrediction predict_chunk_peaks(ChunkPlan& plan, const ChunkModelInputs&
         scope.prior_labels = prior_labels;
         scope.one_section_one_chunk = !multi_chunk && !multi_section;
         scope.chunk_rows = std::move(chunk_rows);
+        scopes.push_back(std::move(scope));
+    }
+    for (std::size_t s = 0; s < scopes.size(); ++s) {
+        const PeakScope& scope = scopes[s];
+        const int section = sections[s];
+        const bool multi_chunk = scope.chunks > 1;
         ChunkPeakInfo peak;
         for (const auto& chunk : plan.chunks) {
             if (chunk.section == section && chunk.predicted_peak_bytes > peak.bytes) {
@@ -2627,33 +2645,9 @@ ChunkPlanPrediction predict_chunk_peaks(ChunkPlan& plan, const ChunkModelInputs&
     // Whole run: its largest chunk, every piece's fit/stitch stages, and the
     // global output stages at the run's totals.
     ChunkPeakInfo whole = prediction.largest_chunk;
-    for (int section : sections) {
-        std::int64_t section_core = 0, section_chunks = 0;
-        std::int64_t section_halo = 0, largest_chunk_rows = 0;
-        std::vector<std::int64_t> chunk_rows;
-        for (const auto& chunk : plan.chunks) {
-            if (chunk.section != section) continue;
-            section_core += chunk.core_molecules;
-            section_halo += chunk.halo_molecules;
-            const std::int64_t rows = chunk.core_molecules + chunk.halo_molecules;
-            chunk_rows.push_back(rows);
-            largest_chunk_rows = std::max(largest_chunk_rows, rows);
-            ++section_chunks;
-        }
-        const std::int64_t section_cells = static_cast<std::int64_t>(
-            std::ceil(cells_per_row * static_cast<double>(section_core)));
-        PeakScope scope;
-        scope.rows = section_core;
-        scope.cells = section_cells;
-        scope.largest_chunk_rows = largest_chunk_rows;
-        scope.halo_rows = section_halo;
-        scope.chunks = section_chunks;
-        scope.sample_rows = report_sample_rows_for(memory_limit_bytes, section_core, section_cells,
-                                                   inputs.n_genes, section_chunks == 1);
-        scope.prior_labels = prior_labels;
-        scope.chunk_rows = std::move(chunk_rows);
-        const ChunkPeakInfo fits =
-            section_wide_peak(inputs, scope, section_chunks > 1, false, true, memory_limit_bytes);
+    for (const PeakScope& scope : scopes) {
+        const ChunkPeakInfo fits = section_wide_peak(
+            inputs, scope, scope.chunks > 1, false, true, memory_limit_bytes);
         if (fits.bytes > whole.bytes) whole = fits;
     }
     PeakScope total;

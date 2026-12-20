@@ -862,28 +862,6 @@ void check_chunked_scale(const ChunkSectionFit& fit, const ChunkStoreSection& se
 /// run's summary, log line and report state this, not the reset VmHWM.
 static std::int64_t run_peak_rss_bytes() { return process_peak_rss_bytes(); }
 
-/// The most sample rows the report keeps, whatever the limit.
-constexpr std::int64_t kReportSampleCap = 6'000'000;
-/// The least, so that a tight limit still reports the data (the cell and
-/// polygon parts are streamed and do not grow with the sample).
-constexpr std::int64_t kReportSampleFloor = 500'000;
-
-/// The report sample stride for a plan whose pieces hold `cells` initial cells:
-/// the report stage's model (its fixed block, its measured per-sample-row cost
-/// and its per-cell cost) against the memory limit. The stride is the number of
-/// rows one sample row stands for.
-std::int64_t report_sample_stride_for(double memory_limit, std::int64_t core_molecules,
-                                             std::int64_t cells, std::int64_t n_genes,
-                                             bool one_section_one_chunk) {
-    const std::int64_t budget = memory_limit > 0
-        ? report_sample_row_budget(memory_limit, cells, n_genes) : kReportSampleCap;
-    const std::int64_t model_rows = budget > 0 ? budget : 0;
-    const std::int64_t cap = std::max<std::int64_t>(
-        kReportSampleFloor,
-        one_section_one_chunk ? model_rows : std::min(kReportSampleCap, model_rows));
-    return core_molecules <= cap ? 1 : (core_molecules + cap - 1) / cap;
-}
-
 namespace {
 
 /// The scratch directory of a chunked run: --chunk-scratch, else <output>/chunks.

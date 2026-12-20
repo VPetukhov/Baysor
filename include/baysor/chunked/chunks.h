@@ -290,6 +290,16 @@ const ChunkStageModel& chunk_peak_stage_for(std::int64_t rows, std::int64_t cell
 /// limit cannot hold even one row.
 std::int64_t report_sample_row_budget(double memory_limit_bytes, std::int64_t cells,
                                       std::int64_t n_genes = 0);
+
+/// The report sample stride for a plan whose pieces hold `cells` initial cells:
+/// the report stage's model (its fixed block, its measured per-sample-row cost
+/// and its per-cell cost) against the memory limit. The stride is the number of
+/// rows one sample row stands for. Multi-piece and multi-chunk plans cap the
+/// sample at kReportSampleCap; with `one_section_one_chunk` that cap does not
+/// apply and only the report model's budget decides.
+std::int64_t report_sample_stride_for(double memory_limit, std::int64_t core_molecules,
+                                      std::int64_t cells, std::int64_t n_genes = 0,
+                                      bool one_section_one_chunk = false);
 // ============================================================================
 // The EM loops' residency: the fill rule
 // ============================================================================
