@@ -778,6 +778,15 @@ TEST(MrfChunks, SingleChunkMatchesMonolithTrajectoryLabelsAndMatrix) {
         /*verbose=*/false);
     ASSERT_FALSE(expected.assignment.empty());
 
+    // The summed gene-pair matrix of the single chunk is the monolith's own;
+    // phase 1 (which removes the fit caches) runs before the fit writes them.
+    ChunkStore store(fixture.store);
+    const std::vector<int> ids = chunk_ids(store);
+    const std::vector<ChunkPhase1Info> phase1 = write_chunk_phase1(fixture.store, ids, 10);
+    const double section_factor = section_normalization_factor(phase1);
+    const ChunkQuantiles quantiles = compute_chunk_quantiles(
+        fixture.store, phase1, section_factor);
+
     ChunkFitOptions opts = mrf_fit_options();
     std::vector<Eigen::MatrixXd> chunk_trajectory;
     opts.recorded_trajectory = &chunk_trajectory;
@@ -793,13 +802,6 @@ TEST(MrfChunks, SingleChunkMatchesMonolithTrajectoryLabelsAndMatrix) {
     expect_labels_match(fixture.store, fit.chunks.front().chunk_id, mono.data,
                         expected.assignment);
 
-    // The summed gene-pair matrix of the single chunk is the monolith's own.
-    ChunkStore store(fixture.store);
-    const std::vector<int> ids = chunk_ids(store);
-    const std::vector<ChunkPhase1Info> phase1 = write_chunk_phase1(fixture.store, ids, 10);
-    const double section_factor = section_normalization_factor(phase1);
-    const ChunkQuantiles quantiles = compute_chunk_quantiles(
-        fixture.store, phase1, section_factor);
     const Eigen::MatrixXd chunk_matrix = chunk_gene_pair_matrix_dense(
         fixture.store, phase1, quantiles, fixture_gene_names);
     const Eigen::MatrixXd monolith_matrix = pairwise_gene_spatial_cor(
@@ -1341,16 +1343,16 @@ TEST(MrfChunks, SingleChunkSparseMatrixMatchesMonolith) {
     const PriorInputOptions prior = fixture_prior_options();
     MoleculeData all = load_molecules(fixture.csv, mol, prior);
     const MonolithRun mono = run_monolith(std::move(all), /*nn_id=*/10, 0.2);
-    const ChunkFitOptions opts = mrf_fit_options();
-    const ChunkSectionFit fit = fit_chunk_section(fixture.store, 1, opts);
-    ASSERT_EQ(fit.chunks.size(), 1u);
-
     ChunkStore store(fixture.store);
     const std::vector<int> ids = chunk_ids(store);
     const std::vector<ChunkPhase1Info> phase1 = write_chunk_phase1(fixture.store, ids, 10);
     const double section_factor = section_normalization_factor(phase1);
     const ChunkQuantiles quantiles = compute_chunk_quantiles(
         fixture.store, phase1, section_factor);
+    const ChunkFitOptions opts = mrf_fit_options();
+    const ChunkSectionFit fit = fit_chunk_section(fixture.store, 1, opts);
+    ASSERT_EQ(fit.chunks.size(), 1u);
+
     const Eigen::SparseMatrix<double> chunk_matrix =
         chunk_gene_pair_matrix_sparse(fixture.store, phase1, quantiles, 3500);
     const Eigen::SparseMatrix<double> monolith_matrix = detail::sparse_gene_spatial_cor(
