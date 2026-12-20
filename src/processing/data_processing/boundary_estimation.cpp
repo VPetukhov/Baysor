@@ -142,6 +142,18 @@ Eigen::MatrixXd subset_columns(const Eigen::MatrixXd& mat, const std::vector<Idx
     return out;
 }
 
+/// The top two rows of `mat` at the columns `ids` (the polygon plane).
+template<class IdxT>
+Eigen::MatrixXd subset_top2_columns(const Eigen::MatrixXd& mat, const std::vector<IdxT>& ids) {
+    const Eigen::Index rows = std::min<Eigen::Index>(2, mat.rows());
+    Eigen::MatrixXd out(rows, static_cast<Eigen::Index>(ids.size()));
+    const std::int64_t n = static_cast<std::int64_t>(ids.size());
+    for (std::int64_t i = 0; i < n; ++i) {
+        out.col(i) = mat.col(ids[static_cast<std::size_t>(i)]).head(rows);
+    }
+    return out;
+}
+
 // ---------------------------------------------------------------------------
 // Partition polygons
 //
@@ -231,29 +243,32 @@ BaseTriangulation triangulate(const Eigen::MatrixXd& pos2d, const std::vector<in
                               double gap_factor) {
     BaseTriangulation out;
     const int n = static_cast<int>(pos2d.cols());
-    std::vector<CgalPoint> points(n);
-    for (int i = 0; i < n; ++i) points[i] = CgalPoint(pos2d(0, i), pos2d(1, i));
-
-    std::vector<std::size_t> order(n);
-    std::iota(order.begin(), order.end(), std::size_t{0});
-    using SortTraits = CGAL::Spatial_sort_traits_adapter_2<
-        CgalKernel, CGAL::Pointer_property_map<CgalPoint>::type>;
-    // Explicit Hilbert order with hinted insertion, so that the triangulation
-    // numbering depends on the input only and every duplicate point records
-    // its vertex.
-    CGAL::hilbert_sort(order.begin(), order.end(), SortTraits(CGAL::make_property_map(points)));
-
     Delaunay dt;
     // `mol_vertex[i]` is the vertex of molecule i (duplicates share one vertex).
     std::vector<int> mol_vertex(n, -1);
-    Delaunay::Face_handle hint;
     int n_vert = 0;
-    for (std::size_t idx : order) {
-        const auto n_before = dt.number_of_vertices();
-        auto vh = dt.insert(points[idx], hint);
-        if (dt.number_of_vertices() != n_before) vh->info() = n_vert++;
-        mol_vertex[idx] = vh->info();
-        hint = vh->face();
+    {
+        std::vector<CgalPoint> points(n);
+        for (int i = 0; i < n; ++i) points[i] = CgalPoint(pos2d(0, i), pos2d(1, i));
+
+        std::vector<std::size_t> order(n);
+        std::iota(order.begin(), order.end(), std::size_t{0});
+        using SortTraits = CGAL::Spatial_sort_traits_adapter_2<
+            CgalKernel, CGAL::Pointer_property_map<CgalPoint>::type>;
+        // Explicit Hilbert order with hinted insertion, so that the
+        // triangulation numbering depends on the input only and every
+        // duplicate point records its vertex.
+        CGAL::hilbert_sort(order.begin(), order.end(),
+                           SortTraits(CGAL::make_property_map(points)));
+
+        Delaunay::Face_handle hint;
+        for (std::size_t idx : order) {
+            const auto n_before = dt.number_of_vertices();
+            auto vh = dt.insert(points[idx], hint);
+            if (dt.number_of_vertices() != n_before) vh->info() = n_vert++;
+            mol_vertex[idx] = vh->info();
+            hint = vh->face();
+        }
     }
 
     // Vertex labels: a position shared by several molecules belongs to the
@@ -1324,7 +1339,9 @@ PolygonCollection build_partition_polygons(
     if (max_label <= 0) return {};
     Params prm;
     if (!compact) prm.label_iterations = 0;
-    const Eigen::MatrixXd pos2d = pos_data.topRows(2);
+    Eigen::MatrixXd pos2d_copy;
+    const Eigen::MatrixXd& pos2d =
+        pos_data.rows() == 2 ? pos_data : (pos2d_copy = pos_data.topRows(2));
     BaseTriangulation base = triangulate(pos2d, labels, prm.gap_factor);
     const double edge_len = base.gap / prm.gap_factor;
     std::unique_ptr<Envelopes> env;
@@ -1523,7 +1540,7 @@ PolygonStack boundary_polygons_auto(
     auto build_layer = [&](std::int64_t layer) {
         const auto& ids = layer_ids[static_cast<std::size_t>(layer)];
         if (ids.empty()) return;
-        const Eigen::MatrixXd pos_layer = subset_columns<IdxT>(pos_data, ids);
+        const Eigen::MatrixXd pos_layer = subset_top2_columns(pos_data, ids);
         std::vector<int> ass_layer(ids.size());
         for (std::int64_t i = 0; i < static_cast<std::int64_t>(ids.size()); ++i) {
             ass_layer[static_cast<std::size_t>(i)] =
