@@ -1738,7 +1738,7 @@ TEST(Reports, QcHasNoInsetsButDatasetOverviewKeepsLinkedInsets) {
     EXPECT_LT(ds.find("id=\"ds-insets\""), ds.find("id=\"ds-clusters\""));
 }
 
-TEST(Reports, MonolithInsetCaptionCountsTheWindow) {
+TEST(Reports, UnsampledInsetCaptionCountsTheWindow) {
     const Synthetic s = make_synthetic(true, 7, 400, 300);
     // The exact windows (the caption prints them rounded to whole um).
     std::vector<baysor::BBox> windows;

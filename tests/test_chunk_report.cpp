@@ -354,10 +354,9 @@ TEST(ChunkReport, StoreInsetsReadTheChunkBoxesFromDisk) {
     EXPECT_TRUE(excluded_rows.x.empty());
 }
 
-// One chunked piece against the monolith: with the full NCV colours both
-// reports carry the NCV manifold, so one pair of runs compares the report
-// body and the manifold payload (TCHUNK-2 merged the two pairs).
-TEST(ChunkReportCli, OneChunkReportMatchesTheMonoliths) {
+// A one-chunk section has no Split section or nav link, and its full NCV
+// colours carry the gene manifold.
+TEST(ChunkReportCli, OneChunkSectionHasNoSplitSection) {
     TempDir tmp("chunk_report_one");
     const std::string f = write_field(tmp, "field.csv", 10, 8, 11, 200);
     const std::string opts = " -m 5 -s 6 --iters 10 -t 1 -p --ncv-method full";

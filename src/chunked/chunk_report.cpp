@@ -1,7 +1,7 @@
-// One pair of HTML reports for a run whose tissue pieces are cut into chunks
+// One HTML report for a run whose tissue sections are cut into chunks
 // (see chunk_report.h). The summary format is a small versioned binary file so
 // that a report can be rebuilt from the scratch results without loading a
-// whole piece.
+// whole section.
 
 #include "baysor/chunked/chunk_report.h"
 
@@ -225,7 +225,7 @@ public:
         return false;
     }
 
-    /// Add one core molecule of the piece; `gene` and `cluster` are the
+    /// Add one core molecule of the section; `gene` and `cluster` are the
     /// report's 1-based ids (0 = none), `ncv` the packed NCV colour.
     void add(double x, double y, int gene, int cluster, bool noise, std::uint32_t ncv) {
         bool draw = false;
@@ -349,7 +349,7 @@ std::shared_ptr<arrow::Array> utf8_column(const std::shared_ptr<arrow::Array>& a
     return *cast;
 }
 
-/// The piece's final molecule table: only the row groups whose x/y statistics
+/// The run's final molecule table: only the row groups whose x/y statistics
 /// meet one of the drawn windows are read. The row groups are in input row
 /// order, so a spatially narrow window can touch many of them; the statistics
 /// still let the reader skip the groups outside the window.
@@ -600,7 +600,7 @@ std::string split_section_html(const ChunkStoreMeta& meta, const ChunkedReportIn
     using namespace baysor::report;
     std::string h = section_start("split", "Split run: tissue sections and chunks");
 
-    // The schematic: one image with every piece id and chunk border/id.
+    // The schematic: one image with every section id and chunk border/id.
     const fs::path png = fs::path(inputs.output_dir) / "sections.png";
     std::ifstream png_in(png, std::ios::binary);
     std::string map_body;
@@ -629,7 +629,7 @@ std::string split_section_html(const ChunkStoreMeta& meta, const ChunkedReportIn
         "");
     h += "</details>";
 
-    // Per-piece table.
+    // Per-section table.
     std::map<int, int> chunks_per_section;
     std::map<int, std::int64_t> rows_per_section;
     std::map<int, std::int64_t> core_per_section;
@@ -694,9 +694,9 @@ std::string split_section_html(const ChunkStoreMeta& meta, const ChunkedReportIn
                     "one trace per chunk for the cell counts; the molecule-clustering chart is the "
                     "shared MRF fit's per-iteration share of molecules above the stop tolerance"});
     if (charts_section > 0 && meta.sections.size() > 1) {
-        // A split run has one set of piece-wide charts: the noise model, the
+        // A split run has one set of section-wide charts: the noise model, the
         // clustering convergence and the gene manifold are the fits of the
-        // piece with the most molecules.
+        // section with the most molecules.
         rows.push_back({"Charts from", "section " + std::to_string(charts_section) + " (" +
                                            format_count(charts_molecules) +
                                            " molecules, the most of the run): its noise model, its "
@@ -713,7 +713,7 @@ std::string split_section_html(const ChunkStoreMeta& meta, const ChunkedReportIn
 
 }  // namespace
 
-ChunkedReportOutputs generate_chunked_reports(const ChunkedReportInputs& inputs) {
+ChunkedReport generate_chunked_report(const ChunkedReportInputs& inputs) {
     using clock = std::chrono::steady_clock;
     const auto t0 = clock::now();
     ChunkStore store(inputs.scratch_dir);
@@ -721,17 +721,17 @@ ChunkedReportOutputs generate_chunked_reports(const ChunkedReportInputs& inputs)
 
     std::map<int, std::int64_t> offsets;
     for (const auto& c : inputs.sections) offsets[c.section] = c.cell_offset;
-    // Whether a piece belongs to the report (a piece that failed its checks is
-    // absent from `inputs.components`).
+    // Whether a section belongs to the report (a section that failed its checks
+    // is absent from `inputs.sections`).
     const auto in_run = [&offsets](int section) {
         return offsets.empty() || offsets.find(section) != offsets.end();
     };
 
-    // The report's gene table: the piece's own for one piece, the sorted union
-    // for several (the merged outputs' convention).
+    // The report's gene table: the section's own for one section, the sorted
+    // union for several (the merged outputs' convention).
     const bool one_section = inputs.sections.size() == 1;
     std::vector<std::string> global_genes;
-    // Each piece's gene index by its own 0-based gene id: the report's 1-based
+    // Each section's gene index by its own 0-based gene id: the report's 1-based
     // gene, or 0 when the report's table does not hold it.
     std::vector<std::vector<int>> gene_maps(static_cast<std::size_t>(meta.sections.size()) + 1);
     if (one_section && !meta.sections.empty()) {
@@ -915,7 +915,7 @@ ChunkedReportOutputs generate_chunked_reports(const ChunkedReportInputs& inputs)
         }
     }
 
-    // QC: the pieces' exact summaries (the finalisation computed them from
+    // QC: the sections' exact summaries (the finalisation computed them from
     // every cell, sampled or not).
     QcFlagSummary qc;
     for (const auto& c : inputs.sections) {
@@ -1020,8 +1020,8 @@ ChunkedReportOutputs generate_chunked_reports(const ChunkedReportInputs& inputs)
     }
 
     // Noise model, the clustering convergence and the gene manifold are
-    // piece-wide fits; a split run has one set of charts, from the piece with
-    // the most molecules (E-27, CHUNKOUT-OD-4), named in the split section.
+    // section-wide fits; a split run has one set of charts, from the section
+    // with the most molecules, named in the split section.
     const ChunkSectionFit* main_fit = nullptr;
     for (const auto& fit : inputs.fits) {
         if (main_fit == nullptr || fit.n_molecules > main_fit->n_molecules) main_fit = &fit;
@@ -1055,7 +1055,7 @@ ChunkedReportOutputs generate_chunked_reports(const ChunkedReportInputs& inputs)
         }
         if (fit.profile_final.rows() > 0) {
             // P(gene | cluster) for the gene manifold's colours, in the report's gene order (the
-            // piece's columns are its own genes; the union of a split run has others).
+            // section's columns are its own genes; the union of a split run has others).
             const auto& mapping = gene_maps[static_cast<std::size_t>(fit.section)];
             Eigen::MatrixXd exprs = Eigen::MatrixXd::Zero(
                 fit.profile_final.rows(), static_cast<Eigen::Index>(global_genes.size()));
@@ -1066,12 +1066,12 @@ ChunkedReportOutputs generate_chunked_reports(const ChunkedReportInputs& inputs)
             }
             clustering.exprs = std::move(exprs);
         }
-        // The whole-piece gene manifold: the per-gene sums every chunk wrote
+        // The whole-section gene manifold: the per-gene sums every chunk wrote
         // during its colour projection, added up here. The chunk boundaries
         // do not drop a gene: every core molecule counts in one chunk.
         // Only a `full` colour model has the anchor UMAP the manifold needs;
         // the fast colours are a direct gene-coordinate palette and draw no
-        // manifold, as in a monolith run.
+        // manifold, as in an unsampled report.
         if (fit.params.ncv && fit.params.ncv->usable() && !fit.params.ncv->fast) {
             const NcvColorModel& model = *fit.params.ncv;
             const int n_comp = model.n_components;
@@ -1101,8 +1101,8 @@ ChunkedReportOutputs generate_chunked_reports(const ChunkedReportInputs& inputs)
                 }
             }
             if (complete) {
-                // Map the piece's gene order onto the report's gene table (the
-                // union for a split run; the piece's own for one piece).
+                // Map the section's gene order onto the report's gene table (the
+                // union for a split run; the section's own for one section).
                 const auto& mapping = gene_maps[static_cast<std::size_t>(fit.section)];
                 Eigen::MatrixXd global_sums = Eigen::MatrixXd::Zero(n_comp, global_genes.size());
                 std::vector<std::int64_t> global_counts(global_genes.size(), 0);
@@ -1125,7 +1125,7 @@ ChunkedReportOutputs generate_chunked_reports(const ChunkedReportInputs& inputs)
         }
     }
 
-    ChunkedReportOutputs out;
+    ChunkedReport out;
     out.sample_rows = sample_rows;
     out.total_molecules = total_core;
     out.molecule_weight = weight;
@@ -1147,7 +1147,7 @@ ChunkedReportOutputs generate_chunked_reports(const ChunkedReportInputs& inputs)
     ri.outlines_complete = outlines_complete;
     if (weight > 1.0 + 1e-9) {
         // The insets of a sampled report draw every molecule of their windows:
-        // each piece's final molecule table is read again, keeping only the row
+        // the run's final molecule table is read again, keeping only the row
         // groups (and rows) that meet a window (a few MB, bounded per window),
         // while the maps and charts keep the sample.
         ri.inset_molecule_loader = [&](const std::vector<BBox>& windows,
@@ -1201,7 +1201,7 @@ ChunkedReportOutputs generate_chunked_reports(const ChunkedReportInputs& inputs)
     if (has_clustering) ri.clustering = &clustering;
     if (has_manifold) ri.ncv_report = &ncv_report;
     // The fast colours have no molecule UMAP: the NCV manifold section points
-    // to --ncv-method full, as in a monolith report.
+    // to --ncv-method full, as in an unsampled report.
     ri.ncv_fast = main_fit != nullptr && main_fit->params.ncv && main_fit->params.ncv->fast;
     ri.scale = inputs.scale > 0 ? inputs.scale
                                 : (main_fit != nullptr ? main_fit->params.scale : 0.0);
@@ -1211,10 +1211,9 @@ ChunkedReportOutputs generate_chunked_reports(const ChunkedReportInputs& inputs)
     ri.stains = inputs.stains;
     ri.molecule_weight = weight;
     ri.total_molecules = total_core;
-    // The Split run section (schematic, piece/chunk table, plan notes) and its
-    // nav link appear only when the run has more than one piece or a piece
-    // with more than one chunk; a single one-chunk piece gets the monolith's
-    // report unchanged.
+    // The Split run section (schematic, section/chunk table, plan notes) and its
+    // nav link appear only when the run has more than one section or a section
+    // with more than one chunk; a single one-chunk section gets the plain report.
     if (meta.sections.size() > 1 || report_chunks.size() > 1) {
         ri.extra_sections_html = split_section_html(
             meta, inputs, total_core, sample_rows, weight,

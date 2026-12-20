@@ -71,7 +71,7 @@ struct InsetWindowStats {
 };
 
 /// The rows the dataset insets draw when the report's own molecules are a
-/// sample (a chunked piece cut into several chunks). The maps, the overview,
+/// sample (a chunked section cut into several chunks). The maps, the overview,
 /// the charts and the NCV manifold keep the sample; only the insets read every
 /// molecule of their windows from the run's molecule table (or, for a legacy
 /// output, from the chunk store) again.
@@ -137,7 +137,7 @@ struct ReportInputs {
 
     /// Chunked/split reports are built from a sample of the molecules, one
     /// chunk at a time. `molecule_weight` is the number of real molecules one
-    /// report row stands for (1 for a monolith or a one-chunk report), and
+    /// report row stands for (1 for an unsampled or a one-chunk report), and
     /// `total_molecules` is the run's exact core-molecule count (0: the rows
     /// of `data`). Densities and displayed counts are scaled by the weight.
     double molecule_weight = 1.0;

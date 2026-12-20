@@ -1,6 +1,6 @@
 #pragma once
 
-// Internal pieces shared by reports.cpp, dataset_report.cpp,
+// Internal parts shared by reports.cpp, dataset_report.cpp,
 // segmentation_report.cpp and report_html.cpp.
 
 #include "baysor/reporting/kernel_maps.h"
@@ -101,13 +101,13 @@ struct Context {
     int inset_radius = 1;         ///< molecule disc radius in insets, px
 
     /// A chunked report holds a sample: one row stands for this many real
-    /// molecules. 1 for a monolith or a one-chunk piece.
+    /// molecules. 1 for an unsampled or a one-chunk section.
     double molecule_weight = 1.0;
     std::int64_t total_molecules = 0;  ///< exact core molecules of the run
 
     /// The inset windows' complete molecules, when `d` is a sample (see
-    /// `ReportInputs::inset_molecule_loader`); null for a monolith or a
-    /// one-chunk piece, whose `d` already holds every molecule. The overview,
+    /// `ReportInputs::inset_molecule_loader`); null for an unsampled or a
+    /// one-chunk section, whose `d` already holds every molecule. The overview,
     /// maps and charts always use `d` and `index`; only the insets use these.
     const InsetMolecules* inset_molecules = nullptr;
     SpatialIndex inset_index;

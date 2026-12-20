@@ -755,7 +755,7 @@ std::string generate_report(const ReportInputs& inputs) {
 
     // The outlines of the magnified windows only: the dataset insets draw
     // them, the overview and maps do not. A chunked run streams the sidecar
-    // files of its chunks; a monolith passes `inputs.polygons`.
+    // files of its chunks; other callers pass a loader with every outline.
     std::vector<BBox> windows;
     windows.reserve(insets.size());
     for (const auto& in : insets) {
@@ -825,7 +825,7 @@ std::string generate_report(const ReportInputs& inputs) {
     stats += seg.convergence + ds.artifacts;
     stats_links.push_back({"ds-artifacts", "Artifacts"});
     std::vector<Tab> tabs = {{"tab-stats", "Segmentation Statistics", stats, stats_links}};
-    // A chunked/split run adds its own sections (the pieces/chunks schematic
+    // A chunked/split run adds its own sections (the sections/chunks schematic
     // and table) at the end of the Dataset Report tab.
     Tab dataset{"tab-dataset", "Dataset Report",
                 ds.overview + ds.clusters + ds.genes + seg.manifold + inputs.extra_sections_html,

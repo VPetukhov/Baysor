@@ -1327,7 +1327,7 @@ struct ChunkedRun {
         // inherit its peak.
         release_free_heap();
         bool ok = false;
-        ChunkedReportOutputs reports;
+        ChunkedReport reports;
         spdlog::info("Generating HTML run report...");
         ok = run_optional_output_stage(
             "report", "the HTML report", "report.html is not written.", [&]() {
@@ -1356,7 +1356,7 @@ struct ChunkedRun {
                 }
                 {
                     const MemoryStage report_stage("report", 0, 0, total_core_molecules);
-                    reports = generate_chunked_reports(ri);
+                    reports = generate_chunked_report(ri);
                 }
                 const std::string peak_token = "<!--run-peak-->";
                 const std::string peak = format_bytes(static_cast<double>(process_peak_rss_bytes()));
