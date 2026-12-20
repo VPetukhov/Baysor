@@ -104,6 +104,26 @@ std::vector<int> number_label_ids(const std::vector<std::string>& text) {
     return labels;
 }
 
+/// Text labels of a boundary table's `cell_id` column: the distinct non-empty
+/// (non-unassigned) texts in lexical order numbered 1..n, each vertex the rank
+/// of its text (0 = unassigned). A text twin of number_label_ids.
+std::vector<int> number_text_labels(const std::vector<std::string>& text) {
+    std::vector<std::string_view> distinct;
+    for (const auto& t : text) {
+        if (!is_unassigned_prior_value(t, "")) distinct.push_back(t);
+    }
+    std::sort(distinct.begin(), distinct.end());
+    distinct.erase(std::unique(distinct.begin(), distinct.end()), distinct.end());
+    std::vector<int> labels(text.size(), 0);
+    for (std::size_t i = 0; i < text.size(); ++i) {
+        if (is_unassigned_prior_value(text[i], "")) continue;
+        labels[i] = static_cast<int>(
+            std::lower_bound(distinct.begin(), distinct.end(), std::string_view(text[i])) -
+            distinct.begin()) + 1;
+    }
+    return labels;
+}
+
 std::vector<BoundaryPolygon> load_boundary_polygons(const std::string& path, bool log = true) {
     /// `label_id` when the table has it, else the `cell_id` text.
     const auto columns = peek_table_columns(path);
@@ -115,7 +135,7 @@ std::vector<BoundaryPolygon> load_boundary_polygons(const std::string& path, boo
     const std::vector<double> vy = column_numbers(arrays[1], "vertex_y");
     const std::vector<int> labels = has_label_id
         ? number_label_ids(column_text(arrays[2]))
-        : encode_prior_labels(column_text(arrays[2]), "", 0, /*log=*/false);
+        : number_text_labels(column_text(arrays[2]));
 
     if (vx.size() != vy.size() || vx.size() != labels.size()) {
         throw std::runtime_error("Boundary file columns have inconsistent lengths: " + path); // GCOVR_EXCL_LINE: unreachable
@@ -269,93 +289,6 @@ void apply_prior_input_spec(PriorInputOptions& opts, const std::string& prior_se
     opts.type = parsed.type;
     opts.path = parsed.path;
     opts.column_name = parsed.column_name;
-}
-
-// ============================================================================
-// Filter segmentation labels
-// ============================================================================
-
-void filter_segmentation_labels(std::vector<int>& labels, int min_molecules_per_segment) {
-    if (min_molecules_per_segment <= 0) return;
-    if (labels.empty()) return;
-
-    int max_label = *std::max_element(labels.begin(), labels.end());
-    if (max_label <= 0) return;
-
-    // Count molecules per segment (1-based labels, index 0 -> label 1). The
-    // counters are molecule counts, so they are 64-bit.
-    std::vector<std::int64_t> counts(static_cast<std::size_t>(max_label), 0);
-    for (int lab : labels) {
-        if (lab > 0 && lab <= max_label) {
-            counts[static_cast<std::size_t>(lab - 1)]++;
-        }
-    }
-
-    // Zero out labels for small segments
-    for (int& lab : labels) {
-        if (lab > 0 && counts[static_cast<std::size_t>(lab - 1)] < min_molecules_per_segment) {
-            lab = 0;
-        }
-    }
-}
-
-// ============================================================================
-// Parse prior segmentation from a column
-// ============================================================================
-
-std::vector<int> encode_prior_labels(
-    const std::vector<std::string>& raw_values,
-    const std::string& unassigned_label,
-    int min_molecules_per_segment,
-    bool log
-) {
-    const std::int64_t n = static_cast<std::int64_t>(raw_values.size());
-
-    // Encode labels: collect unique non-unassigned values, sort, assign 1-based IDs
-    std::set<std::string> unique_labels;
-    for (const auto& v : raw_values) {
-        if (!is_unassigned_prior_value(v, unassigned_label)) {
-            unique_labels.insert(v);
-        }
-    }
-
-    std::vector<std::string> sorted_labels(unique_labels.begin(), unique_labels.end());
-    std::unordered_map<std::string, int> label_map;
-    label_map.reserve(sorted_labels.size());
-    for (int i = 0; i < static_cast<int>(sorted_labels.size()); ++i) {
-        label_map[sorted_labels[i]] = i + 1;  // 1-based
-    }
-
-    // Map raw values to integer labels (0 = unassigned), by their count.
-    std::vector<int> result(static_cast<std::size_t>(n), 0);
-    std::int64_t n_unassigned = 0;
-    for (std::int64_t i = 0; i < n; ++i) {
-        const std::size_t iu = static_cast<std::size_t>(i);
-        if (is_unassigned_prior_value(raw_values[iu], unassigned_label)) {
-            n_unassigned++;
-            continue;
-        }
-        auto it = label_map.find(raw_values[iu]);
-        if (it != label_map.end()) {
-            result[iu] = it->second;
-        }
-    }
-
-    if (log && n_unassigned == 0) {
-        spdlog::warn("No unassigned molecules found in the prior segmentation. "
-                      "Did you specify the unassigned label correctly ('{}')?",
-                      unassigned_label);
-    }
-
-    if (log) {
-        spdlog::info("Parsed {} prior segments ({} unassigned molecules)", // GCOVR_EXCL_LINE: gcov artifact
-                     sorted_labels.size(), n_unassigned);
-    }
-
-    // Filter small segments
-    filter_segmentation_labels(result, min_molecules_per_segment);
-
-    return result;
 }
 
 std::pair<double, double> scale_from_centres(const Eigen::MatrixXd& centres) {

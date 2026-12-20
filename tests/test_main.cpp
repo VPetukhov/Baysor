@@ -754,7 +754,7 @@ TEST(PriorSegmentation, ApplyInputSpecPreservesInterpretationOptions) {
 
 TEST(PriorSegmentation, FilterLabels) {
     std::vector<int> labels = {1, 1, 1, 2, 3, 3, 3, 3};
-    baysor::filter_segmentation_labels(labels, 3);
+    baysor_test::filter_segmentation_labels(labels, 3);
 
     // Segment 1: 3 molecules (passes), segment 2: 1 (filtered), segment 3: 4 (passes)
     EXPECT_EQ(labels[0], 1);
@@ -764,7 +764,7 @@ TEST(PriorSegmentation, FilterLabels) {
 
 TEST(PriorSegmentation, FilterLabelsNoOp) {
     std::vector<int> labels = {1, 1, 2, 2};
-    baysor::filter_segmentation_labels(labels, 2);
+    baysor_test::filter_segmentation_labels(labels, 2);
 
     // Both segments have 2 molecules, should pass
     EXPECT_EQ(labels[0], 1);

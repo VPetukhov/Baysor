@@ -518,22 +518,22 @@ TEST(Cov1Data_Prior, SpecParsingEdgeCases) {
 TEST(Cov1Data_Prior, EncodePriorLabelsFiltering) {
     // Small segments are zeroed out.
     std::vector<std::string> raw = {"a", "a", "b", "0", "a", "c"};
-    auto encoded = baysor::encode_prior_labels(raw, "0", /*min_molecules_per_segment=*/3);
+    auto encoded = baysor_test::encode_prior_labels(raw, "0", /*min_molecules_per_segment=*/3);
     EXPECT_EQ(encoded, (std::vector<int>{1, 1, 0, 0, 1, 0}));
 
     // No unassigned values at all still encodes successfully.
     std::vector<std::string> all = {"x", "y", "x"};
-    auto encoded2 = baysor::encode_prior_labels(all, "0", 1);
+    auto encoded2 = baysor_test::encode_prior_labels(all, "0", 1);
     EXPECT_EQ(encoded2, (std::vector<int>{1, 2, 1}));
 
     // Empty values count as unassigned.
     std::vector<std::string> with_empty = {"a", "", "a"};
-    auto encoded3 = baysor::encode_prior_labels(with_empty, "UNASSIGNED", 0);
+    auto encoded3 = baysor_test::encode_prior_labels(with_empty, "UNASSIGNED", 0);
     EXPECT_EQ(encoded3, (std::vector<int>{1, 0, 1}));
 
     // Non-sorted input: the first appearance decides the encoding.
     std::vector<std::string> unsorted = {"cell2", "cell1", "cell2", "UNASSIGNED", "cell1"};
-    auto encoded4 = baysor::encode_prior_labels(unsorted, "UNASSIGNED", 0);
+    auto encoded4 = baysor_test::encode_prior_labels(unsorted, "UNASSIGNED", 0);
     EXPECT_EQ(encoded4, (std::vector<int>{2, 1, 2, 0, 1}));
 }
 
@@ -880,7 +880,7 @@ TEST(Cov1Data_Prior, UnassignedSpellingsAreUnassigned) {
     const std::vector<std::string> raw = {
         "UNASSIGNED", "unassigned", "NaN", "nan", "NA", "null", "none", "", "0",
         "cellA", "cellA", "cellB"};
-    const auto labels = baysor::encode_prior_labels(raw, "0", 1);
+    const auto labels = baysor_test::encode_prior_labels(raw, "0", 1);
     ASSERT_EQ(labels.size(), raw.size());
     for (std::size_t i = 0; i < 9; ++i) EXPECT_EQ(labels[i], 0) << raw[i];
     EXPECT_GT(labels[9], 0);

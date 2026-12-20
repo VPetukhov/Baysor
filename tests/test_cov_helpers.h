@@ -12,6 +12,7 @@
 #include <mutex>
 #include <optional>
 #include <random>
+#include <set>
 #include <regex>
 #include <sstream>
 #include <stdexcept>
@@ -551,6 +552,59 @@ baysor::MoleculeGraph build_graph_for_test(
         *precomputed_edges, data.n_molecules(), fixed_graph, recorded_graph);
 }
 
+/// Filter segments with too few molecules. Zeros out labels for small segments.
+inline void filter_segmentation_labels(std::vector<int>& labels, int min_molecules_per_segment) {
+    if (min_molecules_per_segment <= 0) return;
+    if (labels.empty()) return;
+    int max_label = *std::max_element(labels.begin(), labels.end());
+    if (max_label <= 0) return;
+    std::vector<std::int64_t> counts(static_cast<std::size_t>(max_label), 0);
+    for (int lab : labels) {
+        if (lab > 0 && lab <= max_label) ++counts[static_cast<std::size_t>(lab - 1)];
+    }
+    for (int& lab : labels) {
+        if (lab > 0 && counts[static_cast<std::size_t>(lab - 1)] < min_molecules_per_segment) lab = 0;
+    }
+}
+
+/// Parse prior labels from a column's raw values: the distinct non-unassigned
+/// texts in lexical order numbered 1..n, small segments zeroed when requested.
+inline std::vector<int> encode_prior_labels(
+    const std::vector<std::string>& raw_values,
+    const std::string& unassigned_label = "0",
+    int min_molecules_per_segment = 0,
+    bool log = true) {
+    std::set<std::string> unique_labels;
+    for (const auto& v : raw_values) {
+        if (!baysor::is_unassigned_prior_value(v, unassigned_label)) unique_labels.insert(v);
+    }
+    std::vector<std::string> sorted_labels(unique_labels.begin(), unique_labels.end());
+    std::unordered_map<std::string, int> label_map;
+    for (int i = 0; i < static_cast<int>(sorted_labels.size()); ++i) {
+        label_map[sorted_labels[i]] = i + 1;
+    }
+    std::vector<int> result(raw_values.size(), 0);
+    std::int64_t n_unassigned = 0;
+    for (std::size_t i = 0; i < raw_values.size(); ++i) {
+        if (baysor::is_unassigned_prior_value(raw_values[i], unassigned_label)) {
+            ++n_unassigned;
+            continue;
+        }
+        const auto it = label_map.find(raw_values[i]);
+        if (it != label_map.end()) result[i] = it->second;
+    }
+    if (log && n_unassigned == 0) {
+        spdlog::warn("No unassigned molecules found in the prior segmentation. Did you specify the "
+                     "unassigned label correctly ('{}')?", unassigned_label);
+    }
+    if (log) {
+        spdlog::info("Parsed {} prior segments ({} unassigned molecules)",
+                     sorted_labels.size(), n_unassigned);
+    }
+    filter_segmentation_labels(result, min_molecules_per_segment);
+    return result;
+}
+
 // ---- prior-segmentation helpers used by the tests of the shared labelers ----
 // (The old monolith wrappers were removed in wave E; these use the shared
 // streaming labelers, the label filter and scale_from_centres directly.)
@@ -629,7 +683,7 @@ inline DirectImagePriorResult direct_load_prior_from_image(
     }
     std::unordered_map<int, std::int64_t> counts;
     for (int lab : labels) if (lab > 0) ++counts[lab];
-    baysor::filter_segmentation_labels(labels, min_molecules_per_segment);
+    filter_segmentation_labels(labels, min_molecules_per_segment);
     const auto all_areas = labeler.label_areas();
     std::vector<std::size_t> pixel_areas;
     if (labeler.multi_label()) {
@@ -681,7 +735,7 @@ inline std::pair<double, double> direct_load_prior_segmentation(
         for (std::size_t i = 0; i < data.x.size(); ++i) {
             data.prior_segmentation[i] = labeler.label(data.x[i], data.y[i]);
         }
-        baysor::filter_segmentation_labels(data.prior_segmentation,
+        filter_segmentation_labels(data.prior_segmentation,
                                            prior_opts.min_molecules_per_segment);
         scale_is_optional = true;
     } else {

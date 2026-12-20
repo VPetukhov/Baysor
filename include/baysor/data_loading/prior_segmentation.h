@@ -25,17 +25,6 @@ void apply_prior_input_spec(PriorInputOptions& opts, const std::string& prior_se
 /// NA, null, none; case-insensitive).
 bool is_unassigned_prior_value(std::string_view value, std::string_view unassigned_label);
 
-/// Parse prior segmentation from a column in the molecule file.
-/// The column values are strings or ints; unassigned_label marks unassigned molecules.
-/// Returns 1-based integer labels (0 = unassigned).
-/// Filters segments with fewer than min_molecules_per_segment molecules.
-std::vector<int> encode_prior_labels(
-    const std::vector<std::string>& raw_values,
-    const std::string& unassigned_label = "0",
-    int min_molecules_per_segment = 0,
-    bool log = true
-);
-
 /// Estimate scale from pixel areas of connected components (image-based prior).
 /// Uses sqrt(area / π) as the radius of each nucleus.
 /// Returns (median_radius, mad_radius).
@@ -117,9 +106,6 @@ private:
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };
-
-/// Filter segments with too few molecules. Zeros out labels for small segments.
-void filter_segmentation_labels(std::vector<int>& labels, int min_molecules_per_segment);
 
 /// Scale and its standard deviation from segment centroids (`dims` x n, one
 /// column per cell): the median of half the distance to the nearest other
