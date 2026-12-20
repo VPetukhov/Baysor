@@ -9,10 +9,8 @@
 #include "baysor/chunked/chunks.h"
 #include "baysor/data_loading/data.h"
 #include "baysor/data_loading/dataset_checks.h"
-#include "baysor/utils/run_params.h"
 #include "baysor/chunked/chunk_report.h"
 #include "baysor/reporting/qc_flags.h"
-#include "baysor/reporting/output_stage.h"
 #include "baysor/reporting/report_image.h"
 #include "baysor/reporting/reports.h"
 #include "baysor/utils/file_io.h"
@@ -46,15 +44,71 @@
 
 namespace baysor {
 
-// ============================================================================
-// Chunks of a tissue piece above the molecule budget
-// ============================================================================
+namespace {
 
-/// The scale a chunk plan can use before the molecules are loaded: --scale,
-/// or -1 (it must then be estimated from the prior).
-static double chunk_scale_from_options(const RunOptions& opts) {
-    return opts.segmentation.scale > 0 ? opts.segmentation.scale : -1.0;
+/// Differences between two parameter dumps (segmentation_params.dump.toml),
+/// as "key = <saved> <where>, <current> now": `result` lists the keys that can
+/// change the segmentation, `output` the output-only keys (`[plotting]`).
+struct ParamDiffs {
+    std::vector<std::string> result;
+    std::vector<std::string> output;
+};
+
+// "section.key" -> value of a parameter dump. The CLI comment, `threads`, the
+// prior path and the `[chunks]` and `[sections]` keys are not compared: the
+// thread count may change (the results do not), the prior labels are part of
+// the input check, and the chunk scratch belongs to one run, which the chunk
+// options do not reach and whose molecules (what the section options choose)
+// are checked with the input. The `[plotting]` keys (the NCV colour method and
+// the stain images among them) are compared as output-only keys
+// (output_only_param).
+std::map<std::string, std::string> parse_params(const std::string& text) {
+    auto out = parse_section_values(text);
+    out.erase("threads");
+    out.erase("prior.path");
+    std::erase_if(out, [](const auto& kv) {
+        return kv.first.rfind("chunks.", 0) == 0 || kv.first.rfind("sections.", 0) == 0;
+    });
+    return out;
 }
+
+// Keys that only the outputs read, never the segmentation. A change in one of
+// them resumes instead of refusing (docs/resume.md#output-only-changes lists
+// them): `[plotting]` holds `max_z_slices`, which shapes the polygon outputs;
+// `ncv_method`, which picks the NCV colours; `polygon_style`; and
+// `gene_composition_neigborhood`, which shapes the NCV colours and the
+// molecule clustering. The colours, the polygons and the HTML reports are
+// written after the chunk results, so none of them can change the cell
+// assignment.
+bool output_only_param(const std::string& key) {
+    return key.rfind("plotting.", 0) == 0;
+}
+
+ParamDiffs compare_run_params(const std::string& saved_dump, const std::string& current_dump,
+                              const std::string& where) {
+    const auto saved = parse_params(saved_dump);
+    const auto now = parse_params(current_dump);
+    ParamDiffs d;
+    auto record = [&](const std::string& key, const std::string& old, const std::string& value) {
+        (output_only_param(key) ? d.output : d.result).push_back(key + " = " + old + " " + where + ", " +
+                                                                 value + " now");
+    };
+    for (const auto& [key, value] : now) {
+        const auto it = saved.find(key);
+        const std::string old = (it == saved.end()) ? "(not set)" : it->second;
+        if (old != value) record(key, old, value);
+    }
+    for (const auto& [key, value] : saved) {
+        if (!now.count(key)) record(key, value, "not set");
+    }
+    return d;
+}
+
+}  // namespace
+
+// ============================================================================
+// Chunks of a tissue section above the molecule budget
+// ============================================================================
 
 /// True when the prior produces a label for every molecule (a column prior,
 /// an image mask or a boundary table).

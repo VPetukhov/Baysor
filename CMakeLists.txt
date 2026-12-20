@@ -211,7 +211,6 @@ endif()
 add_library(baysor_lib
     # Utils
     src/utils/file_io.cpp
-    src/utils/run_params.cpp
     src/utils/general.cpp
     src/utils/jpeg2000.cpp
     src/utils/options.cpp
@@ -278,7 +277,6 @@ add_library(baysor_lib
     src/processing/ncv_fast.cpp
     src/processing/bmm_algorithm/gene_structure.cpp
     src/reporting/output.cpp
-    src/reporting/output_stage.cpp
     src/reporting/qc_flags.cpp
     src/reporting/report_image.cpp
     src/reporting/report_raster.cpp

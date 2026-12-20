@@ -11,7 +11,6 @@
 #include "baysor/chunked/chunk_report.h"
 #include "baysor/chunked/chunk_polygon_merge.h"
 #include "baysor/reporting/output.h"
-#include "baysor/reporting/output_stage.h"
 #include "baysor/reporting/report_image.h"
 #include "baysor/reporting/qc_flags.h"
 #include "baysor/utils/file_io.h"

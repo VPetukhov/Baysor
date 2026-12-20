@@ -4,6 +4,7 @@
 // in progress (for error messages) and test hooks that simulate interruptions
 // and failures at given points.
 
+#include <functional>
 #include <optional>
 #include <string>
 
@@ -67,4 +68,11 @@ void test_interrupt_point(const std::string& point);
 void test_fail_point(const std::string& point);
 
 } // namespace run_control
+
+/// Run `fn` as an optional output stage: a failure or an out-of-memory error is
+/// logged with `consequence`, the other outputs are still written and the run
+/// ends with exit code 3. `key` is the test fail point. Returns false on failure.
+bool run_optional_output_stage(const char* key, const char* stage, const std::string& consequence,
+                               const std::function<void()>& fn);
+
 } // namespace baysor
