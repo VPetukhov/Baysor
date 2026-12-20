@@ -41,9 +41,7 @@ if(NOT CMAKE_CONFIGURATION_TYPES AND NOT CMAKE_BUILD_TYPE)
 endif()
 
 # Options
-option(BAYSOR_WITH_CUDA "Enable CUDA/GPU support" OFF)
 option(BAYSOR_WITH_TESTS "Build tests" OFF)
-option(BAYSOR_WITH_REPORTING "Build reporting/visualization support" ON)
 option(BAYSOR_WITH_COVERAGE "Instrument Baysor targets for gcov coverage" OFF)
 # Dependencies managed by vcpkg or find_package
 # Core (always required)
@@ -136,9 +134,6 @@ baysor_find_package(CGAL
     TARGET CGAL::CGAL
     INSTALL_HINT "Ubuntu: sudo apt-get install libcgal-dev\nmacOS: brew install cgal\nvcpkg: vcpkg install cgal"
 )
-# nanoflann is header-only, vendored in third_party/ or found via find_package
-# find_package(nanoflann REQUIRED)
-
 # I/O
 baysor_find_package(Parquet
     INSTALL_HINT "Ubuntu: install libparquet-dev from the Apache Arrow apt repository\nmacOS: brew install apache-arrow\nvcpkg: vcpkg install 'arrow[parquet]'"
@@ -190,20 +185,6 @@ else()
 endif()
 
 # CLI
-# CLI11 and toml++ are header-only
-# find_package(CLI11 REQUIRED)
-# find_package(tomlplusplus REQUIRED)
-
-if(BAYSOR_WITH_CUDA)
-    enable_language(CUDA)
-    baysor_find_package(CUDAToolkit
-        TARGET CUDA::cudart
-        INSTALL_HINT "Install the NVIDIA CUDA Toolkit and reconfigure with -DBAYSOR_WITH_CUDA=ON only on CUDA-capable systems."
-    )
-    # find_package(faiss REQUIRED)
-    add_compile_definitions(BAYSOR_CUDA_ENABLED)
-endif()
-
 set(THREADS_PREFER_PTHREAD_FLAG ON)
 find_package(Threads REQUIRED)
 
@@ -351,13 +332,6 @@ if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
     target_compile_options(baysor_lib PRIVATE -Wno-stringop-overflow)
 endif()
 
-if(BAYSOR_WITH_CUDA)
-    target_link_libraries(baysor_lib PUBLIC
-        CUDA::cudart
-        CUDA::cusparse
-    )
-endif()
-
 # --- Executable ---
 add_executable(baysor
     src/cli/main.cpp
@@ -378,8 +352,8 @@ add_custom_target(baysor_git_commit
     COMMENT "Recording the git commit")
 add_dependencies(baysor baysor_git_commit)
 target_include_directories(baysor PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
-# The library writes run_info.json and the version too (the split and
-# chunked drivers say who they are), so it sees the same version and commit.
+# The library writes run_info.json and the version too, so it sees the same
+# version and commit.
 add_dependencies(baysor_lib baysor_git_commit)
 target_include_directories(baysor_lib PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
 target_compile_definitions(baysor_lib PRIVATE BAYSOR_VERSION="${PROJECT_VERSION}")

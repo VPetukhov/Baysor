@@ -252,7 +252,7 @@ compiled for the architecture baseline (the triplets in
 `packaging/vcpkg-triplets/` set `-march=x86-64 -mtune=generic` for Linux and
 build Arrow with `ARROW_SIMD_LEVEL=NONE`); faster code paths in Arrow, zstd,
 OpenSSL, libjpeg-turbo and GMP (built with `--enable-fat`) are selected at run
-time from the CPU's capabilities. CUDA is off in release builds.
+time from the CPU's capabilities.
 
 To change a platform's floor, keep these in sync: the Dockerfile base image
 and `GLIBC_FLOOR` in `check_binary.py` (Linux); `MACOS_DEPLOYMENT_TARGET` in
