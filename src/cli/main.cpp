@@ -207,6 +207,57 @@ int cmd_preview(
 // Subcommand: segfree
 // ============================================================================
 
+namespace {
+
+/// The Loom rows of `segfree`: the columns of the genes x molecules
+/// neighbourhood matrix in input row order, genes ascending.
+class SegfreeCountRows : public CountMatrixRowSource {
+public:
+    SegfreeCountRows(const Eigen::SparseMatrix<float>& matrix, std::vector<int> inverse)
+        : matrix_(matrix), inverse_(std::move(inverse)) {}
+
+    bool next() override {
+        if (at_ >= matrix_.cols()) return false;
+        const int column = inverse_.empty() ? static_cast<int>(at_)
+                                            : inverse_[static_cast<std::size_t>(at_)];
+        row_.cell = static_cast<std::int32_t>(at_ + 1);
+        row_.genes.clear();
+        row_.values.clear();
+        bool ascending = true;
+        int previous = -1;
+        for (Eigen::SparseMatrix<float>::InnerIterator it(matrix_, column); it; ++it) {
+            if (it.row() <= previous) ascending = false;
+            previous = it.row();
+            row_.genes.push_back(static_cast<std::int32_t>(it.row()));
+            row_.values.push_back(it.value());
+        }
+        if (!ascending) {
+            std::vector<std::pair<int, float>> entries;
+            entries.reserve(row_.genes.size());
+            for (std::size_t k = 0; k < row_.genes.size(); ++k) {
+                entries.emplace_back(row_.genes[k], row_.values[k]);
+            }
+            std::sort(entries.begin(), entries.end(),
+                      [](const auto& a, const auto& b) { return a.first < b.first; });
+            for (std::size_t k = 0; k < entries.size(); ++k) {
+                row_.genes[k] = entries[k].first;
+                row_.values[k] = entries[k].second;
+            }
+        }
+        ++at_;
+        return true;
+    }
+    const CountMatrixRow& row() const override { return row_; }
+
+private:
+    const Eigen::SparseMatrix<float>& matrix_;
+    std::vector<int> inverse_;
+    Eigen::Index at_ = 0;
+    CountMatrixRow row_;
+};
+
+} // namespace
+
 int cmd_segfree(
     const std::string& coordinates,
     RunOptions& opts,
@@ -291,34 +342,16 @@ int cmd_segfree(
         ncv_names[static_cast<std::size_t>(i)] = "V" + std::to_string(i + 1);
     }
 
-    // Save Loom file.
-    // Julia stores neighb_cm transposed: n_mols × n_genes (rows = cells, cols = genes).
+    // Save Loom file: rows are the input-order molecule rows (the matrix's
+    // columns in input order), genes ascending.
     spdlog::info("Saving results to '{}'...", output);
-    Eigen::SparseMatrix<float> ncv_mat = neighb_cm.transpose();
-    // The counts are in the transposed copy now; the write streams `ncv_mat`.
-    neighb_cm = Eigen::SparseMatrix<float>();
-
-    // D-4: every per-molecule output back to the input row order the loom
-    // writes (v[order[j]] = v[j]): the data columns, the colours and the
-    // matrix rows (remapped in place, one column's entries at a time).
+    std::vector<int> inverse;
     if (!order.empty()) {
         restore_molecule_order(data, order);
         permute_to_input_order(gene_colors, order);
-        std::vector<std::pair<int, float>> column;
-        for (int c = 0; c < ncv_mat.cols(); ++c) {
-            const int begin = ncv_mat.outerIndexPtr()[c];
-            const int end = ncv_mat.outerIndexPtr()[c + 1];
-            column.resize(static_cast<std::size_t>(end - begin));
-            for (int k = begin; k < end; ++k) {
-                column[static_cast<std::size_t>(k - begin)] = {
-                    order[static_cast<std::size_t>(ncv_mat.innerIndexPtr()[k])],
-                    ncv_mat.valuePtr()[k]};
-            }
-            std::sort(column.begin(), column.end());
-            for (int k = begin; k < end; ++k) {
-                ncv_mat.innerIndexPtr()[k] = column[static_cast<std::size_t>(k - begin)].first;
-                ncv_mat.valuePtr()[k] = column[static_cast<std::size_t>(k - begin)].second;
-            }
+        inverse.resize(order.size());
+        for (std::size_t s = 0; s < order.size(); ++s) {
+            inverse[static_cast<std::size_t>(order[s])] = static_cast<int>(s);
         }
     }
 
@@ -329,7 +362,12 @@ int cmd_segfree(
     col_attrs["ncv_color"]  = std::move(ncv_hex);
     col_attrs["confidence"] = std::move(data.confidence);
 
-    save_matrix_to_loom(ncv_mat, data.gene_names, ncv_names, output, col_attrs);
+    {
+        SegfreeCountRows rows(neighb_cm, std::move(inverse));
+        save_matrix_rows_to_loom(rows, {}, n, static_cast<int>(data.n_genes()), data.gene_names,
+                                 ncv_names, output, col_attrs);
+    }
+    neighb_cm = Eigen::SparseMatrix<float>();
 
     spdlog::info("Done.");
     return 0;
