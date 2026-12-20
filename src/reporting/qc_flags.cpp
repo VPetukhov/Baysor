@@ -4,32 +4,6 @@
 
 namespace baysor {
 
-std::map<int, long long> qc_prior_label_totals(
-    const std::vector<QcCellStats>& cells,
-    const std::map<int, long long>& prior_totals
-) {
-    // Dataset-wide prior label sizes; labels missing from `prior_totals` (or
-    // all labels, when it is empty) are summed over the cells instead.
-    std::map<int, long long> cell_sums;
-    for (const auto& cell : cells) {
-        for (const auto& [label, count] : cell.prior_counts) {
-            if (label > 0 && count > 0) cell_sums[label] += count;
-        }
-    }
-    return qc_prior_label_totals(cell_sums, prior_totals);
-}
-
-std::map<int, long long> qc_prior_label_totals(
-    const std::map<int, long long>& cell_sums,
-    const std::map<int, long long>& prior_totals
-) {
-    std::map<int, long long> totals = prior_totals;
-    for (const auto& [label, sum] : cell_sums) {
-        if (totals.count(label) == 0) totals[label] = sum;
-    }
-    return totals;
-}
-
 std::vector<const char*> qc_flags_of_cell(const QcCellStats& cell,
                                           const std::map<int, long long>& totals) {
     std::vector<const char*> cell_flags;
@@ -99,28 +73,6 @@ void add_to_summary(QcFlagSummary* summary, const std::vector<const char*>& flag
     if (summary == nullptr) return;
     if (!flags.empty()) ++summary->n_flagged_cells;
     for (const char* flag : flags) ++summary->per_flag[flag];
-}
-
-std::vector<std::string> compute_qc_flags(
-    const std::vector<QcCellStats>& cells,
-    const std::map<int, long long>& prior_totals,
-    QcFlagSummary* summary
-) {
-    const std::map<int, long long> totals = qc_prior_label_totals(cells, prior_totals);
-
-    std::vector<std::string> flags(cells.size());
-    if (summary) {
-        *summary = QcFlagSummary{};
-        summary->n_cells = static_cast<int>(cells.size());
-    }
-
-    for (size_t i = 0; i < cells.size(); ++i) {
-        const std::vector<const char*> cell_flags = qc_flags_of_cell(cells[i], totals);
-        flags[i] = qc_flag_string(cell_flags);
-        add_to_summary(summary, cell_flags);
-    }
-
-    return flags;
 }
 
 } // namespace baysor

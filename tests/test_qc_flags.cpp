@@ -33,7 +33,11 @@ QcCellStats make_cell(int n = 100) {
 
 std::vector<std::string> run(const std::vector<QcCellStats>& cells,
                              const std::map<int, long long>& prior_totals = {}) {
-    return baysor::compute_qc_flags(cells, prior_totals);
+    std::vector<std::string> flags(cells.size());
+    for (std::size_t i = 0; i < cells.size(); ++i) {
+        flags[i] = baysor::qc_flag_string(baysor::qc_flags_of_cell(cells[i], prior_totals));
+    }
+    return flags;
 }
 
 TEST(QcFlags, CleanCellHasNoFlags) {
@@ -102,8 +106,6 @@ TEST(QcFlags, FragmentPrior) {
          {{3, 100}, {7, 3}}, {"fragment_prior;merged_prior", "fragment_prior;merged_prior"}},
         {"tie winner is a large prior", {cell(4, 0.9, 0, {{7, 2}, {3, 2}})},
          {{3, 3}, {7, 100}}, {"merged_prior"}},
-        {"totals from the cells", {cell(30, 0.9, 1, {{3, 30}}), cell(70, 0.9, 3, {{3, 70}})},
-         {}, {"fragment_prior", ""}},
         {"no prior", {cell(100, 0.9, 5)}, {}, {""}},
     });
 }
@@ -138,7 +140,10 @@ TEST(QcFlags, SummaryCounts) {
     mixed.avg_assignment_confidence = 0.1;
     auto clean = make_cell();
     QcFlagSummary summary;
-    baysor::compute_qc_flags({low, mixed, clean}, {}, &summary);
+    summary.n_cells = 3;
+    for (const auto& cell : {low, mixed, clean}) {
+        baysor::add_to_summary(&summary, baysor::qc_flags_of_cell(cell, {}));
+    }
     EXPECT_EQ(summary.n_cells, 3);
     EXPECT_EQ(summary.n_flagged_cells, 2);
     EXPECT_EQ(summary.per_flag.at("fragment_unstable"), 2);
@@ -162,9 +167,9 @@ TEST(QcFlags, CellStatsCsvWritesFlags) {
     EXPECT_EQ(text, "cell,n_transcripts,qc_flags\ncell_1,1,\ncell_2,2,fragment_unstable;admixed\n");
 }
 
-// The per-cell helpers of the streaming cell table apply exactly the rules of
-// compute_qc_flags: a block-at-a-time caller gets the same strings.
-TEST(QcFlags, PerCellHelpersMatchTheBatchRule) {
+// The per-cell helpers of the streaming cell table: each cell's flags against
+// the run's prior-label totals, and the summary counts they add up to.
+TEST(QcFlags, PerCellHelpersAndSummaryMatchesTheRules) {
     std::vector<QcCellStats> cells;
     auto a = make_cell(100);
     a.prior_counts = {{1, 30}, {2, 40}, {3, 30}};
@@ -175,23 +180,20 @@ TEST(QcFlags, PerCellHelpersMatchTheBatchRule) {
     c.second_cluster_count = 9;
     c.prior_counts = {{3, 10}};
     cells = {a, b, c};
-    const std::map<int, long long> core_totals{{1, 1000}, {2, 1000}};
-
-    const auto batch = baysor::compute_qc_flags(cells, core_totals);
-    // The streaming caller sums the cells' own label counts first; labels the
-    // core rows do not cover then fall back to the sum over the cells.
-    std::map<int, long long> cell_sums;
+    const std::map<int, long long> totals{{1, 1000}, {2, 1000}, {3, 1000}};
+    QcFlagSummary summary;
+    summary.n_cells = static_cast<int>(cells.size());
     for (const auto& cell : cells) {
-        for (const auto& [label, count] : cell.prior_counts) {
-            if (label > 0 && count > 0) cell_sums[label] += count;
-        }
+        baysor::add_to_summary(&summary, baysor::qc_flags_of_cell(cell, totals));
     }
-    const auto totals = baysor::qc_prior_label_totals(cell_sums, core_totals);
-    ASSERT_EQ(batch.size(), cells.size());
-    for (std::size_t i = 0; i < cells.size(); ++i) {
-        EXPECT_EQ(baysor::qc_flag_string(baysor::qc_flags_of_cell(cells[i], totals)), batch[i])
-            << i;
-    }
+    EXPECT_EQ(run(cells, totals),
+              (std::vector<std::string>{"merged_prior",
+                                        "fragment_prior;fragment_unstable", "fragment_prior"}));
+    EXPECT_EQ(summary.n_flagged_cells, 3);
+    EXPECT_EQ(summary.per_flag.at("fragment_prior"), 2);
+    EXPECT_EQ(summary.per_flag.at("merged_prior"), 1);
+    EXPECT_EQ(summary.per_flag.at("fragment_unstable"), 1);
+    EXPECT_EQ(summary.per_flag.count("admixed"), 0u);
 }
 
 // The matrix row source and a hand-written source of the same rows write the

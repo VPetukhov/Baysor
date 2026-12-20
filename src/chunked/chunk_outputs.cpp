@@ -710,14 +710,13 @@ CellStatsColumns cell_stat_columns(const ChunkSegMeta& first, const ChunkStoreMe
 }
 
 /// One pass over the chunks' `.cells` fragments, in cell order. Checks that
-/// every cell of the piece appears exactly once; collects the per-label
-/// molecule sums the QC rule's fallback needs when `collect_sums` is set.
+/// every cell of the section appears exactly once.
 class ChunkCellRows {
 public:
     ChunkCellRows(const std::string& dir, const std::vector<int>& chunk_ids,
-                  std::uint64_t section_fingerprint, int n_cells, bool collect_sums)
+                  std::uint64_t section_fingerprint, int n_cells)
         : dir_(dir), chunk_ids_(chunk_ids), section_fingerprint_(section_fingerprint),
-          n_cells_(n_cells), collect_sums_(collect_sums) {}
+          n_cells_(n_cells) {}
 
     /// The next cell, or false at the end (after `finish()`).
     bool next(FinalCell* cell) {
@@ -731,11 +730,6 @@ public:
                             std::to_string(expected_next_) + " belongs");
                     }
                     ++expected_next_;
-                    if (collect_sums_) {
-                        for (const auto& [label, count] : cell->prior_counts) {
-                            if (label > 0 && count > 0) label_sums_[label] += count;
-                        }
-                    }
                     return true;
                 }
                 reader_.reset();
@@ -764,18 +758,14 @@ public:
         }
     }
 
-    const std::map<int, long long>& label_sums() const { return label_sums_; }
-
 private:
     std::string dir_;
     const std::vector<int>& chunk_ids_;
     std::uint64_t section_fingerprint_ = 0;
     int n_cells_ = 0;
-    bool collect_sums_ = false;
     std::size_t chunk_at_ = 0;
     std::unique_ptr<CellFragmentReader> reader_;
     std::int32_t expected_next_ = 1;
-    std::map<int, long long> label_sums_;
 };
 
 /// The cell-stats row of a fragment record (the QC inputs included).
@@ -809,12 +799,11 @@ public:
     ChunkCellStatsRows(const std::string& dir, const std::vector<int>& chunk_ids,
                        std::uint64_t section_fingerprint, int n_cells,
                        const CellStatsColumns& columns, const std::map<int, long long>& totals,
-                       const std::map<int, long long>& label_sums, QcFlagSummary* qc,
-                       std::vector<std::string>* flags, std::int64_t cell_offset = 0,
-                       std::int32_t section = 0)
-        : columns_(columns), totals_(totals), label_sums_(label_sums), qc_(qc), flags_(flags),
+                       QcFlagSummary* qc, std::vector<std::string>* flags,
+                       std::int64_t cell_offset = 0, std::int32_t section = 0)
+        : columns_(columns), totals_(totals), qc_(qc), flags_(flags),
           cell_offset_(cell_offset), section_(section),
-          rows_(dir, chunk_ids, section_fingerprint, n_cells, /*collect_sums=*/false) {
+          rows_(dir, chunk_ids, section_fingerprint, n_cells) {
         if (qc_) qc_->n_cells = n_cells;
         if (flags_) flags_->reserve(static_cast<std::size_t>(n_cells));
     }
@@ -856,7 +845,6 @@ private:
 
     const CellStatsColumns columns_;
     const std::map<int, long long> totals_;
-    const std::map<int, long long> label_sums_;
     QcFlagSummary* qc_ = nullptr;
     std::vector<std::string>* flags_ = nullptr;
     std::int64_t cell_offset_ = 0;
@@ -899,7 +887,6 @@ public:
             if (state.rows->next(out, max_rows)) return true;
             state.rows.reset();
             std::map<int, long long>().swap(state.totals);
-            std::map<int, long long>().swap(state.label_sums);
             ++state_at_;
         }
         return false;
@@ -909,26 +896,15 @@ private:
     struct State {
         Section section;
         std::map<int, long long> totals;
-        std::map<int, long long> label_sums;
         std::unique_ptr<ChunkCellStatsRows> rows;
     };
 
     void start(State& state) {
         Section& section = state.section;
-        {
-            ChunkCellRows cells(section.dir, section.chunk_ids, section.section_fingerprint,
-                                section.n_cells, /*collect_sums=*/true);
-            FinalCell cell;
-            while (cells.next(&cell)) {
-            }
-            cells.finish();
-            state.label_sums = cells.label_sums();
-        }
-        state.totals = qc_prior_label_totals(state.label_sums, section.prior_totals);
+        state.totals = section.prior_totals;
         state.rows = std::make_unique<ChunkCellStatsRows>(
             section.dir, section.chunk_ids, section.section_fingerprint, section.n_cells, section.columns,
-            state.totals, state.label_sums, section.qc, section.flags, section.cell_offset,
-            section.section);
+            state.totals, section.qc, section.flags, section.cell_offset, section.section);
     }
 
     std::vector<std::unique_ptr<State>> states_;
@@ -1653,8 +1629,7 @@ void for_each_final_cell(const std::string& dir, int section,
     marker_in >> marker;
     const std::uint64_t section_fingerprint = marker.value("section_fingerprint", std::uint64_t{0});
     const std::optional<ChunkStitchResult> stitch = read_stitch_record(dir, section);
-    ChunkCellRows cells(dir, ids, section_fingerprint, stitch ? stitch->n_cells : 0,
-                        /*collect_sums=*/false);
+    ChunkCellRows cells(dir, ids, section_fingerprint, stitch ? stitch->n_cells : 0);
     FinalCell cell;
     while (cells.next(&cell)) {
         ChunkFinalCell out;
