@@ -1092,6 +1092,11 @@ struct MoleculeTable::Impl {
     }
 
     void scan_atera(const ScanColumns& columns, const std::function<void(const TableRow&)>& callback) {
+        if ((!columns.prior_column.empty() && columns.prior_column != "cell_id") ||
+            !columns.prior_fov_column.empty()) {
+            throw std::runtime_error(
+                "Atera: the only supported native prior column is :cell_id (no FOV column)");
+        }
         validator = InputValidator{};
         const bool with_z = !opts.force_2d;
         const bool with_ids = columns.transcript_id && !columns.census;
@@ -1127,6 +1132,12 @@ MoleculeTable::MoleculeTable(const std::string& path, const MoleculeInputOptions
     t.path = path;
     t.opts = opts;
     if (is_atera_transcripts(path)) {
+        if (opts.x_col != "x_location" || opts.y_col != "y_location" ||
+            (!opts.force_2d && opts.z_col != "z_location") || opts.gene_col != "feature_name" ||
+            (opts.min_qv >= 0 && opts.qv_col != "quality_score")) {
+            throw std::runtime_error(
+                "Atera: fixed native fields; use --atera without overriding column names");
+        }
         t.atera = std::make_unique<AteraReader>(path);
         t.numeric = {true, false, false};
         return;
@@ -1338,28 +1349,6 @@ DatasetSummary summarize_dataset(const std::string& path, const MoleculeInputOpt
 
 namespace {
 
-/// Atera stores have fixed native fields and one native prior column.
-void check_atera_options(const MoleculeTable& table, const MoleculeInputOptions& opts,
-                         const PriorInputOptions& prior, bool with_prior, const std::string& path) {
-    if (opts.x_col != "x_location" || opts.y_col != "y_location" ||
-        (!opts.force_2d && opts.z_col != "z_location") || opts.gene_col != "feature_name" ||
-        (opts.min_qv >= 0 && opts.qv_col != "quality_score")) {
-        throw std::runtime_error("Atera: fixed native fields; use --atera without overriding column names");
-    }
-    if (with_prior && (prior.column_name != "cell_id" || !prior.fov_column.empty()))
-        throw std::runtime_error("Atera: the only supported native prior column is :cell_id (no FOV column)");
-    AteraReader reader(path);
-    if (reader.n_rows() == 0) throw std::runtime_error("Atera: transcript store has no rows");
-    const auto& names = table.gene_names();
-    std::string excluded;
-    for (std::size_t g = 0; g < names.size(); ++g) {
-        if (!reader.is_gene()[g]) excluded += (excluded.empty() ? "" : ",") + names[g];
-    }
-    spdlog::info("Atera: {} rows; transcript IDs {}; gene_category excludes {} features: {}",
-                 reader.n_rows(), reader.stored_ids() ? "stored (all tiles)" : "generated in grid_keys order (all rows)",
-                 names.size() - std::count(reader.is_gene().begin(), reader.is_gene().end(), true), excluded);
-}
-
 /// Prior labels of the loaded molecules: a provisional id per distinct label
 /// while the rows are read (0 = unassigned), numbered at the end in lexical
 /// order of the labels.
@@ -1437,7 +1426,6 @@ MoleculeData load_molecules(
 ) {
     MoleculeTable table(path, opts);
     const bool with_prior = prior_opts.type == PriorInputType::Column && !prior_opts.column_name.empty();
-    if (table.is_atera()) check_atera_options(table, opts, prior_opts, with_prior, path);
     ScanColumns columns;
     columns.prior_column = with_prior ? prior_opts.column_name : "";
     columns.prior_fov_column = prior_opts.fov_column;
