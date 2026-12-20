@@ -127,12 +127,6 @@ Grid make_grid(const BBox& box, double bin) {
     return g;
 }
 
-std::vector<std::int64_t> grid_cells(const Grid& grid, const std::vector<double>& x, const std::vector<double>& y) {
-    std::vector<std::int64_t> out(x.size());
-    for (size_t i = 0; i < x.size(); ++i) out[i] = grid.cell(x[i], y[i]);
-    return out;
-}
-
 double finite_quantile(const std::vector<double>& values, double q) {
     std::vector<double> v;
     v.reserve(values.size());
@@ -185,7 +179,6 @@ PolygonSet make_polygon_set(const PolygonCollection& polygons) {
             b.x_min = std::min(b.x_min, x); b.x_max = std::max(b.x_max, x);
             b.y_min = std::min(b.y_min, y); b.y_max = std::max(b.y_max, y);
         }
-        set.cell_id.push_back(static_cast<int>(item->cell));
         set.coords.push_back(std::move(c));
         set.bbox.push_back(b);
     }
@@ -250,10 +243,8 @@ double median_cell_size_px(const PolygonSet& polygons, const RasterWindow& win) 
     return finite_quantile(sizes, 0.5);
 }
 
-// Bresenham line into a black-on-transparent RGBA image; `thick` write one
-// extra pixel to the right and down so that 2 px lines stay visible when the
-// report is printed or scaled.
-void draw_line(Image8& img, double fx0, double fy0, double fx1, double fy1, int thick) {
+// Bresenham line into a black-on-transparent RGBA image.
+void draw_line(Image8& img, double fx0, double fy0, double fx1, double fy1) {
     if (!clip_segment(fx0, fy0, fx1, fy1, img.width, img.height)) return;
     int x0 = static_cast<int>(std::lround(fx0)), y0 = static_cast<int>(std::lround(fy0));
     const int x1 = static_cast<int>(std::lround(fx1)), y1 = static_cast<int>(std::lround(fy1));
@@ -261,13 +252,9 @@ void draw_line(Image8& img, double fx0, double fy0, double fx1, double fy1, int 
     const int dy = -std::abs(y1 - y0), sy = y0 < y1 ? 1 : -1;
     int err = dx + dy;
     auto plot = [&](int x, int y) {
-        for (int oy = 0; oy < thick; ++oy) {
-            for (int ox = 0; ox < thick; ++ox) {
-                if (x + ox >= img.width || y + oy >= img.height) continue;
-                uint8_t* p = img.at(x + ox, y + oy);
-                p[0] = 0; p[1] = 0; p[2] = 0; p[3] = 255;
-            }
-        }
+        if (x >= img.width || y >= img.height) return;
+        uint8_t* p = img.at(x, y);
+        p[0] = 0; p[1] = 0; p[2] = 0; p[3] = 255;
     };
     for (;;) {
         plot(x0, y0);
@@ -280,9 +267,8 @@ void draw_line(Image8& img, double fx0, double fy0, double fx1, double fy1, int 
 
 } // namespace
 
-Image8 outline_raster(const PolygonSet& polygons, const RasterWindow& win, int line_px, double min_cell_px) {
+Image8 outline_raster(const PolygonSet& polygons, const RasterWindow& win, double min_cell_px) {
     Image8 img(win.width, win.height, 4);
-    const int thick = std::clamp(line_px, 1, 3);
     for (size_t k = 0; k < polygons.coords.size(); ++k) {
         double px0, py0, px1, py1;
         if (!pixel_bounds(polygons.bbox[k], win, px0, py0, px1, py1)) continue;
@@ -294,7 +280,7 @@ Image8 outline_raster(const PolygonSet& polygons, const RasterWindow& win, int l
         for (size_t i = 0; i < n; ++i) {
             const size_t j = (i + 1) % n;
             draw_line(img, (c[2 * i] - win.x0) / win.um_per_px, (c[2 * i + 1] - win.y0) / win.um_per_px,
-                      (c[2 * j] - win.x0) / win.um_per_px, (c[2 * j + 1] - win.y0) / win.um_per_px, thick);
+                      (c[2 * j] - win.x0) / win.um_per_px, (c[2 * j + 1] - win.y0) / win.um_per_px);
         }
     }
     return img;

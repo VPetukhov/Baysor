@@ -135,7 +135,6 @@ std::string chart_payload(const std::vector<ChartSeries>& ser, const Frame& f, c
     j << "{\"px\":[" << fmt(f.ml) << ',' << fmt(f.mt) << ',' << fmt(f.pw()) << ',' << fmt(f.ph()) << ']';
     j << ",\"x0\":" << jnum(f.x0) << ",\"x1\":" << jnum(f.x1) << ",\"y0\":" << jnum(y0)
       << ",\"y1\":" << jnum(y1);
-    if (o.log_y) j << ",\"lg\":1";
     if (o.log10_y) j << ",\"lg10\":1,\"fl\":" << jnum(log_floor);
     if (!o.x_label.empty()) j << ",\"xl\":" << json_string(o.x_label);
     if (!o.y_label.empty()) j << ",\"yl\":" << json_string(o.y_label);

@@ -117,7 +117,7 @@ TEST(ChunkReport, SummaryRoundTrip) {
     ChunkReportMolecule m;
     m.x = 1.5; m.y = 2.5; m.z = 3.5; m.gene = 1; m.confidence = 0.25f;
     m.cluster = 2; m.assignment_confidence = 0.75f; m.prior = 9; m.cell = 4;
-    m.ncv_rgb = 0x112233; m.input_row = 42;
+    m.ncv_rgb = 0x112233;
     s.molecules.push_back(m);
     s.distances = {0.5, 1.5};
     s.trace.n_components = {{10, 50}, {3, 1, 4, 1}};
@@ -125,7 +125,6 @@ TEST(ChunkReport, SummaryRoundTrip) {
     s.trace.stability.change_frac = 0.125;
     s.trace.stability.cell_drift = 0.02;
     s.has_trace = true;
-    s.flags = 8;
 
     const std::string path = tmp.file("chunk-7.report");
     write_chunk_report_summary(path, s);
@@ -143,7 +142,7 @@ TEST(ChunkReport, SummaryRoundTrip) {
     EXPECT_TRUE(r.has_trace);
 }
 
-// The scratch prefix carries the format version (1): the current one is read
+// The scratch prefix carries the format version: the current one is read
 // back, another one is refused with the one message.
 TEST(ChunkReport, FormatVersionIsChecked) {
     TempDir tmp("chunk_report_version");
@@ -158,9 +157,9 @@ TEST(ChunkReport, FormatVersionIsChecked) {
     // The version is a little-endian int32 right after the 12-byte magic.
     const std::string bytes = read_text_file(path);
     ASSERT_GE(bytes.size(), 16u);
-    EXPECT_EQ(static_cast<unsigned char>(bytes[12]), 1u);
+    EXPECT_EQ(static_cast<unsigned char>(bytes[12]), static_cast<unsigned char>(kScratchVersion));
     EXPECT_EQ(bytes[13] | bytes[14] | bytes[15], 0);
-    for (int version : {2, 4}) {
+    for (int version : {kScratchVersion - 1, kScratchVersion + 1}) {
         std::string other = bytes;
         other[12] = static_cast<char>(version);
         const std::string vpath = tmp.file("chunk-v" + std::to_string(version) + ".report");
@@ -206,26 +205,11 @@ TEST(ChunkReport, OutlinesAreReadForTheWindowsOnly) {
     PolygonCollection none;
     EXPECT_EQ(read_chunk_outlines_in_windows(path, {{500, 500, 600, 600}}, 0, &none), 0u);
     EXPECT_TRUE(none.empty());
-    // A missing sidecar is not an error: the report warns and continues.
+    // The reader expects the caller to have checked the sidecar's presence;
+    // the report warns about a missing sidecar and continues.
     PolygonCollection absent;
-    EXPECT_EQ(read_chunk_outlines_in_windows(tmp.file("absent.outline"), windows, 0, &absent), 0u);
-}
-
-// The report sample: the NCV manifold's UMAP molecules go in even when the
-// one-in-K stride skips their row.
-TEST(ChunkReport, TheReportSampleForcesTheNcvManifoldRows) {
-    const std::vector<std::int64_t> extra = {7, 42};
-    EXPECT_TRUE(report_sample_keeps(0, 1, 1, &extra));
-    // Stride 1000: only row 0, 1000, ... -- but the UMAP rows too.
-    EXPECT_TRUE(report_sample_keeps(0, 5, 1000, nullptr));
-    EXPECT_FALSE(report_sample_keeps(5, 5, 1000, nullptr));
-    EXPECT_TRUE(report_sample_keeps(5, 7, 1000, &extra));
-    EXPECT_TRUE(report_sample_keeps(5, 42, 1000, &extra));
-    EXPECT_FALSE(report_sample_keeps(5, 43, 1000, &extra));
-    // An unsorted or empty list still works for the stride.
-    const std::vector<std::int64_t> empty;
-    EXPECT_TRUE(report_sample_keeps(0, 3, 1, &empty));
-    EXPECT_FALSE(report_sample_keeps(3, 3, 2, &empty));
+    EXPECT_THROW(read_chunk_outlines_in_windows(tmp.file("absent.outline"), windows, 0, &absent),
+                 std::runtime_error);
 }
 
 // STORE-5 (report side): a store opened from disk knows its chunks' boxes, and
@@ -265,17 +249,17 @@ TEST(ChunkReport, StoreInsetsReadTheChunkBoxesFromDisk) {
         }
         return n;
     };
-    const auto read = [&](const ChunkStoreMeta& m, const BBox& w) {
+    const auto read = [&](const ChunkStore& s, const BBox& w) {
         const std::vector<BBox> windows{w};
         const std::vector<BBox> drawn{w};
         ChunkInsetMoleculeOptions options;
         options.n_report_genes = 4;
         options.n_clusters = 2;
         InsetMolecules rows;
-        ChunkInsetMoleculeSource source;
-        source.section = 1;  // no molecule table: the store is the fallback
+        const std::vector<int> sections{1};
+        const std::string no_table;  // no molecule table: the store is the fallback
         const std::size_t kept =
-            read_inset_molecules(scratch, m, {source}, windows, drawn, options, &rows);
+            read_inset_molecules(s, no_table, sections, windows, drawn, options, &rows);
         EXPECT_EQ(rows.x.size(), kept);
         for (std::size_t i = 0; i < rows.x.size(); ++i) {
             EXPECT_GE(rows.x[i], w.x_min);
@@ -290,7 +274,7 @@ TEST(ChunkReport, StoreInsetsReadTheChunkBoxesFromDisk) {
                       (c.box.x_min + c.box.x_max) / 2 + 10, (c.box.y_min + c.box.y_max) / 2 + 10};
     const std::size_t expected = count_core_in_window(middle);
     ASSERT_GT(expected, 0u);
-    EXPECT_EQ(read(meta, middle), expected);
+    EXPECT_EQ(read(store, middle), expected);
 
     // The pad: shrink the first chunk's box by less than the halo on its right
     // edge and read a window inside the removed sliver. Its rows are outside the
@@ -315,7 +299,7 @@ TEST(ChunkReport, StoreInsetsReadTheChunkBoxesFromDisk) {
                       x_max - 1.0, shrunk.meta().chunks.front().box.y_max - 1.0};
     const std::size_t sliver_expected = count_core_in_window(sliver);
     ASSERT_GT(sliver_expected, 0u);
-    EXPECT_EQ(read(shrunk.meta(), sliver), sliver_expected);
+    EXPECT_EQ(read(shrunk, sliver), sliver_expected);
 
     // Two overlapping windows: a molecule in both is counted in each window's
     // stats once, but its row is pushed once into the drawn set.
@@ -346,22 +330,33 @@ TEST(ChunkReport, StoreInsetsReadTheChunkBoxesFromDisk) {
     ChunkInsetMoleculeOptions overlap_options;
     overlap_options.n_report_genes = 4;
     overlap_options.n_clusters = 2;
-    ChunkInsetMoleculeSource overlap_source;
-    overlap_source.section = 1;
+    const std::vector<int> overlap_sections{1};
     const std::vector<BBox> overlap_windows{overlap_a, overlap_b};
     const std::size_t overlap_kept = read_inset_molecules(
-        scratch, meta, {overlap_source}, overlap_windows, overlap_windows, overlap_options,
+        store, "", overlap_sections, overlap_windows, overlap_windows, overlap_options,
         &overlap_rows);
     EXPECT_EQ(overlap_rows.x.size(), overlap_kept);
     EXPECT_EQ(overlap_kept, in_union);
     EXPECT_EQ(overlap_rows.windows[0].molecules, static_cast<std::int64_t>(in_a));
     EXPECT_EQ(overlap_rows.windows[1].molecules, static_cast<std::int64_t>(in_b));
+
+    // A section set that leaves out a chunk whose .seg is deleted must not
+    // read it (a failed section keeps no .seg).
+    const ChunkStoreChunk& excluded_chunk = meta.chunks.back();
+    fs::remove(fs::path(scratch) / ("chunk-" + std::to_string(excluded_chunk.id) + ".seg"));
+    InsetMolecules excluded_rows;
+    ChunkInsetMoleculeOptions excluded_options;
+    excluded_options.n_report_genes = 4;
+    excluded_options.n_clusters = 2;
+    const std::vector<int> excluded_sections{excluded_chunk.section + 1};
+    EXPECT_NO_THROW(read_inset_molecules(store, "", excluded_sections, {middle}, {middle},
+                                         excluded_options, &excluded_rows));
+    EXPECT_TRUE(excluded_rows.x.empty());
 }
 
-// One chunked piece against the monolith: with the full NCV colours both
-// reports carry the NCV manifold, so one pair of runs compares the report
-// body and the manifold payload (TCHUNK-2 merged the two pairs).
-TEST(ChunkReportCli, OneChunkReportMatchesTheMonoliths) {
+// A one-chunk section has no Split section or nav link, and its full NCV
+// colours carry the gene manifold.
+TEST(ChunkReportCli, OneChunkSectionHasNoSplitSection) {
     TempDir tmp("chunk_report_one");
     const std::string f = write_field(tmp, "field.csv", 10, 8, 11, 200);
     const std::string opts = " -m 5 -s 6 --iters 10 -t 1 -p --ncv-method full";
@@ -727,6 +722,57 @@ TEST(ChunkReportCli, TheGeneManifoldColoursAreInTheReportsGeneOrder) {
     for (const char* gene : {"G1", "G3"}) {
         ASSERT_TRUE(cluster_of_gene["extra"].count(gene)) << gene;
         EXPECT_EQ(cluster_of_gene["extra"][gene], cluster_of_gene["plain"][gene]) << gene;
+    }
+}
+
+// REPORT3-16: the sampled report's inset reader reads the run's
+// molecules.parquet through its row-group statistics and the chunk store as
+// the fallback; both give the same rows and window statistics.
+TEST(ChunkReport, ParquetInsetsMatchTheStoreFallback) {
+    TempDir tmp("chunk_report_parquet_insets");
+    const std::string f = write_field(tmp, "field.csv", 10, 8, 11, 200);
+    const std::string cfg = tmp.write("molecules1200.toml", "[chunks]\nmolecules = 1200\n");
+    const std::string opts =
+        " -m 5 -s 6 --iters 10 -t 1 --n-clusters 2 -c '" + cfg +
+        "' --skip-ncv-color --output-style parquet";
+    const std::string out = tmp.file("out");
+    const std::string scratch = tmp.file("scratch");
+    auto r = run_cli(tmp, "run '" + f + "'" + opts + " --chunk-scratch '" + scratch +
+                               "' --keep-scratch -o '" + out + "'");
+    ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
+    const std::string table = (fs::path(out) / "molecules.parquet").string();
+    ASSERT_TRUE(fs::is_regular_file(table));
+    const ChunkStore store(scratch);
+    const ChunkStoreMeta& meta = store.meta();
+    ASSERT_GE(meta.chunks.size(), 2u);
+    const ChunkStoreChunk& first = meta.chunks.front();
+    const ChunkStoreChunk& last = meta.chunks.back();
+    const std::vector<BBox> windows{
+        {first.box.x_min + 1.0, first.box.y_min + 1.0, first.box.x_min + 25.0, first.box.y_min + 25.0},
+        {last.box.x_min + 1.0, last.box.y_min + 1.0, last.box.x_min + 25.0, last.box.y_min + 25.0}};
+    const std::vector<int> sections{1};
+    ChunkInsetMoleculeOptions options;
+    options.n_report_genes = 4;
+    options.n_clusters = 2;
+    options.gene_of = [](int, int gene) { return gene >= 1 && gene <= 4 ? gene : 0; };
+    options.gene_of_name = [](const std::string& name) {
+        return name.size() == 2 && name[0] == 'G' ? name[1] - '0' : 0;
+    };
+    InsetMolecules from_table, from_store;
+    const std::size_t kept_table =
+        read_inset_molecules(store, table, sections, windows, windows, options, &from_table);
+    const std::size_t kept_store =
+        read_inset_molecules(store, "", sections, windows, windows, options, &from_store);
+    ASSERT_GT(kept_table, 0u);
+    EXPECT_EQ(kept_table, kept_store);
+    ASSERT_EQ(from_table.windows.size(), windows.size());
+    ASSERT_EQ(from_store.windows.size(), windows.size());
+    for (std::size_t i = 0; i < windows.size(); ++i) {
+        EXPECT_EQ(from_table.windows[i].molecules, from_store.windows[i].molecules) << i;
+        EXPECT_EQ(from_table.windows[i].drawn, from_store.windows[i].drawn) << i;
+        EXPECT_EQ(from_table.windows[i].noise, from_store.windows[i].noise) << i;
+        EXPECT_EQ(from_table.windows[i].gene_counts, from_store.windows[i].gene_counts) << i;
+        EXPECT_EQ(from_table.windows[i].cluster_counts, from_store.windows[i].cluster_counts) << i;
     }
 }
 

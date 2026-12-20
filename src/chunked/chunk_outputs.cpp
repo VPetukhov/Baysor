@@ -330,11 +330,16 @@ FinalChunkStats finalize_one_chunk(const std::string& dir, const ChunkStoreChunk
         try {
             std::ifstream f(marker);
             const nlohmann::json j = nlohmann::json::parse(f);
-            // A chunk finalised without --plot has no outline sidecar: a resumed run with --plot
-            // finalises it again.
+            // A chunk finalised without --plot has no outline sidecar or
+            // report summary, and one whose summary has another sample
+            // stride is finalised again; the run has to rewrite the summary.
+            const bool summary_ok =
+                !options.plot ||
+                (j.value("report_sample_stride", std::int64_t{0}) == options.report_sample_stride &&
+                 fs::exists(chunk_report_summary_path(dir, chunk.id)));
             if (j.value("fingerprint", std::uint64_t{0}) == fingerprint &&
                 fs::exists(chunk_final_cells_path(dir, chunk.id)) && j.value("polygons", true) &&
-                (!options.plot || fs::exists(chunk_outline_path(dir, chunk.id)))) {
+                (!options.plot || fs::exists(chunk_outline_path(dir, chunk.id))) && summary_ok) {
                 out->skipped = true;
                 spdlog::info("Chunk {}/{}: finalised by an earlier run ({} cells), kept.",
                              chunk.local_id, n_chunks, j.value("n_kept", 0));
@@ -504,7 +509,19 @@ FinalChunkStats finalize_one_chunk(const std::string& dir, const ChunkStoreChunk
     out->first_cell = g_first;
     t_expected = timer.step();
 
+    // The report summary is built here, while the row, its .seg record and
+    // its final label are in hand: no second pass over the chunk files.
+    ChunkReportSummary* report = options.plot ? options.report_summary : nullptr;
+    std::vector<double> distances;
+    if (report != nullptr) {
+        report->chunk_id = chunk.id;
+        report->section = chunk.section;
+        report->is_3d = data.is_3d();
+        distances = chunk_phase1_distances(dir, chunk.id);
+    }
     FinalChunkStats stats;
+    const std::int64_t stride = std::max<std::int64_t>(1, options.report_sample_stride);
+    std::int64_t core_index = 0;
     for (std::size_t i = 0; i < fin.size(); ++i) {
         if (!seg.molecules[i].core) continue;
         if (fin[i] > 0) ++stats.assigned_rows;
@@ -512,6 +529,43 @@ FinalChunkStats finalize_one_chunk(const std::string& dir, const ChunkStoreChunk
         if (data.prior_segmentation.size() > i && data.prior_segmentation[i] > 0) {
             stats.prior_totals[data.prior_segmentation[i]]++;
         }
+        if (report != nullptr) {
+            ++report->n_core;
+            if (core_index % stride == 0) {
+                const ChunkSegMolecule& mol = seg.molecules[i];
+                ChunkReportMolecule m;
+                m.x = data.x[i];
+                m.y = data.y[i];
+                m.z = data.is_3d() ? data.z[i] : 0.0;
+                m.gene = data.gene[i];
+                m.confidence = static_cast<float>(mol.confidence);
+                m.cluster = mol.cluster;
+                m.assignment_confidence = static_cast<float>(mol.assignment_confidence);
+                m.prior = data.prior_segmentation.size() > i ? data.prior_segmentation[i] : 0;
+                m.cell = fin[i];
+                m.ncv_rgb = packed_hex_color(
+                    std::string_view(mol.ncv_color.data(), mol.ncv_color.size()));
+                report->molecules.push_back(m);
+                if (i < distances.size()) report->distances.push_back(distances[i]);
+            }
+            ++core_index;
+        }
+    }
+    std::vector<double>().swap(distances);
+    if (report != nullptr) {
+        if (read_chunk_convergence(chunk_convergence_path(dir, chunk.id), &report->trace)) {
+            report->has_trace = true;
+        }
+        try {
+            write_chunk_report_summary(chunk_report_summary_path(dir, chunk.id), *report);
+        } catch (const std::exception& e) {
+            spdlog::warn("Chunk {}/{}: cannot write the report summary: {}",
+                         chunk.local_id, n_chunks, e.what());
+        }
+        // The sample is on disk: do not hold it through the polygon stage.
+        std::vector<ChunkReportMolecule>().swap(report->molecules);
+        std::vector<double>().swap(report->distances);
+        report->trace = ChunkReportTrace();
     }
 
     // The polygons need only the positions and the final labels: release the
@@ -1199,27 +1253,13 @@ ChunkFinalizeRunResult finalize_chunk_run(const std::string& dir,
             ChunkFinalizeChunk final_chunk;
             const MemoryStage stage("finalisation", section_id, chunk.id,
                                     chunk.core_rows + chunk.halo_rows);
+            ChunkReportSummary summary;
+            ChunkFinalizeOptions chunk_options = options;
+            if (options.plot) chunk_options.report_summary = &summary;
             const FinalChunkStats stats =
                 finalize_one_chunk(dir, chunk, static_cast<int>(info->gene_names.size()),
-                                   static_cast<int>(chunks.size()), stitch_fingerprint, options,
-                                   z_breaks, &final_chunk);
-            if (options.plot) {
-                const std::string summary = chunk_report_summary_path(dir, chunk.id);
-                std::error_code ec;
-                // The summary of an earlier attempt holds the cell ids of an earlier stitch: it
-                // is kept only with the fragments of the chunk it was written for.
-                if (!final_chunk.skipped || !fs::exists(summary, ec) ||
-                    final_chunk.report_sample_stride != options.report_sample_stride) {
-                    try {
-                        write_chunk_report_summary_from_files(
-                            dir, meta, chunk, *info, options.report_sample_stride,
-                            options.report_extra_rows);
-                    } catch (const std::exception& e) {
-                        spdlog::warn("Chunk {}/{}: cannot write the report summary: {}",
-                                     chunk.local_id, static_cast<int>(chunks.size()), e.what());
-                    }
-                }
-            }
+                                   static_cast<int>(chunks.size()), stitch_fingerprint,
+                                   chunk_options, z_breaks, &final_chunk);
             chunk_ids.push_back(chunk.id);
             p.result.chunks.push_back(final_chunk);
             for (const auto& [label, count] : stats.prior_totals) p.prior_totals[label] += count;

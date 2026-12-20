@@ -1,7 +1,7 @@
-// One pair of HTML reports for a run whose tissue pieces are cut into chunks
+// One HTML report for a run whose tissue sections are cut into chunks
 // (see chunk_report.h). The summary format is a small versioned binary file so
 // that a report can be rebuilt from the scratch results without loading a
-// whole piece.
+// whole section.
 
 #include "baysor/chunked/chunk_report.h"
 
@@ -43,8 +43,6 @@ namespace {
 
 namespace fs = std::filesystem;
 
-constexpr std::int32_t kHasTrace = 1 << 3;
-
 void write_trace(ScratchWriter& out, const ChunkReportTrace& trace) {
     for (const auto* v : {&trace.n_components.thresholds, &trace.n_components.counts}) {
         out.put(static_cast<std::int32_t>(v->size()));
@@ -68,25 +66,6 @@ ChunkReportTrace read_trace(ScratchReader& in) {
     for_each_stability_field(trace.stability,
                              [&in](auto& v) { v = in.get<std::remove_reference_t<decltype(v)>>("a trace"); });
     return trace;
-}
-
-void write_summary(const std::string& path, const ChunkReportSummary& s) {
-    static_assert(std::is_trivially_copyable_v<ChunkReportMolecule>);
-    static_assert(sizeof(ChunkReportMolecule) == 64,
-                  "the sample record is one 64-byte block, padding included");
-    ScratchWriter out(path, std::size_t{1} << 20);
-    out.prefix(ScratchKind::ChunkReport);
-    out.put(s.chunk_id);
-    out.put(s.section);
-    out.put<std::int32_t>(s.flags);
-    out.put<std::int32_t>(s.is_3d ? 1 : 0);
-    out.put(s.n_core);
-    out.put<std::int32_t>(static_cast<std::int32_t>(s.molecules.size()));
-    out.put_vector(s.molecules);
-    out.put<std::int32_t>(static_cast<std::int32_t>(s.distances.size()));
-    out.put_vector(s.distances);
-    write_trace(out, s.trace);
-    out.commit();
 }
 
 }  // namespace
@@ -174,9 +153,6 @@ void write_chunk_outlines(const std::string& path, const PolygonCollection& poly
 std::size_t read_chunk_outlines_in_windows(const std::string& path, const std::vector<BBox>& windows,
                                            std::int64_t cell_offset,
                                            PolygonCollection* out) {
-    std::ifstream probe(path, std::ios::binary);
-    if (!probe) return 0;
-    probe.close();
     ScratchReader in(path);
     in.prefix(ScratchKind::ChunkOutline);
     const std::int32_t n_polygons = in.get<std::int32_t>("an outline file");
@@ -231,8 +207,7 @@ public:
                            const ChunkInsetMoleculeOptions& options, InsetMolecules* out)
         : windows_(windows), drawn_(drawn), options_(options), out_(out) {}
 
-    /// Add one core molecule of the piece; `gene` and `cluster` are the
-    /// report's 1-based ids (0 = none), `ncv` the packed NCV colour.
+    /// The number of rows kept so far.
     std::size_t rows() const { return out_->x.size(); }
 
     /// Whether a drawn window holds the point: the test `add` applies. A caller
@@ -250,6 +225,8 @@ public:
         return false;
     }
 
+    /// Add one core molecule of the section; `gene` and `cluster` are the
+    /// report's 1-based ids (0 = none), `ncv` the packed NCV colour.
     void add(double x, double y, int gene, int cluster, bool noise, std::uint32_t ncv) {
         bool draw = false;
         for (std::size_t wi = 0; wi < windows_.size(); ++wi) {
@@ -322,22 +299,22 @@ bool chunk_meets_windows(const ChunkStoreChunk& chunk, double pad,
     return false;
 }
 
-/// The chunk store's rows of one piece (or of every piece for `component < 0`):
-/// the store is the fallback when the piece has no readable molecule table.
-std::size_t read_store_insets(const std::string& dir, const ChunkStoreMeta& meta, int section,
-                              const std::vector<BBox>& windows, const std::vector<BBox>& drawn,
+/// The chunk store's rows of the run's sections: the store is the fallback when
+/// the run has no readable molecule table.
+std::size_t read_store_insets(const ChunkStore& store, const std::vector<int>& sections,
+                              const std::vector<BBox>& drawn,
                               const ChunkInsetMoleculeOptions& options, InsetMolecules* out,
                               InsetWindowAccumulator* acc) {
     std::size_t kept = 0;
+    const ChunkStoreMeta& meta = store.meta();
     const double pad = std::max(0.0, meta.halo_um);
     for (const auto& chunk : meta.chunks) {
-        if (section >= 0 && chunk.section != section) continue;
+        if (std::find(sections.begin(), sections.end(), chunk.section) == sections.end()) continue;
         if (!chunk_meets_windows(chunk, pad, drawn)) continue;
         const std::int64_t n_rows = chunk.core_rows + chunk.halo_rows;
-        const ChunkStore store(dir);
         ChunkRowStream rows(store, chunk.id);
-        ChunkSegMoleculeStream seg(chunk_seg_path(dir, chunk.id));
-        ChunkFinStream fin(chunk_fin_path(dir, chunk.id));
+        ChunkSegMoleculeStream seg(chunk_seg_path(store.dir(), chunk.id));
+        ChunkFinStream fin(chunk_fin_path(store.dir(), chunk.id));
         std::int64_t i = 0;
         while (rows.next()) {
             if (!seg.next()) throw std::runtime_error("chunk report: a .seg file is truncated");
@@ -372,7 +349,7 @@ std::shared_ptr<arrow::Array> utf8_column(const std::shared_ptr<arrow::Array>& a
     return *cast;
 }
 
-/// The piece's final molecule table: only the row groups whose x/y statistics
+/// The run's final molecule table: only the row groups whose x/y statistics
 /// meet one of the drawn windows are read. The row groups are in input row
 /// order, so a spatially narrow window can touch many of them; the statistics
 /// still let the reader skip the groups outside the window.
@@ -519,8 +496,9 @@ std::size_t read_table_insets(const std::string& path, const std::vector<BBox>& 
 
 }  // namespace
 
-std::size_t read_inset_molecules(const std::string& dir, const ChunkStoreMeta& meta,
-                                 const std::vector<ChunkInsetMoleculeSource>& sources,
+std::size_t read_inset_molecules(const ChunkStore& store,
+                                 const std::string& molecules,
+                                 const std::vector<int>& sections,
                                  const std::vector<BBox>& windows,
                                  const std::vector<BBox>& drawn,
                                  const ChunkInsetMoleculeOptions& options,
@@ -529,24 +507,21 @@ std::size_t read_inset_molecules(const std::string& dir, const ChunkStoreMeta& m
     if (windows.empty() || drawn.size() != windows.size()) return 0;
     InsetWindowAccumulator acc(windows, drawn, options, out);
     std::size_t kept = 0;
-    for (const auto& source : sources) {
-        bool from_table = false;
-        const std::string ext = fs::path(source.molecules).extension().string();
-        if (ext == ".parquet" || ext == ".pq") {
-            try {
-                kept += read_table_insets(source.molecules, drawn, options, &acc);
-                from_table = true;
-            } catch (const std::exception& e) {
-                // The table is the run's own output; a store written next to
-                // it holds the same molecules and is the fallback.
-                spdlog::warn("Report insets: '{}' is not usable ({}); reading the chunk store "
-                             "instead.", source.molecules, e.what());
-            }
+    bool from_table = false;
+    const std::string ext = fs::path(molecules).extension().string();
+    if (ext == ".parquet" || ext == ".pq") {
+        try {
+            kept += read_table_insets(molecules, drawn, options, &acc);
+            from_table = true;
+        } catch (const std::exception& e) {
+            // The table is the run's own output; a store written next to it
+            // holds the same molecules and is the fallback.
+            spdlog::warn("Report insets: '{}' is not usable ({}); reading the chunk store "
+                         "instead.", molecules, e.what());
         }
-        if (!from_table) {
-            kept += read_store_insets(dir, meta, source.section, windows, drawn, options, out,
-                                      &acc);
-        }
+    }
+    if (!from_table) {
+        kept += read_store_insets(store, sections, drawn, options, out, &acc);
     }
     // The parquet reader leaves its decompression buffers in Arrow's pool; the
     // report's rasters allocate next and would sit on them.
@@ -556,8 +531,23 @@ std::size_t read_inset_molecules(const std::string& dir, const ChunkStoreMeta& m
 
 
 
-void write_chunk_report_summary(const std::string& path, const ChunkReportSummary& summary) {
-    write_summary(path, summary);
+void write_chunk_report_summary(const std::string& path, const ChunkReportSummary& s) {
+    static_assert(std::is_trivially_copyable_v<ChunkReportMolecule>);
+    static_assert(sizeof(ChunkReportMolecule) == 56,
+                  "the sample record is one 56-byte block, padding included");
+    ScratchWriter out(path, std::size_t{1} << 20);
+    out.prefix(ScratchKind::ChunkReport);
+    out.put(s.chunk_id);
+    out.put(s.section);
+    out.put<std::int32_t>(s.has_trace ? 1 : 0);
+    out.put<std::int32_t>(s.is_3d ? 1 : 0);
+    out.put(s.n_core);
+    out.put<std::int32_t>(static_cast<std::int32_t>(s.molecules.size()));
+    out.put_vector(s.molecules);
+    out.put<std::int32_t>(static_cast<std::int32_t>(s.distances.size()));
+    out.put_vector(s.distances);
+    write_trace(out, s.trace);
+    out.commit();
 }
 
 ChunkReportSummary read_chunk_report_summary(const std::string& path) {
@@ -566,7 +556,7 @@ ChunkReportSummary read_chunk_report_summary(const std::string& path) {
     ChunkReportSummary s;
     s.chunk_id = in.get<std::int32_t>("a report summary");
     s.section = in.get<std::int32_t>("a report summary");
-    s.flags = in.get<std::int32_t>("a report summary");
+    s.has_trace = in.get<std::int32_t>("a report summary") != 0;
     s.is_3d = in.get<std::int32_t>("a report summary") != 0;
     s.n_core = in.get<std::int64_t>("a report summary");
     const std::int32_t n_molecules = in.get<std::int32_t>("a report summary");
@@ -577,7 +567,6 @@ ChunkReportSummary read_chunk_report_summary(const std::string& path) {
     if (n_distances < 0) throw std::runtime_error("chunk report: distances are invalid");
     s.distances = in.get_vector<double>(static_cast<std::size_t>(n_distances), "a report summary");
     s.trace = read_trace(in);
-    s.has_trace = (s.flags & kHasTrace) != 0;
     return s;
 }
 
@@ -599,72 +588,6 @@ bool read_chunk_convergence(const std::string& path, ChunkReportTrace* trace) {
     }
 }
 
-bool report_sample_keeps(std::int64_t core_index, std::int64_t input_row, std::int64_t stride,
-                         const std::vector<std::int64_t>* extra_rows) {
-    if (stride < 1) stride = 1;
-    if (core_index % stride == 0) return true;
-    return extra_rows != nullptr && !extra_rows->empty() &&
-           std::binary_search(extra_rows->begin(), extra_rows->end(), input_row);
-}
-
-void write_chunk_report_summary_from_files(const std::string& dir, const ChunkStoreMeta& meta,
-                                           const ChunkStoreChunk& chunk,
-                                           const ChunkStoreSection& section,
-                                           std::int64_t sample_stride,
-                                           const std::vector<std::int64_t>* extra_rows) {
-    const std::int64_t stride = std::max<std::int64_t>(1, sample_stride);
-    ChunkReportSummary s;
-    s.chunk_id = chunk.id;
-    s.section = chunk.section;
-    s.is_3d = section.is_3d;
-
-    const std::int64_t n_rows = chunk.core_rows + chunk.halo_rows;
-    const std::vector<std::int32_t> fin =
-        read_chunk_fin(dir, chunk.id, n_rows, /*fingerprint=*/0);
-    const std::vector<double> distances = chunk_phase1_distances(dir, chunk.id);
-
-    const ChunkStore store(dir);
-    ChunkRowStream rows(store, chunk.id);
-    ChunkSegMoleculeStream seg(chunk_seg_path(dir, chunk.id));
-    std::int64_t i = 0, core_index = 0;
-    while (rows.next()) {
-        if (!seg.next()) throw std::runtime_error("chunk report: a .seg file is truncated");
-        const ChunkStoreRow& row = rows.row();
-        const ChunkSegMolecule& mol = seg.row();
-        if (row.core) {
-            ++s.n_core;
-            if (report_sample_keeps(core_index, row.input_row, stride, extra_rows)) {
-                ChunkReportMolecule m;
-                m.x = row.x;
-                m.y = row.y;
-                m.z = row.z;
-                m.gene = row.gene;
-                m.confidence = static_cast<float>(mol.confidence);
-                m.cluster = mol.cluster;
-                m.assignment_confidence = static_cast<float>(mol.assignment_confidence);
-                m.prior = row.prior;
-                m.cell = i < static_cast<std::int64_t>(fin.size())
-                             ? fin[static_cast<std::size_t>(i)] : 0;
-                m.ncv_rgb = packed_hex_color(
-                    std::string_view(mol.ncv_color.data(), mol.ncv_color.size()));
-                m.input_row = row.input_row;
-                s.molecules.push_back(m);
-                if (i < static_cast<std::int64_t>(distances.size())) {
-                    s.distances.push_back(distances[static_cast<std::size_t>(i)]);
-                }
-            }
-            ++core_index;
-        }
-        ++i;
-    }
-    if (i != n_rows) throw std::runtime_error("chunk report: a chunk store is truncated");
-    if (read_chunk_convergence(chunk_convergence_path(dir, chunk.id), &s.trace)) {
-        s.has_trace = true;
-    }
-    s.flags |= (s.has_trace ? kHasTrace : 0);
-    write_summary(chunk_report_summary_path(dir, chunk.id), s);
-}
-
 // ============================================================================
 // The report builder
 // ============================================================================
@@ -677,7 +600,7 @@ std::string split_section_html(const ChunkStoreMeta& meta, const ChunkedReportIn
     using namespace baysor::report;
     std::string h = section_start("split", "Split run: tissue sections and chunks");
 
-    // The schematic: one image with every piece id and chunk border/id.
+    // The schematic: one image with every section id and chunk border/id.
     const fs::path png = fs::path(inputs.output_dir) / "sections.png";
     std::ifstream png_in(png, std::ios::binary);
     std::string map_body;
@@ -706,7 +629,7 @@ std::string split_section_html(const ChunkStoreMeta& meta, const ChunkedReportIn
         "");
     h += "</details>";
 
-    // Per-piece table.
+    // Per-section table.
     std::map<int, int> chunks_per_section;
     std::map<int, std::int64_t> rows_per_section;
     std::map<int, std::int64_t> core_per_section;
@@ -771,9 +694,9 @@ std::string split_section_html(const ChunkStoreMeta& meta, const ChunkedReportIn
                     "one trace per chunk for the cell counts; the molecule-clustering chart is the "
                     "shared MRF fit's per-iteration share of molecules above the stop tolerance"});
     if (charts_section > 0 && meta.sections.size() > 1) {
-        // A split run has one set of piece-wide charts: the noise model, the
+        // A split run has one set of section-wide charts: the noise model, the
         // clustering convergence and the gene manifold are the fits of the
-        // piece with the most molecules.
+        // section with the most molecules.
         rows.push_back({"Charts from", "section " + std::to_string(charts_section) + " (" +
                                            format_count(charts_molecules) +
                                            " molecules, the most of the run): its noise model, its "
@@ -790,7 +713,7 @@ std::string split_section_html(const ChunkStoreMeta& meta, const ChunkedReportIn
 
 }  // namespace
 
-ChunkedReportOutputs generate_chunked_reports(const ChunkedReportInputs& inputs) {
+ChunkedReport generate_chunked_report(const ChunkedReportInputs& inputs) {
     using clock = std::chrono::steady_clock;
     const auto t0 = clock::now();
     ChunkStore store(inputs.scratch_dir);
@@ -798,17 +721,17 @@ ChunkedReportOutputs generate_chunked_reports(const ChunkedReportInputs& inputs)
 
     std::map<int, std::int64_t> offsets;
     for (const auto& c : inputs.sections) offsets[c.section] = c.cell_offset;
-    // Whether a piece belongs to the report (a piece that failed its checks is
-    // absent from `inputs.components`).
+    // Whether a section belongs to the report (a section that failed its checks
+    // is absent from `inputs.sections`).
     const auto in_run = [&offsets](int section) {
         return offsets.empty() || offsets.find(section) != offsets.end();
     };
 
-    // The report's gene table: the piece's own for one piece, the sorted union
-    // for several (the merged outputs' convention).
+    // The report's gene table: the section's own for one section, the sorted
+    // union for several (the merged outputs' convention).
     const bool one_section = inputs.sections.size() == 1;
     std::vector<std::string> global_genes;
-    // Each piece's gene index by its own 0-based gene id: the report's 1-based
+    // Each section's gene index by its own 0-based gene id: the report's 1-based
     // gene, or 0 when the report's table does not hold it.
     std::vector<std::vector<int>> gene_maps(static_cast<std::size_t>(meta.sections.size()) + 1);
     if (one_section && !meta.sections.empty()) {
@@ -889,9 +812,7 @@ ChunkedReportOutputs generate_chunked_reports(const ChunkedReportInputs& inputs)
         data.y.reserve(data.y.size() + n);
         data.gene.reserve(data.gene.size() + n);
         data.confidence.reserve(data.confidence.size() + n);
-        data.cluster.reserve(data.cluster.size() + n);
         data.prior_segmentation.reserve(data.prior_segmentation.size() + n);
-        data.input_row.reserve(data.input_row.size() + n);
         assignment.reserve(assignment.size() + n);
         ac.reserve(ac.size() + n);
         clusters.reserve(clusters.size() + n);
@@ -908,9 +829,7 @@ ChunkedReportOutputs generate_chunked_reports(const ChunkedReportInputs& inputs)
                                  ? mapping[static_cast<std::size_t>(m.gene - 1)] : 0;
             data.gene.push_back(gene);
             data.confidence.push_back(m.confidence);
-            data.cluster.push_back(m.cluster);
             data.prior_segmentation.push_back(m.prior);
-            data.input_row.push_back(m.input_row);
             assignment.push_back(static_cast<int>(m.cell + off));
             ac.push_back(m.assignment_confidence);
             clusters.push_back(m.cluster);
@@ -931,11 +850,17 @@ ChunkedReportOutputs generate_chunked_reports(const ChunkedReportInputs& inputs)
     const double weight = sample_rows > 0
         ? static_cast<double>(total_core) / static_cast<double>(sample_rows) : 1.0;
 
-    // Cells: every piece's exact finalisation records (`final-<id>.cells`),
-    // streamed into the one matrix the report draws from. Only the columns'
-    // names are collected first; then each piece's rows go straight into it
-    // (column-major, so each column is written once), never into a vector per
-    // cell.
+    // Cells: every section's exact finalisation records (`final-<id>.cells`),
+    // streamed into the one matrix the report draws from. Only the seven
+    // columns the report reads are collected first; then each section's rows go
+    // straight into it (column-major, so each column is written once), never
+    // into a vector per cell.
+    const auto report_cell_stat = [](const std::string& name) {
+        for (const char* known : report::kReportCellStatNames) {
+            if (name == known) return true;
+        }
+        return false;
+    };
     std::vector<std::string> cell_names;
     std::unordered_map<std::string, int> col_at;
     std::vector<CellStatsColumns> section_columns;
@@ -945,6 +870,7 @@ ChunkedReportOutputs generate_chunked_reports(const ChunkedReportInputs& inputs)
         const CellStatsColumns columns =
             chunk_cell_stats_columns(inputs.scratch_dir, c.section);
         for (const auto& name : columns.names()) {
+            if (!report_cell_stat(name)) continue;
             if (col_at.emplace(name, static_cast<int>(cell_names.size())).second) {
                 cell_names.push_back(name);
             }
@@ -963,12 +889,21 @@ ChunkedReportOutputs generate_chunked_reports(const ChunkedReportInputs& inputs)
         for (const auto& c : inputs.sections) {
             if (!in_run(c.section)) continue;
             const CellStatsColumns& columns = section_columns[section_at++];
-            std::vector<int> at;
-            for (const auto& name : columns.names()) at.push_back(col_at[name]);
+            std::vector<std::pair<int, int>> take;
+            {
+                const auto names = columns.names();
+                for (std::size_t k = 0; k < names.size(); ++k) {
+                    const auto it = col_at.find(names[k]);
+                    if (it != col_at.end()) {
+                        take.push_back({static_cast<int>(k), it->second});
+                    }
+                }
+            }
             for_each_final_cell(inputs.scratch_dir, c.section, [&](const ChunkFinalCell& cell) {
                 const std::vector<double> values = cell_stats_values(cell.row, columns);
-                for (std::size_t k = 0; k < values.size(); ++k) {
-                    cell_stats(static_cast<Eigen::Index>(row), at[k]) = values[k];
+                for (const auto& [k, column] : take) {
+                    cell_stats(static_cast<Eigen::Index>(row), column) =
+                        values[static_cast<std::size_t>(k)];
                 }
                 ++row;
             });
@@ -980,7 +915,7 @@ ChunkedReportOutputs generate_chunked_reports(const ChunkedReportInputs& inputs)
         }
     }
 
-    // QC: the pieces' exact summaries (the finalisation computed them from
+    // QC: the sections' exact summaries (the finalisation computed them from
     // every cell, sampled or not).
     QcFlagSummary qc;
     for (const auto& c : inputs.sections) {
@@ -989,8 +924,10 @@ ChunkedReportOutputs generate_chunked_reports(const ChunkedReportInputs& inputs)
         for (const auto& [flag, count] : c.qc.per_flag) qc.per_flag[flag] += count;
     }
 
-    // Outlines: from the per-chunk sidecars, filtered to the windows the
-    // report draws (see `polygon_loader`).
+    // Outlines: from the per-chunk sidecars; an unsampled report loads every
+    // outline, a sampled one only the windows the report draws.
+    const bool outlines_complete = weight == 1.0;
+    const std::vector<BBox> all_windows{{-1e300, -1e300, 1e300, 1e300}};
     std::function<void(const std::vector<BBox>&, PolygonCollection&)> ri_loader =
         [&](const std::vector<BBox>& windows, PolygonCollection& out) {
             std::size_t kept = 0;
@@ -1005,7 +942,8 @@ ChunkedReportOutputs generate_chunked_reports(const ChunkedReportInputs& inputs)
                 }
                 const std::int64_t off = offsets.count(chunk.section)
                     ? offsets[chunk.section] : 0;
-                kept += read_chunk_outlines_in_windows(path, windows, off, &out);
+                kept += read_chunk_outlines_in_windows(
+                    path, outlines_complete ? all_windows : windows, off, &out);
             }
             if (missing > 0) {
                 spdlog::warn("Chunk report: {} chunk(s) have no outline sidecar; their outlines "
@@ -1014,16 +952,6 @@ ChunkedReportOutputs generate_chunked_reports(const ChunkedReportInputs& inputs)
             spdlog::info("Report outlines: {} of {} cells kept from the sidecars.", format_count(
                              static_cast<std::int64_t>(kept)), format_count(total_cells));
         };
-
-    // A report with every molecule (a one-chunk piece, or a cut piece that
-    // sampled nothing) is the monolith's report: load all outlines, so the
-    // whole-tissue outline layers match the monolith's bytes. A cut piece with
-    // a sample streams only its inset windows (the step-5 memory bound).
-    PolygonCollection all_outlines;
-    if (weight == 1.0) {
-        const BBox everything{-1e300, -1e300, 1e300, 1e300};
-        ri_loader({everything}, all_outlines);
-    }
 
     // Per-chunk traces: the chart sums the chunks' cell counts per iteration.
     std::vector<const ChunkReportTrace*> traces;
@@ -1092,8 +1020,8 @@ ChunkedReportOutputs generate_chunked_reports(const ChunkedReportInputs& inputs)
     }
 
     // Noise model, the clustering convergence and the gene manifold are
-    // piece-wide fits; a split run has one set of charts, from the piece with
-    // the most molecules (E-27, CHUNKOUT-OD-4), named in the split section.
+    // section-wide fits; a split run has one set of charts, from the section
+    // with the most molecules, named in the split section.
     const ChunkSectionFit* main_fit = nullptr;
     for (const auto& fit : inputs.fits) {
         if (main_fit == nullptr || fit.n_molecules > main_fit->n_molecules) main_fit = &fit;
@@ -1127,7 +1055,7 @@ ChunkedReportOutputs generate_chunked_reports(const ChunkedReportInputs& inputs)
         }
         if (fit.profile.final_exprs.rows() > 0) {
             // P(gene | cluster) for the gene manifold's colours, in the report's gene order (the
-            // piece's columns are its own genes; the union of a split run has others).
+            // section's columns are its own genes; the union of a split run has others).
             const auto& mapping = gene_maps[static_cast<std::size_t>(fit.section)];
             Eigen::MatrixXd exprs = Eigen::MatrixXd::Zero(
                 fit.profile.final_exprs.rows(), static_cast<Eigen::Index>(global_genes.size()));
@@ -1138,12 +1066,12 @@ ChunkedReportOutputs generate_chunked_reports(const ChunkedReportInputs& inputs)
             }
             clustering.exprs = std::move(exprs);
         }
-        // The whole-piece gene manifold: the per-gene sums every chunk wrote
+        // The whole-section gene manifold: the per-gene sums every chunk wrote
         // during its colour projection, added up here. The chunk boundaries
         // do not drop a gene: every core molecule counts in one chunk.
         // Only a `full` colour model has the anchor UMAP the manifold needs;
         // the fast colours are a direct gene-coordinate palette and draw no
-        // manifold, as in a monolith run.
+        // manifold, as in an unsampled report.
         if (fit.params.ncv && fit.params.ncv->usable() && !fit.params.ncv->fast) {
             const NcvColorModel& model = *fit.params.ncv;
             const int n_comp = model.n_components;
@@ -1173,8 +1101,8 @@ ChunkedReportOutputs generate_chunked_reports(const ChunkedReportInputs& inputs)
                 }
             }
             if (complete) {
-                // Map the piece's gene order onto the report's gene table (the
-                // union for a split run; the piece's own for one piece).
+                // Map the section's gene order onto the report's gene table (the
+                // union for a split run; the section's own for one section).
                 const auto& mapping = gene_maps[static_cast<std::size_t>(fit.section)];
                 Eigen::MatrixXd global_sums = Eigen::MatrixXd::Zero(n_comp, global_genes.size());
                 std::vector<std::int64_t> global_counts(global_genes.size(), 0);
@@ -1197,7 +1125,7 @@ ChunkedReportOutputs generate_chunked_reports(const ChunkedReportInputs& inputs)
         }
     }
 
-    ChunkedReportOutputs out;
+    ChunkedReport out;
     out.sample_rows = sample_rows;
     out.total_molecules = total_core;
     out.molecule_weight = weight;
@@ -1215,11 +1143,11 @@ ChunkedReportOutputs generate_chunked_reports(const ChunkedReportInputs& inputs)
     ri.assignment = &assignment;
     if (any_cluster) ri.molecule_clusters = &clusters;
     if (any_ac) ri.assignment_confidence = &ac;
-    if (weight == 1.0 && !all_outlines.empty()) ri.polygons = &all_outlines;
-    else ri.polygon_loader = std::move(ri_loader);
+    ri.polygon_loader = std::move(ri_loader);
+    ri.outlines_complete = outlines_complete;
     if (weight > 1.0 + 1e-9) {
         // The insets of a sampled report draw every molecule of their windows:
-        // each piece's final molecule table is read again, keeping only the row
+        // the run's final molecule table is read again, keeping only the row
         // groups (and rows) that meet a window (a few MB, bounded per window),
         // while the maps and charts keep the sample.
         ri.inset_molecule_loader = [&](const std::vector<BBox>& windows,
@@ -1242,17 +1170,12 @@ ChunkedReportOutputs generate_chunked_reports(const ChunkedReportInputs& inputs)
             opt.n_clusters = n_clusters;
             opt.want_ncv = any_ncv;
             opt.want_clusters = any_cluster;
-            std::vector<ChunkInsetMoleculeSource> sources;
-            if (!inputs.molecules.empty()) {
-                sources.push_back({-1, inputs.molecules});
-            } else {
-                for (const auto& c : inputs.sections) {
-                    if (!in_run(c.section)) continue;
-                    sources.push_back({c.section, c.molecules});
-                }
+            std::vector<int> run_sections;
+            for (const auto& c : inputs.sections) {
+                if (in_run(c.section)) run_sections.push_back(c.section);
             }
             const auto t_inset = clock::now();
-            const std::size_t rows = read_inset_molecules(inputs.scratch_dir, meta, sources,
+            const std::size_t rows = read_inset_molecules(store, inputs.molecules, run_sections,
                                                           windows, drawn, opt, &out);
             const double inset_seconds =
                 std::chrono::duration<double>(clock::now() - t_inset).count();
@@ -1278,7 +1201,7 @@ ChunkedReportOutputs generate_chunked_reports(const ChunkedReportInputs& inputs)
     if (has_clustering) ri.clustering = &clustering;
     if (has_manifold) ri.ncv_report = &ncv_report;
     // The fast colours have no molecule UMAP: the NCV manifold section points
-    // to --ncv-method full, as in a monolith report.
+    // to --ncv-method full, as in an unsampled report.
     ri.ncv_fast = main_fit != nullptr && main_fit->params.ncv && main_fit->params.ncv->fast;
     ri.scale = inputs.scale > 0 ? inputs.scale
                                 : (main_fit != nullptr ? main_fit->params.scale : 0.0);
@@ -1288,10 +1211,9 @@ ChunkedReportOutputs generate_chunked_reports(const ChunkedReportInputs& inputs)
     ri.stains = inputs.stains;
     ri.molecule_weight = weight;
     ri.total_molecules = total_core;
-    // The Split run section (schematic, piece/chunk table, plan notes) and its
-    // nav link appear only when the run has more than one piece or a piece
-    // with more than one chunk; a single one-chunk piece gets the monolith's
-    // report unchanged.
+    // The Split run section (schematic, section/chunk table, plan notes) and its
+    // nav link appear only when the run has more than one section or a section
+    // with more than one chunk; a single one-chunk section gets the plain report.
     if (meta.sections.size() > 1 || report_chunks.size() > 1) {
         ri.extra_sections_html = split_section_html(
             meta, inputs, total_core, sample_rows, weight,

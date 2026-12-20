@@ -78,7 +78,7 @@ TEST(ScratchFile, AnotherBuildIsRefusedWithOneMessage) {
         {
             std::fstream f(path, std::ios::binary | std::ios::in | std::ios::out);
             ASSERT_TRUE(f);
-            const std::int32_t old_version = 2;
+            const std::int32_t old_version = kScratchVersion + 1;
             f.seekp(12);
             f.write(reinterpret_cast<const char*>(&old_version), sizeof(old_version));
             ASSERT_TRUE(f);
@@ -86,7 +86,7 @@ TEST(ScratchFile, AnotherBuildIsRefusedWithOneMessage) {
         ScratchReader in(path);
         try {
             in.prefix(kind);
-            FAIL() << "version 2 accepted for " << scratch_kind_info(kind).what;
+            FAIL() << "another version accepted for " << scratch_kind_info(kind).what;
         } catch (const std::runtime_error& e) {
             EXPECT_NE(std::string(e.what()).find("was written by another build; run without --resume"),
                       std::string::npos)
