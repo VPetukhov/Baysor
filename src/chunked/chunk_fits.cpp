@@ -1950,8 +1950,10 @@ ProfileFitResult fit_profile_chunks(const std::string& dir,
         if (!read_mrf_fit_graph_header(chunk_mrf_fit_graph_path(dir, info.chunk_id), &header))
             throw std::runtime_error("chunk fits: cannot read the fit graph of chunk " +
                                      std::to_string(info.chunk_id));
-        chunk_resident_bytes.push_back(mrf_fit_graph_image_bytes(header) +
-                                       mrf_input_bytes(info.rows));
+        chunk_resident_bytes.push_back(
+            mrf_fit_graph_image_bytes(header) + mrf_input_bytes(info.rows) +
+            info.core_rows * static_cast<std::int64_t>(sizeof(NarrowMoleculeIndex)) +
+            (n_genes + 1) * static_cast<std::int64_t>(sizeof(std::int64_t)));
         largest_rows = std::max(largest_rows, info.rows);
     }
     std::vector<std::int64_t> chunk_probability_bytes;
@@ -2972,7 +2974,8 @@ bool graph_image_round_trip_for_tests(std::int64_t n_rows,
     return true;
 }
 
-ChunkEmDataBytes mrf_fit_data_bytes(const std::string& dir, int chunk_id) {
+ChunkEmDataBytes mrf_fit_data_bytes(const std::string& dir, int chunk_id,
+                                    std::int64_t core_rows, int n_genes) {
     ChunkEmDataBytes out;
     std::error_code ec;
     MrfFitGraphHeader header;
@@ -2982,7 +2985,10 @@ ChunkEmDataBytes mrf_fit_data_bytes(const std::string& dir, int chunk_id) {
     const std::int64_t input_stream = static_cast<std::int64_t>(
         fs::file_size(chunk_mrf_input_path(dir, chunk_id), ec));
     out.stream_bytes = graph_stream + input_stream;
-    out.resident_bytes = mrf_fit_graph_image_bytes(header) + mrf_input_bytes(header.n_rows);
+    out.resident_bytes =
+        mrf_fit_graph_image_bytes(header) + mrf_input_bytes(header.n_rows) +
+        core_rows * static_cast<std::int64_t>(sizeof(NarrowMoleculeIndex)) +
+        (n_genes + 1) * static_cast<std::int64_t>(sizeof(std::int64_t));
     return out;
 }
 

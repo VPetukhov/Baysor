@@ -246,6 +246,8 @@ void expect_labels_match(const std::string& dir, int chunk_id, const MoleculeDat
     }
 }
 
+constexpr int fixture_gene_names = 7;  // build_store's default n_gene_names
+
 ChunkFitOptions mrf_fit_options(bool keep = true) {
     ChunkFitOptions opts = fit_options(10);
     opts.keep_probabilities = keep;
@@ -1854,7 +1856,9 @@ TEST(MrfChunks, TheFillRuleFillsTheBudgetAndKeepsTheResults) {
     for (const auto& chunk : first.chunks) {
         rows += chunk.rows;
         largest_rows = std::max(largest_rows, chunk.rows);
-        const ChunkEmDataBytes bytes = mrf_fit_data_bytes(fixture.store, chunk.chunk_id);
+        const ChunkEmDataBytes bytes =
+            mrf_fit_data_bytes(fixture.store, chunk.chunk_id, chunk.core_rows,
+                               static_cast<int>(fixture_gene_names));
         ASSERT_GT(bytes.resident_bytes, 0);
         ASSERT_GT(bytes.stream_bytes, 0);
         chunk_resident.push_back(bytes.resident_bytes);
@@ -1925,7 +1929,9 @@ TEST(MrfChunks, TheFillRuleFillsTheBudgetAndKeepsTheResults) {
     // The probabilities are in memory (no read, no write); only the streamed
     // chunks' files are read.
     EXPECT_EQ(partial.profile_bytes_per_iteration,
-              stream_total - mrf_fit_data_bytes(fixture.store, ids.front()).stream_bytes);
+              stream_total - mrf_fit_data_bytes(fixture.store, ids.front(),
+                                                first.chunks.front().core_rows,
+                                                static_cast<int>(fixture_gene_names)).stream_bytes);
     // Only the first chunk's probabilities: no graphs, and the rest of the
     // probabilities are read and written every pass.
     EXPECT_FALSE(partial_probs.profile_probabilities_in_memory);
