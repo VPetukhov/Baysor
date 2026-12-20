@@ -686,19 +686,6 @@ ChunkStoreMeta store_chunks(
                  format_count(std::accumulate(meta.chunks.begin(), meta.chunks.end(), std::int64_t{0},
                      [](std::int64_t s, const ChunkStoreChunk& c) { return s + c.halo_rows; })),
                  format_bytes(static_cast<double>(meta.scratch_bytes)), seconds);
-    if (reused && opts.prior.type == PriorInputType::Boundary && !opts.prior.path.empty()) {
-        // The tables pass keeps the boundary loader quiet; a reused store skips
-        // the store pass, so its one summary line is logged here.
-        PriorBounds ub;
-        for (const auto& table : chunks.tables.sections) {
-            const PriorBounds& b = table.prior_bounds;
-            if (!b.valid) continue;
-            if (!ub.valid) { ub = b; continue; }
-            ub.min_x = std::min(ub.min_x, b.min_x); ub.max_x = std::max(ub.max_x, b.max_x);
-            ub.min_y = std::min(ub.min_y, b.min_y); ub.max_y = std::max(ub.max_y, b.max_y);
-        }
-        BoundaryPriorLabeler labeler(opts.prior.path, ub.valid ? &ub : nullptr);
-    }
     if (opts.sections.independent) {
         const bool chunked_layout = plan_has_multi_chunk_section(chunks.plan);
         write_text_file_atomically((std::filesystem::path(output) / "sections.json").string(),
