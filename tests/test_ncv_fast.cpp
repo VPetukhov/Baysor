@@ -104,6 +104,21 @@ std::vector<double> brute_force_spreads(const Graph& graph, const Eigen::MatrixX
 // Averaging and colours
 // ---------------------------------------------------------------------------
 
+
+baysor::FastNcvCalibration calibrate_whole(const Eigen::MatrixXd& pos, const Graph& graph,
+                                          const std::vector<double>& x,
+                                          const std::vector<double>& y,
+                                          const std::vector<double>& z, int k, double floor,
+                                          int max_rounds = baysor::kFastNcvMaxRounds) {
+    const std::vector<std::int64_t> sample = baysor::even_sample_ids(
+        static_cast<std::int64_t>(pos.cols()), baysor::kFastNcvCalibrationSample);
+    baysor::FastNcvCalibrationCurve curve;
+    curve.target_sum = baysor::fast_ncv_target_spread_sum(pos, sample, k, floor);
+    baysor::accumulate_fast_ncv_calibration(
+        graph, x, y, z, sample, curve, max_rounds,
+        curve.target_sum / static_cast<double>(sample.size()));
+    return baysor::fast_ncv_calibration_from_curve(curve, max_rounds);
+}
 TEST(NcvFast, OneGeneEverywhereGivesOneColour) {
     auto d = lattice(20, 20, 1, [](int, int) { return 1; });
     const Graph graph = segmentation_graph(d);
@@ -328,8 +343,7 @@ TEST(NcvFast, CalibrationPicksTheSmallestRoundCountReachingTheTarget) {
     const Eigen::MatrixXd pos = d.position_matrix();
     const int k = 60;
     const double floor = 0.5;
-    FastNcvCalibration cal = baysor::fast_ncv_calibration_target(pos, k, floor);
-    baysor::calibrate_fast_ncv_rounds(graph, d.x, d.y, d.z, cal);
+    FastNcvCalibration cal = calibrate_whole(pos, graph, d.x, d.y, d.z, k, floor);
     ASSERT_EQ(cal.sample_size, pos.cols());
 
     // Target: the 1/max(d, floor)-weighted mean squared distance of the k
@@ -376,9 +390,8 @@ TEST(NcvFast, ChunkedCalibrationCurveMatchesTheWholeGraph) {
                                             static_cast<std::int64_t>(pos.cols()));
 
     // The monolith's path: target + rounds on the whole graph.
-    FastNcvCalibration whole = baysor::fast_ncv_calibration_target(pos, k, floor);
+    FastNcvCalibration whole = calibrate_whole(pos, graph, d.x, d.y, d.z, k, floor);
     ASSERT_EQ(whole.sample_size, static_cast<std::int64_t>(all.size()));
-    baysor::calibrate_fast_ncv_rounds(graph, d.x, d.y, d.z, whole);
     const double sum = baysor::fast_ncv_target_spread_sum(pos, all, k, floor);
     EXPECT_DOUBLE_EQ(sum / static_cast<double>(all.size()), whole.target_spread);
 
@@ -464,8 +477,8 @@ TEST(NcvFast, CalibrationOvershootUsesOneRound) {
     // the Delaunay neighbours: the calibration overshoots after one round.
     auto d = lattice(20, 20, 1, [](int, int) { return 1; });
     const Graph graph = segmentation_graph(d);
-    FastNcvCalibration whole = baysor::fast_ncv_calibration_target(d.position_matrix(), 1, 1.0);
-    baysor::calibrate_fast_ncv_rounds(graph, d.x, d.y, d.z, whole);
+    FastNcvCalibration whole =
+        calibrate_whole(d.position_matrix(), graph, d.x, d.y, d.z, 1, 1.0);
     EXPECT_TRUE(whole.overshoot);
     EXPECT_EQ(whole.rounds, 1);
     EXPECT_GT(whole.graph_spread, 2.0 * whole.target_spread);
@@ -486,8 +499,8 @@ TEST(NcvFast, CalibrationOvershootUsesOneRound) {
 TEST(NcvFast, CalibrationIsCappedAtMaxRounds) {
     auto d = lattice(30, 30, 1, [](int, int) { return 1; });
     const Graph graph = segmentation_graph(d);
-    FastNcvCalibration cal = baysor::fast_ncv_calibration_target(d.position_matrix(), 800, 1.0);
-    baysor::calibrate_fast_ncv_rounds(graph, d.x, d.y, d.z, cal, /*max_rounds=*/3);
+    FastNcvCalibration cal = calibrate_whole(
+        d.position_matrix(), graph, d.x, d.y, d.z, 800, 1.0, /*max_rounds=*/3);
     EXPECT_TRUE(cal.capped);
     EXPECT_EQ(cal.rounds, 3);
     EXPECT_LT(cal.graph_spread, cal.target_spread);
@@ -525,16 +538,20 @@ TEST(NcvFast, CalibrationKeepsItsPrecisionFarFromTheOrigin) {
     auto d = lattice(25, 25, 1, [](int, int) { return 1; });
     for (std::size_t i = 0; i < d.x.size(); ++i) d.z.push_back(0.3 * static_cast<double>((i * 7) % 5));
     const Graph graph = segmentation_graph(d);
-    FastNcvCalibration near = baysor::fast_ncv_calibration_target(d.position_matrix(), 40, 0.5);
-    baysor::calibrate_fast_ncv_rounds(graph, d.x, d.y, d.z, near);
+    FastNcvCalibration near = calibrate_whole(d.position_matrix(), graph, d.x, d.y, d.z, 40, 0.5);
     auto far_x = d.x, far_y = d.y, far_z = d.z;
     for (auto& v : far_x) v += 1e7;
     for (auto& v : far_y) v -= 1e7;
     for (auto& v : far_z) v += 1e7;
-    FastNcvCalibration far = near;
-    far.rounds = 0;
-    far.graph_spread = 0.0;
-    baysor::calibrate_fast_ncv_rounds(graph, far_x, far_y, far_z, far);
+    const std::vector<std::int64_t> sample =
+        baysor::even_sample_ids(static_cast<std::int64_t>(d.x.size()),
+                                baysor::kFastNcvCalibrationSample);
+    baysor::FastNcvCalibrationCurve curve;
+    curve.target_sum = near.target_spread * static_cast<double>(sample.size());
+    baysor::accumulate_fast_ncv_calibration(
+        graph, far_x, far_y, far_z, sample, curve, baysor::kFastNcvMaxRounds,
+        curve.target_sum / static_cast<double>(sample.size()));
+    FastNcvCalibration far = baysor::fast_ncv_calibration_from_curve(curve);
     EXPECT_EQ(far.rounds, near.rounds);
     EXPECT_NEAR(far.graph_spread, near.graph_spread, 1e-4 * near.graph_spread);
     const auto spreads = brute_force_spreads(graph, d.position_matrix(), near.rounds);

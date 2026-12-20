@@ -454,39 +454,26 @@ int dry_run(
         std::cout << "Chunk plan (dry run, written nowhere): "
                   << (plan_lines.empty() ? std::string() : plan_lines.front()) << "\n";
         for (std::size_t i = 1; i < plan_lines.size(); ++i) std::cout << plan_lines[i] << "\n";
+        const ChunkModelInputs model_inputs =
+            chunk_model_inputs(opts, summary.n_genes, n_dims, args.plot);
         for (const auto& line : format_chunk_em_residency(
-                 chunks.plan, opts.segmentation.n_clusters, opts.chunks.memory_limit))
+                 chunks.plan, opts.segmentation.n_clusters, opts.chunks.memory_limit,
+                 model_inputs.prior))
             std::cout << line << "\n";
-        {
-            std::int64_t section_cells = 0;
-            for (const auto& c : chunks.plan.chunks) section_cells += c.predicted_cells_init;
-            const std::int64_t core = chunks.plan.chunked_molecules();
-            const bool one_section_one_chunk =
-                chunks.plan.chunks.size() == 1 && sections.sections.size() == 1;
-            const std::int64_t stride = report_sample_stride_for(
-                static_cast<double>(opts.chunks.memory_limit), core, section_cells,
-                summary.n_genes, one_section_one_chunk);
-            const std::int64_t sample = (core + stride - 1) / stride;
-            bool multi_chunk_section = false;
-            for (const auto& c : sections.sections) {
-                if (chunks.plan.n_chunks_of_section(c.id) > 1) multi_chunk_section = true;
+        if (!chunks.prediction.stages.empty()) {
+            std::ostringstream stages;
+            std::int64_t largest = 0;
+            std::string binding;
+            for (const auto& stage : chunks.prediction.stages) {
+                if (stages.tellp() > 0) stages << "; ";
+                stages << stage.stage << " " << format_bytes(static_cast<double>(stage.bytes));
+                if (stage.bytes > largest) {
+                    largest = stage.bytes;
+                    binding = stage.stage;
+                }
             }
-            const ChunkModelInputs model_inputs =
-                chunk_model_inputs(opts, summary.n_genes, n_dims, args.plot);
-            std::int64_t largest_chunk_rows = 0, halo_rows = 0;
-            for (const auto& c : chunks.plan.chunks) {
-                largest_chunk_rows = std::max(largest_chunk_rows,
-                                              c.core_molecules + c.halo_molecules);
-                halo_rows += c.halo_molecules;
-            }
-            std::cout << chunk_section_wide_summary(core, section_cells, sample, model_inputs,
-                                                  chunks.plan.prior_stats.cells,
-                                                  multi_chunk_section,
-                                                  sections.sections.size() > 1,
-                                                  largest_chunk_rows, halo_rows,
-                                                  static_cast<std::int64_t>(
-                                                      chunks.plan.chunks.size()))
-                      << "\n";
+            std::cout << "Section-wide stages (chunk peak aside): " << stages.str()
+                      << " (binding: " << binding << ").\n";
         }
         // Every scratch file a chunked run writes: the same estimate
         // the store's free-space check uses.
@@ -496,7 +483,7 @@ int dry_run(
         const double plan_peak = static_cast<double>(chunks.prediction.whole.bytes);
         std::cout << "Chunk scratch: about " << format_bytes(static_cast<double>(scratch))
                   << " for " << chunks.plan.chunks.size() << " chunk file(s): the .mol "
-                     "store with its gene side file, the phase-1 .nbr and the "
+                     "store, the phase-1 .nbr and the "
                      "fits' .nzg/.mrfg caches, the segmentation's .seg files and the "
                      "finalisation's cells and polygon streams; "
                      "the largest chunk is predicted to peak at "

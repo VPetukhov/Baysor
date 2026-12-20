@@ -18,6 +18,8 @@
 #include <type_traits>
 #include <vector>
 
+#include "baysor/utils/file_io.h"
+
 namespace baysor {
 
 inline constexpr std::int32_t kScratchVersion = 1;
@@ -44,7 +46,6 @@ enum class ScratchKind : int {
     SectionCentres,
     SectionParams,
     SectionNcvModel,
-    SectionTrajectory,
     SectionFits,
     // stitch
     ChunkFin,
@@ -98,9 +99,9 @@ std::string scratch_file_name(ScratchKind kind, int id = 0);
 
 /// Remove every scratch file of the stages in `mask` from `dir` (and its
 /// `final/` subdirectory), including uncommitted `<name>.tmp` files. The
-/// `final/` directory goes when it is left empty. `piece` (non-zero) limits
-/// the piece-level files (`global-params-<id>.json`, `centres-<id>.bin`) to
-/// that piece; per-chunk files are matched for every id.
+/// `final/` directory goes when it is left empty. `section` (non-zero) limits
+/// the section-level files (`global-params-<id>.json`, `centres-<id>.bin`) to
+/// that section; per-chunk files are matched for every id.
 void remove_scratch_files(const std::string& dir, unsigned stage_mask = kScratchAll,
                           int section = 0);
 
@@ -114,7 +115,6 @@ static_assert(sizeof(ScratchPrefix) == 16, "the scratch prefix is 16 bytes");
 /// The prefix of `kind` (throws when the kind is a JSON file).
 ScratchPrefix make_scratch_prefix(ScratchKind kind);
 /// Write the prefix of `kind` (throws when the kind is a JSON file).
-void write_scratch_prefix(std::ostream& out, ScratchKind kind);
 /// Read and validate the prefix of `kind`: a foreign magic names the file and
 /// its kind; another version gives the one "written by another build" message.
 void read_scratch_prefix(std::istream& in, ScratchKind kind, const std::string& path);
@@ -156,6 +156,8 @@ public:
     void flush();
     void set_expected_bytes(std::int64_t bytes) { expected_bytes_ = bytes; }
     std::int64_t bytes_written() const { return written_; }
+    /// Digest of every byte written (prefix, header and body).
+    std::uint64_t digest() const { return hasher_.digest(); }
     const std::string& path() const { return path_; }
     const std::string& tmp_path() const { return tmp_; }
     /// Flush, close, verify the size and rename the temporary file.
@@ -172,6 +174,7 @@ private:
     std::int64_t written_ = 0;
     std::int64_t expected_bytes_ = -1;
     bool committed_ = false;
+    Hasher64 hasher_;
 };
 
 /// A checked binary scratch reader: every short read names the file.
@@ -190,7 +193,6 @@ public:
         return h;
     }
     /// Read the header into `out` after the checked prefix.
-    void read_header(ScratchKind kind, void* out, std::size_t bytes);
     void read(void* data, std::size_t bytes, const char* what);
     template <class T>
     T get(const char* what) {
@@ -208,7 +210,6 @@ public:
     }
     /// Throw when bytes remain after the expected payload.
     void expect_end(const char* what);
-    std::ifstream& stream() { return in_; }
     const std::string& path() const { return path_; }
     std::int64_t bytes() const;
 

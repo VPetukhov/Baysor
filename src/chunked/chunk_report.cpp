@@ -1110,31 +1110,31 @@ ChunkedReportOutputs generate_chunked_reports(const ChunkedReportInputs& inputs)
             noise.params = *fit.params.noise;
             has_noise = true;
         }
-        if (!fit.profile_above_tol_fracs.empty()) {
+        if (!fit.profile.above_tol_fracs.empty()) {
             // The chart plots the real stop statistic of this build: the
             // per-iteration share of core molecules whose confidence-weighted
             // probability changed by at least the tolerance. The caption needs
             // the rule's own facts, not a guess from the trace length.
-            clustering.diffs = fit.profile_max_diffs;
-            clustering.change_fracs = fit.profile_change_fracs;
-            clustering.above_tol_fracs = fit.profile_above_tol_fracs;
-            clustering.stop_tolerance = fit.profile_stop_tolerance;
-            clustering.stop_window = fit.profile_stop_window;
-            clustering.converged = fit.profile_converged;
-            clustering.stop_iteration = fit.profile_stop_iteration;
-            clustering.stopped_at_max_iters = fit.profile_stopped_at_max_iters;
+            clustering.diffs = fit.profile.max_diffs;
+            clustering.change_fracs = fit.profile.change_fracs;
+            clustering.above_tol_fracs = fit.profile.above_tol_fracs;
+            clustering.stop_tolerance = fit.profile.tolerance;
+            clustering.stop_window = fit.profile.stop_window;
+            clustering.converged = fit.profile.converged;
+            clustering.stop_iteration = fit.profile.iterations_run;
+            clustering.stopped_at_max_iters = fit.profile.stopped_at_max_iters;
             has_clustering = true;
         }
-        if (fit.profile_final.rows() > 0) {
+        if (fit.profile.final_exprs.rows() > 0) {
             // P(gene | cluster) for the gene manifold's colours, in the report's gene order (the
             // piece's columns are its own genes; the union of a split run has others).
             const auto& mapping = gene_maps[static_cast<std::size_t>(fit.section)];
             Eigen::MatrixXd exprs = Eigen::MatrixXd::Zero(
-                fit.profile_final.rows(), static_cast<Eigen::Index>(global_genes.size()));
-            for (Eigen::Index g = 0; g < fit.profile_final.cols(); ++g) {
+                fit.profile.final_exprs.rows(), static_cast<Eigen::Index>(global_genes.size()));
+            for (Eigen::Index g = 0; g < fit.profile.final_exprs.cols(); ++g) {
                 const int report_gene = g < static_cast<Eigen::Index>(mapping.size())
                                             ? mapping[static_cast<std::size_t>(g)] : 0;
-                if (report_gene > 0) exprs.col(report_gene - 1) = fit.profile_final.col(g);
+                if (report_gene > 0) exprs.col(report_gene - 1) = fit.profile.final_exprs.col(g);
             }
             clustering.exprs = std::move(exprs);
         }

@@ -64,8 +64,7 @@ private:
             // WILLNEED is a nonblocking request to read the range into the
             // page cache, and the kernel clamps one request to the device's
             // request size or read-ahead size, whichever is larger: 128 KiB on
-            // the Projects disk, 4 MiB on the system disk. A 4 MiB window
-            // therefore warmed 128 KiB of it (3 % of a file). 128 KiB is the
+            // the Projects disk, 4 MiB on the system disk. 128 KiB is the
             // default read-ahead size and the smallest common clamp, so every
             // request is read whole; a larger clamp only costs more calls than
             // needed (8 per MiB). The requests run asynchronously and in

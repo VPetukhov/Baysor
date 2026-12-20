@@ -455,7 +455,7 @@ ChunkPreparation prepare_chunks(
     // The compact polygon term is charged on whole-slide pieces: a
     // multi-section run or a piece above the fitted 130 k-4.4 M ladder.
     constexpr std::int64_t kSlideFinalisationMinRows = 4'500'000;
-    model_inputs.large_piece = multi_section || largest_section_mass > kSlideFinalisationMinRows;
+    model_inputs.large_section = multi_section || largest_section_mass > kSlideFinalisationMinRows;
     // The prior cells of the chunked pieces: the snapping reads them from the
     // table geometry of the same pass.
     ChunkPriorInput prior_input;
@@ -548,8 +548,8 @@ ChunkPreparation prepare_chunks(
                 *model, tissue.n_genes, model_inputs.prior, model_inputs.prior_labels);
             min.row_bytes = model->bytes_per_row +
                             model->bytes_per_cell * cells_per_row +
-                            (model_inputs.large_piece ? model->slide_bytes_per_row : 0.0) +
-                            (model_inputs.large_piece && !model_inputs.prior
+                            (model_inputs.large_section ? model->slide_bytes_per_row : 0.0) +
+                            (model_inputs.large_section && !model_inputs.prior
                                  ? model->slide_bytes_per_cell_no_prior * cells_per_row : 0.0);
         } else {
             min.fixed_bytes = quick_need.fixed_bytes;
@@ -600,7 +600,9 @@ ChunkPreparation prepare_chunks(
             "largest per-chunk stage), core cap {} ({}% halo reserve){}.",
             format_bytes(static_cast<double>(opts.chunks.memory_limit)),
             format_count(log_row_cap), cells_per_row, binding.stage,
-            format_bytes(binding.base_bytes), binding.bytes_per_row, binding.bytes_per_cell,
+            format_bytes(chunk_stage_fixed_bytes(binding, tissue.n_genes, model_inputs.prior,
+                                                 model_inputs.prior_labels)),
+            binding.bytes_per_row, binding.bytes_per_cell,
             format_count(log_core_cap), static_cast<int>(std::llround(100.0 * kChunkHaloReserve)),
             ", soft target " + format_count(planned.params.target_molecules) + " molecules");
     }
@@ -673,7 +675,6 @@ ChunkStoreMeta store_chunks(
     }
     ChunkStoreMeta meta =
         reused ? *reused : write_chunk_store(chunks.plan, spec, chunks.tables, dir);
-    if (reused && prior_has_labels(opts.prior)) compute_chunk_store_bounds(dir, &meta);
     run_control::test_interrupt_point("store");
     const double seconds = std::chrono::duration<double>(
         std::chrono::steady_clock::now() - t0).count();
@@ -861,28 +862,6 @@ void check_chunked_scale(const ChunkSectionFit& fit, const ChunkStoreSection& se
 /// run's summary, log line and report state this, not the reset VmHWM.
 static std::int64_t run_peak_rss_bytes() { return process_peak_rss_bytes(); }
 
-/// The most sample rows the report keeps, whatever the limit.
-constexpr std::int64_t kReportSampleCap = 6'000'000;
-/// The least, so that a tight limit still reports the data (the cell and
-/// polygon parts are streamed and do not grow with the sample).
-constexpr std::int64_t kReportSampleFloor = 500'000;
-
-/// The report sample stride for a plan whose pieces hold `cells` initial cells:
-/// the report stage's model (its fixed block, its measured per-sample-row cost
-/// and its per-cell cost) against the memory limit. The stride is the number of
-/// rows one sample row stands for.
-std::int64_t report_sample_stride_for(double memory_limit, std::int64_t core_molecules,
-                                             std::int64_t cells, std::int64_t n_genes,
-                                             bool one_section_one_chunk) {
-    const std::int64_t budget = memory_limit > 0
-        ? report_sample_row_budget(memory_limit, cells, n_genes) : kReportSampleCap;
-    const std::int64_t model_rows = budget > 0 ? budget : 0;
-    const std::int64_t cap = std::max<std::int64_t>(
-        kReportSampleFloor,
-        one_section_one_chunk ? model_rows : std::min(kReportSampleCap, model_rows));
-    return core_molecules <= cap ? 1 : (core_molecules + cap - 1) / cap;
-}
-
 namespace {
 
 /// The scratch directory of a chunked run: --chunk-scratch, else <output>/chunks.
@@ -1061,7 +1040,7 @@ struct ChunkedRun {
     /// The report sample: a chunked run keeps one in K core rows, bounded by the
     /// report's model (its fixed block, the measured per-sample-row cost and the
     /// per-cell cost of the streamed cell table and outlines; see
-    /// kPieceWideStageModels). The cell count is the plan's predicted initial
+    /// kSectionWideStageModels). The cell count is the plan's predicted initial
     /// cells, which bounds the kept cells. A one-chunk piece writes every
     /// molecule through its finalisation, so its report is the monolith's. The
     /// NCV manifold's UMAP sample molecules always go in: the panel draws them,

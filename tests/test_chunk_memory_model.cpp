@@ -27,6 +27,20 @@ using baysor_test::TempDir;
 using baysor_test::grid_of;
 using baysor_test::read_fixture;
 
+// The per-chunk binding stage of the production model for a given dimension.
+const ChunkStageModel& test_peak_stage(std::int64_t rows, std::int64_t cells = 0,
+                                       int dims = 0, std::int64_t n_genes = 0) {
+    ChunkModelInputs inputs;
+    inputs.dims = dims;
+    return chunk_peak_stage_for(rows, cells, inputs, n_genes);
+}
+
+std::int64_t test_peak_bytes(std::int64_t rows, std::int64_t cells = 0, int dims = 0,
+                             std::int64_t n_genes = 0) {
+    return chunk_stage_peak_bytes(test_peak_stage(rows, cells, dims, n_genes), rows, cells, dims,
+                                 n_genes);
+}
+
 // The default memory limit on the study slides: 6 GiB gives a 19,685,266-row
 // cap, a 16,404,388-molecule core cap and a 14,763,949-molecule target; every
 // chunk of every piece that needs chunks is within the row cap, including the
@@ -59,7 +73,7 @@ TEST(ChunkMemoryModel, DefaultMemoryLimitOnTheStudySlides) {
         for (const auto& c : plan.chunks) {
             sum += c.core_molecules;
             EXPECT_LE(c.core_molecules + c.halo_molecules, row_cap) << name;
-            EXPECT_LE(chunk_peak_bytes(c.core_molecules + c.halo_molecules),
+            EXPECT_LE(test_peak_bytes(c.core_molecules + c.halo_molecules),
                       static_cast<std::int64_t>(std::llround(limit))) << name;
         }
         EXPECT_EQ(sum, mass) << name;
@@ -215,6 +229,13 @@ TEST(ChunkMemoryModel, SectionMinimumCoversTheSectionWideStages) {
         plan, inputs, cpr, static_cast<std::int64_t>(6 * kGiB));
     EXPECT_EQ(section.bytes, predicted.whole.bytes);
     EXPECT_STREQ(section.stage->stage, predicted.whole.stage.c_str());
+    if (predicted.whole.bytes > predicted.largest_chunk.bytes) {
+        std::int64_t largest_stage = 0;
+        for (const auto& stage : predicted.stages)
+            largest_stage = std::max(largest_stage, stage.bytes);
+        ASSERT_FALSE(predicted.stages.empty());
+        EXPECT_EQ(largest_stage, predicted.whole.bytes);
+    }
     // The molecule table charges one stream buffer per chunk: 58 chunks add
     // 57 x 3.4 MiB to the one-chunk peak (the 116M trace's binding stage).
     const ChunkStageModel& molecule = chunk_stage_model("molecule table");
@@ -276,7 +297,7 @@ TEST(ChunkMemoryModel, RowCapFitsEveryStageOfTheModel) {
         const std::int64_t rows = chunk_row_cap(limit);
         std::int64_t largest = 0;
         for (const auto& stage : kChunkStageModels) {
-            const double linear = stage.base_bytes + stage.bytes_per_row * static_cast<double>(rows);
+            const double linear = stage.floor_bytes + stage.bytes_per_row * static_cast<double>(rows);
             EXPECT_LE(linear, limit + 1.0) << stage.stage << " (linear part) at " << limit;
             if (stage.floor_bytes <= limit) {
                 EXPECT_LE(static_cast<double>(chunk_stage_peak_bytes(stage, rows)), limit + 1.0)
@@ -286,8 +307,8 @@ TEST(ChunkMemoryModel, RowCapFitsEveryStageOfTheModel) {
             // the row cap cannot grow it away, so nothing is asserted there.
             largest = std::max(largest, chunk_stage_peak_bytes(stage, rows));
         }
-        EXPECT_EQ(chunk_peak_bytes(rows), largest) << limit;
-        EXPECT_EQ(chunk_stage_peak_bytes(chunk_peak_stage(rows), rows), largest) << limit;
+        EXPECT_EQ(test_peak_bytes(rows), largest) << limit;
+        EXPECT_EQ(chunk_stage_peak_bytes(test_peak_stage(rows), rows), largest) << limit;
     }
     EXPECT_STREQ(chunk_stage_model("noise fit").stage, "noise fit");
     EXPECT_THROW(chunk_stage_model("no such stage"), std::invalid_argument);
@@ -309,9 +330,9 @@ TEST(ChunkMemoryModel, TheCellTermShrinksTheRowCap) {
         for (const int dims : {0, 2, 3}) {
             const std::int64_t cap = chunk_row_cap(limit, 0.0, dims);
             EXPECT_GE(cap, 1) << limit << " dims " << dims;
-            EXPECT_LE(static_cast<double>(chunk_peak_bytes(cap, 0, dims)), limit + 1.0)
+            EXPECT_LE(static_cast<double>(test_peak_bytes(cap, 0, dims)), limit + 1.0)
                 << limit << " dims " << dims;
-            EXPECT_GT(static_cast<double>(chunk_peak_bytes(cap + 512, 0, dims)), limit)
+            EXPECT_GT(static_cast<double>(test_peak_bytes(cap + 512, 0, dims)), limit)
                 << limit << " dims " << dims;
         }
         const std::int64_t default_rows = chunk_row_cap(limit);
@@ -330,19 +351,19 @@ TEST(ChunkMemoryModel, TheCellTermShrinksTheRowCap) {
             const std::int64_t cells = static_cast<std::int64_t>(
                 std::ceil(cpr * static_cast<double>(rows)));
             ASSERT_GE(rows, 1) << limit;
-            EXPECT_LE(static_cast<double>(chunk_peak_bytes(rows, cells, 3)), limit + 1.0)
+            EXPECT_LE(static_cast<double>(test_peak_bytes(rows, cells, 3)), limit + 1.0)
                 << "limit " << limit << " cells/row " << cpr;
             // The cap is maximal up to the row the rounded cell count costs
             // (the planner rounds `cells_per_row x rows` up).
-            EXPECT_GT(static_cast<double>(chunk_peak_bytes(rows + 512, cells, 3)), limit)
+            EXPECT_GT(static_cast<double>(test_peak_bytes(rows + 512, cells, 3)), limit)
                 << "limit " << limit << " cells/row " << cpr;
-            const ChunkStageModel& binding = chunk_peak_stage(rows, cells, 3);
-            EXPECT_EQ(chunk_peak_bytes(rows, cells, 3),
+            const ChunkStageModel& binding = test_peak_stage(rows, cells, 3);
+            EXPECT_EQ(test_peak_bytes(rows, cells, 3),
                       chunk_stage_peak_bytes(binding, rows, cells, 3));
             for (const auto& stage : kChunkStageModels) {
                 const std::int64_t peak = chunk_stage_peak_bytes(stage, rows, cells, 3);
                 if (peak < 0) continue;  // the other dimension's phase-1 row
-                EXPECT_LE(peak, chunk_peak_bytes(rows, cells, 3)) << stage.stage;
+                EXPECT_LE(peak, test_peak_bytes(rows, cells, 3)) << stage.stage;
             }
         }
     }
@@ -400,8 +421,8 @@ TEST(ChunkMemoryModel, AThreeDChunkAtTheLimitOfItsPredictedPeakFitsAndOneByteBel
     EXPECT_LT(chunk_row_cap(static_cast<double>(peak) - kMiB, cells_per_row, 3, genes, &inputs),
               rows);
     // The same rows in 2D are another model: the 3D row does not bind a 2D piece.
-    EXPECT_NE(chunk_peak_stage(rows, cells, 3, genes).stage, std::string("phase 1 (2D)"));
-    EXPECT_NE(chunk_peak_stage(rows, cells, 2, genes).stage, std::string("phase 1 (3D)"));
+    EXPECT_NE(test_peak_stage(rows, cells, 3, genes).stage, std::string("phase 1 (2D)"));
+    EXPECT_NE(test_peak_stage(rows, cells, 2, genes).stage, std::string("phase 1 (3D)"));
 }
 
 // The planner predicts every chunk's initial cells from the piece's cells per

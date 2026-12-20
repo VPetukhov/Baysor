@@ -40,6 +40,28 @@ using baysor_test::GridFixture;
 using baysor_test::grid_of;
 using baysor_test::read_fixture;
 
+const ChunkStageModel& test_peak_stage(std::int64_t rows, std::int64_t cells = 0,
+                                       int dims = 0, std::int64_t n_genes = 0) {
+    ChunkModelInputs inputs;
+    inputs.dims = dims;
+    return chunk_peak_stage_for(rows, cells, inputs, n_genes);
+}
+
+std::int64_t test_peak_bytes(std::int64_t rows, std::int64_t cells = 0, int dims = 0,
+                             std::int64_t n_genes = 0) {
+    return chunk_stage_peak_bytes(test_peak_stage(rows, cells, dims, n_genes), rows, cells, dims,
+                                 n_genes);
+}
+
+/// The tests' form of ChunkHaloProbe::chunks_near: whether (x, y) is in the
+/// halo of chunk.
+bool chunk_halo_contains(const ChunkPlan& plan, int chunk, double x, double y) {
+    std::vector<int> near;
+    ChunkHaloProbe(plan).chunks_near(x, y, near);
+    return std::find(near.begin(), near.end(), chunk) != near.end();
+}
+
+
 
 
 // The target at the cap on grids whose bin masses do not divide the quantiles:
@@ -89,16 +111,6 @@ TEST(ChunksPlanner, TargetAtTheCapKeepsEveryChunkWithinTheBudget) {
             EXPECT_LE(c.core_molecules, budget) << "trial " << trial << " chunk " << c.id;
         }
         EXPECT_EQ(sum, mass) << "trial " << trial;
-        for (const auto& note : plan.notes) {
-            const std::size_t at = note.find("outside the cap window [");
-            if (at == std::string::npos) continue;
-            const std::size_t lo_at = note.find('[', at) + 1;
-            const std::size_t comma = note.find(',', lo_at);
-            ASSERT_NE(comma, std::string::npos) << note;
-            const double lo = std::stod(note.substr(lo_at, comma - lo_at));
-            const double hi = std::stod(note.substr(comma + 1, note.find(']', comma) - comma - 1));
-            EXPECT_LE(lo, hi) << "trial " << trial << ": " << note;
-        }
     }
 }
 
@@ -128,16 +140,6 @@ TEST(ChunksPlanner, SoftTargetKeepsEveryChunkWithinTheCap) {
         EXPECT_LE(c.core_molecules, params.target_molecules * 3 / 2) << "chunk " << c.id;
     }
     EXPECT_EQ(sum, mass);
-    for (const auto& note : plan.notes) {
-        const std::size_t at = note.find("outside the cap window [");
-        if (at == std::string::npos) continue;
-        const std::size_t lo_at = note.find('[', at) + 1;
-        const std::size_t comma = note.find(',', lo_at);
-        ASSERT_NE(comma, std::string::npos) << note;
-        const double lo = std::stod(note.substr(lo_at, comma - lo_at));
-        const double hi = std::stod(note.substr(comma + 1, note.find(']', comma) - comma - 1));
-        EXPECT_LE(lo, hi) << note;
-    }
 }
 
 // The exact halo rule: a bin is a candidate of chunk k iff its rectangle comes
@@ -1126,8 +1128,8 @@ TEST(ChunksPlanner, PostHaloSplitMakesEveryChunkFitTheMemoryLimit) {
         sum += c.core_molecules;
         EXPECT_LE(c.core_molecules + c.halo_molecules, row_budget)
             << "chunk " << c.id;
-        EXPECT_LE(static_cast<double>(chunk_peak_bytes(c.core_molecules + c.halo_molecules)),
-                  static_cast<double>(chunk_peak_bytes(row_budget)));
+        EXPECT_LE(static_cast<double>(test_peak_bytes(c.core_molecules + c.halo_molecules)),
+                  static_cast<double>(test_peak_bytes(row_budget)));
     }
     std::int64_t mass = 0;
     for (std::int32_t m : f.mass) mass += m;
@@ -1155,15 +1157,13 @@ TEST(ChunksPlanner, PostHaloSplitMakesEveryChunkFitTheMemoryLimit) {
 // graphs and inputs in plan order, skipping (not stopping at) one that does not
 // fit.
 TEST(ChunksEmResidency, TheBudgetFillsTheProbabilitiesThenWholeChunks) {
-    const ChunkEmStreamModel& mrf = chunk_em_stream_model("EM streamed chunk (MRF)");
-    ASSERT_GT(mrf.bytes_per_row, 0.0);
-    EXPECT_STREQ(chunk_em_stream_model("EM streamed chunk (noise)").stage,
-                 "EM streamed chunk (noise)");
-    EXPECT_THROW(chunk_em_stream_model("EM streamed chunk (nope)"), std::invalid_argument);
+    const double mrf = chunk_stage_model("MRF fit").em_working_bytes;
+    ASSERT_GT(mrf, 0.0);
+    EXPECT_GT(chunk_stage_model("noise fit").em_working_bytes, 0.0);
 
     const std::int64_t largest = 10'000'000;
     const std::int64_t streamed =
-        static_cast<std::int64_t>(std::llround(mrf.bytes_per_row * largest));
+        static_cast<std::int64_t>(std::llround(mrf * largest));
     const std::int64_t limit = std::int64_t{4} << 30;  // 4 GiB
     const std::int64_t budget = limit - kChunkEmResidencyReserve - streamed;
     ASSERT_GT(budget, 0);
@@ -1280,9 +1280,9 @@ TEST(ChunksEmResidency, TheDryRunPrintsThePlan) {
     EXPECT_TRUE(mrf.mrf.planned);
     EXPECT_TRUE(mrf.noise.planned);
     EXPECT_EQ(mrf.mrf.streamed_bytes, static_cast<std::int64_t>(std::llround(
-                  chunk_em_stream_model("EM streamed chunk (MRF)").bytes_per_row * largest_rows)));
+                  chunk_stage_model("MRF fit").em_working_bytes * largest_rows)));
     EXPECT_EQ(mrf.noise.streamed_bytes, static_cast<std::int64_t>(std::llround(
-                  chunk_em_stream_model("EM streamed chunk (noise)").bytes_per_row *
+                  chunk_stage_model("noise fit").em_working_bytes *
                   largest_rows)));
     for (const auto& loop : {mrf.mrf, mrf.noise}) {
         EXPECT_EQ(loop.budget_bytes,

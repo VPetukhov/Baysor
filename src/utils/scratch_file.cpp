@@ -32,7 +32,6 @@ const ScratchKindInfo kKinds[] = {
     {".bin", "centres-", "BYCENTR1", kScratchFits, true, false, "section centres file"},
     {".json", "global-params-", nullptr, kScratchFits, true, false, "section parameters file"},
     {".ncv.bin", "global-params-", "BNCVMOD\0", kScratchFits, true, false, "section NCV model"},
-    {".profiles.bin", "global-params-", "BGPTRAJ\0", kScratchFits, true, false, "profile trajectory"},
     {"", "fits.json", nullptr, kScratchFits, false, false, "chunk fits summary"},
     {".fin", "chunk-", "BAYSORLABEL", kScratchStitch, true, false, "stitch label file"},
     {".map", "chunk-", "BAYSORMAP", kScratchStitch, true, false, "stitch cell map"},
@@ -134,11 +133,9 @@ void remove_scratch_files(const std::string& dir, unsigned stage_mask, int secti
             if (scratch_kind_info(kind).in_final_dir) { any_final = true; break; }
         }
         if (any_final) {
-            if (stage_mask == kScratchAll || (stage_mask & kScratchFinal)) {
-                // The whole finalisation directory: markers, cells, polygons and
-                // outline sidecars; a report-only clean keeps the outline.
-                if (stage_mask & kScratchFinal) fs::remove_all(final_dir, ec);
-            }
+            // The whole finalisation directory: markers, cells, polygons and
+            // outline sidecars; a report-only clean keeps the outline.
+            if (stage_mask & kScratchFinal) fs::remove_all(final_dir, ec);
             if (fs::is_directory(final_dir, ec)) remove_matching(final_dir.string(), kinds, section);
             if (fs::is_directory(final_dir, ec) && fs::is_empty(final_dir, ec)) {
                 fs::remove(final_dir, ec);
@@ -167,13 +164,6 @@ ScratchPrefix make_scratch_prefix(ScratchKind kind) {
     fill_magic(prefix.magic, info.magic);
     prefix.version = kScratchVersion;
     return prefix;
-}
-
-void write_scratch_prefix(std::ostream& out, ScratchKind kind) {
-    const ScratchKindInfo& info = scratch_kind_info(kind);
-    const ScratchPrefix prefix = make_scratch_prefix(kind);
-    out.write(reinterpret_cast<const char*>(&prefix), sizeof(prefix));
-    if (!out) throw std::runtime_error(std::string("cannot write the header of a ") + info.what);
 }
 
 void read_scratch_prefix(std::istream& in, ScratchKind kind, const std::string& path) {
@@ -212,6 +202,7 @@ ScratchWriter::~ScratchWriter() {
 
 void ScratchWriter::write(const void* data, std::size_t bytes) {
     if (bytes == 0) return;
+    hasher_.update(data, bytes);
     const char* p = static_cast<const char*>(data);
     if (capacity_ == 0) {
         out_.write(p, static_cast<std::streamsize>(bytes));
@@ -263,11 +254,6 @@ void ScratchWriter::fail() const {
 
 ScratchReader::ScratchReader(const std::string& path) : path_(path), in_(path, std::ios::binary) {
     if (!in_) throw std::runtime_error("cannot open '" + path + "'");
-}
-
-void ScratchReader::read_header(ScratchKind kind, void* out, std::size_t bytes) {
-    read_scratch_prefix(in_, kind, path_);
-    read(out, bytes, scratch_kind_name(kind));
 }
 
 void ScratchReader::read(void* data, std::size_t bytes, const char* what) {

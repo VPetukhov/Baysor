@@ -288,43 +288,6 @@ double fast_ncv_target_spread_sum(
     return target;
 }
 
-FastNcvCalibration fast_ncv_calibration_target(
-    const Eigen::MatrixXd& pos,
-    int k_neighbors,
-    double dist_floor,
-    std::int64_t sample_size
-) {
-    FastNcvCalibration result;
-    const std::int64_t n = static_cast<std::int64_t>(pos.cols());
-    if (n == 0) return result;
-    const std::vector<std::int64_t> sample = even_sample_ids(n, sample_size);
-    result.sample_size = static_cast<std::int64_t>(sample.size());
-    if (result.sample_size <= 0) return result;
-    const double target = fast_ncv_target_spread_sum(pos, sample, k_neighbors, dist_floor);
-    result.target_spread = target / static_cast<double>(result.sample_size);
-    return result;
-}
-
-void calibrate_fast_ncv_rounds(
-    const MoleculeGraph& graph,
-    const std::vector<double>& x,
-    const std::vector<double>& y,
-    const std::vector<double>& z,
-    FastNcvCalibration& cal,
-    int max_rounds
-) {
-    const std::int64_t n = graph.n_molecules();
-    max_rounds = std::max(1, max_rounds);
-    if (n == 0 || cal.sample_size <= 0 || static_cast<std::int64_t>(x.size()) != n ||
-        static_cast<std::int64_t>(y.size()) != n) {
-        return;
-    }
-    const std::vector<std::int64_t> sample = even_sample_ids(n, cal.sample_size);
-    std::vector<double> spread_sum;
-    accumulate_spreads(graph, x, y, z, sample, max_rounds, cal.target_spread, spread_sum);
-    choose_rounds(spread_sum, static_cast<std::int64_t>(sample.size()), max_rounds, cal);
-}
-
 void accumulate_fast_ncv_calibration(
     const MoleculeGraph& graph,
     const std::vector<double>& x,
@@ -633,36 +596,22 @@ double fast_ncv_outside_gamut_share(const Eigen::MatrixXd& lab) {
     return static_cast<double>(outside) / static_cast<double>(n);
 }
 
-template<class IdxT>
 std::vector<std::uint32_t> fast_ncv_colors(
     const MoleculeData& data,
     Eigen::MatrixXd pos,
     int k_neighbors,
-    const NcvBasisModel* shared_basis,
-    const MoleculeGraph* graph
+    const MoleculeGraph& graph
 ) {
     const int gene_k = std::max(k_neighbors, 1);
-    double dist_floor = -1.0;
-    Eigen::MatrixXf gene_vecs;
-    if (shared_basis && shared_basis->spatial_k == gene_k && shared_basis->gene_emb_t.cols() > 0) {
-        spdlog::info("NCV colours (fast): using the gene vectors of the molecule clustering.");
-        dist_floor = shared_basis->distance_floor;
-        gene_vecs = shared_basis->gene_emb_t;
-    } else {
-        if (shared_basis) {
-            spdlog::info("Ignoring precomputed NCV model because its gene neighbourhood differs "
-                         "(model k={}, fast gene k_g={}).", shared_basis->spatial_k, gene_k);
-        }
-        const int anchors = fast_ncv_basis_anchors(data.n_molecules(), gene_k);
-        spdlog::info("NCV colours (fast): gene vectors from k_g={} neighbours (NCV k={}); "
-                     "{} basis anchors x {} = {:.3g}M pairs.",
-                     gene_k, k_neighbors, anchors, gene_k,
-                     static_cast<double>(anchors) * gene_k / 1e6);
-        NcvBasisModel basis = fit_ncv_basis_model(pos, data.gene, data.n_genes(), data.confidence,
-                                                  gene_k, anchors, 20, /*project_basis=*/false);
-        dist_floor = basis.distance_floor;
-        gene_vecs = std::move(basis.gene_emb_t);
-    }
+    const int anchors = fast_ncv_basis_anchors(data.n_molecules(), gene_k);
+    spdlog::info("NCV colours (fast): gene vectors from k_g={} neighbours (NCV k={}); "
+                 "{} basis anchors x {} = {:.3g}M pairs.",
+                 gene_k, k_neighbors, anchors, gene_k,
+                 static_cast<double>(anchors) * gene_k / 1e6);
+    NcvBasisModel basis = fit_ncv_basis_model(pos, data.gene, data.n_genes(), data.confidence,
+                                              gene_k, anchors, 20, /*project_basis=*/false);
+    const double dist_floor = basis.distance_floor;
+    Eigen::MatrixXf gene_vecs = std::move(basis.gene_emb_t);
     if (gene_vecs.cols() == 0) {
         spdlog::warn("NCV colours (fast): no gene vectors (too few basis anchors); all molecules are grey.");
         return std::vector<std::uint32_t>(static_cast<std::size_t>(data.n_molecules()), kNcvFallbackColor);
@@ -677,25 +626,20 @@ std::vector<std::uint32_t> fast_ncv_colors(
                  gene_coords.n_used, gene_coords.pca ? "PCA" : "UMAP",
                  data.n_genes() - gene_coords.n_used);
 
-    FastNcvCalibration cal = fast_ncv_calibration_target(pos, k_neighbors, dist_floor);
-    MoleculeGraph own_graph;
-    if (graph == nullptr) {
-        spdlog::info("NCV colours (fast): building the molecule graph...");
-        Xoshiro256pp& rng = global_xoshiro_rng();
-        const auto rng_state = rng.state();
-        {
-            const AdjacencyResult<IdxT> edges = adjacency_list<IdxT>(std::move(pos), /*filter=*/true);
-            own_graph = build_molecule_graph_compact_from_edges<IdxT>(edges, data.n_molecules());
-        }
-        rng.set_state(rng_state);
-        graph = &own_graph;
-    }
+    const std::vector<std::int64_t> sample =
+        even_sample_ids(data.n_molecules(), kFastNcvCalibrationSample);
+    FastNcvCalibrationCurve curve;
+    curve.target_sum = fast_ncv_target_spread_sum(pos, sample, k_neighbors, dist_floor);
     pos = Eigen::MatrixXd();
     release_free_heap();
 
     spdlog::info("NCV colours (fast): calibrating the number of averaging rounds...");
     static const std::vector<double> kNoZ;
-    calibrate_fast_ncv_rounds(*graph, data.x, data.y, data.n_dims() == 3 ? data.z : kNoZ, cal);
+    accumulate_fast_ncv_calibration(graph, data.x, data.y,
+                                    data.n_dims() == 3 ? data.z : kNoZ, sample, curve,
+                                    kFastNcvMaxRounds,
+                                    curve.target_sum / static_cast<double>(sample.size()));
+    const FastNcvCalibration cal = fast_ncv_calibration_from_curve(curve);
     const double ratio = cal.target_spread > 0 ? cal.graph_spread / cal.target_spread : 0.0;
     spdlog::info("NCV colours (fast): T={} averaging rounds; mean squared spread {:.4g} (averaging) vs "
                  "{:.4g} (k={} neighbourhood), ratio {:.3f}, over {} molecules.",
@@ -712,13 +656,12 @@ std::vector<std::uint32_t> fast_ncv_colors(
     spdlog::info("NCV colours (fast): averaging the gene coordinates over the molecule graph...");
     FastNcvAverageStats avg_stats;
     Eigen::MatrixXf averaged = average_gene_coordinates(
-        *graph, data.gene, gene_coords, cal.rounds, &avg_stats);
+        graph, data.gene, gene_coords, cal.rounds, &avg_stats);
     spdlog::info("NCV colours (fast): the averaging keeps {:.1f}% of the gene-coordinate variance "
                  "(sd ratio per axis {:.2f} / {:.2f} / {:.2f}).", 100.0 * avg_stats.kept(),
                  std::sqrt(avg_stats.end_var(0) / std::max(avg_stats.start_var(0), 1e-300)),
                  std::sqrt(avg_stats.end_var(1) / std::max(avg_stats.start_var(1), 1e-300)),
                  std::sqrt(avg_stats.end_var(2) / std::max(avg_stats.start_var(2), 1e-300)));
-    own_graph = MoleculeGraph();
     release_free_heap();
 
     Eigen::MatrixXf map_sample;
@@ -744,12 +687,5 @@ std::vector<std::uint32_t> fast_ncv_colors(
                  100.0 * kFastNcvGamutOutsideShare);
     return colors;
 }
-
-template std::vector<std::uint32_t> fast_ncv_colors<NarrowMoleculeIndex>(
-    const MoleculeData&, Eigen::MatrixXd, int, const NcvBasisModel*,
-    const MoleculeGraph*);
-template std::vector<std::uint32_t> fast_ncv_colors<WideMoleculeIndex>(
-    const MoleculeData&, Eigen::MatrixXd, int, const NcvBasisModel*,
-    const MoleculeGraph*);
 
 } // namespace baysor

@@ -1,8 +1,8 @@
 #pragma once
 
-// Chunks of a tissue piece ("component") that is larger than a molecule budget.
+// Chunks of a tissue section ("section") that is larger than a molecule budget.
 //
-// The plan is a pure function of two grids of 16-unit bins of the piece -- the
+// The plan is a pure function of two grids of 16-unit bins of the section -- the
 // counts of all kept molecules (the mass the budget counts) and the counts of
 // the ambient-RNA mask (the signal of the cut weight) -- and of the budget. It
 // does not depend on the input row order, the thread count or the machine.
@@ -19,9 +19,9 @@
 // straight line at the target quantile, refined by one jog of a run of rows.
 //
 // Ownership is by 16-unit bin of the chunk label grid (`chunk_of`), like
-// `ComponentMap::component_of`. Bins of a component without molecules get the
-// label of the nearest occupied bin of the same component (the chunk
-// "territory"), so every molecule of the component belongs to exactly one
+// `SectionMap::component_of`. Bins of a section without molecules get the
+// label of the nearest occupied bin of the same section (the chunk
+// "territory"), so every molecule of the section belongs to exactly one
 // chunk. A molecule is in the halo of another chunk only when its Euclidean
 // distance to that chunk's territory (a union of bin rectangles) is at most h;
 // the candidate bins are found with the exact rectangle distance, so a molecule
@@ -37,17 +37,17 @@
 // cells snapped into it, so a core molecule of a snapped cell never loses a
 // neighbour.
 //
-// With a soft target at or below T the piece is cut into ceil(mass / target)
+// With a soft target at or below T the section is cut into ceil(mass / target)
 // chunks and the seams may move mass between them as long as every core stays
 // within T; after the exact halo a chunk whose core + halo exceeds the memory
 // limit's row cap is split again.
 //
 // The store writes, in one streaming pass over the input, one columnar row per
 // core and per halo molecule of every chunk: coordinates, the global gene id of
-// the piece, the prior label, the input row number, the core/halo flag and the
+// the section, the prior label, the input row number, the core/halo flag and the
 // columns the outputs keep (transcript id, confidence, ...). Loading a chunk
 // gives a MoleculeData equal to the monolith loader's data restricted to its
-// rows: the same gene ids (the whole piece's gene list), prior labels, row
+// rows: the same gene ids (the whole section's gene list), prior labels, row
 // filters and coordinates.
 
 #include <array>
@@ -68,6 +68,8 @@
 #include "baysor/utils/scratch_file.h"
 #include "baysor/utils/bbox.h"
 
+#include <nlohmann/json_fwd.hpp>
+
 namespace baysor {
 
 /// Which option enables a stage of the memory model.
@@ -79,18 +81,18 @@ enum class ChunkStageGate : std::uint8_t {
     Plot,          ///< -p / --plot (the HTML report)
     GraphClustering,  ///< --cluster-method louvain or leiden
     MrfClustering,    ///< --cluster-method mrf with clusters
-    MultiChunk,       ///< a piece cut into more than one chunk
-    MultiSection,       ///< a run with more than one tissue piece
+    MultiChunk,       ///< a section cut into more than one chunk
+    MultiSection,       ///< a run with more than one tissue section
 };
 
 /// The peak of one stage of the one memory model:
 ///
-///     floor_bytes + prior + gene x genes + gene_squared x (capped genes)^2
-///         + raster + base + bytes_per_row x rows + bytes_per_cell x cells
+///     floor_bytes + prior + gene_squared x (capped genes)^2
+///         + bytes_per_row x rows + bytes_per_cell x cells
 ///         + bytes_per_chunk_row x largest chunk rows
 ///         + bytes_per_halo_row x halo rows
 ///
-/// The terms are non-negative and fitted (wave E, E3) to the stage peaks
+/// The terms are non-negative and fitted to the stage peaks
 /// traced with `BAYSOR_CHUNK_MEM_TRACE` on the current code's ladder; the
 /// constants live in the two tables below and are documented on the Resources
 /// page. `floor_bytes` is what the process still holds when the stage starts.
@@ -98,15 +100,23 @@ enum class ChunkStageGate : std::uint8_t {
 /// - kChunkStageModels: the per-chunk stages. `rows` are a chunk's core + halo
 ///   rows and `cells` its predicted initial cells. These set the row cap and
 ///   the smallest workable limit.
-/// - kPieceWideStageModels: the once-per-piece stages, the fits' stages and
-///   the output stages. `rows` are the piece's rows (for the report, its
-///   sample rows) and `cells` the piece's initial cells; the store's `cells`
-///   are the plan's prior labels (STORE-15); `chunk_rows` are the piece's
+/// - kSectionWideStageModels: the once-per-section stages, the fits' stages and
+///   the output stages. `rows` are the section's rows (for the report, its
+///   sample rows) and `cells` the section's initial cells; the store's `cells`
+///   are the plan's prior labels (the prior-label table rule); `chunk_rows` are the section's
 ///   largest chunk rows and `halo_rows` its total halo rows (the streamed fits
 ///   charge them). The global output stages (store, report, cell statistics,
 ///   count matrices, molecule table, polygons and merge) are evaluated over
-///   the whole run's rows and cells in a multi-piece run.
+///   the whole run's rows and cells in a multi-section run.
 ///
+/// The role of a stage in the memory model.
+enum class ChunkStageRole : std::uint8_t {
+    PerChunk,      ///< a chunk's own stage (sets the row cap)
+    SectionFit,    ///< a once-per-section fit stage
+    EmFit,         ///< an EM fit stage (noise or MRF)
+    GlobalOutput,  ///< a run-wide output stage (evaluated at the run's totals)
+};
+
 /// `dims` selects a stage that has a different model in 2D and 3D (the phase-1
 /// graph); 0 means the row applies to both. `gate` says which option enables
 /// the stage; a disabled stage is not part of a prediction or a row cap.
@@ -116,26 +126,23 @@ enum class ChunkStageGate : std::uint8_t {
 struct ChunkStageModel {
     const char* stage;
     double floor_bytes;
-    double base_bytes;
     double bytes_per_row;
     double bytes_per_cell = 0.0;
-    double bytes_per_gene = 0.0;
     double bytes_per_gene_squared = 0.0;
     int dims = 0;  ///< 0: any, 2 or 3: the stage exists only in that dimension
-    double raster_bytes = 0.0;
     ChunkStageGate gate = ChunkStageGate::Always;
     int gene_squared_max = 0;  ///< 0: no cap; else the gene panel's square is capped
     bool gene_squared_dense_only = false;  ///< the square applies only at <= the cap
-    /// The piece-wide stage's cost of one largest-chunk row (the streamed
-    /// piece-wide fits): the peak is charged on the piece's rows (rows) and
+    /// The section-wide stage's cost of one largest-chunk row (the streamed
+    /// section-wide fits): the peak is charged on the section's rows (rows) and
     /// on its largest chunk's rows (chunk_rows).
     double bytes_per_chunk_row = 0.0;
     /// Fixed resident cost when the run has a prior (column, image or table).
     double bytes_with_prior = 0.0;
-    /// The piece-wide stage's cost of one halo row the store writes (the
+    /// The section-wide stage's cost of one halo row the store writes (the
     /// tracked fits walk the core and halo rows of every chunk).
     double bytes_per_halo_row = 0.0;
-    /// A piece-wide output stage's fixed cost per chunk stream (the molecule
+    /// A section-wide output stage's fixed cost per chunk stream (the molecule
     /// table opens every chunk's row, seg and fin streams at once).
     double bytes_per_chunk = 0.0;
     /// A bounded sample held for the whole section: `bounded_row_bytes` per
@@ -144,7 +151,7 @@ struct ChunkStageModel {
     /// the sample is not per-row of a larger section.
     double bounded_row_bytes = 0.0;
     std::int64_t bounded_rows = 0;
-    /// Caps on the piece-wide terms: 0 means uncapped. The NCV fit's bounded
+    /// Caps on the section-wide terms: 0 means uncapped. The NCV fit's bounded
     /// anchor block and streamed chunk work saturate there (measured on the
     /// whole-slide traces), so a section far larger than the measured ladder
     /// is not charged for rows, cells, halo rows or chunk rows it cannot hold
@@ -157,11 +164,11 @@ struct ChunkStageModel {
     /// a column or image prior; charged when the run has a prior).
     double bytes_per_prior_label = 0.0;
     /// Extra finalisation cost of the compact partition polygons on whole
-    /// slides (multi-section or pieces above the fitted ladder): per chunk row
+    /// slides (multi-section or sections above the fitted ladder): per chunk row
     /// and (without a prior) per initial cell.
     double slide_bytes_per_row = 0.0;
     double slide_bytes_per_cell_no_prior = 0.0;
-    /// The EM fit residency model (multi-chunk pieces): the bytes one row of
+    /// The EM fit residency model (multi-chunk sections): the bytes one row of
     /// a chunk's cache/graph takes when resident (`em_resident_bytes` plus
     /// `em_resident_prior_extra` with a prior), the streamed working set per
     /// largest-chunk row while any chunk is streamed, and what the fit holds
@@ -170,12 +177,14 @@ struct ChunkStageModel {
     double em_resident_prior_extra = 0.0;
     double em_working_bytes = 0.0;
     double em_all_resident_working = 0.0;
-    /// A fixed resident floor for the EM residency model (the process state
-    /// the fit starts from on a cut piece, on top of the stage floor), and a
-    /// per-largest-chunk-row part of that floor (the retained heap of the
-    /// phase-1 chunk arrays).
-    double em_fixed_bytes = 0.0;
+    /// A per-largest-chunk-row part of the EM fit's floor (the retained heap
+    /// of the phase-1 chunk arrays).
     double em_floor_bytes_per_chunk_row = 0.0;
+    ChunkStageRole role = ChunkStageRole::PerChunk;
+    /// True when the stage's `cells` are the plan's prior labels (the store).
+    bool cells_are_prior_labels = false;
+    /// True when the stage's `rows` are the report's sample rows.
+    bool rows_are_report_sample = false;
 };
 inline constexpr double kChunkModelMiB = 1024.0 * 1024.0;
 inline constexpr double kChunkModelGiB = 1024.0 * kChunkModelMiB;
@@ -192,58 +201,62 @@ struct ChunkModelInputs {
     bool prior = false;             ///< a column, image or boundary prior
     /// The plan's prior labels across the run (charged by the prior-table
     /// rows), the cluster count of the MRF fit, and whether the run is a
-    /// whole-slide piece (multi-section or a piece above the fitted ladder).
+    /// whole-slide section (multi-section or a section above the fitted ladder).
     std::int64_t prior_labels = 0;
     int n_clusters = 0;
-    bool large_piece = false;
+    bool large_section = false;
 };
 inline constexpr std::array<ChunkStageModel, 7> kChunkStageModels = {{
-    // stage, floor, base, row, cell, gene, gene^2, dims, raster, gate,
-    // gene2_cap, gene2_dense, chunk_row, with_prior, halo_row, per_chunk,
-    // bounded_row, bounded_rows, caps(4), prior_label, slide_row,
-    // slide_cell_no_prior, em_resident, em_resident_prior, em_working, em_all
-    {"phase 1 (3D)", 104.6620 * kChunkModelMiB, 0.0, 199.288, 0.0000, 0.0000, 0.0000, 3, 0.0, ChunkStageGate::Always, 0, false, 0.000, 0.0 * kChunkModelMiB, 0.000, 0.0, 0.0, 0, 0, 0, 0, 0, 1000.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0},
-    {"phase 1 (2D)", 91.3150 * kChunkModelMiB, 0.0, 276.971, 0.0000, 0.0000, 0.0000, 2, 0.0, ChunkStageGate::Always, 0, false, 0.000, 0.0 * kChunkModelMiB, 0.000, 0.0, 0.0, 0, 0, 0, 0, 0, 1000.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0},
-    {"segmentation", 102.1478 * kChunkModelMiB, 0.0, 169.228, 0.0000, 0.0000, 0.0000, 0, 0.0, ChunkStageGate::Always, 0, false, 0.000, 0.0 * kChunkModelMiB, 0.000, 0.0, 0.0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0},
-    {"ncv average", 102.1594 * kChunkModelMiB, 0.0, 174.279, 785.3381, 0.0000, 0.0000, 0, 0.0, ChunkStageGate::NcvFast, 0, false, 0.000, 0.0 * kChunkModelMiB, 0.000, 0.0, 0.0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0},
-    {"NCV projection", 157.3256 * kChunkModelMiB, 0.0, 166.277, 0.0000, 0.0000, 0.0000, 0, 0.0, ChunkStageGate::NcvFull, 0, false, 0.000, 0.0 * kChunkModelMiB, 0.000, 0.0, 0.0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0},
-    {"seg write", 113.5647 * kChunkModelMiB, 0.0, 138.720, 66.2960, 0.0000, 0.0000, 0, 0.0, ChunkStageGate::Always, 0, false, 0.000, 0.0 * kChunkModelMiB, 0.000, 0.0, 0.0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0},
-    {"finalisation", 100.6818 * kChunkModelMiB, 0.0, 169.912, 139.4368, 0.0000, 0.0000, 0, 0.0, ChunkStageGate::Always, 0, false, 0.000, 0.0 * kChunkModelMiB, 0.000, 0.0, 0.0, 0, 0, 0, 0, 0, 0.0, 140.0, 2661.0, 0.0, 0.0, 0.0, 0.0},
+    // stage, floor, row, cell, gene^2, dims, gate, gene2_cap, gene2_dense,
+    // chunk_row, with_prior, halo_row, per_chunk, bounded_row, bounded_rows,
+    // caps(4), prior_label, slide_row, slide_cell_no_prior, em_resident,
+    // em_resident_prior, em_working, em_all, em_floor, role, prior_cells,
+    // report_rows
+    {"phase 1 (3D)", 104.6620 * kChunkModelMiB, 199.288, 0.0000, 0.0000, 3, ChunkStageGate::Always, 0, false, 0.000, 0.0 * kChunkModelMiB, 0.000, 0.0, 0.0, 0, 0, 0, 0, 0, 1000.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, ChunkStageRole::PerChunk, false, false},
+    {"phase 1 (2D)", 91.3150 * kChunkModelMiB, 276.971, 0.0000, 0.0000, 2, ChunkStageGate::Always, 0, false, 0.000, 0.0 * kChunkModelMiB, 0.000, 0.0, 0.0, 0, 0, 0, 0, 0, 1000.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, ChunkStageRole::PerChunk, false, false},
+    {"segmentation", 102.1478 * kChunkModelMiB, 169.228, 0.0000, 0.0000, 0, ChunkStageGate::Always, 0, false, 0.000, 0.0 * kChunkModelMiB, 0.000, 0.0, 0.0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, ChunkStageRole::PerChunk, false, false},
+    {"ncv average", 102.1594 * kChunkModelMiB, 174.279, 785.3381, 0.0000, 0, ChunkStageGate::NcvFast, 0, false, 0.000, 0.0 * kChunkModelMiB, 0.000, 0.0, 0.0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, ChunkStageRole::PerChunk, false, false},
+    {"NCV projection", 157.3256 * kChunkModelMiB, 166.277, 0.0000, 0.0000, 0, ChunkStageGate::NcvFull, 0, false, 0.000, 0.0 * kChunkModelMiB, 0.000, 0.0, 0.0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, ChunkStageRole::PerChunk, false, false},
+    {"seg write", 113.5647 * kChunkModelMiB, 138.720, 66.2960, 0.0000, 0, ChunkStageGate::Always, 0, false, 0.000, 0.0 * kChunkModelMiB, 0.000, 0.0, 0.0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, ChunkStageRole::PerChunk, false, false},
+    {"finalisation", 100.6818 * kChunkModelMiB, 169.912, 139.4368, 0.0000, 0, ChunkStageGate::Always, 0, false, 0.000, 0.0 * kChunkModelMiB, 0.000, 0.0, 0.0, 0, 0, 0, 0, 0, 0.0, 140.0, 2661.0, 0.0, 0.0, 0.0, 0.0, 0.0, ChunkStageRole::PerChunk, false, false},
 }};
 inline constexpr std::array<ChunkStageModel, 18> kSectionWideStageModels = {{
-    {"store", 0.0971 * kChunkModelGiB, 0.0, 2.420, 2242.0000, 0.0000, 0.0000, 0, 0.0, ChunkStageGate::Always, 0, false, 0.000, 0.0 * kChunkModelMiB, 0.000, 0.0, 0.0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0},
-    {"report", 153.3056 * kChunkModelMiB, 0.0, 237.592, 101.0000, 0.0000, 0.0000, 0, 0.0, ChunkStageGate::Plot, 0, false, 0.000, 0.0 * kChunkModelMiB, 0.000, 0.0, 0.0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0},
-    {"stitch", 91.0481 * kChunkModelMiB, 0.0, 0.000, 337.0000, 0.0000, 0.0000, 0, 0.0, ChunkStageGate::Always, 0, false, 0.000, 0.0 * kChunkModelMiB, 0.000, 0.0, 0.0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0},
-    {"cell stats", 114.2300 * kChunkModelMiB, 0.0, 0.000, 127.5500, 0.0000, 0.0000, 0, 0.0, ChunkStageGate::Always, 0, false, 15.690, 0.0 * kChunkModelMiB, 0.000, 0.0, 0.0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0},
-    {"count matrices", 120.5855 * kChunkModelMiB, 0.0, 0.000, 80.0000, 0.0000, 0.0000, 0, 0.0, ChunkStageGate::Always, 0, false, 0.000, 0.0 * kChunkModelMiB, 0.000, 0.0, 0.0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0},
-    {"molecule table", 101.5700 * kChunkModelMiB, 0.0, 0.000, 0.0000, 0.0000, 0.0000, 0, 0.0, ChunkStageGate::Always, 0, false, 21.730, 0.0 * kChunkModelMiB, 0.000, 3.4000 * kChunkModelMiB, 0.0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0},
-    {"polygons", 114.2400 * kChunkModelMiB, 0.0, 0.000, 127.5800, 0.0000, 0.0000, 0, 0.0, ChunkStageGate::Always, 0, false, 15.690, 0.0 * kChunkModelMiB, 0.000, 0.0, 0.0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0},
-    {"merge: sections", 120.0000 * kChunkModelMiB, 0.0, 0.000, 390.0000, 0.0000, 0.0000, 0, 0.0, ChunkStageGate::MultiSection, 0, false, 0.000, 0.0 * kChunkModelMiB, 0.000, 0.0, 0.0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0},
-    {"far distances", 107.1700 * kChunkModelMiB, 0.0, 0.000, 0.0000, 0.0000, 0.0000, 0, 0.0, ChunkStageGate::MultiChunk, 0, false, 26.530, 0.0 * kChunkModelMiB, 0.000, 0.0, 0.0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0},
-    {"quantiles", 130.0419 * kChunkModelMiB, 0.0, 0.000, 0.0000, 0.0000, 0.0000, 0, 0.0, ChunkStageGate::Always, 0, false, 80.842, 0.0 * kChunkModelMiB, 0.000, 0.0, 0.0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0},
-    {"noise fit", 96.2518 * kChunkModelMiB, 0.0, 2.000, 0.0000, 0.0000, 0.0000, 0, 0.0, ChunkStageGate::Always, 0, false, 173.000, 0.0 * kChunkModelMiB, 0.000, 0.0, 0.0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 48.0, 8.0, 80.0, 17.5, 0.0, 20.0},
-    {"confidence", 95.8800 * kChunkModelMiB, 0.0, 0.000, 0.0000, 0.0000, 0.0000, 0, 0.0, ChunkStageGate::Always, 0, false, 88.820, 0.0 * kChunkModelMiB, 0.000, 0.0, 0.0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0},
-    {"initial cells", 108.0300 * kChunkModelMiB, 0.0, 0.000, 0.0000, 0.0000, 0.0000, 0, 0.0, ChunkStageGate::MultiChunk, 0, false, 46.270, 0.0 * kChunkModelMiB, 0.000, 0.0, 0.0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0},
-    {"MRF fit", 98.3300 * kChunkModelMiB, 0.0, 0.000, 0.0000, 0.0000, 18.4400, 0, 0.0, ChunkStageGate::MrfClustering, 3000, true, 202.000, 0.0 * kChunkModelMiB, 0.000, 0.0, 0.0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 50.0, 0.0, 88.0, 44.0},
-    {"NCV fit", 140.0230 * kChunkModelMiB, 0.0, 2.952, 292.5527, 0.0000, 20.3665, 0, 0.0, ChunkStageGate::NcvAny, 2500, false, 183.990, 34.0210 * kChunkModelMiB, 72.594, 0.000, 0.0000 * kChunkModelMiB, 0, 4406076, 197742, 10087419, 668445, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0},
-    {"NCV calibration", 110.1490 * kChunkModelMiB, 0.0, 0.000, 0.0000, 0.0000, 0.0000, 0, 0.0, ChunkStageGate::NcvFast, 0, false, 10.363, 0.0 * kChunkModelMiB, 0.000, 0.0, 0.0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0},
-    {"NCV colours", 97.1900 * kChunkModelMiB, 0.0, 0.000, 0.0000, 0.0000, 0.0000, 0, 0.0, ChunkStageGate::NcvFast, 0, false, 32.680, 0.0 * kChunkModelMiB, 0.000, 0.000, 90.840, 2000000, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0},
-    {"graph clustering", 0.0000 * kChunkModelMiB, 0.0, 3990.835, 0.0000, 0.0000, 336.6745, 0, 0.0, ChunkStageGate::GraphClustering, 3000, true, 0.000, 0.0 * kChunkModelMiB, 0.000, 0.0, 0.0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0},
+    {"store", 0.0971 * kChunkModelGiB, 2.420, 2242.0000, 0.0000, 0, ChunkStageGate::Always, 0, false, 0.000, 0.0 * kChunkModelMiB, 0.000, 0.0, 0.0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, ChunkStageRole::GlobalOutput, true, false},
+    {"report", 153.3056 * kChunkModelMiB, 237.592, 101.0000, 0.0000, 0, ChunkStageGate::Plot, 0, false, 0.000, 0.0 * kChunkModelMiB, 0.000, 0.0, 0.0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, ChunkStageRole::GlobalOutput, false, true},
+    {"stitch", 91.0481 * kChunkModelMiB, 0.000, 337.0000, 0.0000, 0, ChunkStageGate::Always, 0, false, 0.000, 0.0 * kChunkModelMiB, 0.000, 0.0, 0.0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, ChunkStageRole::GlobalOutput, false, false},
+    {"cell stats", 114.2300 * kChunkModelMiB, 0.000, 127.5500, 0.0000, 0, ChunkStageGate::Always, 0, false, 15.690, 0.0 * kChunkModelMiB, 0.000, 0.0, 0.0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, ChunkStageRole::GlobalOutput, false, false},
+    {"count matrices", 120.5855 * kChunkModelMiB, 0.000, 80.0000, 0.0000, 0, ChunkStageGate::Always, 0, false, 0.000, 0.0 * kChunkModelMiB, 0.000, 0.0, 0.0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, ChunkStageRole::GlobalOutput, false, false},
+    {"molecule table", 101.5700 * kChunkModelMiB, 0.000, 0.0000, 0.0000, 0, ChunkStageGate::Always, 0, false, 21.730, 0.0 * kChunkModelMiB, 0.000, 3.4000 * kChunkModelMiB, 0.0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, ChunkStageRole::GlobalOutput, false, false},
+    {"polygons", 114.2400 * kChunkModelMiB, 0.000, 127.5800, 0.0000, 0, ChunkStageGate::Always, 0, false, 15.690, 0.0 * kChunkModelMiB, 0.000, 0.0, 0.0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, ChunkStageRole::GlobalOutput, false, false},
+    {"merge: sections", 120.0000 * kChunkModelMiB, 0.000, 390.0000, 0.0000, 0, ChunkStageGate::MultiSection, 0, false, 0.000, 0.0 * kChunkModelMiB, 0.000, 0.0, 0.0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, ChunkStageRole::GlobalOutput, false, false},
+    {"far distances", 107.1700 * kChunkModelMiB, 0.000, 0.0000, 0.0000, 0, ChunkStageGate::MultiChunk, 0, false, 26.530, 0.0 * kChunkModelMiB, 0.000, 0.0, 0.0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, ChunkStageRole::SectionFit, false, false},
+    {"quantiles", 130.0419 * kChunkModelMiB, 0.000, 0.0000, 0.0000, 0, ChunkStageGate::Always, 0, false, 80.842, 0.0 * kChunkModelMiB, 0.000, 0.0, 0.0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, ChunkStageRole::SectionFit, false, false},
+    {"noise fit", 96.2518 * kChunkModelMiB, 2.000, 0.0000, 0.0000, 0, ChunkStageGate::Always, 0, false, 173.000, 0.0 * kChunkModelMiB, 0.000, 0.0, 0.0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 48.0, 8.0, 80.0, 17.5, 20.0, ChunkStageRole::EmFit, false, false},
+    {"confidence", 95.8800 * kChunkModelMiB, 0.000, 0.0000, 0.0000, 0, ChunkStageGate::Always, 0, false, 88.820, 0.0 * kChunkModelMiB, 0.000, 0.0, 0.0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, ChunkStageRole::SectionFit, false, false},
+    {"initial cells", 108.0300 * kChunkModelMiB, 0.000, 0.0000, 0.0000, 0, ChunkStageGate::MultiChunk, 0, false, 46.270, 0.0 * kChunkModelMiB, 0.000, 0.0, 0.0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, ChunkStageRole::SectionFit, false, false},
+    {"MRF fit", 98.3300 * kChunkModelMiB, 0.000, 0.0000, 18.4400, 0, ChunkStageGate::MrfClustering, 3000, true, 202.000, 0.0 * kChunkModelMiB, 0.000, 0.0, 0.0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 50.0, 0.0, 88.0, 44.0, 20.0, ChunkStageRole::EmFit, false, false},
+    {"NCV fit", 140.0230 * kChunkModelMiB, 2.952, 292.5527, 20.3665, 0, ChunkStageGate::NcvAny, 2500, false, 183.990, 34.0210 * kChunkModelMiB, 72.594, 0.000, 0.0000 * kChunkModelMiB, 0, 4406076, 197742, 10087419, 668445, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, ChunkStageRole::SectionFit, false, false},
+    {"NCV calibration", 110.1490 * kChunkModelMiB, 0.000, 0.0000, 0.0000, 0, ChunkStageGate::NcvFast, 0, false, 10.363, 0.0 * kChunkModelMiB, 0.000, 0.0, 0.0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, ChunkStageRole::SectionFit, false, false},
+    {"NCV colours", 97.1900 * kChunkModelMiB, 0.000, 0.0000, 0.0000, 0, ChunkStageGate::NcvFast, 0, false, 32.680, 0.0 * kChunkModelMiB, 0.000, 0.000, 90.840, 2000000, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, ChunkStageRole::SectionFit, false, false},
+    {"graph clustering", 0.0000 * kChunkModelMiB, 3990.835, 0.0000, 336.6745, 0, ChunkStageGate::GraphClustering, 3000, true, 0.000, 0.0 * kChunkModelMiB, 0.000, 0.0, 0.0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, ChunkStageRole::SectionFit, false, false},
 }};
 
-/// The prediction of one chunk, piece or the whole plan: its peak and the
+/// The prediction of one chunk, section or the whole plan: its peak and the
 /// stage that binds it.
 struct ChunkPeakInfo {
     std::int64_t bytes = 0;
     std::string stage;
 };
 /// The chunk plan's predicted peaks: every chunk's own per-chunk stages
-/// (`predict_chunk_peaks` fills each ChunkInfo's fields), every piece alone and
-/// the whole run (the largest chunk or a piece-wide stage).
+/// (`predict_chunk_peaks` fills each ChunkInfo's fields), every section alone and
+/// the whole run (the largest chunk or a section-wide stage).
 struct ChunkPlanPrediction {
     ChunkPeakInfo whole;
     ChunkPeakInfo largest_chunk;
-    std::vector<std::pair<int, ChunkPeakInfo>> sections;  ///< by component id
+    std::vector<std::pair<int, ChunkPeakInfo>> sections;  ///< by section id
+    /// The whole-run evaluation of every applicable section-wide stage (its
+    /// peak in bytes and its name), in the model table's order.
+    std::vector<ChunkPeakInfo> stages;
     const ChunkPeakInfo* section(int section) const;
 };
 
@@ -258,24 +271,19 @@ std::int64_t chunk_stage_peak_bytes(const ChunkStageModel& stage, std::int64_t r
                                     std::int64_t halo_rows = 0,
                                     std::int64_t chunks = 0,
                                     std::int64_t prior_labels = 0,
-                                    bool large_piece = false);
+                                    bool large_section = false);
 /// The fixed part of one stage's peak: its floor, the gene panel block, its
 /// base and its raster block (what it holds before the first row).
 double chunk_stage_fixed_bytes(const ChunkStageModel& stage, std::int64_t n_genes = 0,
                                bool has_prior = false, std::int64_t prior_labels = 0);
-/// The model of the named stage, per-chunk or piece-wide
+/// The model of the named stage, per-chunk or section-wide
 /// (std::invalid_argument for an unknown name).
 const ChunkStageModel& chunk_stage_model(const std::string& stage);
-/// True when the stage's option gate is open for these inputs and piece shape.
+/// True when the stage's option gate is open for these inputs and section shape.
 bool chunk_stage_gate_open(const ChunkStageModel& stage, const ChunkModelInputs& inputs,
                            bool multi_chunk_section, bool multi_section);
 /// Fill ChunkModelInputs from a run's options.
 ChunkModelInputs chunk_model_inputs(const RunOptions& opts, int n_genes, int n_dims, bool plot);
-/// The per-chunk stage with the largest predicted peak for a chunk of `rows`
-/// rows and `cells` initial cells in `dims` (0: ignore the dimension-specific
-/// rows and use the larger of the two phase-1 rows).
-const ChunkStageModel& chunk_peak_stage(std::int64_t rows, std::int64_t cells = 0, int dims = 0,
-                                        std::int64_t n_genes = 0);
 /// The applicable per-chunk stage with the largest predicted peak for `inputs`.
 const ChunkStageModel& chunk_peak_stage_for(std::int64_t rows, std::int64_t cells,
                                             const ChunkModelInputs& inputs,
@@ -285,6 +293,16 @@ const ChunkStageModel& chunk_peak_stage_for(std::int64_t rows, std::int64_t cell
 /// limit cannot hold even one row.
 std::int64_t report_sample_row_budget(double memory_limit_bytes, std::int64_t cells,
                                       std::int64_t n_genes = 0);
+
+/// The report sample stride for a plan whose sections hold `cells` initial cells:
+/// the report stage's model (its fixed block, its measured per-sample-row cost
+/// and its per-cell cost) against the memory limit. The stride is the number of
+/// rows one sample row stands for. Multi-section and multi-chunk plans cap the
+/// sample at kReportSampleCap; with `one_section_one_chunk` that cap does not
+/// apply and only the report model's budget decides.
+std::int64_t report_sample_stride_for(double memory_limit, std::int64_t core_molecules,
+                                      std::int64_t cells, std::int64_t n_genes = 0,
+                                      bool one_section_one_chunk = false);
 // ============================================================================
 // The EM loops' residency: the fill rule
 // ============================================================================
@@ -313,36 +331,6 @@ std::int64_t report_sample_row_budget(double memory_limit_bytes, std::int64_t ce
 // memory -- and two runs of the same plan choose the same residency on every
 // machine.
 
-/// The streamed working set of one EM loop: the bytes one streamed chunk needs
-/// on top of what the loop keeps resident, per row of the largest chunk (core
-/// plus halo rows).
-///
-/// The rows are fitted to the RSS traced during the EM iterations (not to the
-/// stage peaks, which include the one-time gene-pair block):
-/// - MRF chunk: the expanded graph image (37: the record blocks, the entry
-///   words and the weight slots), the core flags (1), the `.mrf` input (12),
-///   the probabilities (16 for four clusters) and the E-step's 16-bit
-///   neighbour copy (16);
-/// - noise chunk: the noise image (39), the distances (8), the core and prior
-///   bits (2), the prior floor (8), the two pdf rows (16), the updating ids (4)
-///   and the streamed posteriors (2).
-///
-/// The slopes traced on the 25.1 M crop at two chunk sizes (6.8 and 9.6 M
-/// rows) are 84.9 (MRF) and 77.9 (noise) B/row; the rows carry a 3 % margin
-/// for the kidney's 135 M-row chunks, which are not traced.
-struct ChunkEmStreamModel {
-    const char* stage;
-    double bytes_per_row;
-};
-inline constexpr std::array<ChunkEmStreamModel, 2> kChunkEmStreamModels = {{
-    {"EM streamed chunk (MRF)", 88.0},
-    {"EM streamed chunk (noise)", 80.0},
-}};
-
-/// The model of the named EM loop's streamed chunk (std::invalid_argument for
-/// an unknown name).
-const ChunkEmStreamModel& chunk_em_stream_model(const std::string& stage);
-
 /// The fixed part of the fits the fill rule keeps free on top of the streamed
 /// chunk: the process's base state and the loop's own scratch (the same 0.5 GiB
 /// the stage model's floors carry; measured 0.2-0.4 GiB during the iterations).
@@ -353,14 +341,14 @@ inline constexpr std::int64_t kChunkEmResidencyReserve = std::int64_t{512} << 20
 /// and the store tables/plan) and the allocator arenas the phase-1 chunks,
 /// quantiles and cache writes leave mapped. Traced at 0.38-0.42 GiB on the
 /// 120 M ovarian slide at the 55- and 67-chunk plans (2.9-3.1 B per planned
-/// core+halo row); small pieces (the E3 ladder) carry only a few MiB. The
+/// core+halo row); small sections (the E3 ladder) carry only a few MiB. The
 /// budget keeps it free like the reserve, and a streamed fit's peak charges
 /// it explicitly; a fully resident fit has no extra peak (its caches still
 /// fit the reduced budget).
 inline constexpr double kChunkEmRetainedBytesPerRow = 3.0;
 
 /// The retained baseline of a multi-chunk EM fit over `total_rows` (core +
-/// halo rows of the piece's chunks).
+/// halo rows of the section's chunks).
 inline std::int64_t chunk_em_retained_bytes(std::int64_t total_rows) {
     return total_rows > 0
         ? static_cast<std::int64_t>(std::llround(
@@ -402,7 +390,8 @@ struct ChunkEmLoopResidency {
     int resident_chunks = 0;
 };
 
-/// The fill rule for one EM loop. `stream` is the loop's streamed-chunk row,
+/// The fill rule for one EM loop. `stream_bytes_per_row` is the loop's
+/// streamed-chunk working set per row (the stage row's `em_working_bytes`),
 /// `largest_rows` the largest chunk's core + halo rows,
 /// `chunk_probability_bytes` the loop's probabilities per chunk (the MRF
 /// floats, or the noise posteriors), `chunk_resident_bytes` the bytes each
@@ -416,7 +405,7 @@ struct ChunkEmLoopResidency {
 /// `memory_limit_bytes <= 0` there is no budget: nothing is planned
 /// (`planned == false`) and the caller applies its own fallback.
 ChunkEmLoopResidency plan_chunk_em_residency(
-    std::int64_t memory_limit_bytes, const ChunkEmStreamModel& stream,
+    std::int64_t memory_limit_bytes, double stream_bytes_per_row,
     std::int64_t largest_rows, const std::vector<std::int64_t>& chunk_probability_bytes,
     const std::vector<std::int64_t>& chunk_resident_bytes,
     const std::vector<std::int64_t>& chunk_stream_bytes, int probabilities_mode = -1,
@@ -430,15 +419,10 @@ ChunkEmLoopResidency plan_chunk_em_residency(
 /// (plan_chunks).
 inline constexpr double kChunkHaloReserve = 0.20;
 
-/// The predicted peak of one chunk with `rows` core + halo rows and `cells`
-/// initial cells: the largest of its stages.
-std::int64_t chunk_peak_bytes(std::int64_t rows, std::int64_t cells = 0, int dims = 0,
-                              std::int64_t n_genes = 0);
 /// The largest number of (core + halo) rows a chunk may hold within
-/// `memory_limit_bytes` by every stage of the model above, when the piece has
+/// `memory_limit_bytes` by every stage of the model above, when the section has
 /// `cells_per_row` initial cells per core molecule. 0 when the limit does not
-/// cover a stage's fixed part and one row: no chunk fits it (a nonzero cap
-/// always has `chunk_peak_bytes(cap) <= memory_limit_bytes`).
+/// cover a stage's fixed part and one row: no chunk fits it.
 std::int64_t chunk_row_cap(double memory_limit_bytes, double cells_per_row = 0.0,
                            int dims = 0, std::int64_t n_genes = 0,
                            const ChunkModelInputs* inputs = nullptr);
@@ -464,10 +448,12 @@ ChunkMinMemoryLimit chunk_min_memory_limit(std::int64_t min_rows = 1,
                                            double cells_per_row = 0.0, int dims = 0,
                                            std::int64_t n_genes = 0,
                                            const ChunkModelInputs* inputs = nullptr);
-/// The smallest workable limit of one piece of `rows` molecules: the larger of
-/// the per-chunk minimum for a one-row chunk and the piece-wide stages' peaks
-/// of a whole-piece one-chunk plan (the same numbers `predict_chunk_peaks`
-/// predicts). `prior_labels` is the piece's plan's active prior label count.
+/// The smallest workable limit of one section of `rows` molecules: the larger of
+/// the per-chunk minimum for a one-row chunk and the section-wide stages' peaks
+/// for the section (the same numbers `predict_chunk_peaks` predicts; a cut
+/// section charges the streamed terms on its smallest one-row chunk, a
+/// one-chunk section on its rows). `prior_labels` is the plan's active prior
+/// label count.
 ChunkMinMemoryLimit chunk_min_memory_limit_for_section(
     std::int64_t rows, double cells_per_row, int dims, std::int64_t n_genes,
     std::int64_t prior_labels, const ChunkModelInputs& inputs);
@@ -475,7 +461,7 @@ ChunkMinMemoryLimit chunk_min_memory_limit_for_section(
 /// The budgets and geometry of the chunk plan.
 struct ChunkParams {
     /// Molecules in a chunk core (T): the hard cap of a chunk core. A
-    /// component with more molecules is chunked; a component with at most T
+    /// section with more molecules is chunked; a section with at most T
     /// runs as today.
     std::int64_t molecule_budget = 16'000'000;
     /// The soft target size of a chunk core in molecules: the plan aims at
@@ -489,13 +475,13 @@ struct ChunkParams {
     std::int64_t row_budget = 0;
     /// The halo h; < 0: kChunkHaloFactor x scale.
     double halo_um = -1.0;
-    /// Plan every component of the piece, whatever its mass: a component at or
+    /// Plan every section of the section, whatever its mass: a section at or
     /// below the budget becomes one chunk. A run that chunked a dataset uses
-    /// this so that its small pieces are written by the same path.
+    /// this so that its small sections are written by the same path.
     bool chunk_every_section = false;
     /// Components kept as one chunk even when the soft target would ask for
-    /// several: pieces at or below the core cap and cut pieces that run whole
-    /// for graph clustering. Empty leaves every component to the budget.
+    /// several: sections at or below the core cap and cut sections that run whole
+    /// for graph clustering. Empty leaves every section to the budget.
     std::vector<int> single_chunk_sections;
 };
 
@@ -512,7 +498,7 @@ inline constexpr double kChunkSoftTarget = 0.9;
 /// reported as too many molecules.
 inline constexpr double kChunkPriorCellMassFraction = 0.05;
 
-/// 16-unit mass and signal grids and the component of every bin. Row-major, x
+/// 16-unit mass and signal grids and the section of every bin. Row-major, x
 /// fastest; bin (i, j) is floor(x / bin_um) = origin_x + i.
 struct ChunkGrid {
     double bin_um = 16.0;
@@ -522,7 +508,7 @@ struct ChunkGrid {
     std::int64_t ny = 0;
     std::vector<std::int64_t> mass;       ///< all kept molecules per bin
     std::vector<std::int64_t> signal;     ///< masked molecules per bin
-    std::vector<std::int32_t> section;  ///< component of the bin; 0 outside
+    std::vector<std::int32_t> section;  ///< section of the bin; 0 outside
 
     std::int64_t n_bins() const { return nx * ny; }
     std::int64_t mass_at(std::int64_t i, std::int64_t j) const {
@@ -535,10 +521,10 @@ struct ChunkGrid {
         return section[static_cast<std::size_t>(j * nx + i)];
     }
     std::int64_t index_of(double x, double y) const;
-    /// The molecules of every component, indexed by component (0: outside).
+    /// The molecules of every section, indexed by section (0: outside).
     std::vector<std::int64_t> section_masses() const;
-    /// The occupied bounding box of every component in grid bins, half-open
-    /// (i1 <= i0 for a component without molecules), indexed by component.
+    /// The occupied bounding box of every section in grid bins, half-open
+    /// (i1 <= i0 for a section without molecules), indexed by section.
     struct Box {
         std::int64_t i0, j0, i1, j1;
     };
@@ -551,11 +537,11 @@ struct ChunkGrid {
 /// `ChunkPriorInput::bins` / `bin_counts`.
 struct ChunkPriorCell {
     int section = 0;
-    int prior_index = 0;  ///< index into the component table's prior_names
+    int prior_index = 0;  ///< index into the section table's prior_names
     std::int64_t molecules = 0;  ///< stored rows of the cell (gene filters on)
     double x_min = 0, x_max = 0, y_min = 0, y_max = 0;  ///< coordinate units
     double cx = 0, cy = 0;                              ///< centroid
-    bool crosses_sections = false;  ///< its label appears in two tissue pieces
+    bool crosses_sections = false;  ///< its label appears in two tissue sections
     bool bin_overflow = false;    ///< more than the inline bin list of the scan
     std::int64_t bin_begin = 0, bin_end = 0;
 
@@ -566,7 +552,7 @@ struct ChunkPriorCell {
     }
 };
 
-/// The prior cells of the chunked components, flattened.
+/// The prior cells of the chunked sections, flattened.
 struct ChunkPriorInput {
     std::vector<ChunkPriorCell> cells;
     std::vector<std::int32_t> bins;       ///< plan grid bin indices
@@ -580,7 +566,7 @@ enum class ChunkPriorStatus : std::uint8_t {
     Snapped = 0,
     TooLarge = 1,           ///< bounding-box diagonal above the cap
     TooManyMolecules = 2,   ///< above kChunkPriorCellMassFraction of the budget
-    CrossingSections = 3,     ///< the label appears in more than one tissue piece
+    CrossingSections = 3,     ///< the label appears in more than one tissue section
     NoMolecules = 4,        ///< no stored molecule after the gene filters
     NoChunk = 5,            ///< no chunk holds the centroid or most of its bins
     NotEvaluated = 6,       ///< snapping is off
@@ -612,7 +598,7 @@ struct ChunkPriorStats {
 /// One chunk of the plan.
 struct ChunkInfo {
     int id = 0;            ///< global 1..n_chunks
-    int section = 0;     ///< the tissue piece
+    int section = 0;     ///< the tissue section
     int local_id = 0;      ///< 1..n_chunks_of_component (depth-first)
     /// Stored molecules of the core after snapping (the grid mass of the
     /// territory when no prior cell is snapped); core_bins is the geometric
@@ -623,12 +609,12 @@ struct ChunkInfo {
     std::int64_t halo_bins = 0;
     double x_min = 0, x_max = 0, y_min = 0, y_max = 0;  ///< territory bbox, coordinate units
     std::int64_t predicted_peak_bytes = 0;  ///< filled by predict_chunk_peaks
-    std::int64_t predicted_cells_init = 0;  ///< the chunk's share of the piece's cells
+    std::int64_t predicted_cells_init = 0;  ///< the chunk's share of the section's cells
     const char* predicted_binding_stage = nullptr;  ///< the stage of the peak
 };
 
 /// The chunk label grid: one label per 16-unit bin (0 outside the chunked
-/// components). Like ComponentMap, a coordinate outside the grid maps to the
+/// sections). Like SectionMap, a coordinate outside the grid maps to the
 /// nearest edge bin.
 class ChunkMap {
 public:
@@ -643,6 +629,7 @@ public:
     int chunk_of(double x, double y) const;
     std::string to_json() const;
     static ChunkMap from_json(const std::string& text);
+    static ChunkMap from_json(const nlohmann::json& j);
     bool operator==(const ChunkMap& other) const;
 };
 
@@ -684,20 +671,20 @@ struct ChunkPlan {
     /// core + halo exceeded `params.row_budget`, and the number of rounds.
     int split_chunks = 0;
     int split_rounds = 0;
-    /// The prior cells of the piece and their snapped chunks (empty without a
+    /// The prior cells of the section and their snapped chunks (empty without a
     /// prior or with the snapping switched off).
     std::vector<ChunkPriorCellResult> prior_results;
     ChunkPriorStats prior_stats;
 
-    std::int64_t chunked_molecules() const;          ///< the chunked components
+    std::int64_t chunked_molecules() const;          ///< the chunked sections
     std::int64_t largest_chunk_molecules() const;    ///< core + halo
     std::size_t n_chunks_of_section(int section) const;
 };
 
-/// Plan the chunks of every component that holds more than
-/// `params.molecule_budget` molecules (every component with
-/// `chunk_every_component`). `grid.component` must assign every bin to a
-/// component (0 only outside the detection); the grid's bin is kChunkBinUm. The
+/// Plan the chunks of every section that holds more than
+/// `params.molecule_budget` molecules (every section with
+/// `chunk_every_section`). `grid.section` must assign every bin to a
+/// section (0 only outside the detection); the grid's bin is kChunkBinUm. The
 /// halo needs a scale: pass `params.halo_um >= 0` or the resolved scale in
 /// `scale`.
 ChunkPlan plan_chunks(const ChunkGrid& grid, const ChunkParams& params, double scale,
@@ -724,14 +711,10 @@ private:
     int radius_ = 0;
 };
 
-/// True when the point (x, y) is within `halo_um` of a core source of `chunk`
-/// (the tests' form of ChunkHaloProbe::chunks_near).
-bool chunk_halo_contains(const ChunkPlan& plan, int chunk, double x, double y);
-
 /// Fill `predicted_peak_bytes`, `predicted_cells_init` and
-/// `predicted_binding_stage` of every chunk (its share of the piece's initial
+/// `predicted_binding_stage` of every chunk (its share of the section's initial
 /// cells and its largest per-chunk stage), and return the predicted peaks of
-/// every piece and of the whole plan (the largest chunk or a piece-wide stage
+/// every section and of the whole plan (the largest chunk or a section-wide stage
 /// enabled by `inputs`). `memory_limit_bytes` sets the report sample for the
 /// report stage.
 ChunkPlanPrediction predict_chunk_peaks(ChunkPlan& plan, const ChunkModelInputs& inputs,
@@ -740,12 +723,12 @@ ChunkPlanPrediction predict_chunk_peaks(ChunkPlan& plan, const ChunkModelInputs&
 
 /// Build the 16-unit plan grid from the detection: mass from the 16-unit density
 /// grid of the same pass, signal from the detection's masked grid (computed
-/// once by detect_components), component from the detection map.
+/// once by detect_components), section from the detection map.
 ChunkGrid chunk_grid_from_detection(const DensityGrid& density16,
                                     const SectionDetection& detection);
 
 // ============================================================================
-// Component tables of a chunked run
+// Section tables of a chunked run
 // ============================================================================
 
 /// The prior-table geometry the tables pass accumulates for the snapping: the
@@ -761,8 +744,8 @@ struct ChunkPriorGeometry {
     std::vector<std::uint8_t> bin_overflow;
 };
 
-/// The gene and prior tables of one chunked component, exactly as the
-/// monolith loader would build them from the component's rows.
+/// The gene and prior tables of one chunked section, exactly as the
+/// monolith loader would build them from the section's rows.
 struct ChunkSectionTable {
     int section = 0;
     std::vector<std::string> gene_names;   ///< sorted; gene id = index + 1
@@ -779,7 +762,7 @@ struct ChunkSectionTable {
     /// label ids). `prior_values` is parallel to `prior_names` then.
     bool labels_are_values = false;
     std::vector<int> prior_values;
-    /// The saved bounds of the piece's stored molecules, for the store pass's
+    /// The saved bounds of the section's stored molecules, for the store pass's
     /// label query of an image or boundary prior.
     PriorImageWindow image_window;
     PriorBounds prior_bounds;
@@ -787,7 +770,7 @@ struct ChunkSectionTable {
     ChunkPriorGeometry prior_geometry;
     bool prior_geometry_set = false;
     /// Parallel to prior_names, filled by the run: 1 when the label appears in
-    /// two or more tissue pieces.
+    /// two or more tissue sections.
     std::vector<std::uint8_t> prior_crosses_sections;
     double scale = -1;
     double scale_std = -1;
@@ -801,7 +784,7 @@ struct ChunkTableResult {
     bool input_has_confidence = false;
     bool input_has_cluster = false;
     std::int64_t n_rows = 0;  ///< data rows of the input
-    /// Rows of the chunked pieces with no assigned prior label (only counted
+    /// Rows of the chunked sections with no assigned prior label (only counted
     /// when the scan asks for the prior-cell geometry).
     std::int64_t unassigned_prior_rows = 0;
     /// Passes over the input this scan needed: 1 when the first pass saw
@@ -828,7 +811,7 @@ struct ChunkScanSpec {
     double table_scale = -1;  ///< an explicit scale (not estimated)
     bool need_prior_counts = true;
     /// Accumulate the exact stored rows, boxes and bins of every prior cell
-    /// (`ChunkComponentTable::prior_geometry`); needs `plan_grid`.
+    /// (`ChunkSectionTable::prior_geometry`); needs `plan_grid`.
     bool need_prior_cells = false;
     /// The run writes the expected-count layer (the store's free-space check
     /// counts the `.seg` expected block).
@@ -840,20 +823,20 @@ struct ChunkScanSpec {
     std::int64_t memory_limit_bytes = 0;
 };
 
-/// The gene tables of the chunked components and, when needed, the prior
+/// The gene tables of the chunked sections and, when needed, the prior
 /// labels, counts, scale and prior-cell geometry, in streaming passes over the
 /// input. A column prior takes one pass, plus a second when
 /// `--min-molecules-per-gene` drops rows (the kept-gene prior counts and
 /// geometry are then the stored rows'). A boundary prior is labelled and
 /// counted in the first pass (rows of genes below the threshold are held until
 /// the gene reaches it). An image prior takes the census/bounds pass and one
-/// label pass per batch of piece windows that fits the window budget
+/// label pass per batch of section windows that fits the window budget
 /// (`ChunkTableResult::passes`).
 ChunkTableResult scan_chunk_tables(const ChunkScanSpec& spec);
 
 /// Flatten the prior geometry of the scanned tables into the planner's input.
-/// A label that appears in more than one tissue piece is marked ineligible (its
-/// `prior_crosses_pieces` is set); the caller must have asked the scan for
+/// A label that appears in more than one tissue section is marked ineligible (its
+/// `prior_crosses_sections` is set); the caller must have asked the scan for
 /// `need_prior_cells`. `unassigned_molecules` is the scan's count of rows with
 /// no assigned prior label.
 ChunkPriorInput collect_chunk_prior_cells(std::vector<ChunkSectionTable>& tables,
@@ -884,10 +867,10 @@ struct ChunkStoreChunk {
     BBox box;
 };
 
-/// One component of the store and its whole-piece gene table.
+/// One section of the store and its whole-section gene table.
 struct ChunkStoreSection {
     int id = 0;
-    std::int64_t n_molecules = 0;  ///< all molecules of the component
+    std::int64_t n_molecules = 0;  ///< all molecules of the section
     std::vector<std::string> gene_names;
     std::vector<std::int64_t> gene_counts;
     double scale = -1;
@@ -901,7 +884,7 @@ struct ChunkStoreMeta {
     std::int32_t format_version = 1;
     double halo_um = 0;
     std::int32_t flags = 0;
-    bool is_3d = false;         ///< at least one component keeps z
+    bool is_3d = false;         ///< at least one section keeps z
     std::int32_t record_bytes = 0;
     std::int64_t n_molecules = 0;   ///< stored rows (core + halo)
     std::int64_t n_input_rows = 0;  ///< rows of the input table
@@ -909,9 +892,8 @@ struct ChunkStoreMeta {
     ChunkMap map;
     std::vector<ChunkStoreSection> sections;
     std::vector<ChunkStoreChunk> chunks;
-    /// The box of the stored core molecules (all pieces and per piece); not
-    /// written to chunks.json, filled by the store pass or by
-    /// compute_chunk_store_bounds() when a store is reused.
+    /// The box of the stored core molecules (all sections and per section),
+    /// written to chunks.json and read back with a reused store.
     MoleculeBox molecule_bounds;
     std::vector<MoleculeBox> section_bounds;
 };
@@ -925,11 +907,6 @@ ChunkStoreMeta write_chunk_store(const ChunkPlan& plan, const ChunkScanSpec& spe
                                  const ChunkTableResult& tables, const std::string& dir,
                                  std::int64_t buffer_rows = 4096,
                                  std::int64_t max_buffered_rows = 1'000'000);
-
-/// Fill the molecule boxes of `meta` from the stored core rows of `dir` (a
-/// reused store carries no boxes): the exact bounding boxes of the monolith's
-/// loaded molecules.
-void compute_chunk_store_bounds(const std::string& dir, ChunkStoreMeta* meta);
 
 /// Fingerprint of the input files (the path, size and modification time of the
 /// input, or of every regular file under it, and of an image or boundary prior
@@ -994,7 +971,7 @@ struct ChunkRecordLayout {
 };
 
 /// A streaming reader of one `chunk-<id>.mol` file: the records are in the
-/// store's row order (input row order within the piece), the memory is one
+/// store's row order (input row order within the section), the memory is one
 /// block of records (about 1 MiB). Created by the store (ChunkStore::rows):
 /// the layout and the row count are chunks.json's, the file holds the records
 /// only and its size is checked when the stream opens.
@@ -1032,10 +1009,9 @@ void ensure_scratch_space(const std::string& dir, std::int64_t need_bytes,
 /// Bytes a chunked run writes under `--chunk-scratch`: the `.mol` store
 /// (`rows` x `record_bytes`), the phase-1 `.nbr` files (17 B per row and per
 /// edge), the per-row intermediates of the fits and the segmentation
-/// (confidence, MRF input, probabilities, labels: 40 B per row) and the
-/// finalisation fragments
-/// (expected counts, counts, cells: 20 B per row with the expected counts
-/// on, a few bytes without). The rows are every core and halo row of the
+/// (confidence, MRF input, labels: 24 B per row; `.seg`: 32 B per row plus 13 B
+/// when the expected counts are on) and the finalisation fragments
+/// (`.fin`: 4 B per row). The rows are every core and halo row of the
 /// plan's conservative grid halo, so the free-space check before the store,
 /// the dry run and the chunk report quote the same number.
 std::int64_t estimated_scratch_bytes(const ChunkPlan& plan, std::int64_t record_bytes,
@@ -1053,24 +1029,9 @@ std::string chunk_prior_cells_summary(const ChunkPlan& plan);
 /// A readable table of the plan for the log and --dry-run: the chunks, their
 /// predicted initial cells, the predicted peak and the stage that binds it.
 std::vector<std::string> format_chunk_table(const ChunkPlan& plan);
-/// The predicted peaks of the piece-wide stages that apply to `inputs` for
-/// `core_molecules` core rows, `cells` cells and a report sample of
-/// `sample_rows` rows, with the binding one named. `prior_labels` is the
-/// plan's prior-label count, which the store's tables are held per (STORE-15);
-/// negative charges the store per `cells` instead. `multi_chunk_piece` and
-/// `multi_piece` open the multi-chunk and merge stages.
-std::string chunk_section_wide_summary(std::int64_t core_molecules, std::int64_t cells,
-                                     std::int64_t sample_rows,
-                                     const ChunkModelInputs& inputs,
-                                     std::int64_t prior_labels = -1,
-                                     bool multi_chunk_section = false,
-                                     bool multi_section = false,
-                                     std::int64_t largest_chunk_rows = -1,
-                                     std::int64_t halo_rows = 0,
-                                     std::int64_t chunks = 1);
-/// The dry run's residency plan of one chunked piece: the same fill rule, with
+/// The dry run's residency plan of one chunked section: the same fill rule, with
 /// the EM files' bytes per row from the model because the files do not exist
-/// yet. `component` selects a tissue piece (0: every chunk of the plan).
+/// yet. `section` selects a tissue section (0: every chunk of the plan).
 /// `n_clusters` sizes the MRF probabilities. Empty when there is no limit.
 struct ChunkEmResidencyPlan {
     std::int64_t largest_rows = 0;
@@ -1079,22 +1040,24 @@ struct ChunkEmResidencyPlan {
     ChunkEmLoopResidency noise;
 };
 ChunkEmResidencyPlan chunk_em_residency_plan(const ChunkPlan& plan, int section,
-                                             int n_clusters, std::int64_t memory_limit_bytes);
+                                             int n_clusters, std::int64_t memory_limit_bytes,
+                                             bool has_prior = false);
 
-/// The dry run's lines for the plan's pieces: one line per EM loop and piece
+/// The dry run's lines for the plan's sections: one line per EM loop and section
 /// (empty without a limit).
 std::vector<std::string> format_chunk_em_residency(const ChunkPlan& plan, int n_clusters,
-                                                   std::int64_t memory_limit_bytes);
+                                                   std::int64_t memory_limit_bytes,
+                                                   bool has_prior = false);
 
 /// A one-line summary ("78 chunks for 1.08e9 molecules, 8.0-16.0M per core...").
 std::string chunk_summary(const ChunkPlan& plan);
-/// The chunk block of components.json (empty when the plan has no chunks).
+/// The chunk block of sections.json (empty when the plan has no chunks).
 std::string chunks_json(const ChunkPlan& plan);
 
-/// The chunks block of run_info.json: the budget, the halo and, per piece, the
+/// The chunks block of run_info.json: the budget, the halo and, per section, the
 /// chunks (with the store's measured rows when `store` is given).
 std::string chunks_run_info_json(const ChunkPlan& plan, const ChunkStoreMeta* store = nullptr);
-/// components.png with the chunk borders and ids (the same image as
+/// sections.png with the chunk borders and ids (the same image as
 /// components_png without a plan).
 std::vector<std::uint8_t> chunks_png(const SectionDetection& det, const ChunkPlan& plan);
 
