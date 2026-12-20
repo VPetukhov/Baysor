@@ -57,9 +57,6 @@ struct ChunkNcvFitResult {
     double anchors_seconds = 0.0;
     double basis_seconds = 0.0;
     double colour_seconds = 0.0;
-    /// The fast colours' calibration rounds over the chunks' graphs (0 for
-    /// the full colours); part of `seconds`.
-    double calibration_seconds = 0.0;
     double seconds = 0.0;
     bool usable = false;
 };
@@ -74,12 +71,6 @@ ChunkNcvFitResult fit_chunk_ncv_model(const std::string& dir, int section,
                                       const std::vector<std::string>& gene_names,
                                       const ChunkNcvOptions& options,
                                       const NcvBasisModel* shared_basis = nullptr);
-
-/// The fast colours' calibration of T, which fit_chunk_ncv_model() runs
-/// within its passes: checks that `model` has it and returns 0 seconds.
-double calibrate_chunk_ncv_fast(const std::string& dir, int section,
-                                const std::vector<ChunkPhase1Info>& phase1,
-                                const ChunkNcvOptions& options, NcvColorModel& model);
 
 // ============================================================================
 // Fast colours of a chunked piece (--ncv-method fast)

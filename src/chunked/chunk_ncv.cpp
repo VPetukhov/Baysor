@@ -165,14 +165,11 @@ ChunkNcvFitResult fit_chunk_ncv_model(const std::string& dir, int section,
         }
     };
 
+    // A shared basis exists only for graph clustering, whose section is one
+    // chunk.
     if (!options.fast && shared_full) {
         // The graph clustering's NCV model (one chunk): its basis anchors,
         // gene vectors and distance floor are the monolith's colour basis.
-        if (phase1.size() != 1) {
-            throw std::runtime_error(
-                "chunk ncv: a shared clustering basis needs one chunk (section " +
-                std::to_string(section) + ")");
-        }
         const auto t_basis = clock_type::now();
         ChunkProcessingRows rows = load_chunk_processing_rows(store, dir, phase1.front().chunk_id,
                                  /*processing_order=*/true);
@@ -348,7 +345,6 @@ ChunkNcvFitResult fit_chunk_ncv_model(const std::string& dir, int section,
         model.fast_graph_spread = cal.graph_spread;
         model.fast_calibration_molecules = cal.sample_size;
         result.colour_seconds = seconds_since(t_coords);
-        result.calibration_seconds = calibration_seconds;
         result.usable = model.usable();
         result.model = std::move(model);
         result.seconds = seconds_since(t_all);
@@ -377,18 +373,6 @@ ChunkNcvFitResult fit_chunk_ncv_model(const std::string& dir, int section,
         // monolith's `fast_ncv_colors()` with its shared NCV basis.
         if (monolith_log)
             spdlog::info("NCV colours (fast): using the gene vectors of the molecule clustering.");
-        static const std::vector<std::int64_t> kNoIds;
-        for (const auto& info : phase1) {
-            if (one_chunk) break;
-            const std::size_t ci = static_cast<std::size_t>(&info - phase1.data());
-            if (!calibration_selected[ci]) continue;
-            ChunkProcessingRows rows = load_chunk_processing_rows(store, dir, info.chunk_id, /*processing_order=*/true);
-            const std::vector<std::int64_t> ids = core_ids(rows);
-            if (ids.empty()) continue;
-            const Eigen::MatrixXd pos = rows.data.position_matrix();
-            curve.target_sum += fast_ncv_target_spread_sum(
-                pos, calibration_sample(ids, calibration_core), spatial_k, distance_floor);
-        }
         result.n_anchors = static_cast<int>(shared_basis->basis_ids.size());
         result.n_candidates = static_cast<std::int64_t>(result.n_anchors);
         result.anchors_seconds = seconds_since(t_anchor) - calibration_seconds;
@@ -843,14 +827,6 @@ ChunkNcvColorsResult apply_chunk_ncv_colors(const std::string& dir, int section,
 
     result.seconds = seconds_since(t0);
     return result;
-}
-
-double calibrate_chunk_ncv_fast(const std::string&, int, const std::vector<ChunkPhase1Info>&,
-                                const ChunkNcvOptions&, NcvColorModel& model) {
-    if (!model.fast || model.fast_rounds <= 0) {
-        throw std::invalid_argument("chunk ncv: the fast colour model has no calibrated T");
-    }
-    return 0.0;
 }
 
 }  // namespace baysor

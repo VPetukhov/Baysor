@@ -4236,24 +4236,10 @@ ChunkSectionFit fit_chunk_section(const std::string& dir, int section,
             ncv_opts.log = opts.log;
             ChunkNcvFitResult ncv;
             {
-                // The stage ends before the calibration starts: a nested stage
-                // would reset the peak this one reports.
                 const MemoryStage ncv_stage("ncv fit", section, 0, largest_rows);
                 ncv = fit_chunk_ncv_model(
                     dir, section, phase1, inputs.gene_names, ncv_opts,
                     clustering_projected ? &clustering_projected->basis : nullptr);
-            }
-            if (ncv.usable && ncv.model.fast) {
-                // The fast colours' calibration over the chunks' graphs: its own
-                // stage, because it holds the rows and the graph of one chunk at
-                // a time on top of the fit's blocks.
-                {
-                    const MemoryStage cal_stage("ncv calibration", section, 0, largest_rows);
-                    ncv.calibration_seconds =
-                        calibrate_chunk_ncv_fast(dir, section, phase1, ncv_opts, ncv.model);
-                }
-                ncv.seconds += ncv.calibration_seconds;
-                ncv.usable = ncv.model.usable();
             }
             run_control::test_fail_point("ncv");
             out.ncv_seconds += ncv.seconds;

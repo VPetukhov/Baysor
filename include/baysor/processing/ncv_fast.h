@@ -98,40 +98,12 @@ struct FastNcvCalibrationCurve {
 
 /// The target spread of the molecules `sample` (indices into pos, dims x n):
 /// the sum over the sample of sum(w d^2) / sum(w) over the k nearest neighbours
-/// (self included), w = 1/max(d, dist_floor). `fast_ncv_calibration_target`
-/// uses it on an even sample of the position matrix.
+/// (self included), w = 1/max(d, dist_floor).
 double fast_ncv_target_spread_sum(
     const Eigen::MatrixXd& pos,
     const std::vector<std::int64_t>& sample,
     int k_neighbors,
     double dist_floor
-);
-
-/// First half of the calibration, on the position matrix (dims x n): the
-/// target spread, the mean over `sample_size` evenly spaced molecules of
-/// sum(w d^2) / sum(w) over their k nearest neighbours (self included),
-/// w = 1/max(d, dist_floor). The caller may release `pos` afterwards.
-FastNcvCalibration fast_ncv_calibration_target(
-    const Eigen::MatrixXd& pos,
-    int k_neighbors,
-    double dist_floor,
-    std::int64_t sample_size = kFastNcvCalibrationSample
-);
-
-/// Second half: the smallest T <= max_rounds at which the averaging's mean
-/// spatial variance Var_T(i) = avg_T(|p|^2) - |avg_T(p)|^2 over the sample
-/// of `cal` reaches cal.target_spread; T = 1 with `overshoot` when one round
-/// exceeds twice the target. The moments are propagated in float in each
-/// molecule's own frame (avg_T(p) - p_i and avg_T(|p - p_i|^2)), which is
-/// exact and keeps the precision on whole slides; positions are read from
-/// x, y and z (z empty in 2D). Deterministic at any thread count.
-void calibrate_fast_ncv_rounds(
-    const MoleculeGraph& graph,
-    const std::vector<double>& x,
-    const std::vector<double>& y,
-    const std::vector<double>& z,
-    FastNcvCalibration& cal,
-    int max_rounds = kFastNcvMaxRounds
 );
 
 /// The same rounds over one graph of a chunked piece: the per-round spread
@@ -237,31 +209,19 @@ double fast_ncv_outside_gamut_share(const Eigen::MatrixXd& lab);
 
 struct MoleculeData;
 
-/// The fast colours of every molecule of `data` (`run`, `preview`), in its
-/// molecule order: the gene vectors (graph clustering's basis when it has the
-/// gene neighbourhood `k_neighbors`, otherwise a basis fit on the pair budget's
-/// anchors), the gene coordinates, the calibration of T, T rounds of averaging
-/// over `graph` and the Lab map. `pos` is the position matrix of `data`,
-/// released on the way. Without a `graph`, the segmentation graph is built here
-/// from `pos` (the global generator's state is kept) and released before the
-/// Lab map.
-template<class IdxT>
+/// The fast colours of every molecule of `data` (`preview`), in its molecule
+/// order: the gene vectors from a basis fit on the pair budget's anchors, the
+/// gene coordinates, the calibration of T, T rounds of averaging over `graph`
+/// and the Lab map. `pos` is the position matrix of `data`, released on the
+/// way; `graph` is the molecule graph.
 std::vector<std::uint32_t> fast_ncv_colors(
     const MoleculeData& data,
     Eigen::MatrixXd pos,
     int k_neighbors,
-    const NcvBasisModel* shared_basis,
-    const MoleculeGraph* graph
+    const MoleculeGraph& graph
 );
 
 /// Number of molecules per gene (index g - 1 for gene g).
 std::vector<std::int64_t> gene_molecule_counts(const std::vector<int>& genes, int n_genes);
-
-extern template std::vector<std::uint32_t> fast_ncv_colors<NarrowMoleculeIndex>(
-    const MoleculeData&, Eigen::MatrixXd, int, const NcvBasisModel*,
-    const MoleculeGraph*);
-extern template std::vector<std::uint32_t> fast_ncv_colors<WideMoleculeIndex>(
-    const MoleculeData&, Eigen::MatrixXd, int, const NcvBasisModel*,
-    const MoleculeGraph*);
 
 } // namespace baysor
