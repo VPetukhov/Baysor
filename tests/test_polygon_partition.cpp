@@ -366,11 +366,14 @@ TEST(PolygonPartition, StrictKeepsCompactCellsMoleculesInside) {
 TEST(PolygonPartition, SizeGuardRejectsWhatThe32BitIdsCannotHold) {
     constexpr std::int64_t k_max = std::numeric_limits<int>::max();
     EXPECT_NO_THROW(baysor::detail::check_partition_polygon_size(1000000, 2000000));
-    EXPECT_NO_THROW(baysor::detail::check_partition_polygon_size(k_max, k_max / 6));
-    // One molecule more than a 32-bit vertex id holds, before any face exists.
-    EXPECT_THROW(baysor::detail::check_partition_polygon_size(k_max + 1, 0), std::length_error);
-    // One triangle more than the adjacency offsets can hold (what a 358 M
-    // molecule call reaches after the triangulation).
+    EXPECT_NO_THROW(baysor::detail::check_partition_polygon_size(k_max / 12, k_max / 6));
+    // One molecule more than the 2-triangle-per-molecule bound holds, checked
+    // before the triangulation runs (even before any face exists).
+    EXPECT_THROW(baysor::detail::check_partition_polygon_size(k_max / 12 + 1, 0),
+                 std::length_error);
+    EXPECT_THROW(baysor::detail::check_partition_polygon_size(k_max / 12 + 1, 2 * (k_max / 12 + 1)),
+                 std::length_error);
+    // One triangle more than the adjacency offsets can hold.
     EXPECT_THROW(baysor::detail::check_partition_polygon_size(1000000, k_max / 6 + 1), std::length_error);
 }
 
