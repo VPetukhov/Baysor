@@ -162,8 +162,8 @@ InitialParams<N> cell_centers_uniformly(
     n_clusters = static_cast<int>(std::min<std::int64_t>(n_clusters, n_mols));
 
     // Select n_clusters initial centers evenly-spaced in coordinate-sum order,
-    // unless the caller gives the centers (a chunk of a piece takes the
-    // piece's own selection).
+    // unless the caller gives the centers (a chunk of a section takes the
+    // section's own selection).
     auto center_ids = fixed_center_ids != nullptr
         ? *fixed_center_ids
         : select_ids_uniformly(pos_data, n_clusters, confidences);

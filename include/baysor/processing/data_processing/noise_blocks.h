@@ -2,18 +2,18 @@
 
 // The noise model's EM over a list of blocks.
 //
-// `fit_noise_probabilities()` is the one-block case: a tissue piece whose
-// molecules are in memory. A chunked piece fits the same model over its
+// `fit_noise_probabilities()` is the one-block case: a whole section whose
+// molecules are in memory. A chunked section fits the same model over its
 // chunks (notes/limited-memory/design.md §3.4): one EM iteration loads a
 // chunk's distances, its unfiltered neighbour graph and its probabilities,
 // sweeps the chunk in place with the current parameters and the global class
 // sizes, saves the probabilities, and adds the core molecules' weighted sums
 // to one global M-step. A chunk's core and halo are both swept, so its core
-// sees the same up-to-date neighbours as in a monolith's sweep; halo molecules
-// repeat the sweep without contributing to the M-step.
+// sees the same up-to-date neighbours as a full sweep; halo molecules repeat
+// the sweep without contributing to the M-step.
 //
 // The fit calls NoiseFitBlock::load() before it touches a block and
-// release() after it, so only one block's arrays are live, whatever the piece.
+// release() after it, so only one block's arrays are live, whatever the section.
 // The posteriors of every block stay in memory (2 B/row). The result does not
 // depend on whether a block's graph and distances are resident (a block's
 // load() may read a compact cache or hand out resident arrays).
@@ -26,7 +26,7 @@
 //
 // It also does not depend on the thread count: the class sizes and the
 // M-step sums are accumulated block by block, row by row, in a fixed order,
-// for the one-block fit and for a streamed piece alike.
+// for the one-block fit and for a streamed section alike.
 
 #include "baysor/processing/global_params.h"
 #include "baysor/processing/models/molecule_graph.h"
@@ -61,7 +61,7 @@ struct NoiseLoadBuffers {
     bool has_compact_graph() const { return graph.n > 0; }
 };
 
-/// One block of the noise fit: one chunk's molecules, or the whole piece in
+/// One block of the noise fit: one chunk's molecules, or the whole section in
 /// the one-block case.
 class NoiseFitBlock {
 public:
@@ -131,10 +131,10 @@ struct BlockNoiseFitOptions {
     double tolerance = 0.005;
     bool verbose = false;
     /// Log one info line per EM iteration (the chunked fit sets this from the
-    /// run; the one-block monolith path keeps its historical log).
+    /// run; the one-block path leaves it off).
     bool log = false;
     /// The exact 10 % and 90 % quantiles of the distances of the whole fit
-    /// (the piece's histogram refinement). `fit_noise_probabilities()` passes
+    /// (the section's histogram refinement). `fit_noise_probabilities()` passes
     /// its own; a block list has no other way to know them.
     double q10 = 0.0;
     double q90 = 0.0;
@@ -143,7 +143,7 @@ struct BlockNoiseFitOptions {
 struct BlockNoiseFitResult {
     /// The fitted model. `signal_count` and `molecule_count` are the sums over
     /// the fit's molecules (every molecule once: the core molecules of all
-    /// blocks), as the monolith's fit has them.
+    /// blocks), as the one-block fit has them.
     NoiseParams params;
     /// The convergence trace: the largest relative parameter change of every
     /// iteration that ran.

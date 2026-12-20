@@ -71,7 +71,7 @@ void canonicalize_polygon(Eigen::MatrixXd& p) {
     p.swap(out);
 }
 
-// Positive labels shifted so the smallest is 1 (chunk ids are the piece's).
+// Positive labels shifted so the smallest is 1 (chunk ids are the section's).
 struct LabelSpace {
     std::vector<int> shifted;
     const std::vector<int>* labels = nullptr;
@@ -171,8 +171,8 @@ Eigen::MatrixXd subset_top2_columns(const Eigen::MatrixXd& mat, const std::vecto
 //   outer molecules.
 // - For drawing only, the vertex labels may pass a majority filter first, so
 //   boundaries do not zigzag around single molecules of the neighbour.
-// - Each cell keeps the outer boundary of its piece with most molecules;
-//   holes are filled. A hole that holds another cell is first opened to the
+// - Each cell keeps the outer boundary of its largest region; holes are
+//   filled. A hole that holds another cell is first opened to the
 //   outside by turning a shortest corridor of the cell's vertices into
 //   background, so the filled polygon cannot cover the other cell.
 // - Smoothing never leaves the triangles a boundary runs through: crossing
@@ -1291,7 +1291,7 @@ struct CellTrace {
         return rings;
     }
 
-    // The piece with most molecules; its outer boundary encloses the others,
+    // The region with most molecules; its outer boundary encloses the others,
     // so it is its largest ring. Holes without other cells are filled by
     // keeping the outer boundary only.
     int outer_ring(int cid, const std::vector<Ring>& rings, int& best_root) const {
@@ -1406,7 +1406,7 @@ CellBoundaries trace_cells(const Mesh& mesh, const Partition& part, int max_labe
     const int n_vert = static_cast<int>(mesh.pts.size());
     const int n_edges = static_cast<int>(part.eu.size());
 
-    // Connected pieces of every cell: vertices joined by same-label edges.
+    // Connected parts of every cell: vertices joined by same-label edges.
     UnionFind uf(n_vert);
     for (const auto& tr : mesh.tri) {
         for (int i = 0; i < 3; ++i) {
@@ -1465,7 +1465,7 @@ CellBoundaries trace_cells(const Mesh& mesh, const Partition& part, int max_labe
         std::vector<Ring> rings = trace.cell_rings(cid);
         int best_root = -1;
         const int outer = trace.outer_ring(cid, rings, best_root);
-        if (outer < 0) return; // GCOVR_EXCL_LINE: every piece has a boundary
+        if (outer < 0) return; // GCOVR_EXCL_LINE: every cell has a boundary
         for (int r = 0; r < static_cast<int>(rings.size()); ++r) {
             if (!cut_corridors || r == outer || rings[static_cast<std::size_t>(r)].root != best_root) continue;
             trace.hole_corridor(cid, r, outer, rings, corridors[static_cast<std::size_t>(cid - 1)]);

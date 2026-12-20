@@ -65,9 +65,9 @@ MoleculeOrderGrid molecule_order_grid(const BBox& bounds, std::int64_t n);
 /// all molecules at one point.
 ///
 /// The same edge from a bounding box and a molecule count, without the loaded
-/// rows: a chunked piece uses the union of its chunks' boxes and its core
-/// count, so the key of a molecule is the monolith's key for a piece that fits
-/// one chunk and does not depend on the chunking otherwise.
+/// rows: a chunked section uses the union of its chunks' boxes and its core
+/// count, so the key of a molecule is the one-chunk section's key for a
+/// section that fits one chunk and does not depend on the chunking otherwise.
 double molecule_order_cell_size(double dx, double dy, std::int64_t n);
 
 /// The Morton key of a molecule in a grid with origin (min_x, min_y) and cells

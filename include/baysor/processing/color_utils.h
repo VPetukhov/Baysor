@@ -42,8 +42,8 @@ struct NcvFullOptions {
 
 /// Fit the colour part of the NCV model on already computed anchor vectors:
 /// the UMAP of a confidence-ordered sample of the anchors, its interpolation
-/// and the Lab ranges of the interpolated anchors. A chunked piece fits it
-/// once from anchors of the whole piece; a monolith from its basis anchors.
+/// and the Lab ranges of the interpolated anchors. A chunked section fits it
+/// once from anchors of the whole section; the preview from its basis anchors.
 /// `anchor_ids` (the report's anchor identity) are only read with
 /// `include_report_umap`, which also fits the 2D report UMAP. `anchor_lab`
 /// (optional) receives the anchors' own Lab colours.
@@ -128,7 +128,7 @@ struct NcvReportEmbedding {
 
 /// Fills `report` from `gene_sum` (n_components x n_genes) and
 /// `gene_molecules`, summed over the molecules (in a chunked run over every
-/// chunk's core molecules), with the colour model of the piece.
+/// chunk's core molecules), with the colour model of the section.
 void fill_gene_report_points(const NcvColorModel& model,
                              const Eigen::MatrixXd& gene_sum,
                              const std::vector<std::int64_t>& gene_molecules,

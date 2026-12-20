@@ -10,7 +10,6 @@
 #include <chrono>
 #include <cmath>
 #include <cstring>
-#include <fstream>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -303,7 +302,7 @@ BlockNoiseFitResult fit_noise_probabilities_blocks(
     }
 
     // Ensure the lower mean is the signal component. The mixture weights are
-    // the last E-step's signal sum and the fit's molecule count, as today.
+    // the last E-step's signal sum and the fit's molecule count.
     if (mu1 > mu2) {
         std::swap(mu1, mu2);
         std::swap(sigma1, sigma2);

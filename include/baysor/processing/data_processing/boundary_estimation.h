@@ -27,8 +27,6 @@ enum class PolygonStyle {
     /// hull grown by half a molecule spacing, does not reach into gaps or
     /// noise around it, and noise molecules inside that envelope do not dent
     /// it. The default.
-    /// The values keep the numbers of the former four-style enum, so the
-    /// fingerprints of a chunk scratch written by an older binary still match.
     Compact = 1,
     /// As Compact, but every molecule stays on its own cell's side of the
     /// boundaries, which then bend around single molecules.
