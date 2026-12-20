@@ -56,7 +56,7 @@ Eigen::MatrixXd hash_initial_profiles(const std::vector<std::int64_t>& gene_coun
     for (int k = 0; k < n_clusters; ++k) {
         double row_sum = 0.0;
         for (int g = 0; g < n_genes; ++g) {
-            std::size_t h = std::hash<long long>{}(
+            const std::size_t h = static_cast<std::size_t>(
                 static_cast<long long>(g + 1) *
                 static_cast<long long>((k + 1) * (k + 1)));
             double noise = static_cast<double>(h % init_mod) / 100000.0;
