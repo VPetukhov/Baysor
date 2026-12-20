@@ -1351,10 +1351,8 @@ struct ChunkedRun {
                 ri.input_path = coordinates;
                 ri.command = cli_cmd;
                 ri.stains = stain_specs;
-                // The report states one scale: the run's (--scale), else the first piece's.
+                // The report states one scale: the run's (--scale), else the largest piece's.
                 ri.scale = opts.segmentation.scale;
-                ri.scale_std = !fits.empty() && !fits.front().params.scale_std.empty()
-                    ? fits.front().params.scale_std : opts.segmentation.scale_std;
                 ri.min_molecules_per_cell = opts.molecules.min_molecules_per_cell;
                 ri.confidence_nn_id = opts.molecules.confidence_nn_id;
                 ri.memory_limit = opts.chunks.memory_limit;

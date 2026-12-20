@@ -520,6 +520,66 @@ TEST(ChunkReportCli, TwoSectionsWriteOneReportForTheWholeRun) {
     EXPECT_NE(html.find(charts, split), std::string::npos) << html.substr(split, 4000);
 }
 
+// REPORT3-4: the Summary's Scale row takes scale_std from the same section as
+// its scale (the "Charts from" largest section), not from the first section.
+TEST(ChunkReportCli, ScaleRowUsesTheLargestSectionsScaleStd) {
+    TempDir tmp("chunk_report_scale_std");
+    std::mt19937 rng(9);
+    std::normal_distribution<double> jitter(0.0, 1.5);
+    std::ofstream f(tmp.path / "two_prior.csv");
+    f.precision(10);
+    f << "x,y,gene,prior\n";
+    int cell = 0;
+    for (int blob = 0; blob < 2; ++blob) {
+        const double step = blob == 0 ? 12.0 : 24.0;
+        const int side = blob == 0 ? 6 : 8;
+        const int per_cell = blob == 0 ? 20 : 90;
+        for (int cj = 0; cj < side; ++cj) {
+            for (int ci = 0; ci < side; ++ci) {
+                ++cell;
+                const int g0 = (ci + cj) % 2 == 0 ? 1 : 3;
+                for (int m = 0; m < per_cell; ++m) {
+                    f << 400.0 * blob + ci * step + step / 2 + jitter(rng) << ','
+                      << cj * step + step / 2 + jitter(rng) << ",G" << g0 + m % 2 << ',' << cell
+                      << "\n";
+                }
+            }
+        }
+    }
+    f.close();
+    const std::string csv = tmp.file("two_prior.csv");
+    const std::string cfg = tmp.write("cfg.toml", "[sections]\ngap = 50\n");
+    const std::string out = tmp.file("out");
+    const std::string scratch = tmp.file("scratch");
+    auto r = run_cli(tmp, "run '" + csv + "' :prior --unassigned-prior-label 0 -m 5 --iters 8"
+                                " -t 1 --n-clusters 2 --skip-ncv-color -p -c '" + cfg +
+                                "' --chunk-scratch '" + scratch + "' --keep-scratch -o '" + out + "'");
+    ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
+    const std::string html = read_text_file(fs::path(out) / "report.html");
+    const std::size_t split = html.find("id=\"split\"");
+    ASSERT_NE(split, std::string::npos);
+    const std::size_t charts = html.find("Charts from</td><td>section ", split);
+    ASSERT_NE(charts, std::string::npos) << html.substr(split, 2000);
+    const std::string charts_prefix = "Charts from</td><td>section ";
+    const int largest = std::stoi(html.substr(charts + charts_prefix.size(), 1));
+    const nlohmann::json largest_params = nlohmann::json::parse(
+        read_text_file(fs::path(scratch) / ("global-params-" + std::to_string(largest) + ".json")));
+    const int other = largest == 1 ? 2 : 1;
+    const nlohmann::json other_params = nlohmann::json::parse(
+        read_text_file(fs::path(scratch) / ("global-params-" + std::to_string(other) + ".json")));
+    const std::string largest_std = largest_params.at("scale_std").get<std::string>();
+    const std::string other_std = other_params.at("scale_std").get<std::string>();
+    ASSERT_FALSE(largest_std.empty());
+    ASSERT_NE(largest_std, other_std);
+    const std::string scale_key = "Scale</td><td>";
+    const std::size_t row = html.find(scale_key);
+    ASSERT_NE(row, std::string::npos);
+    const std::size_t end = html.find("</td>", row + scale_key.size());
+    const std::string scale_row = html.substr(row, end - row);
+    EXPECT_NE(scale_row.find(largest_std), std::string::npos) << scale_row;
+    EXPECT_EQ(scale_row.find(other_std), std::string::npos) << scale_row;
+}
+
 TEST(ChunkReportCli, ResumeKeepsTheChunksOfTheFinishedSections) {
     // RUNNER-1: starting piece 2 deleted the .seg files of piece 1, so a resumed run
     // segmented the finished piece again.

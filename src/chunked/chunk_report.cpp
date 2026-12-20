@@ -1282,7 +1282,7 @@ ChunkedReportOutputs generate_chunked_reports(const ChunkedReportInputs& inputs)
     ri.ncv_fast = main_fit != nullptr && main_fit->params.ncv && main_fit->params.ncv->fast;
     ri.scale = inputs.scale > 0 ? inputs.scale
                                 : (main_fit != nullptr ? main_fit->params.scale : 0.0);
-    ri.scale_std = inputs.scale_std;
+    ri.scale_std = main_fit != nullptr ? main_fit->params.scale_std : "";
     ri.min_molecules_per_cell = inputs.min_molecules_per_cell;
     ri.qc_flags = &qc;
     ri.stains = inputs.stains;
