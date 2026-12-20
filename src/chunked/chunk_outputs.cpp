@@ -1435,22 +1435,9 @@ ChunkFinalizeRunResult finalize_run_impl(const std::string& dir,
                     "polygons_merge", "merging the cell polygons",
                     "The polygon files are not written.", [&]() {
                         if (parquet) {
-                            if (multi) {
-                                merge_parquet_tables(files_2d, options.paths.polygons_2d);
-                                if (!files_3d.empty()) {
-                                    merge_parquet_tables(files_3d, options.paths.polygons_3d);
-                                }
-                            } else {
-                                const auto paths_of = [](const std::vector<SectionFile>& files) {
-                                    std::vector<std::string> paths;
-                                    for (const auto& file : files) paths.push_back(file.path);
-                                    return paths;
-                                };
-                                concat_parquet_tables(paths_of(files_2d), options.paths.polygons_2d);
-                                if (!files_3d.empty()) {
-                                    concat_parquet_tables(paths_of(files_3d),
-                                                          options.paths.polygons_3d);
-                                }
+                            write_polygon_table(files_2d, options.paths.polygons_2d, multi);
+                            if (!files_3d.empty()) {
+                                write_polygon_table(files_3d, options.paths.polygons_3d, multi);
                             }
                         } else {
                             merge_geojson_polygons(files_2d, options.paths.polygons_2d,

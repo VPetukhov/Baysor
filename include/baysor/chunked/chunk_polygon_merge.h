@@ -29,17 +29,13 @@ std::string offset_cell_name(const std::string& name, std::int64_t offset);
 /// The sorted union of gene lists (the gene order of a run: byte order).
 std::vector<std::string> union_gene_names(const std::vector<std::vector<std::string>>& lists);
 
-/// Parquet tables with a `cell` column (the polygon tables of --output-style
-/// parquet): one schema, the union of the columns (empty for a column an input
-/// does not have), the `component` column last, cells renamed by the offset.
-/// The schema metadata of the first input is kept (the GeoParquet `geo` key).
-std::int64_t merge_parquet_tables(const std::vector<SectionFile>& inputs, const std::string& out_path);
-
-/// Parquet files of one schema written one after the other (the polygon
-/// fragments of the chunks of a single piece): no `component` column, no
-/// renaming. The schema metadata of the first file is kept. Returns the rows
-/// written.
-std::int64_t concat_parquet_tables(const std::vector<std::string>& paths, const std::string& out_path);
+/// Polygon fragments of one schema written into one Parquet file: cells are
+/// renamed by each input's offset and, with `with_section`, a `section` column
+/// is appended last. The schema metadata of the first input is kept (the
+/// GeoParquet `geo` key). One input with no offset and no section column is
+/// copied byte for byte. Returns the rows written.
+std::int64_t write_polygon_table(const std::vector<SectionFile>& inputs,
+                                 const std::string& out_path, bool with_section);
 
 /// GeoJSON polygons of --polygon-format (FeatureCollection,
 /// GeometryCollection or GeometryCollectionLegacy) with renamed cells.

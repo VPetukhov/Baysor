@@ -1397,32 +1397,6 @@ TEST(ChunkPolygonMerge, CellNamesAndGeneUnion) {
               (std::vector<std::string>{"A", "B", "C", "D"}));
 }
 
-TEST(ChunkPolygonMerge, ParquetTables) {
-    TempDir tmp("merge_parquet");
-    MoleculeData d;
-    d.x = {1, 2, 3};
-    d.y = {4, 5, 6};
-    d.gene = {1, 2, 1};
-    d.gene_names = {"A", "B"};
-    d.confidence = {0.5, 0.6, 0.7};
-    const std::vector<double> ac = {0.9, 0.8, 0.7};
-    save_molecule_table(d, {1, 0, 2}, d.gene_names, OutputStyle::Parquet,
-                        tmp.file("a.parquet"), nullptr, &ac);
-    save_molecule_table(d, {2, 2, 0}, d.gene_names, OutputStyle::Parquet, tmp.file("b.parquet"));
-    const auto out = tmp.file("m.parquet");
-    EXPECT_EQ(merge_parquet_tables({{tmp.file("a.parquet"), 1, 0}, {tmp.file("b.parquet"), 2, 5}}, out), 6);
-    const auto cols = peek_table_columns(out);
-    std::vector<std::string> names;
-    for (const auto& c : cols) names.push_back(c.name);
-    EXPECT_EQ(names, (std::vector<std::string>{"cell", "gene", "x", "y", "confidence",
-                                               "assignment_confidence", "section", "is_noise"}));
-    EXPECT_EQ(baysor_test::read_string_column(out, "cell"),
-              (std::vector<std::string>{"cell_1", "0", "cell_2", "cell_7", "cell_7", "0"}));
-    EXPECT_EQ(baysor_test::read_double_column(out, "section"),
-              (std::vector<double>{1, 1, 1, 2, 2, 2}));
-    EXPECT_EQ(baysor_test::read_double_column(out, "x"), (std::vector<double>{1, 2, 3, 1, 2, 3}));
-}
-
 PolygonCollection square_polygon(std::int64_t cell, double x0) {
     Eigen::MatrixXd p(2, 4);
     p << x0, x0 + 1, x0 + 1, x0, 0, 0, 1, 1;
@@ -1447,6 +1421,27 @@ std::vector<std::pair<std::string, double>> polygon_cells(const nlohmann::json& 
         }
     }
     return out;
+}
+
+TEST(ChunkPolygonMerge, ParquetTables) {
+    TempDir tmp("merge_parquet");
+    save_polygons_geoparquet(square_polygon(1, 0), tmp.file("a.parquet"));
+    save_polygons_geoparquet(square_polygon(2, 5), tmp.file("b.parquet"));
+    const auto out = tmp.file("m.parquet");
+    EXPECT_EQ(write_polygon_table({{tmp.file("a.parquet"), 1, 0}, {tmp.file("b.parquet"), 2, 5}},
+                                  out, /*with_section=*/true), 2);
+    const auto cols = peek_table_columns(out);
+    std::vector<std::string> names;
+    for (const auto& c : cols) names.push_back(c.name);
+    EXPECT_EQ(names, (std::vector<std::string>{"cell", "n_vertices", "geometry", "section"}));
+    EXPECT_EQ(baysor_test::read_string_column(out, "cell"),
+              (std::vector<std::string>{"cell_1", "cell_7"}));
+    EXPECT_EQ(baysor_test::read_double_column(out, "section"),
+              (std::vector<double>{1, 2}));
+    // One input with no offset and no section column is copied byte for byte.
+    const auto single = tmp.file("one.parquet");
+    EXPECT_EQ(write_polygon_table({{tmp.file("b.parquet"), 3, 0}}, single, /*with_section=*/false), 1);
+    EXPECT_EQ(read_text_file(single), read_text_file(tmp.file("b.parquet")));
 }
 
 TEST(ChunkPolygonMerge, GeoJsonPolygons) {

@@ -29,35 +29,6 @@ namespace baysor {
 
 using namespace output_detail;
 
-namespace {
-
-/// Output columns: the columns of the first input, then each column only
-/// other inputs have, inserted after the column that precedes it there (so
-/// that a `z` column lands after `y`, as in a run that has it).
-std::vector<std::string> union_columns(const std::vector<std::vector<std::string>>& headers) {
-    std::vector<std::string> cols;
-    for (const auto& h : headers) {
-        for (std::size_t k = 0; k < h.size(); ++k) {
-            if (std::find(cols.begin(), cols.end(), h[k]) != cols.end()) continue;
-            auto at = cols.begin();
-            if (k > 0) {
-                at = std::find(cols.begin(), cols.end(), h[k - 1]);
-                if (at != cols.end()) ++at;
-            }
-            cols.insert(at, h[k]);
-        }
-    }
-    return cols;
-}
-
-/// Where the `component` column goes: right before `is_noise`, which the
-/// molecule table keeps as its last column, otherwise last.
-std::size_t section_position(const std::vector<std::string>& cols) {
-    return static_cast<std::size_t>(std::find(cols.begin(), cols.end(), "is_noise") - cols.begin());
-}
-
-} // namespace
-
 std::string offset_cell_name(const std::string& name, std::int64_t offset) {
     if (name.empty() || name == "0") return name;
     const std::int64_t id = cell_id_from_name(name);
@@ -118,44 +89,49 @@ std::shared_ptr<arrow::Array> offset_cell_array(const std::shared_ptr<arrow::Arr
 
 } // namespace
 
-std::int64_t merge_parquet_tables(const std::vector<SectionFile>& inputs, const std::string& out_path) {
-    std::vector<std::shared_ptr<arrow::Schema>> schemas;
+std::int64_t write_polygon_table(const std::vector<SectionFile>& inputs,
+                                 const std::string& out_path, bool with_section) {
+    if (inputs.empty()) throw std::runtime_error("no tables to merge");
+    if (!with_section && inputs.size() == 1 && inputs.front().cell_offset == 0) {
+        const auto metadata = parquet::ParquetFileReader::OpenFile(inputs.front().path)->metadata();
+        if (metadata->num_row_groups() <= 1) {
+            const std::int64_t n_rows = metadata->num_rows();
+            std::error_code ec;
+            std::filesystem::copy_file(inputs.front().path, out_path,
+                                       std::filesystem::copy_options::overwrite_existing, ec);
+            if (ec) {
+                throw std::runtime_error("cannot copy '" + inputs.front().path + "' to '" +
+                                         out_path + "': " + ec.message());
+            }
+            return n_rows;
+        }
+    }
+    std::shared_ptr<arrow::Schema> schema;
     for (const auto& in : inputs) {
-        auto reader = open_parquet(in.path);
-        std::shared_ptr<arrow::Schema> schema;
-        arrow_check(reader->GetSchema(&schema), "read parquet schema");
-        if (schema->GetFieldIndex("cell") < 0) throw std::runtime_error("'" + in.path + "' has no 'cell' column");
-        if (schema->GetFieldIndex("section") >= 0) {
+        std::shared_ptr<arrow::Schema> own;
+        arrow_check(open_parquet(in.path)->GetSchema(&own), "read parquet schema");
+        if (own->GetFieldIndex("cell") < 0) {
+            throw std::runtime_error("'" + in.path + "' has no 'cell' column");
+        }
+        if (own->GetFieldIndex("section") >= 0) {
             throw std::runtime_error("'" + in.path + "' already has a 'section' column");
         }
-        schemas.push_back(schema);
-    }
-    if (schemas.empty()) throw std::runtime_error("no tables to merge");
-
-    std::vector<std::vector<std::string>> names;
-    for (const auto& s : schemas) names.push_back(s->field_names());
-    const std::vector<std::string> cols = union_columns(names);
-    std::vector<std::shared_ptr<arrow::Field>> fields;
-    for (const auto& name : cols) {
-        std::shared_ptr<arrow::Field> field;
-        for (const auto& s : schemas) {
-            const auto f = s->GetFieldByName(name);
-            if (!f) continue;
-            if (field && !field->type()->Equals(f->type())) {
-                throw std::runtime_error("column '" + name + "' has different types in the section outputs");
-            }
-            if (!field) field = f;
+        if (!schema) {
+            schema = own;
+        } else if (!schema->Equals(*own, /*check_metadata=*/false)) {
+            throw std::runtime_error("'" + in.path + "' has another schema than '" +
+                                     inputs.front().path + "'");
         }
-        fields.push_back(field->WithNullable(true));
     }
-    const std::size_t section_at = section_position(cols);
-    fields.insert(fields.begin() + static_cast<std::ptrdiff_t>(section_at), arrow::field("section", arrow::int32()));
-    const auto metadata = schemas.front()->metadata();
-    const auto schema = arrow::schema(fields, metadata);
+    std::vector<std::shared_ptr<arrow::Field>> fields = schema->fields();
+    if (with_section) fields.push_back(arrow::field("section", arrow::int32()));
+    const auto out_schema = arrow::schema(fields, schema->metadata());
+    const int cell_index = schema->GetFieldIndex("cell");
+    const int n_fields = schema->num_fields();
 
     std::int64_t n_rows = 0;
     write_file_atomically(out_path, [&](const std::string& tmp) {
-        ParquetFile file(tmp, schema);
+        ParquetFile file(tmp, out_schema);
         for (const auto& in : inputs) {
             auto reader = open_parquet(in.path);
             std::vector<int> groups(static_cast<std::size_t>(reader->num_row_groups()));
@@ -166,60 +142,31 @@ std::int64_t merge_parquet_tables(const std::vector<SectionFile>& inputs, const 
                 arrow_check(batches->ReadNext(&batch), "read parquet batch");
                 if (!batch) break;
                 const std::int64_t n = batch->num_rows();
+                if (!with_section && in.cell_offset == 0) {
+                    arrow_check(file.writer->WriteRecordBatch(*batch), "write parquet batch");
+                    n_rows += n;
+                    continue;
+                }
                 std::vector<std::shared_ptr<arrow::Array>> columns;
-                for (std::size_t c = 0; c < cols.size(); ++c) {
-                    const int idx = batch->schema()->GetFieldIndex(cols[c]);
-                    const auto& field = fields[c < section_at ? c : c + 1];
-                    if (idx < 0) {
-                        columns.push_back(arrow_unwrap(arrow::MakeArrayOfNull(field->type(), n), "null column"));
-                    } else if (cols[c] == "cell") {
-                        columns.push_back(offset_cell_array(batch->column(idx), in.cell_offset));
+                columns.reserve(static_cast<std::size_t>(n_fields) + (with_section ? 1 : 0));
+                for (int c = 0; c < n_fields; ++c) {
+                    if (c == cell_index && in.cell_offset != 0) {
+                        columns.push_back(offset_cell_array(batch->column(c), in.cell_offset));
                     } else {
-                        columns.push_back(batch->column(idx));
+                        columns.push_back(batch->column(c));
                     }
                 }
-                arrow::Int32Builder section;
-                arrow_check(section.AppendValues(std::vector<std::int32_t>(static_cast<std::size_t>(n), in.section)),
-                            "section column");
-                columns.insert(columns.begin() + static_cast<std::ptrdiff_t>(section_at),
-                               arrow_unwrap(section.Finish(), "section column"));
-                const auto out_batch = arrow::RecordBatch::Make(schema, n, columns);
+                if (with_section) {
+                    arrow::Int32Builder section;
+                    arrow_check(section.AppendValues(
+                                    std::vector<std::int32_t>(static_cast<std::size_t>(n),
+                                                              in.section)),
+                                "section column");
+                    columns.push_back(arrow_unwrap(section.Finish(), "section column"));
+                }
+                const auto out_batch = arrow::RecordBatch::Make(out_schema, n, columns);
                 arrow_check(file.writer->WriteRecordBatch(*out_batch), "write parquet batch");
                 n_rows += n;
-            }
-        }
-        file.close();
-    });
-    release_reader_memory();
-    return n_rows;
-}
-
-std::int64_t concat_parquet_tables(const std::vector<std::string>& paths, const std::string& out_path) {
-    if (paths.empty()) throw std::runtime_error("no tables to concatenate");
-    std::shared_ptr<arrow::Schema> schema;
-    for (const auto& path : paths) {
-        std::shared_ptr<arrow::Schema> own;
-        arrow_check(open_parquet(path)->GetSchema(&own), "read parquet schema");
-        if (!schema) {
-            schema = own;
-        } else if (!schema->Equals(*own, /*check_metadata=*/false)) {
-            throw std::runtime_error("'" + path + "' has another schema than '" + paths.front() + "'");
-        }
-    }
-    std::int64_t n_rows = 0;
-    write_file_atomically(out_path, [&](const std::string& tmp) {
-        ParquetFile file(tmp, schema);
-        for (const auto& path : paths) {
-            auto reader = open_parquet(path);
-            std::vector<int> groups(static_cast<std::size_t>(reader->num_row_groups()));
-            for (std::size_t g = 0; g < groups.size(); ++g) groups[g] = static_cast<int>(g);
-            auto batches = arrow_unwrap(reader->GetRecordBatchReader(groups), "parquet batches");
-            while (true) {
-                std::shared_ptr<arrow::RecordBatch> batch;
-                arrow_check(batches->ReadNext(&batch), "read parquet batch");
-                if (!batch) break;
-                arrow_check(file.writer->WriteRecordBatch(*batch), "write parquet batch");
-                n_rows += batch->num_rows();
             }
         }
         file.close();
