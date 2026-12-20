@@ -977,6 +977,24 @@ TEST(ChunkCli, TheMemoryTraceFollowsTheValueOfItsVariable) {
     EXPECT_NE((r.out + r.err).find("Memory stage"), std::string::npos);
 }
 
+// PLAN3-2: the store fingerprint covers the plan's geometry, not the memory
+// model's predictions, so changing only the plan prediction (--ncv-method on
+// resume) reuses the byte-identical store instead of rewriting it.
+TEST(ChunkCli, ResumeWithChangedNcvMethodReusesTheChunkStore) {
+    TempDir tmp("chunk_resume_ncv_store");
+    const std::string f = write_field(tmp, "field.csv", 20, 15, 21, 400);
+    const std::string out = tmp.file("out");
+    const std::string base = "run '" + f + "' -m 5 -s 4 --iters 8 -t 1 --n-clusters 2 "
+                             "--keep-scratch -o '" + out + "'";
+    auto r = run_cli(tmp, base);
+    ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
+    r = run_cli(tmp, base + " --ncv-method full --resume");
+    ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
+    const std::string log = r.out + r.err;
+    EXPECT_NE(log.find("Chunk store of the earlier attempt reused"), std::string::npos) << log;
+    EXPECT_EQ(log.find("Chunk store: writing the core and halo rows"), std::string::npos) << log;
+}
+
 TEST(ChunkCli, AResumeWithPlotFinalisesTheChunksThatHaveNoOutlines) {
     // CHUNKOUT-8: a chunk finalised without --plot was kept by a resumed run with --plot, and
     // its outline sidecar and report summary were missing.

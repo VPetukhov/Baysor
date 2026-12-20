@@ -3776,7 +3776,11 @@ std::string store_fingerprint(const ChunkPlan& plan, const ChunkScanSpec& spec,
                                  plan.params.chunk_every_section};
     h.update(ints, sizeof(ints));
     h.update_string(spec.sections.to_json());
-    h.update_string(chunk_block_json(plan, nullptr).dump());
+    h.update_string(plan.map.to_json());
+    for (const ChunkInfo& c : plan.chunks) {
+        const std::int64_t ids[] = {c.id, c.section, c.local_id};
+        h.update(ids, sizeof(ids));
+    }
     h.update_vector(plan.grid.mass);
     h.update_vector(plan.near_other_chunk);
     h.update_vector(plan.snapped_offsets);
