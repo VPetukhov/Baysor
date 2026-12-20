@@ -760,12 +760,8 @@ ChunkPhase1Info phase1_one(const std::string& dir, const ChunkStore& store, int 
     Eigen::MatrixXd pos = data.position_matrix();
     std::vector<double> distances = knn_kth_distances<Idx>(pos, nn_id + 1, nn_id);
     reset_global_xoshiro_rng();
-    double normalization_factor = 1.0;
-    normalize_points_only(pos, &normalization_factor);
-    const AdjacencyPreparation preparation = prepare_adjacency(pos);
-    AdjacencyResult<Idx> edges = adjacency_list_normalized<Idx>(
-        pos, preparation, /*filter=*/false, normalization_factor);
-    info.jittered_points = static_cast<int>(preparation.duplicates.size());
+    AdjacencyResult<Idx> edges = adjacency_list<Idx>(std::move(pos), /*filter=*/false);
+    info.jittered_points = static_cast<int>(edges.duplicates.size());
 
     // The exact bounding box of the chunk: the union over the chunks is the
     // section's, which fixes the normalisation factor of the section's quantiles.

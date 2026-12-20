@@ -42,37 +42,6 @@ AdjacencyResult<IdxT> adjacency_list(
     bool filter = true
 );
 
-/// The points `adjacency_list` moves before it builds the edges, found once:
-/// the duplicate points (second-neighbour distance < 1e-6 in normalized
-/// units), in ascending order.
-struct AdjacencyPreparation {
-    std::vector<std::int64_t> duplicates;
-};
-
-/// The shift and scale of `adjacency_list`, without the duplicate search and
-/// without RNG draws: a cloud normalized here can be built without
-/// normalizing or searching for the duplicates again.
-void normalize_points_only(Eigen::MatrixXd& points, double* normalization_factor = nullptr);
-
-/// The duplicate points of `normalize_points_only()`; mean_nn_distance, if
-/// given, receives the mean second-neighbour distance (normalized units).
-AdjacencyPreparation prepare_adjacency(const Eigen::MatrixXd& normalized_points,
-                                       double* mean_nn_distance = nullptr);
-
-/// Jitter the prepared duplicate points with the next global-RNG draws, in
-/// ascending molecule order.
-void jitter_points(Eigen::MatrixXd& points, const AdjacencyPreparation& preparation);
-
-/// The adjacency of a cloud normalized by `normalize_points_only()`: the
-/// jitter draws come from the global RNG exactly as `adjacency_list` takes
-/// them. `normalization_factor` is the divisor `normalize_points_only()`
-/// applied (the result records it).
-template<class IdxT = NarrowMoleculeIndex>
-AdjacencyResult<IdxT> adjacency_list_normalized(Eigen::MatrixXd normalized_points,
-                                                const AdjacencyPreparation& preparation,
-                                                bool filter = false,
-                                                double normalization_factor = 1.0);
-
 /// Filter edges longer than median + n_mads * MAD in log-distance. With
 /// `fixed`, the stored threshold is scaled by (fixed factor / this run's
 /// factor) instead of being estimated; `recorded` (optional) receives the
@@ -87,12 +56,6 @@ extern template AdjacencyResult<NarrowMoleculeIndex> adjacency_list<NarrowMolecu
     Eigen::MatrixXd, bool);
 extern template AdjacencyResult<WideMoleculeIndex> adjacency_list<WideMoleculeIndex>(
     Eigen::MatrixXd, bool);
-extern template AdjacencyResult<NarrowMoleculeIndex>
-adjacency_list_normalized<NarrowMoleculeIndex>(Eigen::MatrixXd, const AdjacencyPreparation&, bool,
-                                               double);
-extern template AdjacencyResult<WideMoleculeIndex>
-adjacency_list_normalized<WideMoleculeIndex>(Eigen::MatrixXd, const AdjacencyPreparation&, bool,
-                                             double);
 extern template void filter_long_edges<NarrowMoleculeIndex>(
     AdjacencyResult<NarrowMoleculeIndex>&, double, const GraphParams*, double, GraphParams*);
 extern template void filter_long_edges<WideMoleculeIndex>(
