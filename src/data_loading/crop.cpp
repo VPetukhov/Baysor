@@ -127,10 +127,10 @@ AutoCropResult select_auto_crop(const std::string& path, const MoleculeInputOpti
     });
 
     AutoCropResult result;
+    table.check_input(false);  // too many invalid rows stop here; the loader reports the few
     if (n_total == 0) {
         throw std::runtime_error("--crop auto: no molecules pass the input filters");
     }
-    table.check_input(false);  // too many invalid rows stop here; the loader reports the few
     result.n_total = n_total;
     result.target_molecules = request.target_molecules;
     result.is_3d = any_z && (max_z > min_z);

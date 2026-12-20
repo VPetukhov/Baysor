@@ -384,7 +384,19 @@ TEST(AutoCrop, EmptyInputThrows) {
     MoleculeInputOptions opts;
     opts.min_molecules_per_cell = 3;
     EXPECT_THROW_MSG(baysor::select_auto_crop(path, opts, AutoCropRequest{}),
-                     std::runtime_error, "no molecules");
+                     baysor::InputValidationError, "has no data rows");
+}
+
+TEST(AutoCrop, AllInvalidRowsReportTheValidationError) {
+    // DATA3-5: a file whose rows are all invalid names the column and rows
+    // (the validation error), not "no molecules pass the input filters".
+    TempDir tmp("crop_invalid");
+    const std::string path = tmp.write("bad.csv",
+        "x,y,gene\nnot_a_number,1,G1\nalso_bad,2,G2\n");
+    MoleculeInputOptions opts;
+    opts.min_molecules_per_cell = 3;
+    EXPECT_THROW_MSG(baysor::select_auto_crop(path, opts, AutoCropRequest{}),
+                     baysor::InputValidationError, "input rows are invalid");
 }
 
 // ============================================================================
