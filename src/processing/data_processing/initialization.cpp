@@ -36,10 +36,6 @@ static std::vector<IdxT> select_ids_uniformly(
     double confidence_threshold = 0.25
 ) {
     // Matches Julia's select_ids_uniformly; the step below divides by n - 1
-    if (n <= 1) {
-        throw std::runtime_error("n must be > 1");
-    }
-
     const std::int64_t total = static_cast<std::int64_t>(pos_data.cols());
 
     // The candidates as a total order (coordinate sum, then molecule id), one
