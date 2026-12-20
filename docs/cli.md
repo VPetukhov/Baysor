@@ -43,7 +43,7 @@ vendor values; see [z coordinates](platforms.md#z-coordinates-in-micrometres).
 | `--x-min`, `--x-max` | −∞, +∞ | Keep molecules within this x range. |
 | `--y-min`, `--y-max` | −∞, +∞ | Keep molecules within this y range. |
 | `--z-min`, `--z-max` | −∞, +∞ | Keep molecules within this z range. |
-| `-t, --threads` | auto | Worker threads; `OMP_NUM_THREADS`, then physical CPU cores. |
+| `-t, --threads` | auto | Worker threads; `OMP_NUM_THREADS`, then the physical CPU cores the process may run on. |
 
 ### Stain images (`run`, `preview`)
 

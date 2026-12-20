@@ -23,6 +23,11 @@ All notable changes to the C++ line of Baysor are documented here.
   is refused, and the 37 M CosMx lung section's default and twice-minimum peaks
   (phase 1, noise fit, MRF fit) are predicted within the 0.90-1.25 band.
 
+- **The default thread count follows the process's CPU affinity mask.** A job
+  pinned to a few CPUs (SLURM cpusets, `taskset`, container cpusets) starts
+  its workers and Eigen's thread pool on the cores it may run on, not on the
+  whole node.
+
 ### Added
 
 - **Resume from the chunk scratch and `--resume`.** Every run keeps its

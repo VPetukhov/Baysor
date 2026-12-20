@@ -61,7 +61,7 @@ Place these before any `[table]`.
 
 | Key | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `threads` | int | `0` | Worker threads; auto uses `OMP_NUM_THREADS`, then physical CPU cores. |
+| `threads` | int | `0` | Worker threads; auto uses `OMP_NUM_THREADS`, then the physical CPU cores the process may run on. |
 
 ## `[molecules]` / `[data]`
 

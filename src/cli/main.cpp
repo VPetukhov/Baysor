@@ -386,7 +386,7 @@ CLI::App* add_subcommand(CLI::App& app, const std::string& name, const std::stri
 void add_threads_option(CLI::App* sub, RunOptions& opts) {
     sub->add_option("-t,--threads", opts.threads,
         "Number of worker threads (default: OMP_NUM_THREADS, "
-        "then the number of physical CPU cores)");
+        "then the number of physical CPU cores the process may run on)");
 }
 
 /// A flag that only turns a field off (`--no-x` for a `x = true` option): the

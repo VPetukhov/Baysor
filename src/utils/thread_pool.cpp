@@ -18,6 +18,7 @@
 #ifdef __linux__
 #include <climits>
 #include <linux/futex.h>
+#include <sched.h>
 #include <sys/syscall.h>
 #include <unistd.h>
 #endif
@@ -254,18 +255,30 @@ struct RegionShared {
 
 int default_thread_count() {
 #ifdef __linux__
-    // Count the distinct (package, core) pairs.
+    cpu_set_t mask;
+    CPU_ZERO(&mask);
+    const bool have_mask = sched_getaffinity(0, sizeof(mask), &mask) == 0;
+    // Count the distinct (package, core) pairs of the CPUs the process may run on.
     std::set<std::string> cores;
-    for (int cpu = 0;; ++cpu) {
+    const int n_cpu = have_mask ? CPU_SETSIZE : (1 << 16);
+    for (int cpu = 0; cpu < n_cpu; ++cpu) {
+        if (have_mask && !CPU_ISSET(cpu, &mask)) continue;
         const std::string dir = "/sys/devices/system/cpu/cpu" + std::to_string(cpu) + "/topology/";
         std::ifstream package_file(dir + "physical_package_id"), core_file(dir + "core_id");
         std::string package, core;
-        if (!std::getline(package_file, package) || !std::getline(core_file, core)) break;
+        if (!std::getline(package_file, package) || !std::getline(core_file, core)) {
+            if (have_mask) continue;
+            break;
+        }
         cores.insert(package + ":" + core);
     }
     if (!cores.empty()) return static_cast<int>(cores.size());
-#endif
+    long fallback = static_cast<long>(std::max(1u, std::thread::hardware_concurrency()));
+    if (have_mask) fallback = std::min<long>(fallback, CPU_COUNT(&mask));
+    return static_cast<int>(std::max<long>(1, fallback));
+#else
     return static_cast<int>(std::max(1u, std::thread::hardware_concurrency()));
+#endif
 }
 
 int thread_pool_size() {
