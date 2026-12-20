@@ -72,6 +72,24 @@ template<class IdxT = NarrowMoleculeIndex>
 void knn_append_edge_pairs(const Eigen::MatrixXd& points, int k,
                            std::vector<std::pair<IdxT, IdxT>>& edges);
 
+
+/// Runs `callback(block_start, block_n, k_used, indices, distances)` for blocks
+/// of queries against the KD-tree over `points`, ordered by (distance, index).
+/// `query_ids == nullptr`: the queries are the columns of `queries`;
+/// otherwise query i is `points.col((*query_ids)[i])`. `indices` and
+/// `distances` hold `block_n * k_used` entries (row i at i * k_used). The
+/// heap result set is used for k >= 33.
+template<class IdxT = NarrowMoleculeIndex>
+void knn_blocks(
+    const Eigen::MatrixXd& points,
+    const Eigen::MatrixXd& queries,
+    const std::vector<IdxT>* query_ids,
+    int k,
+    bool sort_ties,
+    int block_size,
+    const std::function<void(std::int64_t, int, int, const std::vector<IdxT>&,
+                             const std::vector<double>&)>& callback);
+
 /// Queries per k-NN block, bounding the block's neighbor indices and
 /// distances to about 32 MiB so that memory does not grow with k.
 template<class IdxT = NarrowMoleculeIndex>
@@ -108,6 +126,16 @@ extern template void sort_tied_runs_by_index<NarrowMoleculeIndex>(
     NarrowMoleculeIndex*, const double*, int);
 extern template void sort_tied_runs_by_index<WideMoleculeIndex>(
     WideMoleculeIndex*, const double*, int);
+extern template void knn_blocks<NarrowMoleculeIndex>(
+    const Eigen::MatrixXd&, const Eigen::MatrixXd&, const std::vector<NarrowMoleculeIndex>*,
+    int, bool, int,
+    const std::function<void(std::int64_t, int, int, const std::vector<NarrowMoleculeIndex>&,
+                             const std::vector<double>&)>&);
+extern template void knn_blocks<WideMoleculeIndex>(
+    const Eigen::MatrixXd&, const Eigen::MatrixXd&, const std::vector<WideMoleculeIndex>*,
+    int, bool, int,
+    const std::function<void(std::int64_t, int, int, const std::vector<WideMoleculeIndex>&,
+                             const std::vector<double>&)>&);
 
 /// A k-NN index over a fixed point set, for repeated queries: the NCV
 /// interpolation queries every block of a chunk's molecules against the same
