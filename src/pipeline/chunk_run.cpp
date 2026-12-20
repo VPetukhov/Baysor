@@ -116,8 +116,6 @@ static double chunk_cells_per_row(const std::vector<std::int64_t>& masses,
             ? section_n_cells_init(mass, prior_counts, opts.molecules.min_molecules_per_cell)
             : default_param_value("n_cells_init", opts.molecules.min_molecules_per_cell, mass);
         const double ratio = static_cast<double>(cells) / static_cast<double>(mass);
-        if (ratio <= cells_per_row) continue;
-        cells_per_row = ratio;
         const std::int64_t active = has_counts ? static_cast<std::int64_t>(std::count_if(
             prior_counts.begin() + 1, prior_counts.end(), [](std::int64_t n) { return n > 0; }))
             : 0;
@@ -127,6 +125,8 @@ static double chunk_cells_per_row(const std::vector<std::int64_t>& masses,
                      has_counts ? ", " + format_count(active) + " prior label(s), " +
                                       format_count(prior_counts[0]) + " unassigned molecules"
                                 : ", the CLI default without a prior column");
+        if (ratio <= cells_per_row) continue;
+        cells_per_row = ratio;
     }
     if (active_labels != nullptr) *active_labels = std::move(labels);
     return cells_per_row;

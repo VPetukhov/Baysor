@@ -947,6 +947,10 @@ TEST(ChunkCli, EveryChunkedSectionHasItsOwnScaleFromItsPriorCells) {
                             line.substr(comma + std::string(", scale_std: ").size()));
     }
     ASSERT_GE(scales.size(), 2u) << log;
+    // OUT3-1: every piece with molecules has its plan line, including the
+    // second whose cells-per-molecule ratio is below the first's maximum.
+    EXPECT_NE(log.find("Chunk plan: section 1 has"), std::string::npos) << log;
+    EXPECT_NE(log.find("Chunk plan: section 2 has"), std::string::npos) << log;
     const auto section1 = scales.front();
     std::string section2_scale, section2_std;
     for (const auto& [scale, std] : scales) {
