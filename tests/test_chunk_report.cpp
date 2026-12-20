@@ -725,4 +725,55 @@ TEST(ChunkReportCli, TheGeneManifoldColoursAreInTheReportsGeneOrder) {
     }
 }
 
+// REPORT3-16: the sampled report's inset reader reads the run's
+// molecules.parquet through its row-group statistics and the chunk store as
+// the fallback; both give the same rows and window statistics.
+TEST(ChunkReport, ParquetInsetsMatchTheStoreFallback) {
+    TempDir tmp("chunk_report_parquet_insets");
+    const std::string f = write_field(tmp, "field.csv", 10, 8, 11, 200);
+    const std::string cfg = tmp.write("molecules1200.toml", "[chunks]\nmolecules = 1200\n");
+    const std::string opts =
+        " -m 5 -s 6 --iters 10 -t 1 --n-clusters 2 -c '" + cfg +
+        "' --skip-ncv-color --output-style parquet";
+    const std::string out = tmp.file("out");
+    const std::string scratch = tmp.file("scratch");
+    auto r = run_cli(tmp, "run '" + f + "'" + opts + " --chunk-scratch '" + scratch +
+                               "' --keep-scratch -o '" + out + "'");
+    ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
+    const std::string table = (fs::path(out) / "molecules.parquet").string();
+    ASSERT_TRUE(fs::is_regular_file(table));
+    const ChunkStore store(scratch);
+    const ChunkStoreMeta& meta = store.meta();
+    ASSERT_GE(meta.chunks.size(), 2u);
+    const ChunkStoreChunk& first = meta.chunks.front();
+    const ChunkStoreChunk& last = meta.chunks.back();
+    const std::vector<BBox> windows{
+        {first.box.x_min + 1.0, first.box.y_min + 1.0, first.box.x_min + 25.0, first.box.y_min + 25.0},
+        {last.box.x_min + 1.0, last.box.y_min + 1.0, last.box.x_min + 25.0, last.box.y_min + 25.0}};
+    const std::vector<int> sections{1};
+    ChunkInsetMoleculeOptions options;
+    options.n_report_genes = 4;
+    options.n_clusters = 2;
+    options.gene_of = [](int, int gene) { return gene >= 1 && gene <= 4 ? gene : 0; };
+    options.gene_of_name = [](const std::string& name) {
+        return name.size() == 2 && name[0] == 'G' ? name[1] - '0' : 0;
+    };
+    InsetMolecules from_table, from_store;
+    const std::size_t kept_table =
+        read_inset_molecules(store, table, sections, windows, windows, options, &from_table);
+    const std::size_t kept_store =
+        read_inset_molecules(store, "", sections, windows, windows, options, &from_store);
+    ASSERT_GT(kept_table, 0u);
+    EXPECT_EQ(kept_table, kept_store);
+    ASSERT_EQ(from_table.windows.size(), windows.size());
+    ASSERT_EQ(from_store.windows.size(), windows.size());
+    for (std::size_t i = 0; i < windows.size(); ++i) {
+        EXPECT_EQ(from_table.windows[i].molecules, from_store.windows[i].molecules) << i;
+        EXPECT_EQ(from_table.windows[i].drawn, from_store.windows[i].drawn) << i;
+        EXPECT_EQ(from_table.windows[i].noise, from_store.windows[i].noise) << i;
+        EXPECT_EQ(from_table.windows[i].gene_counts, from_store.windows[i].gene_counts) << i;
+        EXPECT_EQ(from_table.windows[i].cluster_counts, from_store.windows[i].cluster_counts) << i;
+    }
+}
+
 }  // namespace
