@@ -33,6 +33,12 @@
 
 namespace {
 
+using namespace baysor;
+using baysor_test::TempDir;
+using baysor_test::GridFixture;
+using baysor_test::grid_of;
+using baysor_test::read_fixture;
+
 const ChunkStageModel& test_peak_stage(std::int64_t rows, std::int64_t cells = 0,
                                        int dims = 0, std::int64_t n_genes = 0) {
     ChunkModelInputs inputs;
@@ -54,11 +60,6 @@ bool chunk_halo_contains(const ChunkPlan& plan, int chunk, double x, double y) {
     return std::find(near.begin(), near.end(), chunk) != near.end();
 }
 
-using namespace baysor;
-using baysor_test::TempDir;
-using baysor_test::GridFixture;
-using baysor_test::grid_of;
-using baysor_test::read_fixture;
 
 
 
