@@ -127,8 +127,8 @@ TEST(Cov165Consistency, CsvAndPolygonsCellSetsMatchAllFormats) {
     ASSERT_EQ(csv_cells, std::set<std::string>(kCellNames.begin(), kCellNames.end()));
 
     const auto joined = baysor::boundary_polygons_auto(
-        data.position_matrix(), kAssignment, /*estimate_per_z=*/false, /*verbose=*/false,
-        /*max_z_slices=*/10, baysor::PolygonStyle::Compact).front().second;
+        data.position_matrix(), kAssignment, /*estimate_per_z=*/false,
+        baysor::PolygonStyle::Compact, {}).front().second;
 
     const std::vector<std::pair<std::string, std::string>> formats = {
         {"FeatureCollection", "FeatureCollection"},
@@ -164,8 +164,8 @@ TEST(Cov165Consistency, CsvAndPolygonsCellSetsMatchIn3D) {
     const auto csv_cells = csv_assigned_cells(csv_path);
 
     auto stack = baysor::boundary_polygons_auto(
-        data.position_matrix(), kAssignment, /*estimate_per_z=*/true, /*verbose=*/false,
-        /*max_z_slices=*/10, baysor::PolygonStyle::Compact);
+        data.position_matrix(), kAssignment, /*estimate_per_z=*/true,
+        baysor::PolygonStyle::Compact, {});
     const auto& joined = stack.front().second;
 
     baysor::OutputPaths paths;

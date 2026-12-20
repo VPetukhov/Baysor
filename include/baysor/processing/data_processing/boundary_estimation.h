@@ -69,20 +69,15 @@ PolygonCollection boundary_polygons(
 /// Auto boundary estimation with optional per-z-slice polygons for 3D data.
 /// The stack's first entry is the joined collection ("2d"), which the callers
 /// read for the report outlines; a 2D run gets a stack of that entry alone.
-/// When the data has more distinct z values than `max_z_slices`, the z-stack
-/// is binned into `max_z_slices` layers (`max_z_slices` must be >= 1).
-/// `z_breaks` (`max_z_slices + 1` values): the layers of a whole piece, for a
-/// part of it (a chunk of a chunked piece); the rows are binned by them
-/// whatever their own z values are.
+/// `z_breaks` are the layer breaks of the section; empty means one layer per
+/// distinct z value.
 template<class IdxT = NarrowMoleculeIndex>
 PolygonStack boundary_polygons_auto(
     const Eigen::MatrixXd& pos_data,
     const std::vector<int>& assignment,
-    bool estimate_per_z = false,
-    bool verbose = true,
-    int max_z_slices = 10,
-    PolygonStyle style = PolygonStyle::Compact,
-    const std::vector<double>* z_breaks = nullptr
+    bool estimate_per_z,
+    PolygonStyle style,
+    const std::vector<double>& z_breaks
 );
 
 } // namespace baysor

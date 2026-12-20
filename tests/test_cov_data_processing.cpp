@@ -15,6 +15,7 @@
 #include "baysor/processing/models/bmm_data.h"
 #include "baysor/processing/utils/convex_hull.h"
 #include "baysor/processing/utils/utils.h"
+#include "baysor/processing/utils/stats.h"
 
 #include "test_compare_helpers.h"
 #include "test_cov_helpers.h"
@@ -792,8 +793,7 @@ TEST(Cov3Data_Boundary, AutoWithoutPerZReturnsSingleLayer) {
     std::vector<int> labels = {1, 1, 1, 1};
 
     auto stack = baysor::boundary_polygons_auto(
-        pos, labels, /*estimate_per_z=*/true, /*verbose=*/true,
-        /*max_z_slices=*/10, baysor::PolygonStyle::Compact);
+        pos, labels, /*estimate_per_z=*/true, baysor::PolygonStyle::Compact, {});
     const auto& joined = stack.front().second;
 
     ASSERT_EQ(stack.size(), 1u);
@@ -805,15 +805,20 @@ TEST(Cov3Data_Boundary, AutoWithoutPerZReturnsSingleLayer) {
 TEST(Cov3Data_Boundary, AutoBinnedZStackProducesTenLayers) {
     auto run = [](int n_mols) {
         Eigen::MatrixXd pos(3, n_mols);
+        std::vector<double> z_all(static_cast<std::size_t>(n_mols));
         for (int i = 0; i < n_mols; ++i) {
             pos(0, i) = static_cast<double>(i % 7);
             pos(1, i) = static_cast<double>(i / 7);
-            pos(2, i) = static_cast<double>(i % 15);   // 15 unique z > 10 slices
+            pos(2, i) = static_cast<double>(i % 15);   // 15 unique z
+            z_all[static_cast<std::size_t>(i)] = pos(2, i);
         }
+        // A binned z stack with explicit breaks (as finalization supplies them).
+        const auto [lo, hi] = baysor::quantiles(std::move(z_all), 0.025, 0.975);
+        std::vector<double> breaks(11, lo);
+        for (int i = 0; i <= 10; ++i) breaks[static_cast<std::size_t>(i)] = lo + (hi - lo) / 10.0 * i;
         std::vector<int> labels(n_mols, 1);
         return baysor::boundary_polygons_auto(
-            pos, labels, /*estimate_per_z=*/true, /*verbose=*/true,
-            /*max_z_slices=*/10, baysor::PolygonStyle::Compact);
+            pos, labels, /*estimate_per_z=*/true, baysor::PolygonStyle::Compact, breaks);
     };
 
     // 41 molecules: the 2.5% quantile index (0.025 * 40 = 1.0) is integral.
@@ -858,13 +863,14 @@ TEST(Cov3Data_Boundary, AutoBinnedZStackHonoursCustomSliceLimit) {
     }
     std::vector<int> labels(n_z * points_per_z, 1);
 
-    auto sink = std::make_shared<baysor_test::CapturingSink>();
-    baysor_test::LoggerGuard logger(sink);
-
     auto count_layers = [&](int max_z_slices) {
+        std::vector<double> breaks(static_cast<std::size_t>(max_z_slices) + 1, -0.25);
+        for (int i = 0; i <= max_z_slices; ++i) {
+            breaks[static_cast<std::size_t>(i)] =
+                -0.25 + 10.0 * static_cast<double>(i) / static_cast<double>(max_z_slices);
+        }
         auto stack = baysor::boundary_polygons_auto(
-            pos, labels, /*estimate_per_z=*/true, /*verbose=*/true,
-            max_z_slices, baysor::PolygonStyle::Compact);
+            pos, labels, /*estimate_per_z=*/true, baysor::PolygonStyle::Compact, breaks);
         const auto& joined = stack.front().second;
         EXPECT_EQ(joined.size(), 1u);
         EXPECT_EQ(joined[0].cell, 1);
@@ -879,15 +885,9 @@ TEST(Cov3Data_Boundary, AutoBinnedZStackHonoursCustomSliceLimit) {
         return static_cast<int>(stack.size()) - 1;
     };
 
-    // More z values (20) than either limit, and the two limits give different
-    // layer counts.
+    // Explicit breaks give the requested number of layers.
     EXPECT_EQ(count_layers(5), 5);
     EXPECT_EQ(count_layers(10), 10);
-
-    // The warning names the config option so users can find how to change it.
-    const std::string logged = sink->data();
-    EXPECT_NE(logged.find("Too many z values"), std::string::npos) << logged;
-    EXPECT_NE(logged.find("max_z_slices"), std::string::npos) << logged;
 }
 
 // ============================================================================

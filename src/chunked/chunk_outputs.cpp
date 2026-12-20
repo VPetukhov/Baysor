@@ -605,16 +605,14 @@ FinalChunkStats finalize_one_chunk(const std::string& dir, const ChunkStoreChunk
                          "option to use more layers.",
                          options.max_z_slices, options.max_z_slices);
         }
+        if (options.log && n_chunks == 1) spdlog::info("Estimating boundary polygons...");
         // An optional stage like the monolith's: a failure is logged and the piece's other
         // outputs are written; the marker then says so, and --resume traces the polygons of
         // the chunk again.
         const bool polygons_ok = run_optional_output_stage(
             "polygons", "cell polygons", "The polygon files are not written.", [&]() {
         PolygonStack stack = boundary_polygons_auto<NarrowMoleculeIndex>(
-            pos, poly_assign, /*estimate_per_z=*/is_3d,
-            /*verbose=*/options.log && n_chunks == 1,
-            options.max_z_slices, options.polygon_style,
-            z_breaks.empty() ? nullptr : &z_breaks);
+            pos, poly_assign, /*estimate_per_z=*/is_3d, options.polygon_style, z_breaks);
         const PolygonCollection& joined = stack.front().second;
         OutputPaths frag;
         frag.polygons_2d = polygon_fragment_path(dir, chunk.id, /*stack=*/false, parquet);

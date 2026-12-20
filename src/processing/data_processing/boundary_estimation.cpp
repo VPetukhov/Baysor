@@ -1465,15 +1465,9 @@ PolygonStack boundary_polygons_auto(
     const Eigen::MatrixXd& pos_data,
     const std::vector<int>& assignment,
     bool estimate_per_z,
-    bool verbose,
-    int max_z_slices,
     PolygonStyle style,
-    const std::vector<double>* z_breaks
+    const std::vector<double>& z_breaks
 ) {
-    if (verbose) {
-        spdlog::info("Estimating boundary polygons...");
-    }
-
     PolygonCollection poly_joined =
         boundary_polygons<IdxT>(pos_data, assignment, 0.01, style);
 
@@ -1485,68 +1479,37 @@ PolygonStack boundary_polygons_auto(
     if (pos_data.rows() == 2) return poly_stack;
 
     const std::int64_t n_molecules = pos_data.cols();
-
-    // The distinct z values, sorted, at most max_z_slices + 1 of them: more
-    // than that already means "too many layers", so a full copy is never
-    // sorted. Continuous z (Atera, Xenium) stops the collection at once.
-    std::vector<double> unique_z;
-    unique_z.reserve(static_cast<std::size_t>(max_z_slices) + 1);
-    for (std::int64_t i = 0; i < n_molecules; ++i) {
-        if (static_cast<int>(unique_z.size()) > max_z_slices) break;
-        const double z = pos_data(2, i);
-        const auto it = std::lower_bound(unique_z.begin(), unique_z.end(), z);
-        if (it == unique_z.end() || *it != z) unique_z.insert(it, z);
-    }
-
     std::vector<int> z_bins(static_cast<std::size_t>(n_molecules), 0);
     std::vector<std::string> layer_names;
 
-    if (z_breaks || static_cast<int>(unique_z.size()) > max_z_slices) {
-        std::vector<double> breaks;
-        if (z_breaks) {
-            breaks = *z_breaks;
-        } else {
-            if (verbose) {
-                spdlog::warn("Too many z values (more than {}). Binning z-stack into {} layers " // GCOVR_EXCL_LINE: gcov dead block
-                             "for polygon estimation. Increase the [plotting] max_z_slices "
-                             "option to use more layers.",
-                             max_z_slices, max_z_slices);
-            }
-            // The two clip quantiles from one copy of the column.
-            std::vector<double> z_all(static_cast<std::size_t>(n_molecules));
-            for (std::int64_t i = 0; i < n_molecules; ++i) {
-                z_all[static_cast<std::size_t>(i)] = pos_data(2, i);
-            }
-            const double clip = std::min(1.0 / max_z_slices / 4.0, 0.025);
-            const auto [lo, hi] = quantiles(std::move(z_all), clip, 1.0 - clip);
-            breaks.assign(max_z_slices + 1, lo);
-            const double step = (hi - lo) / max_z_slices;
-            for (int i = 0; i <= max_z_slices; ++i) {
-                breaks[i] = lo + step * i;
-            }
+    if (!z_breaks.empty()) {
+        const int n_layers = static_cast<int>(z_breaks.size()) - 1;
+        layer_names.resize(static_cast<std::size_t>(n_layers));
+        for (int i = 0; i < n_layers; ++i) {
+            layer_names[static_cast<std::size_t>(i)] =
+                "[" + format_double(z_breaks[static_cast<std::size_t>(i)]) + "," +
+                format_double(z_breaks[static_cast<std::size_t>(i) + 1]) + "]";
         }
-
-        layer_names.resize(max_z_slices);
-        for (int i = 0; i < max_z_slices; ++i) {
-            layer_names[i] = "[" + format_double(breaks[i]) + "," + format_double(breaks[i + 1]) + "]";
-        }
-
         for (std::int64_t i = 0; i < n_molecules; ++i) {
-            int bin = static_cast<int>(std::upper_bound(breaks.begin() + 1, breaks.end() - 1,
-                                                        pos_data(2, i)) -
-                                       (breaks.begin() + 1));
-            bin = std::max(0, std::min(max_z_slices - 1, bin));
+            int bin = static_cast<int>(
+                std::upper_bound(z_breaks.begin() + 1, z_breaks.end() - 1, pos_data(2, i)) -
+                (z_breaks.begin() + 1));
+            bin = std::max(0, std::min(n_layers - 1, bin));
             z_bins[static_cast<std::size_t>(i)] = bin;
         }
     } else {
-        layer_names.resize(unique_z.size());
-        for (int i = 0; i < static_cast<int>(unique_z.size()); ++i) {
-            layer_names[i] = format_double(unique_z[i]);
-        }
+        std::vector<double> unique_z;
         for (std::int64_t i = 0; i < n_molecules; ++i) {
-            z_bins[static_cast<std::size_t>(i)] =
-                static_cast<int>(std::lower_bound(unique_z.begin(), unique_z.end(),
-                                                  pos_data(2, i)) - unique_z.begin());
+            const double z = pos_data(2, i);
+            const auto it = std::lower_bound(unique_z.begin(), unique_z.end(), z);
+            if (it == unique_z.end() || *it != z) unique_z.insert(it, z);
+        }
+        layer_names.resize(unique_z.size());
+        for (std::size_t i = 0; i < unique_z.size(); ++i) layer_names[i] = format_double(unique_z[i]);
+        for (std::int64_t i = 0; i < n_molecules; ++i) {
+            z_bins[static_cast<std::size_t>(i)] = static_cast<int>(
+                std::lower_bound(unique_z.begin(), unique_z.end(), pos_data(2, i)) -
+                unique_z.begin());
         }
     }
 
@@ -1586,11 +1549,11 @@ template PolygonCollection boundary_polygons<WideMoleculeIndex>(
     const Eigen::MatrixXd&, const std::vector<int>&, double, PolygonStyle);
 template PolygonStack
 boundary_polygons_auto<NarrowMoleculeIndex>(
-    const Eigen::MatrixXd&, const std::vector<int>&, bool, bool, int, PolygonStyle,
-    const std::vector<double>*);
+    const Eigen::MatrixXd&, const std::vector<int>&, bool, PolygonStyle,
+    const std::vector<double>&);
 template PolygonStack
 boundary_polygons_auto<WideMoleculeIndex>(
-    const Eigen::MatrixXd&, const std::vector<int>&, bool, bool, int, PolygonStyle,
-    const std::vector<double>*);
+    const Eigen::MatrixXd&, const std::vector<int>&, bool, PolygonStyle,
+    const std::vector<double>&);
 
 } // namespace baysor
