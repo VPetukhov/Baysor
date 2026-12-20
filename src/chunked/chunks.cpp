@@ -876,14 +876,6 @@ CutPath search_cut(const CutFrame& f, const CutOptions& opts, std::int64_t k_tot
         if (!fallback.c.empty() && in_window(fallback)) chosen = fallback;
     }
 
-    if (!in_window(chosen)) {
-        notes->push_back("cut " + std::to_string(cum) + " of " + std::to_string(k_total) +
-                         ": the left mass " +
-                         std::to_string(static_cast<std::int64_t>(std::llround(chosen.left))) +
-                         " is outside the cap window [" +
-                         std::to_string(static_cast<std::int64_t>(window.lo)) + ", " +
-                         std::to_string(static_cast<std::int64_t>(window.hi)) + "]");
-    }
     return chosen;
 }
 

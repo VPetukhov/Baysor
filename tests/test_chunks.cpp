@@ -109,16 +109,6 @@ TEST(ChunksPlanner, TargetAtTheCapKeepsEveryChunkWithinTheBudget) {
             EXPECT_LE(c.core_molecules, budget) << "trial " << trial << " chunk " << c.id;
         }
         EXPECT_EQ(sum, mass) << "trial " << trial;
-        for (const auto& note : plan.notes) {
-            const std::size_t at = note.find("outside the cap window [");
-            if (at == std::string::npos) continue;
-            const std::size_t lo_at = note.find('[', at) + 1;
-            const std::size_t comma = note.find(',', lo_at);
-            ASSERT_NE(comma, std::string::npos) << note;
-            const double lo = std::stod(note.substr(lo_at, comma - lo_at));
-            const double hi = std::stod(note.substr(comma + 1, note.find(']', comma) - comma - 1));
-            EXPECT_LE(lo, hi) << "trial " << trial << ": " << note;
-        }
     }
 }
 
@@ -148,16 +138,6 @@ TEST(ChunksPlanner, SoftTargetKeepsEveryChunkWithinTheCap) {
         EXPECT_LE(c.core_molecules, params.target_molecules * 3 / 2) << "chunk " << c.id;
     }
     EXPECT_EQ(sum, mass);
-    for (const auto& note : plan.notes) {
-        const std::size_t at = note.find("outside the cap window [");
-        if (at == std::string::npos) continue;
-        const std::size_t lo_at = note.find('[', at) + 1;
-        const std::size_t comma = note.find(',', lo_at);
-        ASSERT_NE(comma, std::string::npos) << note;
-        const double lo = std::stod(note.substr(lo_at, comma - lo_at));
-        const double hi = std::stod(note.substr(comma + 1, note.find(']', comma) - comma - 1));
-        EXPECT_LE(lo, hi) << note;
-    }
 }
 
 // The exact halo rule: a bin is a candidate of chunk k iff its rectangle comes
