@@ -301,10 +301,12 @@ BlockNoiseFitResult fit_noise_probabilities_blocks(
     }
 
     // Ensure the lower mean is the signal component. The mixture weights are
-    // the last E-step's signal sum and the fit's molecule count, as today.
+    // the last E-step's signal sum and the fit's molecule count; the weight
+    // moves with its component.
     if (mu1 > mu2) {
         std::swap(mu1, mu2);
         std::swap(sigma1, sigma2);
+        signal_count = static_cast<double>(n_core) - signal_count;
     }
     result.params = NoiseParams{mu1, sigma1, mu2, sigma2, signal_count,
                                 static_cast<double>(n_core), q10, q90};

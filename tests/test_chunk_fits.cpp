@@ -319,6 +319,33 @@ TEST(NoiseBlocks, OneBlockEqualsTheMonolithFitBitwise) {
     }
 }
 
+// GEOM3-3: an EM that ends with its components crossed (the first one at the
+// higher mean) swaps them so that the signal is the lower mean; the mixture
+// weight moves with its component. 80 % of the molecules are at distance ~1,
+// 20 % at ~10, and both start quantiles lie at the high mode, so the first
+// component converges to the 20 % at ~10.
+TEST(NoiseBlocks, ASwappedFitKeepsEachWeightWithItsComponent) {
+    const BlockData block = make_block(3000, 31u, /*nn_id=*/5);
+    std::mt19937 rng(5);
+    std::normal_distribution<double> jitter(0.0, 0.1);
+    std::vector<double> distances(block.distances.size());
+    for (std::size_t i = 0; i < distances.size(); ++i) {
+        distances[i] = (i % 5 == 0 ? 10.0 : 1.0) + jitter(rng);
+    }
+    InMemoryNoiseBlock source(distances, block.graph, &block.min_confidence);
+    std::vector<NoiseFitBlock*> blocks{&source};
+    BlockNoiseFitOptions options;
+    options.q10 = 9.5;
+    options.q90 = 10.5;
+    const BlockNoiseFitResult hit = fit_noise_probabilities_blocks(blocks, options);
+    ASSERT_NEAR(hit.params.signal_mu, 1.0, 0.1);
+    ASSERT_NEAR(hit.params.noise_mu, 10.0, 0.1);
+    EXPECT_NEAR(hit.params.signal_count / hit.params.molecule_count, 0.8, 0.01);
+    // The signal posterior of a molecule at the signal mean is high.
+    const std::vector<double> at_mean = noise_posterior({1.0}, hit.params, nullptr);
+    EXPECT_GT(at_mean[0], 0.99);
+}
+
 TEST(NoiseBlocks, SeveralBlocksDoNotDependOnTheThreadCount) {
     std::vector<std::unique_ptr<BlockData>> data;
     for (int i = 0; i < 3; ++i) data.push_back(std::make_unique<BlockData>(make_block(

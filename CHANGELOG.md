@@ -37,6 +37,11 @@ All notable changes to the C++ line of Baysor are documented here.
   count; the initial cells are no longer counted in an extra pass over the
   section's rows.
 
+- **The noise model keeps each mixture weight with its component.** When the
+  noise fit ended with its two components crossed, the means were swapped but
+  the signal weight stayed with the old component, which skewed the molecule
+  confidences.
+
 ### Added
 
 - **Resume from the chunk scratch and `--resume`.** Every run keeps its
