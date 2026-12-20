@@ -960,93 +960,141 @@ public:
     ChunkStreamMatrixRows(const std::string& dir, std::vector<ChunkStreamCellRange> ranges,
                           int n_genes, Kind kind, std::uint64_t stitch_fingerprint,
                           std::vector<int> gene_pos, std::int64_t cell_offset)
-        : dir_(dir), ranges_(std::move(ranges)), n_genes_(n_genes), kind_(kind),
+        : dir_(dir), store_(dir), ranges_(std::move(ranges)), n_genes_(n_genes), kind_(kind),
           stitch_fingerprint_(stitch_fingerprint), gene_pos_(std::move(gene_pos)),
           cell_offset_(cell_offset) {}
 
     bool next() override {
-        while (row_at_ == rows_.size()) {
+        while (true) {
+            if (active_) {
+                if (kind_ == Kind::Counts) {
+                    if (cell_at_ < active_cells_) {
+                        build_count_row(cell_at_++);
+                        return true;
+                    }
+                } else if (build_expected_row()) {
+                    return true;
+                }
+                clear_range();
+            }
             if (range_at_ >= ranges_.size()) return false;
             load_range(ranges_[range_at_++]);
-            row_at_ = 0;
-            if (rows_.empty()) continue;
+            active_ = true;
+            cell_at_ = 0;
         }
-        row_ = rows_[row_at_++];
-        return true;
     }
 
     const CountMatrixRow& row() const override { return row_; }
 
 private:
+    void clear_range() {
+        active_ = false;
+        std::vector<std::int32_t>().swap(gene_ids_);
+        std::vector<std::size_t>().swap(offsets_);
+        std::vector<std::int32_t>().swap(entry_sizes_);
+        expected_.clear();
+        expected_.shrink_to_fit();
+        map_.clear();
+        map_.shrink_to_fit();
+        seg_meta_ = ChunkSegMeta{};
+        expected_cell_at_ = 0;
+        expected_entry_at_ = 0;
+    }
+
     void load_range(const ChunkStreamCellRange& range) {
-        rows_.clear();
-        rows_.reserve(static_cast<std::size_t>(range.n_cells));
+        active_first_cell_ = range.first_cell;
+        active_cells_ = range.n_cells;
         if (kind_ == Kind::Counts) {
-            // One (gene, 1) pair per molecule of the cells this chunk keeps;
-            // the pairs are sorted and summed per cell afterwards. An 8-byte
-            // pair is what the matrix costs anyway, so the accumulator is the
-            // size of the chunk's non-zeros, not of a hash table over them.
-            std::vector<std::vector<std::pair<std::int32_t, float>>> counts(
-                static_cast<std::size_t>(range.n_cells));
-            ChunkFinStream fin(chunk_fin_path(dir_, range.chunk_id), stitch_fingerprint_);
-            const ChunkStore store(dir_);
-            ChunkRowStream rows(store, range.chunk_id);
+            // Two streaming passes: one over `.fin` counts the rows of each
+            // kept cell, the second stores their gene ids in one flat array.
             const std::int32_t first = range.first_cell;
             const std::int32_t last = range.first_cell + range.n_cells - 1;
-            while (rows.next()) {
-                const std::int32_t gene = rows.row().gene;
-                const std::int32_t cell = fin.next();
-                if (cell < first || cell > last) continue;
-                if (gene > 0 && gene <= n_genes_) {
-                    counts[static_cast<std::size_t>(cell - first)].emplace_back(gene - 1, 1.0f);
+            offsets_.assign(static_cast<std::size_t>(range.n_cells) + 1, 0);
+            {
+                ChunkFinStream fin(chunk_fin_path(dir_, range.chunk_id), stitch_fingerprint_);
+                ChunkRowStream rows(store_, range.chunk_id);
+                for (std::int64_t i = 0; i < rows.rows(); ++i) {
+                    const std::int32_t cell = fin.next();
+                    if (cell >= first && cell <= last) {
+                        ++offsets_[static_cast<std::size_t>(cell - first) + 1];
+                    }
                 }
             }
             for (int i = 0; i < range.n_cells; ++i) {
-                auto& entries = counts[static_cast<std::size_t>(i)];
-                std::sort(entries.begin(), entries.end());
-                CountMatrixRow row;
-                row.cell = static_cast<std::int32_t>(first + i + cell_offset_);
-                for (std::size_t k = 0; k < entries.size();) {
-                    const std::int32_t gene = entries[k].first;
-                    float value = entries[k].second;
-                    for (++k; k < entries.size() && entries[k].first == gene; ++k) {
-                        value += entries[k].second;
-                    }
-                    if (gene < 0 || static_cast<std::size_t>(gene) >= gene_pos_.size()) continue;
-                    row.genes.push_back(gene_pos_[static_cast<std::size_t>(gene)]);
-                    row.values.push_back(value);
-                }
-                rows_.push_back(std::move(row));
+                offsets_[static_cast<std::size_t>(i) + 1] += offsets_[static_cast<std::size_t>(i)];
+            }
+            gene_ids_.resize(offsets_[static_cast<std::size_t>(range.n_cells)]);
+            entry_sizes_.assign(static_cast<std::size_t>(range.n_cells), 0);
+            ChunkFinStream fin(chunk_fin_path(dir_, range.chunk_id), stitch_fingerprint_);
+            ChunkRowStream rows(store_, range.chunk_id);
+            while (rows.next()) {
+                const std::int32_t cell = fin.next();
+                if (cell < first || cell > last) continue;
+                const std::int32_t gene = rows.row().gene;
+                if (gene <= 0 || gene > n_genes_) continue;
+                const std::size_t idx = static_cast<std::size_t>(cell - first);
+                const std::size_t at = offsets_[idx] +
+                    static_cast<std::size_t>(entry_sizes_[idx]);
+                gene_ids_[at] = gene - 1;
+                ++entry_sizes_[idx];
             }
             return;
         }
-        // Expected counts: the `.seg` block of every version the chunk keeps.
-        // The block is the row-major matrix's, so a version's (cell, gene)
-        // pairs are sorted and unique: its rows are the entries themselves.
-        ChunkSegMeta seg_meta;
-        std::vector<ChunkSegExpected> expected;
-        read_chunk_seg_expected(chunk_seg_path(dir_, range.chunk_id), &seg_meta, &expected);
-        const std::vector<std::int32_t> map =
-            read_chunk_map(dir_, range.chunk_id, seg_meta.n_cells, stitch_fingerprint_);
-        std::size_t at = 0;
-        for (int ci = 0; ci < seg_meta.n_cells; ++ci) {
-            const std::size_t begin = at;
-            while (at < expected.size() && expected[at].cell == ci + 1) ++at;
-            const std::int32_t g = map[static_cast<std::size_t>(ci)];
-            if (g <= 0) continue;
-            CountMatrixRow row;
-            row.cell = static_cast<std::int32_t>(g + cell_offset_);
-            for (std::size_t k = begin; k < at; ++k) {
-                const int gene = expected[k].gene;
-                if (gene < 0 || static_cast<std::size_t>(gene) >= gene_pos_.size()) continue;
-                row.genes.push_back(gene_pos_[static_cast<std::size_t>(gene)]);
-                row.values.push_back(expected[k].weight);
-            }
-            rows_.push_back(std::move(row));
+        read_chunk_seg_expected(chunk_seg_path(dir_, range.chunk_id), &seg_meta_, &expected_);
+        map_ = read_chunk_map(dir_, range.chunk_id, seg_meta_.n_cells, stitch_fingerprint_);
+        expected_cell_at_ = 0;
+        expected_entry_at_ = 0;
+    }
+
+    void build_count_row(std::size_t local) {
+        const std::size_t begin = offsets_[local];
+        const std::size_t end = begin + static_cast<std::size_t>(entry_sizes_[local]);
+        std::int32_t* first = gene_ids_.data() + begin;
+        std::int32_t* last = first + (end - begin);
+        std::sort(first, last);
+        row_.cell = static_cast<std::int32_t>(active_first_cell_ +
+                                              static_cast<int>(local) + cell_offset_);
+        row_.genes.clear();
+        row_.values.clear();
+        for (std::int32_t* p = first; p < last;) {
+            const std::int32_t gene = *p;
+            float value = 0.0f;
+            do {
+                value += 1.0f;
+                ++p;
+            } while (p < last && *p == gene);
+            if (gene < 0 || static_cast<std::size_t>(gene) >= gene_pos_.size()) continue;
+            row_.genes.push_back(gene_pos_[static_cast<std::size_t>(gene)]);
+            row_.values.push_back(value);
         }
     }
 
+    bool build_expected_row() {
+        while (expected_cell_at_ < static_cast<std::size_t>(seg_meta_.n_cells)) {
+            const int ci = static_cast<int>(expected_cell_at_++);
+            const std::size_t begin = expected_entry_at_;
+            while (expected_entry_at_ < expected_.size() &&
+                   expected_[expected_entry_at_].cell == ci + 1) {
+                ++expected_entry_at_;
+            }
+            const std::int32_t g = map_[static_cast<std::size_t>(ci)];
+            if (g <= 0) continue;
+            row_.cell = static_cast<std::int32_t>(g + cell_offset_);
+            row_.genes.clear();
+            row_.values.clear();
+            for (std::size_t k = begin; k < expected_entry_at_; ++k) {
+                const int gene = expected_[k].gene;
+                if (gene < 0 || static_cast<std::size_t>(gene) >= gene_pos_.size()) continue;
+                row_.genes.push_back(gene_pos_[static_cast<std::size_t>(gene)]);
+                row_.values.push_back(expected_[k].weight);
+            }
+            return true;
+        }
+        return false;
+    }
+
     std::string dir_;
+    ChunkStore store_;
     std::vector<ChunkStreamCellRange> ranges_;
     int n_genes_ = 0;
     Kind kind_ = Kind::Counts;
@@ -1054,8 +1102,18 @@ private:
     std::vector<int> gene_pos_;
     std::int64_t cell_offset_ = 0;
     std::size_t range_at_ = 0;
-    std::size_t row_at_ = 0;
-    std::vector<CountMatrixRow> rows_;
+    bool active_ = false;
+    std::int32_t active_first_cell_ = 0;
+    int active_cells_ = 0;
+    std::size_t cell_at_ = 0;
+    std::vector<std::int32_t> gene_ids_;
+    std::vector<std::size_t> offsets_;
+    std::vector<std::int32_t> entry_sizes_;
+    ChunkSegMeta seg_meta_;
+    std::vector<ChunkSegExpected> expected_;
+    std::vector<std::int32_t> map_;
+    std::size_t expected_cell_at_ = 0;
+    std::size_t expected_entry_at_ = 0;
     CountMatrixRow row_;
 };
 
