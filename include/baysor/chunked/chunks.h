@@ -253,7 +253,10 @@ struct ChunkPeakInfo {
 struct ChunkPlanPrediction {
     ChunkPeakInfo whole;
     ChunkPeakInfo largest_chunk;
-    std::vector<std::pair<int, ChunkPeakInfo>> sections;  ///< by component id
+    std::vector<std::pair<int, ChunkPeakInfo>> sections;  ///< by section id
+    /// The whole-run evaluation of every applicable section-wide stage (its
+    /// peak in bytes and its name), in the model table's order.
+    std::vector<ChunkPeakInfo> stages;
     const ChunkPeakInfo* section(int section) const;
 };
 
@@ -1025,21 +1028,6 @@ std::string chunk_prior_cells_summary(const ChunkPlan& plan);
 /// A readable table of the plan for the log and --dry-run: the chunks, their
 /// predicted initial cells, the predicted peak and the stage that binds it.
 std::vector<std::string> format_chunk_table(const ChunkPlan& plan);
-/// The predicted peaks of the piece-wide stages that apply to `inputs` for
-/// `core_molecules` core rows, `cells` cells and a report sample of
-/// `sample_rows` rows, with the binding one named. `prior_labels` is the
-/// plan's prior-label count, which the store's tables are held per (STORE-15);
-/// negative charges the store per `cells` instead. `multi_chunk_piece` and
-/// `multi_piece` open the multi-chunk and merge stages.
-std::string chunk_section_wide_summary(std::int64_t core_molecules, std::int64_t cells,
-                                     std::int64_t sample_rows,
-                                     const ChunkModelInputs& inputs,
-                                     std::int64_t prior_labels = -1,
-                                     bool multi_chunk_section = false,
-                                     bool multi_section = false,
-                                     std::int64_t largest_chunk_rows = -1,
-                                     std::int64_t halo_rows = 0,
-                                     std::int64_t chunks = 1);
 /// The dry run's residency plan of one chunked piece: the same fill rule, with
 /// the EM files' bytes per row from the model because the files do not exist
 /// yet. `component` selects a tissue piece (0: every chunk of the plan).

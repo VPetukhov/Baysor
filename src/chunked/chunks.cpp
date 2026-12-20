@@ -2508,12 +2508,26 @@ std::int64_t em_fit_peak_bytes(const ChunkStageModel& stage, const PeakScope& sc
            static_cast<std::int64_t>(std::llround(working));
 }
 
+void record_stage(std::vector<ChunkPeakInfo>* stages, const ChunkStageModel& stage,
+                  std::int64_t bytes) {
+    if (stages == nullptr) return;
+    for (auto& entry : *stages) {
+        if (entry.stage == stage.stage) {
+            entry.bytes = std::max(entry.bytes, bytes);
+            return;
+        }
+    }
+    stages->push_back(ChunkPeakInfo{bytes, stage.stage});
+}
+
 /// The largest applicable piece-wide stage for one scope. When `only_fits` is
 /// true the global output stages are skipped (the whole run evaluates them at
-/// the dataset totals); otherwise every applicable stage is included.
+/// the dataset totals); otherwise every applicable stage is included. With
+/// `stages`, each evaluated stage's peak is recorded as well.
 ChunkPeakInfo section_wide_peak(const ChunkModelInputs& inputs, const PeakScope& scope,
                               bool multi_chunk_section, bool multi_section, bool only_fits,
-                              std::int64_t memory_limit_bytes) {
+                              std::int64_t memory_limit_bytes,
+                              std::vector<ChunkPeakInfo>* stages = nullptr) {
     ChunkPeakInfo best;
     for (const auto& stage : kSectionWideStageModels) {
         if (!stage_applies(stage, inputs.dims)) continue;
@@ -2533,6 +2547,7 @@ ChunkPeakInfo section_wide_peak(const ChunkModelInputs& inputs, const PeakScope&
                 inputs.prior, scope.halo_rows, scope.chunks, inputs.prior_labels,
                 inputs.large_piece);
         }
+        record_stage(stages, stage, bytes);
         if (bytes > best.bytes) {
             best.bytes = bytes;
             best.stage = name;
@@ -2647,7 +2662,8 @@ ChunkPlanPrediction predict_chunk_peaks(ChunkPlan& plan, const ChunkModelInputs&
     ChunkPeakInfo whole = prediction.largest_chunk;
     for (const PeakScope& scope : scopes) {
         const ChunkPeakInfo fits = section_wide_peak(
-            inputs, scope, scope.chunks > 1, false, true, memory_limit_bytes);
+            inputs, scope, scope.chunks > 1, false, true, memory_limit_bytes,
+            &prediction.stages);
         if (fits.bytes > whole.bytes) whole = fits;
     }
     PeakScope total;
@@ -2682,6 +2698,7 @@ ChunkPlanPrediction predict_chunk_peaks(ChunkPlan& plan, const ChunkModelInputs&
         const std::int64_t bytes = chunk_stage_peak_bytes(
             stage, rows, cells, inputs.dims, inputs.n_genes, total.largest_chunk_rows,
             inputs.prior, 0, total.chunks, inputs.prior_labels, inputs.large_piece);
+        record_stage(&prediction.stages, stage, bytes);
         if (bytes > global_outputs.bytes) {
             global_outputs.bytes = bytes;
             global_outputs.stage = name;
@@ -2689,6 +2706,17 @@ ChunkPlanPrediction predict_chunk_peaks(ChunkPlan& plan, const ChunkModelInputs&
     }
     if (global_outputs.bytes > whole.bytes) whole = global_outputs;
     prediction.whole = whole;
+    // Report the stages in the model table's order.
+    std::vector<ChunkPeakInfo> ordered;
+    for (const auto& stage : kSectionWideStageModels) {
+        for (const auto& entry : prediction.stages) {
+            if (entry.stage == stage.stage) {
+                ordered.push_back(entry);
+                break;
+            }
+        }
+    }
+    prediction.stages = std::move(ordered);
     return prediction;
 }
 
@@ -4430,42 +4458,6 @@ std::vector<std::string> format_chunk_table(const ChunkPlan& plan) {
         lines.push_back(line.str());
     }
     return lines;
-}
-
-std::string chunk_section_wide_summary(std::int64_t core_molecules, std::int64_t cells,
-                                     std::int64_t sample_rows,
-                                     const ChunkModelInputs& inputs,
-                                     std::int64_t prior_labels,
-                                     bool multi_chunk_section, bool multi_section,
-                                     std::int64_t largest_chunk_rows,
-                                     std::int64_t halo_rows,
-                                     std::int64_t chunks) {
-    std::ostringstream out;
-    std::int64_t largest = 0;
-    std::string binding;
-    for (const auto& stage : kSectionWideStageModels) {
-        if (!stage_applies(stage, inputs.dims)) continue;
-        if (!chunk_stage_gate_open(stage, inputs, multi_chunk_section, multi_section)) continue;
-        const std::string name = stage.stage;
-        const std::int64_t rows = name == "report" ? sample_rows : core_molecules;
-        // The store's tables are per prior label (STORE-15); the other stages
-        // take the piece's cells.
-        const std::int64_t stage_cells =
-            name == "store" && prior_labels >= 0 ? prior_labels : cells;
-        const bool large_piece =
-            inputs.large_piece || multi_section || core_molecules > 4'500'000;
-        const std::int64_t bytes = chunk_stage_peak_bytes(
-            stage, rows, stage_cells, inputs.dims, inputs.n_genes, largest_chunk_rows,
-            inputs.prior, halo_rows, chunks,
-            prior_labels >= 0 ? prior_labels : inputs.prior_labels, large_piece);
-        if (bytes > largest) {
-            largest = bytes;
-            binding = stage.stage;
-        }
-        out << (out.tellp() > 0 ? "; " : "") << stage.stage << " "
-            << format_bytes(static_cast<double>(bytes));
-    }
-    return "Section-wide stages (chunk peak aside): " + out.str() + " (binding: " + binding + ").";
 }
 
 namespace {

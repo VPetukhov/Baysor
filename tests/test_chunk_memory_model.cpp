@@ -229,6 +229,13 @@ TEST(ChunkMemoryModel, SectionMinimumCoversTheSectionWideStages) {
         plan, inputs, cpr, static_cast<std::int64_t>(6 * kGiB));
     EXPECT_EQ(section.bytes, predicted.whole.bytes);
     EXPECT_STREQ(section.stage->stage, predicted.whole.stage.c_str());
+    if (predicted.whole.bytes > predicted.largest_chunk.bytes) {
+        std::int64_t largest_stage = 0;
+        for (const auto& stage : predicted.stages)
+            largest_stage = std::max(largest_stage, stage.bytes);
+        ASSERT_FALSE(predicted.stages.empty());
+        EXPECT_EQ(largest_stage, predicted.whole.bytes);
+    }
     // The molecule table charges one stream buffer per chunk: 58 chunks add
     // 57 x 3.4 MiB to the one-chunk peak (the 116M trace's binding stage).
     const ChunkStageModel& molecule = chunk_stage_model("molecule table");
