@@ -233,9 +233,7 @@ void write_planned_sections(TissueSections& sections,
     const SectionDetection& det = sections.det;
     for (const auto& line : format_section_table(det, sections.peaks))
         spdlog::info("{}", line);
-    const MemoryBudget budget = query_memory_budget();
-    for (const auto& m : section_messages(det, sections.peaks,
-                                            budget.known ? budget.available_bytes : -1.0)) {
+    for (const auto& m : section_messages(det, sections.peaks)) {
         if (m.warning) spdlog::warn("{}", m.text); else spdlog::info("{}", m.text);
     }
     const std::filesystem::path dir(output);
@@ -448,8 +446,7 @@ int dry_run(
             const SectionPeaks peaks = peaks_from_prediction(sections, chunks.prediction);
             for (const auto& line : format_section_table(sections, peaks))
                 std::cout << line << "\n";
-            for (const auto& m : section_messages(sections, peaks,
-                                                    budget.known ? budget.available_bytes : -1.0)) {
+            for (const auto& m : section_messages(sections, peaks)) {
                 if (m.warning) spdlog::warn("{}", m.text); else std::cout << m.text << "\n";
             }
             std::cout << "\n";

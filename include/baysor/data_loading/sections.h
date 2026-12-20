@@ -272,8 +272,8 @@ std::vector<std::int32_t> labels_from_rle_json(const std::string& rle_json,
 /// Detection parameters from the user options.
 SectionParams section_params(const SectionOptions& opts);
 
-/// Predicted peak memory of each component run alone, and of the whole
-/// dataset (bytes), for the table and components.json.
+/// Predicted peak memory of each section's chunks, and of the whole
+/// dataset (bytes), for the table and sections.json.
 struct SectionPeaks {
     std::vector<double> per_section;
     double whole = 0;
@@ -288,13 +288,12 @@ struct SectionMessage {
     std::string text;
 };
 
-/// Diagnostics after the table: borderline pairs and a largest component above
-/// the available memory (`available_bytes` < 0: unknown) as warnings; a
-/// summary of the attached debris and background molecules when there are
-/// several components (a warning when they are at least 1 % of the molecules);
-/// coarse bins.
+/// Diagnostics after the table: borderline pairs as warnings; a summary of
+/// the attached debris and background molecules when there are several
+/// sections (a warning when they are at least 1 % of the molecules); coarse
+/// bins.
 std::vector<SectionMessage> section_messages(const SectionDetection& det,
-                                                 const SectionPeaks& peaks, double available_bytes);
+                                                 const SectionPeaks& peaks);
 
 /// components.json: the table, the parameters and the map.
 std::string sections_json(const SectionDetection& det, const SectionPeaks& peaks,

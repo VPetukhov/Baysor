@@ -234,7 +234,7 @@ TEST(Sections, DenseSectionsJoinedBySparseTissueAreNotSplit) {
         ASSERT_EQ(det.map.n_sections, joined ? 1 : 2);
         EXPECT_EQ(det.sections[0].dense_sections, joined ? 2 : 1);
         bool reported = false;
-        for (const auto& m : section_messages(det, {}, -1)) {
+        for (const auto& m : section_messages(det, {})) {
             if (m.text.find("sections of denser tissue joined only by sparse tissue") != std::string::npos) reported = true;
         }
         EXPECT_EQ(reported, joined);
@@ -584,13 +584,10 @@ TEST(Sections, ImageAndTable) {
     ASSERT_EQ(lines.size(), 2u + det.sections.size() + 1u);  // title, header, rows, total
     EXPECT_NE(lines[0].find("4 sections"), std::string::npos);
     EXPECT_NE(lines.back().find("all"), std::string::npos);
-    const auto messages = section_messages(det, peaks, 0.5e9);
-    bool memory = false, debris = false;
+    const auto messages = section_messages(det, peaks);
+    bool debris = false;
     for (const auto& m : messages) {
-        if (m.text.find("one at a time will not be enough") != std::string::npos) {
-            memory = true;
-            EXPECT_TRUE(m.warning);
-        }
+        EXPECT_EQ(m.text.find("one at a time will not be enough"), std::string::npos) << m.text;
         if (m.text.find("attached to the nearest section") != std::string::npos) {
             debris = true;
             // A warning: the background is 3.75 % of the molecules.
@@ -598,11 +595,7 @@ TEST(Sections, ImageAndTable) {
                                      det.n_molecules() / 100) << m.text;
         }
     }
-    EXPECT_TRUE(memory);
     EXPECT_TRUE(debris);
-    for (const auto& m : section_messages(det, peaks, 4e9)) {
-        EXPECT_EQ(m.text.find("one at a time"), std::string::npos);
-    }
     // One component: no summary of attached molecules, no memory warning.
     Points one;
     std::mt19937 rng(20);
@@ -611,14 +604,14 @@ TEST(Sections, ImageAndTable) {
     const auto det1 = detect(one);
     ASSERT_EQ(det1.map.n_sections, 1);
     EXPECT_GT(det1.background_molecules, 0);
-    EXPECT_TRUE(section_messages(det1, {{1e12}, 1e12}, 1e9).empty());
+    EXPECT_TRUE(section_messages(det1, {{1e12}, 1e12}).empty());
     // Borderline pairs are warnings.
     Points pair;
     add_rect(pair, rng, 0, 0, 300, 300, kDensity, 1);
     add_rect(pair, rng, 500, 0, 800, 300, kDensity, 2);
     const auto det2 = detect(pair);
     ASSERT_EQ(det2.close_pairs.size(), 1u);
-    const auto m2 = section_messages(det2, {}, -1);
+    const auto m2 = section_messages(det2, {});
     ASSERT_EQ(m2.size(), 1u);
     EXPECT_TRUE(m2[0].warning);
     EXPECT_NE(m2[0].text.find("sections 1 and 2 are only"), std::string::npos) << m2[0].text;
@@ -966,7 +959,7 @@ TEST(SectionsMask, SectionWithoutDenseTissueIsDebris) {
     EXPECT_LT(det.demoted_molecules, 3 * 50000);
     // The demoted piece is reported in the log.
     bool reported = false;
-    for (const auto& m : section_messages(det, {}, -1)) {
+    for (const auto& m : section_messages(det, {})) {
         if (m.text.find("without the size rule's area of tissue at the dense threshold") != std::string::npos) {
             reported = true;
         }
@@ -1116,7 +1109,7 @@ TEST(SectionsMask, JsonAndMessages) {
     EXPECT_NE(json.find("\"signal_mean_um\""), std::string::npos);
     EXPECT_NE(json.find("\"dropped_fraction\""), std::string::npos);
     bool mask_line = false;
-    for (const auto& m : section_messages(det, {}, -1)) {
+    for (const auto& m : section_messages(det, {})) {
         if (m.text.find("Tissue mask: ") != std::string::npos &&
             m.text.find("local count") != std::string::npos) {
             mask_line = true;

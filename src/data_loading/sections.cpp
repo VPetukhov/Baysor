@@ -1293,7 +1293,7 @@ std::vector<std::string> format_section_table(const SectionDetection& det,
 }
 
 std::vector<SectionMessage> section_messages(const SectionDetection& det,
-                                                 const SectionPeaks& peaks, double available_bytes) {
+                                                 const SectionPeaks& peaks) {
     std::vector<SectionMessage> out;
     const double bin = det.grid.bin_size();
     const double total = static_cast<double>(std::max<std::int64_t>(det.n_molecules(), 1));
@@ -1361,13 +1361,6 @@ std::vector<SectionMessage> section_messages(const SectionDetection& det,
                     "%: glass and sparse tissue)";
         }
         out.push_back({static_cast<double>(attached) >= 0.01 * total, text + "."});
-    }
-    if (det.sections.size() > 1 && available_bytes >= 0 && !peaks.per_section.empty() &&
-        peaks.per_section[0] > available_bytes) {
-        out.push_back({true, "Tissue sections: the largest section alone is predicted to need " +
-                      format_bytes(peaks.per_section[0]) + ", more than the available " +
-                      format_bytes(available_bytes) +
-                      ": processing the sections one at a time will not be enough."});
     }
     return out;
 }
