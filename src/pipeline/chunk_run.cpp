@@ -1240,8 +1240,6 @@ struct ChunkedRun {
             }
         } catch (const InputValidationError& e) {
             if (!split) throw;
-            run.summary.seconds = std::chrono::duration<double>(
-                std::chrono::steady_clock::now() - section_start).count();
             mark_failed(c, e.what());
             run.summary.seconds = std::chrono::duration<double>(
                 std::chrono::steady_clock::now() - section_start).count();
@@ -1263,14 +1261,15 @@ struct ChunkedRun {
             std::chrono::steady_clock::now() - section_start).count();
         spdlog::info("Section {}/{}: {} molecules, stitch: {} cells from {} versions ({} matched "
                      "pairs, {} translated, {} orphaned of which {} rescued, {} left unassigned); "
-                     "{}s.", c, n_sections, format_count(section.n_molecules),
+                     "stitch {:.1f} s, section {:.1f} s.", c, n_sections,
+                     format_count(section.n_molecules),
                      format_count(stitch.n_cells), format_count(stitch.diag.versions),
                      stitch.diag.matched_pairs,
                      format_count(stitch.diag.translated_molecules),
                      format_count(stitch.diag.orphaned_molecules),
                      format_count(stitch.diag.rescued_molecules),
                      format_count(stitch.diag.orphaned_molecules - stitch.diag.rescued_molecules),
-                     run.summary.seconds);
+                     stitch.seconds, run.summary.seconds);
         if (stitch.diag.far_molecules > 0) {
             spdlog::warn("Section {}: {} molecules take a cell of a chunk that did not process them; "
                          "their cell's numbers are those of the chunk that keeps it (a chunk's "
@@ -1326,8 +1325,8 @@ struct ChunkedRun {
             run.exit_code = fin.n_optional_failures > 0 ? kExitCompletedWithErrors : 0;
             total_cells += fin.n_cells;
         }
-        spdlog::info("Section {}/{}: output files written in {:.1f} s (process peak RSS {}).",
-                     runs.size(), runs.size(), seconds,
+        spdlog::info("Output files of {} section(s) written in {:.1f} s (process peak RSS {}).",
+                     runs.size(), seconds,
                      format_bytes(static_cast<double>(process_peak_rss_bytes())));
         return finalized.n_optional_failures > 0 ? kExitCompletedWithErrors : 0;
     }

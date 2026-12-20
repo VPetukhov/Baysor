@@ -101,6 +101,13 @@ TEST(ChunkCli, OneChunkSectionWritesTheMonolithsOutputs) {
     ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
     r = run_cli(tmp, "run '" + f + "'" + opts + " -o '" + chunk + "'");
     ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
+    {
+        const std::string log = r.out + r.err;
+        EXPECT_NE(log.find("); stitch "), std::string::npos) << log;
+        EXPECT_NE(log.find(" s, section "), std::string::npos) << log;
+        EXPECT_EQ(log.find("matched group(s) hold two cells"), std::string::npos) << log;
+        EXPECT_NE(log.find("Output files of 1 section(s) written in"), std::string::npos) << log;
+    }
     for (const char* file : {"segmentation.csv", "segmentation_cell_stats.csv",
                              "segmentation_polygons_2d.json"}) {
         EXPECT_EQ(read_text_file(fs::path(mono) / file), read_text_file(fs::path(chunk) / file))
