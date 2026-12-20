@@ -87,17 +87,11 @@ std::int64_t store_record_bytes(const std::string& input, const RunOptions& opts
 std::vector<std::string> chunk_plan_lines(const ChunkPlan& plan);
 
 
-/// A warning of the early check of a chunk plan.
-struct ChunkPlanWarning {
-    bool warning = true;
-    std::string text;
-};
-
 /// The early warnings of a plan against the host memory and --memory-limit:
 /// the plan's notes, a limit above the host, the run's predicted peak above
 /// the host and above the limit. `prediction` is the one model's prediction
 /// of the whole run.
-std::vector<ChunkPlanWarning> chunk_plan_warnings(
+std::vector<std::string> chunk_plan_warnings(
     const ChunkPlan& plan, const RunOptions& opts, const ChunkPlanPrediction& prediction,
     const MemoryBudget& budget);
 

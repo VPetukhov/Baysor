@@ -38,6 +38,7 @@
 #include <set>
 #include <sstream>
 #include <fstream>
+#include <iterator>
 #include <optional>
 #include <string>
 #include <utility>
@@ -143,34 +144,34 @@ std::vector<std::string> chunk_plan_lines(const ChunkPlan& plan) {
 
 /// The plan's notes, and the warnings when the limit or the run's predicted
 /// peak is above the machine's available memory or the peak above the limit.
-std::vector<ChunkPlanWarning> chunk_plan_warnings(
+std::vector<std::string> chunk_plan_warnings(
     const ChunkPlan& plan, const RunOptions& opts, const ChunkPlanPrediction& prediction,
     const MemoryBudget& budget) {
-    std::vector<ChunkPlanWarning> out;
-    for (const auto& note : plan.notes) out.push_back({true, "Chunk plan: " + note});
+    std::vector<std::string> out;
+    for (const auto& note : plan.notes) out.push_back("Chunk plan: " + note);
     const double peak = static_cast<double>(prediction.whole.bytes);
     const std::string binding = prediction.whole.stage.empty()
         ? std::string() : " (" + prediction.whole.stage + ")";
     if (budget.known &&
         static_cast<double>(opts.chunks.memory_limit) > budget.available_bytes) {
-        out.push_back({true,
+        out.push_back(
             "Chunk plan: --memory-limit is " +
                 format_bytes(static_cast<double>(opts.chunks.memory_limit)) +
                 " but the machine has " + format_bytes(budget.available_bytes) +
-                " available; a chunk that reaches the limit may not fit."});
+                " available; a chunk that reaches the limit may not fit.");
     }
     if (budget.known && peak > 0 && peak > budget.available_bytes) {
-        out.push_back({true,
+        out.push_back(
             "Chunk plan: the run is predicted to peak at " + format_bytes(peak) + binding +
                 " against " + format_bytes(budget.available_bytes) +
-                " available; use a smaller --memory-limit or [chunks] molecules."});
+                " available; use a smaller --memory-limit or [chunks] molecules.");
     }
     if (peak > 0 && peak > static_cast<double>(opts.chunks.memory_limit)) {
-        out.push_back({true,
+        out.push_back(
             "Chunk plan: the run is predicted to peak at " + format_bytes(peak) + binding +
                 " above the memory limit of " +
                 format_bytes(static_cast<double>(opts.chunks.memory_limit)) +
-                "; this run may exceed the limit."});
+                "; this run may exceed the limit.");
     }
     return out;
 }
@@ -178,17 +179,19 @@ std::vector<ChunkPlanWarning> chunk_plan_warnings(
 static void warn_about_the_chunk_plan(const ChunkPlan& plan, const RunOptions& opts,
                                       const ChunkPlanPrediction& prediction) {
     const MemoryBudget budget = query_memory_budget();
-    for (const auto& w : chunk_plan_warnings(plan, opts, prediction, budget)) {
-        if (w.warning) spdlog::warn("{}", w.text); else spdlog::info("{}", w.text);
+    for (const auto& text : chunk_plan_warnings(plan, opts, prediction, budget)) {
+        spdlog::warn("{}", text);
     }
 }
 
-/// Plan the chunks of the pieces above the budget. For a store (`need_tables`)
-/// the gene and prior tables and, when the halo needs it, the scale are
-/// computed in streaming passes over the input. For --dry-run the tables are
-/// read only when the scale cannot be resolved from the options. Throws when
-/// the halo cannot be built (no scale, unsupported prior) or a pass fails.
-/// The gene and prior tables of the pieces above the budget: one streaming pass
+namespace {
+
+/// The scratch directory of a chunked run: --chunk-scratch, else <output>/chunks.
+std::string chunk_scratch_dir(const ChunkOptions& opts, const std::string& output) {
+    return opts.scratch.empty() ? (std::filesystem::path(output) / "chunks").string() : opts.scratch;
+}
+
+/// The gene and prior tables of the sections above the budget: one streaming pass
 /// over the input, which also estimates the halo scale from the prior segments
 /// when the plan has none. `scale` is updated in place.
 void read_chunk_tables(const TissueSections& tissue, const std::string& coordinates,
@@ -227,8 +230,16 @@ void read_chunk_tables(const TissueSections& tissue, const std::string& coordina
                  "(h = 6 x scale = {:.2f}).", scale, 6.0 * scale);
 }
 
-
-namespace {
+/// Look up a stage model by name in both tables.
+const ChunkStageModel* find_stage_model(const std::string& name) {
+    for (const auto& stage : kChunkStageModels) {
+        if (name == stage.stage) return &stage;
+    }
+    for (const auto& stage : kSectionWideStageModels) {
+        if (name == stage.stage) return &stage;
+    }
+    return nullptr;
+}
 
 /// One plan attempt for a limit: the same planning, graph-clustering one
 /// chunk fallback, halo check, prediction and finer-cut retry the normal path
@@ -270,10 +281,6 @@ AcceptedPlan plan_accepted_at_limit(
     for (int c : active) {
         if (masses[static_cast<std::size_t>(c)] <= core_cap) single_chunk_sections.push_back(c);
     }
-    std::sort(single_chunk_sections.begin(), single_chunk_sections.end());
-    single_chunk_sections.erase(
-        std::unique(single_chunk_sections.begin(), single_chunk_sections.end()),
-        single_chunk_sections.end());
     const std::int64_t target = std::max<std::int64_t>(
         1, static_cast<std::int64_t>(std::llround(
                kChunkSoftTarget * static_cast<double>(core_cap))));
@@ -292,12 +299,12 @@ AcceptedPlan plan_accepted_at_limit(
             if (plan.n_chunks_of_section(c) > 1) graph_cut.push_back(c);
         }
         if (!graph_cut.empty()) {
-            for (int c : graph_cut) params.single_chunk_sections.push_back(c);
-            std::sort(params.single_chunk_sections.begin(), params.single_chunk_sections.end());
-            params.single_chunk_sections.erase(
-                std::unique(params.single_chunk_sections.begin(),
-                            params.single_chunk_sections.end()),
-                params.single_chunk_sections.end());
+            std::vector<int> merged;
+            merged.reserve(params.single_chunk_sections.size() + graph_cut.size());
+            std::set_union(params.single_chunk_sections.begin(),
+                           params.single_chunk_sections.end(), graph_cut.begin(), graph_cut.end(),
+                           std::back_inserter(merged));
+            params.single_chunk_sections = std::move(merged);
             plan = plan_chunks(tissue.plan_grid, params, scale, prior_input);
             graph_one_chunk = true;
         }
@@ -348,11 +355,6 @@ AcceptedPlan plan_accepted_at_limit(
                 if (masses[static_cast<std::size_t>(c)] <= new_core)
                     trial.single_chunk_sections.push_back(c);
             }
-            std::sort(trial.single_chunk_sections.begin(), trial.single_chunk_sections.end());
-            trial.single_chunk_sections.erase(
-                std::unique(trial.single_chunk_sections.begin(),
-                            trial.single_chunk_sections.end()),
-                trial.single_chunk_sections.end());
             ChunkPlan trial_plan = plan_chunks(tissue.plan_grid, trial, scale, prior_input);
             if (trial_plan.largest_chunk_molecules() > new_row_budget) break;
             ChunkPlanPrediction trial_pred =
@@ -409,7 +411,7 @@ ChunkPreparation prepare_chunks(
     };
     const std::vector<int> active = all_active();
     const bool halo_from_scale = opts.chunks.halo <= 0;
-    double scale = chunk_scale_from_options(opts);
+    double scale = opts.segmentation.scale > 0 ? opts.segmentation.scale : -1.0;
     const bool need_prior_cells = prior_has_labels(opts.prior);
     if (need_tables) {
         std::error_code input_ec;
@@ -503,11 +505,7 @@ ChunkPreparation prepare_chunks(
             ChunkMinMemoryLimit min = quick_need;
             min.bytes = lower;
             if (min.stage == nullptr) {
-                for (const auto& stage : kChunkStageModels)
-                    if (at_lower.prediction.whole.stage == stage.stage) min.stage = &stage;
-                for (const auto& stage : kSectionWideStageModels)
-                    if (min.stage == nullptr &&
-                        at_lower.prediction.whole.stage == stage.stage) min.stage = &stage;
+                min.stage = find_stage_model(at_lower.prediction.whole.stage);
             }
             return min;
         }
@@ -536,12 +534,7 @@ ChunkPreparation prepare_chunks(
         min.bytes = hi_mib * mib;
         min.rows = 1;
         min.cells_per_row = cells_per_row;
-        const std::string binding = at_high.prediction.whole.stage;
-        const ChunkStageModel* model = nullptr;
-        for (const auto& stage : kChunkStageModels)
-            if (binding == stage.stage) model = &stage;
-        for (const auto& stage : kSectionWideStageModels)
-            if (model == nullptr && binding == stage.stage) model = &stage;
+        const ChunkStageModel* model = find_stage_model(at_high.prediction.whole.stage);
         min.stage = model;
         if (model != nullptr) {
             min.fixed_bytes = chunk_stage_fixed_bytes(
@@ -571,9 +564,6 @@ ChunkPreparation prepare_chunks(
             "M or more.");
     };
 
-    const std::int64_t row_cap = chunk_row_cap(
-        static_cast<double>(opts.chunks.memory_limit), cells_per_row, tissue.n_dims,
-        tissue.n_genes, &model_inputs);
     AcceptedPlan planned = plan_accepted_at_limit(
         tissue, opts, model_inputs, masses, active, cells_per_row, scale, prior_ptr,
         opts.chunks.memory_limit);
@@ -587,8 +577,7 @@ ChunkPreparation prepare_chunks(
     const bool graph_one_chunk = planned.graph_one_chunk;
     std::vector<int> graph_cut = planned.graph_cut;
     {
-        std::int64_t log_row_cap = planned.row_cap > 0 ? planned.row_cap : row_cap;
-        if (log_row_cap < 1) log_row_cap = 1;
+        const std::int64_t log_row_cap = planned.row_cap;
         const std::int64_t log_core_cap = planned.params.molecule_budget;
         const std::int64_t cap_cells = static_cast<std::int64_t>(
             std::ceil(cells_per_row * static_cast<double>(log_row_cap)));
@@ -663,9 +652,7 @@ ChunkStoreMeta store_chunks(
     bool reuse
 ) {
     const ChunkScanSpec spec = chunk_scan_spec(tissue, coordinates, opts);
-    const std::string dir = opts.chunks.scratch.empty()
-        ? (std::filesystem::path(output) / "chunks").string()
-        : opts.chunks.scratch;
+    const std::string dir = chunk_scratch_dir(opts.chunks, output);
     const auto t0 = std::chrono::steady_clock::now();
     std::optional<ChunkStoreMeta> reused;
     if (reuse) reused = reuse_chunk_store(chunks.plan, spec, chunks.tables, dir);
@@ -699,9 +686,10 @@ ChunkStoreMeta store_chunks(
     return meta;
 }
 
-/// The active prior labels of one component table: labels with at least
-/// `min_molecules_per_segment` stored molecules (index 0 is a label). One
-/// implementation for the single-piece and the per-piece checks.
+namespace {
+
+/// The active prior labels of one section table: labels with at least
+/// `min_molecules_per_segment` stored molecules (index 0 is a label).
 static PriorFigures chunk_prior_figures(const ChunkSectionTable& table,
                                         const RunOptions& opts, std::int64_t total) {
     return count_active_prior_labels(table.prior_counts,
@@ -839,23 +827,6 @@ void check_chunked_scale(const ChunkSectionFit& fit, const ChunkStoreSection& se
                      opts.molecules.min_molecules_per_cell);
 }
 
-/// The chunked path: every piece of the dataset goes through the chunk store,
-/// the shared fits, the per-chunk segmentation, the stitch and the per-chunk
-/// finalisation; the run's output files are written once for all pieces.
-/// `--resume` restarts at the last completed step (finished chunks are not
-/// segmented again, a finished stitch and finalisation are kept).
-/// The run's true process peak (see `process_peak_rss_bytes`): the largest RSS
-/// the process reached, including the peaks a stage reset cleared. A chunked
-/// run's summary, log line and report state this, not the reset VmHWM.
-static std::int64_t run_peak_rss_bytes() { return process_peak_rss_bytes(); }
-
-namespace {
-
-/// The scratch directory of a chunked run: --chunk-scratch, else <output>/chunks.
-std::string chunk_scratch_dir(const ChunkOptions& opts, const std::string& output) {
-    return opts.scratch.empty() ? (std::filesystem::path(output) / "chunks").string() : opts.scratch;
-}
-
 /// Remove the scratch files of an earlier attempt: the chunk results (`.seg`,
 /// the report fragments, the stitch and the finalisation) or, with `whole`, the
 /// fits and the store as well. The directory itself goes when it is left empty.
@@ -925,7 +896,6 @@ struct ChunkedRun {
     std::int64_t total_cells = 0;
     int fit_optional_failures = 0;  ///< failed optional stage(s) of the fits (NCV)
     bool split = false;
-    bool resume = false;
     bool reuse_chunks = false;  ///< --resume and the chunk results are usable
     std::chrono::steady_clock::time_point run_started = std::chrono::steady_clock::now();
 
@@ -1082,19 +1052,7 @@ struct ChunkedRun {
         return nullptr;
     }
 
-    /// The chunks of one piece and the largest predicted peak among them.
-    std::pair<std::int64_t, std::int64_t> section_chunks(int c) const {
-        std::int64_t n_chunks = 0;
-        std::int64_t peak = 0;
-        for (const auto& chunk : chunk_work.plan.chunks) {
-            if (chunk.section != c) continue;
-            ++n_chunks;
-            peak = std::max(peak, chunk.predicted_peak_bytes);
-        }
-        return {n_chunks, peak};
-    }
-
-    /// The fast colours of a piece: every chunk averaged its core molecules over
+    /// The fast colours of a section: every chunk averaged its core molecules over
     /// its own graph in its segmentation run; the Lab map is fitted once over
     /// the piece's averaged coordinates and the colours go into the `.seg` files,
     /// before the stitch and the outputs read them.
@@ -1425,7 +1383,6 @@ struct ChunkedRun {
     int run() {
         using run_control::set_stage;
         run_started = std::chrono::steady_clock::now();
-        resume = resume_requested;
         scratch_dir = chunk_scratch_dir(opts.chunks, args.output);
         namespace fs = std::filesystem;
         const std::string params_path = scratch_path(scratch_dir, ScratchKind::RunParams);
@@ -1457,7 +1414,7 @@ struct ChunkedRun {
             write_text_file_atomically(params_path, params_now + "\n");
             write_text_file_atomically(input_path, input_now + "\n");
         };
-        if (!resume) {
+        if (!resume_requested) {
             std::error_code ec;
             fs::create_directories(scratch_dir, ec);
             remove_scratch(scratch_dir, /*whole=*/false);
@@ -1507,7 +1464,7 @@ struct ChunkedRun {
                 write_records();
             }
         }
-        reuse_chunks = resume && !resegment_for_outputs;
+        reuse_chunks = resume_requested && !resegment_for_outputs;
         if (resegment_for_outputs) {
             // The NCV method (or the neighbourhood size) is part of the chunk
             // colour result: segment the chunks again with the new fits, as a
@@ -1519,7 +1476,8 @@ struct ChunkedRun {
         run_control::test_fail_point("load");
         {
             const MemoryStage store_stage("store", 0, 0, 0);
-            store = store_chunks(tissue, chunk_work, coordinates, opts, args.output, resume);
+            store = store_chunks(tissue, chunk_work, coordinates, opts, args.output,
+                                 resume_requested);
         }
         // The input passes leave their reader buffers in Arrow's pool (2 GiB
         // after the ovarian slide's store pass); every later stage would sit on
@@ -1582,6 +1540,11 @@ struct ChunkedRun {
 
 }  // namespace
 
+/// The chunked path: every section of the dataset goes through the chunk store,
+/// the shared fits, the per-chunk segmentation, the stitch and the per-chunk
+/// finalisation; the run's output files are written once for all sections.
+/// `--resume` restarts at the last completed step (finished chunks are not
+/// segmented again, a finished stitch and finalisation are kept).
 int run_chunked_run(
     const std::string& coordinates,
     RunOptions& opts,
@@ -1602,10 +1565,6 @@ int run_chunked_run(
 }
 
 
-/// The `.mol` record `write_chunk_store` will write for this input: the
-/// columns the chunk tables pass finds, here from a schema peek (no scan). 72,
-/// the previous fixed guess (an upper bound per record), when the schema
-/// cannot be read.
 /// Bytes per stored molecule the chunk store would write: the flags of its
 /// record layout. The optional columns follow the loader's rule (the #189 rule,
 /// so a text `transcript_id` that holds numbers is a field of the record), which

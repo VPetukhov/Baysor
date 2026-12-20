@@ -114,14 +114,14 @@ TEST(ChunkMemoryModel, OneChunkPredictionAtTheLimitWarnsOnEachSide) {
     opts.chunks.memory_limit = pred.whole.bytes - 1;
     auto w = chunk_plan_warnings(plan, opts, pred, budget);
     ASSERT_EQ(w.size(), 1u);
-    EXPECT_NE(w[0].text.find("above the memory limit"), std::string::npos) << w[0].text;
+    EXPECT_NE(w[0].find("above the memory limit"), std::string::npos) << w[0];
     // One byte above the limit but above the host's memory: warns against the host.
     opts.chunks.memory_limit = pred.whole.bytes + 1;
     budget.available_bytes = static_cast<double>(pred.whole.bytes) - 1.0;
     w = chunk_plan_warnings(plan, opts, pred, budget);
     ASSERT_EQ(w.size(), 2u);   // the limit is above the host too
-    EXPECT_NE(w[0].text.find("limit"), std::string::npos) << w[0].text;
-    EXPECT_NE(w[1].text.find("against"), std::string::npos) << w[1].text;
+    EXPECT_NE(w[0].find("limit"), std::string::npos) << w[0];
+    EXPECT_NE(w[1].find("against"), std::string::npos) << w[1];
     // At the exact boundary (peak = limit = available) there is no warning.
     opts.chunks.memory_limit = pred.whole.bytes;
     budget.available_bytes = static_cast<double>(pred.whole.bytes);
