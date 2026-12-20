@@ -9,6 +9,7 @@
 #include <arrow/api.h>
 #include <arrow/io/api.h>
 #include <parquet/arrow/reader.h>
+#include <parquet/file_reader.h>
 #include <parquet/arrow/writer.h>
 #include <nlohmann/json.hpp>
 
@@ -280,6 +281,52 @@ void for_each_polygon(const std::string& path, bool stack,
 
 } // namespace
 
+namespace {
+
+/// Appends the members of a GeoJSON polygon file whose cells need no renaming
+/// (`cell_offset == 0`): the bytes between `head` and `tail` are copied
+/// verbatim after checking the layout, so the fragment is not parsed.
+void append_geojson_payload(const std::string& path, const std::string& head,
+                            const std::string& tail, std::ostream& out, bool* first) {
+    std::ifstream f(path, std::ios::binary | std::ios::ate);
+    if (!f) throw std::runtime_error("cannot open '" + path + "'");
+    const std::streamoff end = f.tellg();
+    if (end < 0 || static_cast<std::size_t>(end) < head.size() + tail.size()) {
+        throw std::runtime_error("polygon fragment '" + path + "' has an unexpected layout");
+    }
+    const std::size_t size = static_cast<std::size_t>(end);
+    std::string part(head.size(), '\0');
+    f.seekg(0);
+    f.read(part.data(), static_cast<std::streamsize>(part.size()));
+    if (!f || part != head) {
+        throw std::runtime_error("polygon fragment '" + path + "' has an unexpected layout");
+    }
+    part.assign(tail.size(), '\0');
+    f.seekg(static_cast<std::streamoff>(size - tail.size()));
+    f.read(part.data(), static_cast<std::streamsize>(part.size()));
+    if (!f || part != tail) {
+        throw std::runtime_error("polygon fragment '" + path + "' has an unexpected layout");
+    }
+    const std::size_t middle = size - head.size() - tail.size();
+    if (middle == 0) return;
+    out << (*first ? "" : ",");
+    *first = false;
+    f.seekg(static_cast<std::streamoff>(head.size()));
+    std::vector<char> buffer(std::size_t{1} << 20);
+    std::size_t left = middle;
+    while (left > 0) {
+        const std::size_t n = std::min(left, buffer.size());
+        f.read(buffer.data(), static_cast<std::streamsize>(n));
+        if (!f || f.gcount() != static_cast<std::streamsize>(n)) {
+            throw std::runtime_error("polygon fragment '" + path + "' is truncated");
+        }
+        out.write(buffer.data(), static_cast<std::streamsize>(n));
+        left -= n;
+    }
+}
+
+} // namespace
+
 void merge_geojson_polygons(const std::vector<SectionFile>& inputs, const std::string& out_path,
                             PolygonFormat fmt, bool stack) {
     // The layout of save_polygons_geojson (nlohmann's sorted keys).
@@ -287,12 +334,26 @@ void merge_geojson_polygons(const std::vector<SectionFile>& inputs, const std::s
     const std::string tail = geojson_tail(fmt);
 
     if (!stack) {
+        if (inputs.size() == 1 && inputs.front().cell_offset == 0) {
+            std::error_code ec;
+            std::filesystem::copy_file(inputs.front().path, out_path,
+                                       std::filesystem::copy_options::overwrite_existing, ec);
+            if (ec) {
+                throw std::runtime_error("cannot copy '" + inputs.front().path + "' to '" +
+                                         out_path + "': " + ec.message());
+            }
+            return;
+        }
         write_file_atomically(out_path, [&](const std::string& tmp) {
             std::ofstream out(tmp, std::ios::binary);
             if (!out) throw std::runtime_error("cannot open '" + tmp + "'");
             out << head;
             bool first = true;
             for (const auto& in : inputs) {
+                if (in.cell_offset == 0) {
+                    append_geojson_payload(in.path, head, tail, out, &first);
+                    continue;
+                }
                 for_each_polygon(in.path, false, [](const std::string&) {},
                                  [&](const std::string&, nlohmann::json& m) {
                     rename_member(m, in.cell_offset);
