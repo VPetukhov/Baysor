@@ -122,16 +122,6 @@ bool read_chunk_convergence(const std::string& path, ChunkReportTrace* trace);
 bool report_sample_keeps(std::int64_t core_index, std::int64_t input_row, std::int64_t stride,
                          const std::vector<std::int64_t>* extra_rows);
 
-/// Write a chunk summary from the chunk's files (`.mol`, `.seg`, `.fin`,
-/// `.nbr`, `.conv`): the sample is every `sample_stride`-th core row plus the
-/// `extra_rows`. Used for every multi-chunk piece (one chunk is in memory at a
-/// time).
-void write_chunk_report_summary_from_files(const std::string& dir, const ChunkStoreMeta& meta,
-                                           const ChunkStoreChunk& chunk,
-                                           const ChunkStoreSection& section,
-                                           std::int64_t sample_stride,
-                                           const std::vector<std::int64_t>* extra_rows = nullptr);
-
 /// The options of `read_chunk_molecules_in_windows`.
 struct ChunkInsetMoleculeOptions {
     /// Maps a chunk's 1-based gene of `component` to the report's 1-based gene

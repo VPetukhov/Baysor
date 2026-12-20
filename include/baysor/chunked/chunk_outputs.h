@@ -37,6 +37,8 @@
 
 namespace baysor {
 
+struct ChunkReportSummary;
+
 struct ChunkFinalizeOptions {
     OutputStyle output_style = OutputStyle::Legacy;
     PolygonFormat polygon_format = PolygonFormat::FeatureCollection;
@@ -51,6 +53,9 @@ struct ChunkFinalizeOptions {
     /// or not the uniform stride picked them.
     std::int64_t report_sample_stride = 1;
     const std::vector<std::int64_t>* report_extra_rows = nullptr;
+    /// `--plot`: filled while the chunk's rows are finalised (the report sample
+    /// and the distances of the noise chart), then written by the finalisation.
+    ChunkReportSummary* report_summary = nullptr;
     /// `--resume`: keep the fragments and the stitch of an earlier run whose
     /// fingerprint matches.
     bool resume = false;

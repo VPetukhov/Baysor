@@ -78,7 +78,7 @@ void write_summary(const std::string& path, const ChunkReportSummary& s) {
     out.prefix(ScratchKind::ChunkReport);
     out.put(s.chunk_id);
     out.put(s.section);
-    out.put<std::int32_t>(s.flags);
+    out.put<std::int32_t>(s.flags | (s.has_trace ? kHasTrace : 0));
     out.put<std::int32_t>(s.is_3d ? 1 : 0);
     out.put(s.n_core);
     out.put<std::int32_t>(static_cast<std::int32_t>(s.molecules.size()));
@@ -604,64 +604,6 @@ bool report_sample_keeps(std::int64_t core_index, std::int64_t input_row, std::i
     if (core_index % stride == 0) return true;
     return extra_rows != nullptr && !extra_rows->empty() &&
            std::binary_search(extra_rows->begin(), extra_rows->end(), input_row);
-}
-
-void write_chunk_report_summary_from_files(const std::string& dir, const ChunkStoreMeta& meta,
-                                           const ChunkStoreChunk& chunk,
-                                           const ChunkStoreSection& section,
-                                           std::int64_t sample_stride,
-                                           const std::vector<std::int64_t>* extra_rows) {
-    const std::int64_t stride = std::max<std::int64_t>(1, sample_stride);
-    ChunkReportSummary s;
-    s.chunk_id = chunk.id;
-    s.section = chunk.section;
-    s.is_3d = section.is_3d;
-
-    const std::int64_t n_rows = chunk.core_rows + chunk.halo_rows;
-    const std::vector<std::int32_t> fin =
-        read_chunk_fin(dir, chunk.id, n_rows, /*fingerprint=*/0);
-    const std::vector<double> distances = chunk_phase1_distances(dir, chunk.id);
-
-    const ChunkStore store(dir);
-    ChunkRowStream rows(store, chunk.id);
-    ChunkSegMoleculeStream seg(chunk_seg_path(dir, chunk.id));
-    std::int64_t i = 0, core_index = 0;
-    while (rows.next()) {
-        if (!seg.next()) throw std::runtime_error("chunk report: a .seg file is truncated");
-        const ChunkStoreRow& row = rows.row();
-        const ChunkSegMolecule& mol = seg.row();
-        if (row.core) {
-            ++s.n_core;
-            if (report_sample_keeps(core_index, row.input_row, stride, extra_rows)) {
-                ChunkReportMolecule m;
-                m.x = row.x;
-                m.y = row.y;
-                m.z = row.z;
-                m.gene = row.gene;
-                m.confidence = static_cast<float>(mol.confidence);
-                m.cluster = mol.cluster;
-                m.assignment_confidence = static_cast<float>(mol.assignment_confidence);
-                m.prior = row.prior;
-                m.cell = i < static_cast<std::int64_t>(fin.size())
-                             ? fin[static_cast<std::size_t>(i)] : 0;
-                m.ncv_rgb = packed_hex_color(
-                    std::string_view(mol.ncv_color.data(), mol.ncv_color.size()));
-                m.input_row = row.input_row;
-                s.molecules.push_back(m);
-                if (i < static_cast<std::int64_t>(distances.size())) {
-                    s.distances.push_back(distances[static_cast<std::size_t>(i)]);
-                }
-            }
-            ++core_index;
-        }
-        ++i;
-    }
-    if (i != n_rows) throw std::runtime_error("chunk report: a chunk store is truncated");
-    if (read_chunk_convergence(chunk_convergence_path(dir, chunk.id), &s.trace)) {
-        s.has_trace = true;
-    }
-    s.flags |= (s.has_trace ? kHasTrace : 0);
-    write_summary(chunk_report_summary_path(dir, chunk.id), s);
 }
 
 // ============================================================================
