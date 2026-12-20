@@ -73,6 +73,10 @@ struct SupportLayer {
     std::vector<std::pair<RasterWindow, std::string>> tiles;  ///< encoded tiles on the map raster
 };
 
+/// The cell-statistics columns the report reads (`Context::Context`).
+inline constexpr const char* kReportCellStatNames[] = {
+    "x", "y", "n_transcripts", "area", "elongation", "density", "max_cluster_frac"};
+
 struct Context {
     const ReportInputs& in;
     const MoleculeData& d;

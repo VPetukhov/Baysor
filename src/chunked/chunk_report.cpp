@@ -868,11 +868,17 @@ ChunkedReportOutputs generate_chunked_reports(const ChunkedReportInputs& inputs)
     const double weight = sample_rows > 0
         ? static_cast<double>(total_core) / static_cast<double>(sample_rows) : 1.0;
 
-    // Cells: every piece's exact finalisation records (`final-<id>.cells`),
-    // streamed into the one matrix the report draws from. Only the columns'
-    // names are collected first; then each piece's rows go straight into it
-    // (column-major, so each column is written once), never into a vector per
-    // cell.
+    // Cells: every section's exact finalisation records (`final-<id>.cells`),
+    // streamed into the one matrix the report draws from. Only the seven
+    // columns the report reads are collected first; then each section's rows go
+    // straight into it (column-major, so each column is written once), never
+    // into a vector per cell.
+    const auto report_cell_stat = [](const std::string& name) {
+        for (const char* known : report::kReportCellStatNames) {
+            if (name == known) return true;
+        }
+        return false;
+    };
     std::vector<std::string> cell_names;
     std::unordered_map<std::string, int> col_at;
     std::vector<CellStatsColumns> section_columns;
@@ -882,6 +888,7 @@ ChunkedReportOutputs generate_chunked_reports(const ChunkedReportInputs& inputs)
         const CellStatsColumns columns =
             chunk_cell_stats_columns(inputs.scratch_dir, c.section);
         for (const auto& name : columns.names()) {
+            if (!report_cell_stat(name)) continue;
             if (col_at.emplace(name, static_cast<int>(cell_names.size())).second) {
                 cell_names.push_back(name);
             }
@@ -900,12 +907,21 @@ ChunkedReportOutputs generate_chunked_reports(const ChunkedReportInputs& inputs)
         for (const auto& c : inputs.sections) {
             if (!in_run(c.section)) continue;
             const CellStatsColumns& columns = section_columns[section_at++];
-            std::vector<int> at;
-            for (const auto& name : columns.names()) at.push_back(col_at[name]);
+            std::vector<std::pair<int, int>> take;
+            {
+                const auto names = columns.names();
+                for (std::size_t k = 0; k < names.size(); ++k) {
+                    const auto it = col_at.find(names[k]);
+                    if (it != col_at.end()) {
+                        take.push_back({static_cast<int>(k), it->second});
+                    }
+                }
+            }
             for_each_final_cell(inputs.scratch_dir, c.section, [&](const ChunkFinalCell& cell) {
                 const std::vector<double> values = cell_stats_values(cell.row, columns);
-                for (std::size_t k = 0; k < values.size(); ++k) {
-                    cell_stats(static_cast<Eigen::Index>(row), at[k]) = values[k];
+                for (const auto& [k, column] : take) {
+                    cell_stats(static_cast<Eigen::Index>(row), column) =
+                        values[static_cast<std::size_t>(k)];
                 }
                 ++row;
             });
