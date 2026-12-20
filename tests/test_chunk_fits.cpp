@@ -799,7 +799,7 @@ TEST(MrfChunks, SingleChunkMatchesMonolithTrajectoryLabelsAndMatrix) {
     const ChunkQuantiles quantiles = compute_chunk_quantiles(
         fixture.store, phase1, section_factor);
     const Eigen::MatrixXd chunk_matrix = chunk_gene_pair_matrix_dense(
-        fixture.store, phase1, quantiles);
+        fixture.store, phase1, quantiles, fixture_gene_names);
     const Eigen::MatrixXd monolith_matrix = pairwise_gene_spatial_cor(
         mono.data.gene, mono.data.confidence, mono.molecule_graph);
     ASSERT_EQ(chunk_matrix.rows(), monolith_matrix.rows());
@@ -1350,7 +1350,7 @@ TEST(MrfChunks, SingleChunkSparseMatrixMatchesMonolith) {
     const ChunkQuantiles quantiles = compute_chunk_quantiles(
         fixture.store, phase1, section_factor);
     const Eigen::SparseMatrix<double> chunk_matrix =
-        chunk_gene_pair_matrix_sparse(fixture.store, phase1, quantiles);
+        chunk_gene_pair_matrix_sparse(fixture.store, phase1, quantiles, 3500);
     const Eigen::SparseMatrix<double> monolith_matrix = detail::sparse_gene_spatial_cor(
         mono.data.gene, mono.data.confidence, mono.molecule_graph);
     ASSERT_EQ(chunk_matrix.rows(), monolith_matrix.rows());

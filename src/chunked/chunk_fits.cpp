@@ -322,6 +322,25 @@ std::uint64_t read_le_bytes(const std::uint8_t* p, std::int32_t n) {
     return v;
 }
 
+/// Check that edge `e` is an upper-triangle pair and, when `prev` >= 0, that it
+/// follows edge `prev` in (src, dst) order.
+void check_upper_sorted_edge(const std::vector<std::int32_t>& src,
+                             const std::vector<std::int32_t>& dst, std::int64_t e,
+                             std::int64_t prev, std::int64_t n_rows,
+                             const std::string& path) {
+    const std::int32_t lo = src[static_cast<std::size_t>(e)];
+    const std::int32_t hi = dst[static_cast<std::size_t>(e)];
+    if (lo < 0 || hi <= lo || hi >= n_rows)
+        throw std::runtime_error("chunk fits: '" + path +
+                                 "' has an edge that is not an upper-triangle row pair");
+    if (prev >= 0 &&
+        !(src[static_cast<std::size_t>(prev)] < lo ||
+          (src[static_cast<std::size_t>(prev)] == lo &&
+           dst[static_cast<std::size_t>(prev)] < hi))) {
+        throw std::runtime_error("chunk fits: '" + path + "' has unsorted edges");
+    }
+}
+
 /// One chunk's graph as a cache stores it: the compact form the graph builder
 /// makes of the sorted edge list, and the chunk's weight table.
 struct GraphImage {
@@ -398,14 +417,8 @@ void layout_graph_image(std::int64_t base, std::int64_t rows,
 void write_graph_image_body(ScratchWriter& out, std::int64_t rows,
                             const std::vector<std::uint8_t>& core, const GraphImage& image,
                             const EncodedGraphHeader& h) {
-    {
-        std::vector<std::uint8_t> bitmap(static_cast<std::size_t>(h.core_bytes), 0);
-        for (std::int64_t i = 0; i < rows; ++i) {
-            if (i < static_cast<std::int64_t>(core.size()) && core[static_cast<std::size_t>(i)])
-                bitmap[static_cast<std::size_t>(i >> 3)] |= static_cast<std::uint8_t>(1u << (i & 7));
-        }
-        out.write(bitmap.data(), bitmap.size());
-    }
+    const std::vector<std::uint8_t> bitmap = pack_bits(core, rows);
+    out.write(bitmap.data(), bitmap.size());
     out.write(image.arrays.records.data(), image.arrays.records.size());
     out.write(image.arrays.words.data(), static_cast<std::size_t>(h.words_bytes));
     const std::int32_t width = static_cast<std::int32_t>(h.weight_index_bytes);
@@ -970,17 +983,7 @@ NoiseFitCacheHeader write_noise_fit_cache(const std::string& dir,
     file.read(h.length_offset, 0, h.n_edges, &lengths);
 
     for (std::int64_t e = 0; e < h.n_edges; ++e) {
-        const std::int32_t lo = src[static_cast<std::size_t>(e)];
-        const std::int32_t hi = dst[static_cast<std::size_t>(e)];
-        if (lo < 0 || hi <= lo || hi >= n_rows)
-            throw std::runtime_error("chunk fits: '" + file.path() +
-                                     "' has an edge that is not an upper-triangle row pair");
-        if (e > 0 && !(src[static_cast<std::size_t>(e) - 1] < lo ||
-                       (src[static_cast<std::size_t>(e) - 1] == lo &&
-                        dst[static_cast<std::size_t>(e) - 1] < hi))) {
-            throw std::runtime_error("chunk fits: '" + file.path() +
-                                     "' has unsorted edges");
-        }
+        check_upper_sorted_edge(src, dst, e, e > 0 ? e - 1 : -1, n_rows, file.path());
         double& weight = lengths[static_cast<std::size_t>(e)];
         weight = edge_weight_from_length(weight, min_edge_length);
     }
@@ -1020,11 +1023,7 @@ NoiseFitCacheHeader write_noise_fit_cache(const std::string& dir,
     out.write(dist_table.data(), dist_table.size() * sizeof(double));
     out.write(dist_indices.data(), dist_indices.size());
     if (has_prior) {
-        std::vector<std::uint8_t> bitmap(static_cast<std::size_t>(prior_bytes), 0);
-        for (std::int64_t i = 0; i < n_rows; ++i) {
-            if (prior_mask[static_cast<std::size_t>(i)])
-                bitmap[static_cast<std::size_t>(i >> 3)] |= static_cast<std::uint8_t>(1u << (i & 7));
-        }
+        const std::vector<std::uint8_t> bitmap = pack_bits(prior_mask, n_rows);
         out.write(bitmap.data(), bitmap.size());
     }
     write_graph_image_body(out, n_rows, core, image, header.graph);
@@ -1085,13 +1084,12 @@ NoiseFitCacheHeader read_noise_fit_cache_into(const std::string& dir, int chunk_
         std::vector<std::uint8_t>& bitmap = out->read_bytes;
         bitmap.resize((rows + 7) / 8);
         read_section(header.prior_offset, bitmap.size(), bitmap.data());
+        std::vector<std::uint8_t> prior_bits;
+        unpack_bits(bitmap.data(), static_cast<std::int64_t>(rows), &prior_bits);
         out->min_confidence.resize(rows);
         const double floor = header.prior_floor;
-        for (std::size_t i = 0; i < rows; ++i) {
-            const std::uint8_t bit =
-                static_cast<std::uint8_t>((bitmap[i >> 3] >> (i & 7)) & 1u);
-            out->min_confidence[i] = bit ? floor : 0.0;
-        }
+        for (std::size_t i = 0; i < rows; ++i)
+            out->min_confidence[i] = prior_bits[i] ? floor : 0.0;
     }
     return header;
 }
@@ -1406,21 +1404,7 @@ void write_mrf_input(const std::string& dir, int chunk_id) {
     if (data.n_molecules() != h.n_rows)
         throw std::runtime_error("chunk fits: the store row count of chunk " +
                                  std::to_string(chunk_id) + " does not match its .nbr file");
-    std::vector<double> confidence;
-    {
-        const std::string conf_path = chunk_confidence_path(dir, chunk_id);
-        std::ifstream conf_in(conf_path, std::ios::binary);
-        if (!conf_in)
-            throw std::runtime_error("chunk fits: the confidence of chunk " +
-                                     std::to_string(chunk_id) + " is not written yet");
-        read_scratch_prefix(conf_in, ScratchKind::ChunkConfidence, conf_path);
-        confidence.resize(static_cast<std::size_t>(h.n_rows));
-        conf_in.read(reinterpret_cast<char*>(confidence.data()),
-                     static_cast<std::streamsize>(confidence.size() * sizeof(double)));
-        if (!conf_in)
-            throw std::runtime_error("chunk fits: truncated confidence of chunk " +
-                                     std::to_string(chunk_id));
-    }
+    const std::vector<double> confidence = read_chunk_confidence(dir, chunk_id, h.n_rows);
 
     const std::size_t rows = static_cast<std::size_t>(h.n_rows);
     std::vector<std::int32_t> genes(rows);
@@ -1540,9 +1524,8 @@ void read_mrf_input_into(const std::string& dir, int chunk_id, std::int64_t n_ro
         if (!in) throw std::runtime_error("chunk fits: truncated MRF input '" + path + "'");
         const std::uint8_t* p = input->read_block.data();
         for (std::size_t k = 0; k < count; ++k) {
-            std::uint64_t index = 0;
-            for (std::size_t b = 0; b < index_bytes; ++b)
-                index |= static_cast<std::uint64_t>(p[k * index_bytes + b]) << (8 * b);
+            const std::uint64_t index = read_le_bytes(
+                p + k * index_bytes, static_cast<std::int32_t>(index_bytes));
             if (index >= table.size())
                 throw std::runtime_error("chunk fits: '" + path + "' has a bad confidence index");
             input->confidence[done + k] = table[static_cast<std::size_t>(index)];
@@ -1683,20 +1666,10 @@ MrfFitGraphHeader write_mrf_fit_graph(const std::string& dir, const ChunkPhase1I
     for (std::int64_t e = 0; e < unfiltered; ++e) {
         const double length = edges.lengths[static_cast<std::size_t>(e)];
         if (!(log_dist(length) < threshold)) continue;
-        const std::int32_t lo = edges.src[static_cast<std::size_t>(e)];
-        const std::int32_t hi = edges.dst[static_cast<std::size_t>(e)];
-        if (lo < 0 || hi <= lo || hi >= n_rows)
-            throw std::runtime_error("chunk fits: '" + chunk_nbr_path(dir, info.chunk_id) +
-                                     "' has an edge that is not an upper-triangle row pair");
-        if (kept > 0 &&
-            !(edges.src[static_cast<std::size_t>(kept) - 1] < lo ||
-              (edges.src[static_cast<std::size_t>(kept) - 1] == lo &&
-               edges.dst[static_cast<std::size_t>(kept) - 1] < hi))) {
-            throw std::runtime_error("chunk fits: '" + chunk_nbr_path(dir, info.chunk_id) +
-                                     "' has unsorted edges");
-        }
-        edges.src[static_cast<std::size_t>(kept)] = lo;
-        edges.dst[static_cast<std::size_t>(kept)] = hi;
+        check_upper_sorted_edge(edges.src, edges.dst, e, kept > 0 ? kept - 1 : -1, n_rows,
+                                chunk_nbr_path(dir, info.chunk_id));
+        edges.src[static_cast<std::size_t>(kept)] = edges.src[static_cast<std::size_t>(e)];
+        edges.dst[static_cast<std::size_t>(kept)] = edges.dst[static_cast<std::size_t>(e)];
         edges.lengths[static_cast<std::size_t>(kept)] =
             edge_weight_from_length(length, min_edge_length);
         ++kept;
@@ -1751,14 +1724,6 @@ MrfChunkGraph read_mrf_fit_graph(const std::string& dir, const ChunkPhase1Info& 
     std::vector<std::uint8_t>().swap(out.read_bytes);
     std::vector<double>().swap(out.read_table);
     return out;
-}
-
-/// Write the filtered clustering graph of one chunk and read it back: the
-/// cache is what every iteration of the fit reads.
-MrfChunkGraph load_mrf_graph(const std::string& dir, const ChunkPhase1Info& info,
-                             const ChunkQuantiles& quantiles) {
-    write_mrf_fit_graph(dir, info, quantiles);
-    return read_mrf_fit_graph(dir, info);
 }
 
 /// The core molecules of one chunk grouped by gene in increasing molecule
@@ -2305,21 +2270,16 @@ ProfileFitResult fit_profile_chunks(const std::string& dir,
 
 
 /// The piece's dense gene-pair matrix, for the single-chunk control.
-Eigen::MatrixXd chunk_gene_pair_matrix_dense_impl(
+Eigen::MatrixXd chunk_gene_pair_matrix_dense(
     const std::string& dir, const std::vector<ChunkPhase1Info>& chunks,
-    const ChunkQuantiles& quantiles, int dense_whitening_max_genes) {
+    const ChunkQuantiles&, int n_genes, int dense_whitening_max_genes) {
     if (chunks.empty()) return {};
-    int n_genes = 0;
-    for (const auto& info : chunks) {
-        const MrfInput input = read_mrf_input(dir, info.chunk_id, info.rows);
-        for (int g : input.genes) n_genes = std::max(n_genes, g);
-    }
     if (n_genes > dense_whitening_max_genes)
         throw std::invalid_argument("chunk fits: the gene-pair matrix is too large to be dense");
     Eigen::MatrixXd matrix;
     for (const auto& info : chunks) {
         MrfInput input = read_mrf_input(dir, info.chunk_id, info.rows);
-        MrfChunkGraph chunk = load_mrf_graph(dir, info, quantiles);
+        MrfChunkGraph chunk = read_mrf_fit_graph(dir, info);
         Eigen::MatrixXd part = detail::dense_gene_pair_weights(
             input.genes, input.confidence, chunk.graph, &chunk.core, 0.95, n_genes);
         if (matrix.size() == 0) matrix = std::move(part);
@@ -2329,19 +2289,14 @@ Eigen::MatrixXd chunk_gene_pair_matrix_dense_impl(
     return matrix;
 }
 
-Eigen::SparseMatrix<double> chunk_gene_pair_matrix_sparse_impl(
+Eigen::SparseMatrix<double> chunk_gene_pair_matrix_sparse(
     const std::string& dir, const std::vector<ChunkPhase1Info>& chunks,
-    const ChunkQuantiles& quantiles) {
+    const ChunkQuantiles&, int n_genes) {
     if (chunks.empty()) return {};
-    int n_genes = 0;
-    for (const auto& info : chunks) {
-        const MrfInput input = read_mrf_input(dir, info.chunk_id, info.rows);
-        for (int g : input.genes) n_genes = std::max(n_genes, g);
-    }
     Eigen::SparseMatrix<double> matrix;
     for (const auto& info : chunks) {
         MrfInput input = read_mrf_input(dir, info.chunk_id, info.rows);
-        MrfChunkGraph chunk = load_mrf_graph(dir, info, quantiles);
+        MrfChunkGraph chunk = read_mrf_fit_graph(dir, info);
         Eigen::SparseMatrix<double> part = detail::sparse_gene_pair_weights(
             input.genes, input.confidence, chunk.graph, &chunk.core, 0.95, n_genes);
         if (matrix.size() == 0) matrix = std::move(part);
@@ -2685,16 +2640,8 @@ std::string chunk_centre_keys_path(const std::string& dir, int chunk_id) {
 /// their number.
 std::int64_t write_chunk_centre_keys(const std::string& dir, const ChunkPhase1Info& info,
                                      const MoleculeOrderGrid& grid) {
-    const std::vector<double> confidence = [&] {
-        const std::string conf_path = chunk_confidence_path(dir, info.chunk_id);
-        ScratchReader in(conf_path);
-        in.prefix(ScratchKind::ChunkConfidence);
-        if (in.bytes() != static_cast<std::int64_t>(sizeof(ScratchPrefix)) +
-                              info.rows * static_cast<std::int64_t>(sizeof(double))) {
-            throw std::runtime_error("chunk fits: cannot read '" + conf_path + "'");
-        }
-        return in.get_vector<double>(static_cast<std::size_t>(info.rows), "confidence");
-    }();
+    const std::vector<double> confidence =
+        read_chunk_confidence(dir, info.chunk_id, info.rows);
     std::vector<CentreKey> keys;
     keys.reserve(static_cast<std::size_t>(info.core_rows));
     const ChunkStore store(dir);
@@ -3058,20 +3005,6 @@ ChunkEdgeFile load_chunk_edge_file(const std::string& dir, int chunk_id) {
     nbr.read(h.core_offset, 0, h.n_rows, &out.core);
     read_unfiltered_edges(dir, chunk_id, &out);
     return out;
-}
-
-Eigen::MatrixXd chunk_gene_pair_matrix_dense(
-    const std::string& dir, const std::vector<ChunkPhase1Info>& chunks,
-    const ChunkQuantiles& quantiles, int dense_whitening_max_genes) {
-    if (chunks.empty()) return {};
-    return chunk_gene_pair_matrix_dense_impl(dir, chunks, quantiles, dense_whitening_max_genes);
-}
-
-Eigen::SparseMatrix<double> chunk_gene_pair_matrix_sparse(
-    const std::string& dir, const std::vector<ChunkPhase1Info>& chunks,
-    const ChunkQuantiles& quantiles) {
-    if (chunks.empty()) return {};
-    return chunk_gene_pair_matrix_sparse_impl(dir, chunks, quantiles);
 }
 
 int section_n_cells_init(std::int64_t n_molecules,
@@ -3573,7 +3506,7 @@ private:
 
 }  // namespace
 
-ChunkQuantiles compute_chunk_quantiles_of_edges(const std::string& dir,
+ChunkQuantiles compute_chunk_quantiles(const std::string& dir,
                                                 const std::vector<ChunkPhase1Info>& chunks,
                                                 double section_factor) {
     const auto t0 = clock_type::now();
@@ -3778,12 +3711,6 @@ ChunkQuantiles compute_chunk_quantiles_of_edges(const std::string& dir,
     out.passes = passes;
     out.seconds = seconds_since(t0);
     return out;
-}
-
-ChunkQuantiles compute_chunk_quantiles(const std::string& dir,
-                                       const std::vector<ChunkPhase1Info>& chunks,
-                                       double section_factor) {
-    return compute_chunk_quantiles_of_edges(dir, chunks, section_factor);
 }
 
 ChunkSectionFit fit_chunk_section(const std::string& dir, int section,

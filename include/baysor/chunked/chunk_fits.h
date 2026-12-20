@@ -391,14 +391,14 @@ struct ChunkSectionFit {
 /// the summed matrix.
 Eigen::MatrixXd chunk_gene_pair_matrix_dense(
     const std::string& dir, const std::vector<ChunkPhase1Info>& chunks,
-    const ChunkQuantiles& quantiles, int dense_whitening_max_genes = 3000);
+    const ChunkQuantiles& quantiles, int n_genes, int dense_whitening_max_genes = 3000);
 
 /// The same matrix in today's sparse form (the path for more than
 /// `dense_whitening_max_genes` genes), normalised bitwise like
 /// sparse_gene_spatial_cor(). Used by the single-chunk control.
 Eigen::SparseMatrix<double> chunk_gene_pair_matrix_sparse(
     const std::string& dir, const std::vector<ChunkPhase1Info>& chunks,
-    const ChunkQuantiles& quantiles);
+    const ChunkQuantiles& quantiles, int n_genes);
 
 /// Phase 1, the far distances, the exact quantiles, the noise EM, the
 /// confidence, the initial cell centres, the MRF profile fit, the NCV colour
