@@ -267,10 +267,16 @@ DatasetSummary summarize_dataset(const std::string& path, const MoleculeInputOpt
 /// wildcards): true for the genes `load_molecules` drops.
 std::function<bool(const std::string&)> gene_exclusion_predicate(const std::string& exclude_genes);
 
-/// Hand the memory the input readers freed back to the system: Arrow's
-/// default pool (jemalloc) keeps freed reader buffers, about 0.5 GB after a
-/// pass over a 32 M-molecule Parquet file, and a run reads its input before
-/// segmenting it, so those buffers would otherwise stay held.
+/// Arrow's default pool is mimalloc in this build; its worker heaps retain
+/// freed reader pages (the process baseline of every later stage varies with
+/// thread timing). `main` selects the system pool when the user has not set
+/// `ARROW_DEFAULT_MEMORY_POOL`, so memory is returned when a pass ends.
+void configure_arrow_memory_pool();
+
+/// Hand the memory the input readers freed back to the system: an Arrow pool
+/// that keeps freed reader buffers would hold about 0.5 GB after a pass over a
+/// 32 M-molecule Parquet file, and a run reads its input before segmenting it,
+/// so those buffers would otherwise stay held.
 void release_reader_memory();
 
 /// Value kind of a table column, as `peek_table_columns` sees it.
