@@ -193,6 +193,12 @@ struct ChunkStageModel {
 };
 inline constexpr double kChunkModelMiB = 1024.0 * 1024.0;
 inline constexpr double kChunkModelGiB = 1024.0 * kChunkModelMiB;
+/// The fits' floor per largest-chunk row (the retained heap of the phase-1
+/// chunk arrays; the EM rows' `em_floor_bytes_per_chunk_row`). The fill rule
+/// keeps it free too: the predicted peak of a fit whose caches fill the budget
+/// is then at most the limit (a 68 M-row chunk holds 1.4 GB of it, more than
+/// the reserve).
+inline constexpr double kChunkEmFloorBytesPerRow = 20.0;
 /// The options that decide which stages of the model run.
 struct ChunkModelInputs {
     int n_genes = 0;
@@ -235,10 +241,10 @@ inline constexpr std::array<ChunkStageModel, 18> kSectionWideStageModels = {{
     {"merge: sections", 120.0000 * kChunkModelMiB, 0.000, 390.0000, 0.0000, 0, ChunkStageGate::MultiSection, 0, false, 0.000, 0.0 * kChunkModelMiB, 0.000, 0.0, 0.0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, ChunkStageRole::GlobalOutput, false, false},
     {"far distances", 107.1700 * kChunkModelMiB, 0.000, 0.0000, 0.0000, 0, ChunkStageGate::MultiChunk, 0, false, 26.530, 0.0 * kChunkModelMiB, 0.000, 0.0, 0.0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, ChunkStageRole::SectionFit, false, false},
     {"quantiles", 130.0419 * kChunkModelMiB, 0.000, 0.0000, 0.0000, 0, ChunkStageGate::Always, 0, false, 80.842, 0.0 * kChunkModelMiB, 0.000, 0.0, 0.0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, ChunkStageRole::SectionFit, false, false},
-    {"noise fit", 96.2518 * kChunkModelMiB, 2.000, 0.0000, 0.0000, 0, ChunkStageGate::Always, 0, false, 173.000, 0.0 * kChunkModelMiB, 0.000, 0.0, 0.0, 0, 0, 0, 0, 0, 0.0, 48.0, 8.0, 80.0, 17.5, 20.0, ChunkStageRole::EmFit, false, false},
+    {"noise fit", 96.2518 * kChunkModelMiB, 2.000, 0.0000, 0.0000, 0, ChunkStageGate::Always, 0, false, 173.000, 0.0 * kChunkModelMiB, 0.000, 0.0, 0.0, 0, 0, 0, 0, 0, 0.0, 48.0, 8.0, 80.0, 17.5, kChunkEmFloorBytesPerRow, ChunkStageRole::EmFit, false, false},
     {"confidence", 95.8800 * kChunkModelMiB, 0.000, 0.0000, 0.0000, 0, ChunkStageGate::Always, 0, false, 88.820, 0.0 * kChunkModelMiB, 0.000, 0.0, 0.0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, ChunkStageRole::SectionFit, false, false},
     {"initial cells", 108.0300 * kChunkModelMiB, 0.000, 0.0000, 0.0000, 0, ChunkStageGate::MultiChunk, 0, false, 46.270, 0.0 * kChunkModelMiB, 0.000, 0.0, 0.0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, ChunkStageRole::SectionFit, false, false},
-    {"MRF fit", 98.3300 * kChunkModelMiB, 0.000, 0.0000, 18.4400, 0, ChunkStageGate::MrfClustering, 3000, true, 202.000, 0.0 * kChunkModelMiB, 0.000, 0.0, 0.0, 0, 0, 0, 0, 0, 0.0, 50.0, 0.0, 88.0, 44.0, 20.0, ChunkStageRole::EmFit, false, false},
+    {"MRF fit", 98.3300 * kChunkModelMiB, 0.000, 0.0000, 18.4400, 0, ChunkStageGate::MrfClustering, 3000, true, 202.000, 0.0 * kChunkModelMiB, 0.000, 0.0, 0.0, 0, 0, 0, 0, 0, 0.0, 50.0, 0.0, 88.0, 44.0, kChunkEmFloorBytesPerRow, ChunkStageRole::EmFit, false, false},
     {"NCV fit", 140.0230 * kChunkModelMiB, 2.952, 292.5527, 20.3665, 0, ChunkStageGate::NcvAny, 2500, false, 183.990, 34.0210 * kChunkModelMiB, 72.594, 1.2500 * kChunkModelMiB, 0.0000 * kChunkModelMiB, 0, 4406076, 197742, 10087419, 668445, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, ChunkStageRole::SectionFit, false, false},
     {"NCV calibration", 110.1490 * kChunkModelMiB, 0.000, 0.0000, 0.0000, 0, ChunkStageGate::NcvFast, 0, false, 10.363, 0.0 * kChunkModelMiB, 0.000, 0.0, 0.0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, ChunkStageRole::SectionFit, false, false},
     {"NCV colours", 97.1900 * kChunkModelMiB, 0.000, 0.0000, 0.0000, 0, ChunkStageGate::NcvFast, 0, false, 32.680, 0.0 * kChunkModelMiB, 0.000, 0.000, 90.840, 2000000, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, ChunkStageRole::SectionFit, false, false},
@@ -316,7 +322,7 @@ std::int64_t report_sample_stride_for(double memory_limit, std::int64_t core_mol
 // the memory limit allows and stream the rest:
 //
 //     budget = limit - kChunkEmResidencyReserve - retained(total rows)
-//                   - W x the largest chunk
+//                   - (kChunkEmFloorBytesPerRow + W) x the largest chunk
 //
 // where W is the loop's "EM streamed chunk" model row below: the working set
 // one streamed chunk needs on top of the resident set. The budget is filled in

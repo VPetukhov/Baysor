@@ -2105,7 +2105,9 @@ ChunkEmLoopResidency plan_chunk_em_residency(
     }
     out.planned = true;
     out.budget_bytes = std::max<std::int64_t>(
-        0, memory_limit_bytes - kChunkEmResidencyReserve - out.streamed_bytes);
+        0, memory_limit_bytes - kChunkEmResidencyReserve - out.streamed_bytes -
+               static_cast<std::int64_t>(std::llround(
+                   kChunkEmFloorBytesPerRow * static_cast<double>(largest_rows))));
     std::int64_t used = 0;
     // 1./3. The probabilities, chunk by chunk: each resident byte saves a read
     // and a write per iteration.
@@ -2257,10 +2259,13 @@ std::string describe_em_residency(const char* loop, const ChunkStageModel& stage
     const std::size_t prob_chunks = r.probabilities_resident.size();
     const std::int64_t probs = r.probabilities_bytes;
     out << loop << ": budget " << format_bytes(static_cast<double>(r.budget_bytes))
-        << " (limit - 0.5 GiB - retained baseline - one streamed chunk: "
-        << static_cast<int>(std::llround(stage.em_working_bytes)) << " B/row x "
+        << " (limit - 0.5 GiB - retained baseline - fit floor and one streamed chunk: "
+        << static_cast<int>(std::llround(kChunkEmFloorBytesPerRow + stage.em_working_bytes))
+        << " B/row x "
         << format_count(largest_rows) << " = "
-        << format_bytes(static_cast<double>(r.streamed_bytes)) << "); " << probabilities_name
+        << format_bytes(static_cast<double>(r.streamed_bytes) +
+                        kChunkEmFloorBytesPerRow * static_cast<double>(largest_rows))
+        << "); " << probabilities_name
         << ' ' << r.resident_probability_chunks << " of " << prob_chunks << " chunk(s) in memory ("
         << format_bytes(static_cast<double>(r.resident_probability_bytes)) << " of "
         << format_bytes(static_cast<double>(probs)) << "); " << r.resident_chunks << " of "

@@ -1832,8 +1832,12 @@ TEST(MrfChunks, TheFillRuleFillsTheBudgetAndKeepsTheResults) {
     const std::int64_t streamed = static_cast<std::int64_t>(std::llround(
         chunk_stage_model("MRF fit").em_working_bytes *
         static_cast<double>(largest_rows)));
+    // The fill rule also keeps the fits' floor of the largest chunk free.
     const auto limit_for_budget = [&](std::int64_t budget) {
-        return kChunkEmResidencyReserve + chunk_em_retained_bytes(rows) + streamed + budget;
+        return kChunkEmResidencyReserve + chunk_em_retained_bytes(rows) + streamed +
+               static_cast<std::int64_t>(std::llround(
+                   kChunkEmFloorBytesPerRow * static_cast<double>(largest_rows))) +
+               budget;
     };
 
     auto run = [&](std::int64_t memory_limit) {
@@ -1945,8 +1949,12 @@ TEST(ChunkFits, TheNoiseFillRuleFillsTheBudgetAndKeepsTheResults) {
     const std::int64_t streamed = static_cast<std::int64_t>(std::llround(
         chunk_stage_model("noise fit").em_working_bytes *
         static_cast<double>(largest_rows)));
+    // The fill rule also keeps the fits' floor of the largest chunk free.
     const auto limit_for_budget = [&](std::int64_t budget) {
-        return kChunkEmResidencyReserve + chunk_em_retained_bytes(rows) + streamed + budget;
+        return kChunkEmResidencyReserve + chunk_em_retained_bytes(rows) + streamed +
+               static_cast<std::int64_t>(std::llround(
+                   kChunkEmFloorBytesPerRow * static_cast<double>(largest_rows))) +
+               budget;
     };
 
     auto run = [&](std::int64_t memory_limit) {

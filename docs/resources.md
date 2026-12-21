@@ -169,8 +169,9 @@ measured before relying on the number.
 
 For a cut section (more than one chunk), the noise and MRF fits are predicted
 from the same fill rule the fits use at run time (plan_chunk_em_residency()):
-the limit's budget (limit - 0.5 GiB - retained baseline - one streamed chunk at
-the measured streamed working set) keeps whole-chunk caches resident in chunk
+the limit's budget (limit - 0.5 GiB - retained baseline - the fits' floor of
+20 B and one streamed chunk at the measured streamed working set, per row of
+the largest chunk) keeps whole-chunk caches resident in chunk
 order after the posteriors/probabilities; the peak is the floors plus the
 retained baseline plus the resident set plus the streamed working set of the
 largest chunk, or the all-resident scratch when every chunk fits. The retained

@@ -1108,7 +1108,10 @@ TEST(ChunksEmResidency, TheBudgetFillsTheProbabilitiesThenWholeChunks) {
     const std::int64_t streamed =
         static_cast<std::int64_t>(std::llround(mrf * largest));
     const std::int64_t limit = std::int64_t{4} << 30;  // 4 GiB
-    const std::int64_t budget = limit - kChunkEmResidencyReserve - streamed;
+    // The fill rule also keeps the fits' floor of the largest chunk free.
+    const std::int64_t floor = static_cast<std::int64_t>(
+        std::llround(kChunkEmFloorBytesPerRow * largest));
+    const std::int64_t budget = limit - kChunkEmResidencyReserve - streamed - floor;
     ASSERT_GT(budget, 0);
     // Three chunks: their probabilities (one float per cluster and row) and
     // the bytes of their graphs and inputs.
@@ -1230,7 +1233,9 @@ TEST(ChunksEmResidency, TheDryRunPrintsThePlan) {
     for (const auto& loop : {mrf.mrf, mrf.noise}) {
         EXPECT_EQ(loop.budget_bytes,
                   std::max<std::int64_t>(0, limit - kChunkEmResidencyReserve -
-                                             chunk_em_retained_bytes(total_rows) - loop.streamed_bytes));
+                                             chunk_em_retained_bytes(total_rows) - loop.streamed_bytes -
+                                             static_cast<std::int64_t>(std::llround(
+                                                 kChunkEmFloorBytesPerRow * largest_rows))));
         EXPECT_EQ(loop.chunk_resident.size(), plan.chunks.size());
         EXPECT_LE(loop.resident_bytes, loop.budget_bytes);
     }

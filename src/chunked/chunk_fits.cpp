@@ -1811,7 +1811,7 @@ void log_em_residency(const char* loop, const char* probabilities, const char* c
                       int n_chunks, const ChunkEmLoopResidency& r) {
     if (!r.planned) return;
     spdlog::info("{}: {} in memory for {} of {} chunk(s) ({}), {} resident for {} of {} ({}); "
-                 "{} read per iteration; budget {} (limit - 0.5 GiB - retained baseline - one streamed chunk {}).",
+                 "{} read per iteration; budget {} (limit - 0.5 GiB - retained baseline - fit floor 20 B/row - one streamed chunk {}).",
                  loop, probabilities, r.resident_probability_chunks, n_chunks,
                  format_bytes(static_cast<double>(r.resident_probability_bytes)),
                  chunks_name, r.resident_chunks, n_chunks,
