@@ -479,12 +479,11 @@ BmmData<2> noisy_data_with_segments() {
     return data;
 }
 
-/// BMTEST: a hub in E-step chunk 0 whose neighbours are 20 distinct cells grows
-/// the worker's candidate dictionary; chunk 1 (200 molecules) has 2-3 neighbour
-/// cells each and no edge to chunk 0. With `hub_cells = false` the hub's
-/// neighbours are noise, so the dictionary never grows; chunk 1's assignments
-/// must be the same either way.
-BmmData<2> dict_growth_data(bool hub_cells) {
+/// BMTEST: a hub in E-step chunk 0 whose neighbours are 20 distinct cells;
+/// chunk 1 (200 molecules) has 2-3 neighbour cells each and no edge to chunk 0.
+/// With `hub_cells = false` the hub's neighbours are noise; chunk 1's
+/// assignments must be the same either way.
+BmmData<2> chunk_hub_data(bool hub_cells) {
     const int n = 456;
     const int n_cells = 25;
     BmmData<2> data;
@@ -568,13 +567,12 @@ TEST(BmmParallelApply, ApplyStoresAssignmentsWithoutUpdatingSegmentMaps) {
     }
 }
 
-// BMM3-2: the E-step's per-worker candidate dictionary must not keep a grown
-// table from one chunk to the next, or chunk 1's candidate order (and sampled
-// assignment) depends on what chunk 0 happened to process.
-TEST(BmmParallelApply, CandidateDictionaryGrowthDoesNotLeakAcrossChunks) {
+// BMM3-2: one chunk's molecules must not change another chunk's candidate
+// order or sampled assignment.
+TEST(BmmParallelApply, HubCandidatesDoNotLeakAcrossChunks) {
     PoolSizeGuard guard(1);
-    BmmData<2> grown = dict_growth_data(true);
-    BmmData<2> fresh = dict_growth_data(false);
+    BmmData<2> grown = chunk_hub_data(true);
+    BmmData<2> fresh = chunk_hub_data(false);
     baysor::expect_dirichlet_spatial(grown, /*stochastic=*/true, 7);
     baysor::expect_dirichlet_spatial(fresh, /*stochastic=*/true, 7);
     bool differs = false;
@@ -583,6 +581,73 @@ TEST(BmmParallelApply, CandidateDictionaryGrowthDoesNotLeakAcrossChunks) {
         differs = differs || (grown.assignment[i] != fresh.assignment[i]);
     }
     EXPECT_FALSE(differs);
+}
+
+/// A molecule 0 whose graph neighbours belong to the 1-based classes in
+/// `neighbour_classes` (edge order = adjacency order). All components are
+/// identical and differ only by the summed neighbour weight.
+BmmData<2> candidate_order_data(const std::vector<std::pair<int, double>>& neighbour_classes) {
+    const int n = 1 + static_cast<int>(neighbour_classes.size());
+    BmmData<2> data;
+    data.position_data = Eigen::MatrixXd::Zero(2, n);
+    data.composition_data.assign(n, 0);
+    data.confidence.assign(n, 1.0);
+
+    std::vector<int> src, dst;
+    std::vector<double> wt;
+    int max_class = 1;
+    for (const auto& [cls, w] : neighbour_classes) {
+        src.push_back(0);
+        dst.push_back(static_cast<int>(dst.size()) + 1);
+        wt.push_back(w);
+        max_class = std::max(max_class, cls);
+    }
+    data.adj_list = baysor_test::as_graph(AdjList::from_edge_list(
+        src.data(), dst.data(), wt.data(), static_cast<int>(src.size()), n));
+
+    for (int ci = 0; ci < max_class; ++ci) {
+        baysor::MvNormal<2> pos(Eigen::Vector2d::Zero(), Eigen::Matrix2d::Identity() * 10000.0);
+        baysor::CategoricalSmoothed comp(5);
+        data.components.emplace_back(pos, comp, std::nullopt, ci + 1);
+    }
+    data.assignment.assign(n, 1);
+    for (int j = 0; j < static_cast<int>(neighbour_classes.size()); ++j) {
+        data.assignment[j + 1] = neighbour_classes[j].first;
+    }
+    for (auto& c : data.components) c.n_samples = 100;
+    data.mrf_strength = 1.0;
+    data.noise_position_density = 0.0;
+    data.noise_density = 0.0;
+    return data;
+}
+
+// OD-2: the E-step's candidates stay in first-seen order, not a hash order.
+// Equal densities tie-break to the first candidate; the same neighbours in
+// another graph order choose the other one. More than the old 16-slot
+// dictionary capacity keeps the first-seen order too.
+TEST(Bmm, EstepCandidateOrderIsFirstSeen) {
+    auto a = candidate_order_data({{7, 1.0}, {3, 1.0}});
+    baysor::expect_dirichlet_spatial(a, /*stochastic=*/false);
+    EXPECT_EQ(a.assignment[0], 7);
+
+    auto b = candidate_order_data({{3, 1.0}, {7, 1.0}});
+    baysor::expect_dirichlet_spatial(b, /*stochastic=*/false);
+    EXPECT_EQ(b.assignment[0], 3);
+
+    std::vector<std::pair<int, double>> many;
+    for (int i = 0; i < 24; ++i) many.emplace_back(1 + ((i * 7 + 5) % 24), 0.5);
+    auto c = candidate_order_data(many);
+    baysor::expect_dirichlet_spatial(c, /*stochastic=*/false);
+    EXPECT_EQ(c.assignment[0], many.front().first);
+}
+
+// OD-2: repeated neighbour classes are summed in place, so a class whose two
+// edges together outweigh a larger single edge wins over a class first seen
+// with the larger weight.
+TEST(Bmm, EstepSumsCandidateWeightsInFirstSeenOrder) {
+    auto data = candidate_order_data({{3, 0.2}, {4, 0.5}, {3, 0.4}});
+    baysor::expect_dirichlet_spatial(data, /*stochastic=*/false);
+    EXPECT_EQ(data.assignment[0], 3);
 }
 
 TEST(BmmParallelApply, PerComponentSegmentUpdateMatchesSerialUpdate) {
@@ -606,9 +671,8 @@ TEST(BmmParallelApply, PerComponentSegmentUpdateMatchesSerialUpdate) {
 }
 
 
-TEST(JuliaIntDict, EStep3DCoversBmmInstance) {
-    // The 3-D E-step instantiates JuliaIntDoubleDict::for_each inside
-    // expect_dirichlet_spatial<3>; exercise it through the public template.
+TEST(Bmm, EStep3DCoversTemplateInstance) {
+    // Exercise the 3-D E-step through the public template.
     using AdjList = baysor::AdjList<>;
     using baysor::BmmData;
     using baysor::CategoricalSmoothed;

@@ -1,12 +1,11 @@
 // Tests for src/utils/{general,options}.cpp and
-// include/baysor/utils/{general,julia_int_dict,xoshiro}.h.
+// include/baysor/utils/{general,xoshiro}.h.
 
 #include <gtest/gtest.h>
 
 #include "baysor/cli/run_driver.h"
 #include "baysor/data_loading/platform.h"
 #include "baysor/utils/general.h"
-#include "baysor/utils/julia_int_dict.h"
 #include "baysor/utils/options.h"
 #include "baysor/utils/strings.h"
 #include "baysor/utils/xoshiro.h"
@@ -609,50 +608,6 @@ TEST(Xenium, ManifestResolution) {
               dir.file("transcripts.csv"));
 }
 
-// ============================================================================
-// include/baysor/utils/julia_int_dict.h
-// ============================================================================
-
-TEST(JuliaIntDict, GrowAndCollisionProbing) {
-    baysor::JuliaIntDoubleDict dict;
-    EXPECT_EQ(dict.size(), 0);
-
-    // 100 distinct keys must force multiple grow() cycles and, by the
-    // pigeonhole principle over the 16-slot initial table, probe past
-    // occupied slots (linear probing) along the way.
-    for (int i = 0; i < 100; ++i) dict.add(i, 1.0);
-    EXPECT_EQ(dict.size(), 100);
-
-    int seen = 0;
-    double total = 0.0;
-    dict.for_each([&](int key, double value) {
-        ++seen;
-        total += value;
-        EXPECT_GE(key, 0);
-        EXPECT_LT(key, 100);
-    });
-    EXPECT_EQ(seen, 100);
-    EXPECT_DOUBLE_EQ(total, 100.0);
-
-    // Adding an existing key accumulates instead of inserting.
-    dict.add(50, 2.5);
-    EXPECT_EQ(dict.size(), 100);
-    double v50 = -1.0;
-    dict.for_each([&](int key, double value) {
-        if (key == 50) v50 = value;
-    });
-    EXPECT_DOUBLE_EQ(v50, 3.5);
-
-    // Negative keys work too (julia hash on sign-extended values).
-    dict.add(-7, 4.0);
-    EXPECT_EQ(dict.size(), 101);
-
-    dict.clear();
-    EXPECT_EQ(dict.size(), 0);
-    seen = 0;
-    dict.for_each([&](int, double) { ++seen; });
-    EXPECT_EQ(seen, 0);
-}
 TEST(Config, UnknownKeyAndSectionAreErrors) {
     TempDir dir("robust_cfg");
     // Julia-era dashed key: an error with a did-you-mean.

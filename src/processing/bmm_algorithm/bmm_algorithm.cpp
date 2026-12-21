@@ -1,7 +1,6 @@
 #include "baysor/processing/bmm_algorithm/bmm_algorithm.h"
 #include "baysor/processing/bmm_algorithm/tracing.h"
 #include "baysor/utils/general.h"
-#include "baysor/utils/julia_int_dict.h"
 #include "baysor/utils/progress.h"
 #include "baysor/utils/thread_pool.h"
 
@@ -348,7 +347,6 @@ static void estep_phase(ParallelRegion& region, BmmData<N>& data, bool stochasti
     region.for_chunks(0, n, kEstepChunkSize, Scheduling::Dynamic,
         [&](std::int64_t chunk_begin, std::int64_t chunk_end, int ti) {
         Xoshiro256pp rng(estep_stream_seed(rng_salt, chunk_begin / kEstepChunkSize));
-        auto& comp_weights = ws.estep[ti].component_weights;
         auto& adj_classes  = ws.estep[ti].adj_classes;
         auto& adj_weights  = ws.estep[ti].adj_weights;
         auto& denses       = ws.estep[ti].denses;
@@ -358,10 +356,8 @@ static void estep_phase(ParallelRegion& region, BmmData<N>& data, bool stochasti
         for (std::int64_t mol_id = chunk_begin; mol_id < chunk_end; ++mol_id) {
             // ---- aggregate_adjacent_component_weights ----
             // Sum the neighbour weights per class in first-seen order (linear
-            // search; typically 1-3 classes). The Julia Dict slot order
-            // depends only on the insertion order of the keys, so feeding
-            // these sums to the dict in the same order reproduces its slot
-            // order and values bitwise; single-class molecules skip it.
+            // search; typically 1-3 classes). The candidates stay in that
+            // order.
             adj_classes.clear();
             adj_weights.clear();
 
@@ -384,18 +380,6 @@ static void estep_phase(ParallelRegion& region, BmmData<N>& data, bool stochasti
             };
             data.adj_list.for_each_neighbor(mol_id, graph_cursor, on_neighbor);
             data.adj_list.advance(graph_cursor, mol_id);
-            if (adj_classes.size() > 1) {
-                comp_weights.reset();
-                for (size_t j = 0; j < adj_classes.size(); ++j) {
-                    comp_weights.add(adj_classes[j], adj_weights[j]);
-                }
-                adj_classes.clear();
-                adj_weights.clear();
-                comp_weights.for_each([&](int c_id, double cw) {
-                    adj_classes.push_back(c_id);
-                    adj_weights.push_back(cw);
-                });
-            }
 
             const int n_adj = static_cast<int>(adj_classes.size());
             if (n_adj == 0 && data.confidence[mol_id] >= 1.0) {
