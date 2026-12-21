@@ -15,7 +15,7 @@
 namespace baysor_test {
 
 /// The molecules of `path` loaded through the production tables and store of
-/// one piece, in 1-based input-row order: the loader's rows, gene ids and
+/// one section, in 1-based input-row order: the loader's rows, gene ids and
 /// optional columns with the prior labels the chunk tables encode. `opts` are
 /// the loader options (filters, gene exclusion) and `prior` the column prior.
 inline baysor::MoleculeData load_with_prior(const std::string& path,

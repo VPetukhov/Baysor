@@ -1,4 +1,4 @@
-// Tests of prior-cell snapping (data_loading/chunks.h): eligible prior cells
+// Tests of prior-cell snapping (chunked/chunks.h): eligible prior cells
 // are core in exactly one chunk, the halo of a snapped cell is complete, and
 // an empty prior keeps the plan unchanged.
 

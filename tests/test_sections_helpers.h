@@ -1,6 +1,6 @@
 #pragma once
 
-// Helpers shared by the tests of the tissue-piece detection: the map reader of
+// Helpers shared by the tests of the tissue-section detection: the map reader of
 // sections.json (production has no reader of the map: the chunk plan is read
 // by ChunkMap::from_json) and the density grid of a point set.
 

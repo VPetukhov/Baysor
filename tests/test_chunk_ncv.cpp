@@ -1,5 +1,5 @@
 // The shared NCV colour model: the finalisation/projection used by a chunked
-// piece, and its storage in the piece's GlobalParams.
+// section, and its storage in the section's GlobalParams.
 
 #include <gtest/gtest.h>
 
@@ -54,7 +54,7 @@ ThreeGroups three_groups() {
 
 }  // namespace
 
-TEST(ChunkNcv, FinalizedModelProjectsTheMonolithColors) {
+TEST(ChunkNcv, FinalizedModelProjectsTheInMemoryColors) {
     PoolSizeGuard pool(1);
     const ThreeGroups data = three_groups();
     const auto basis = baysor::fit_ncv_basis_model(

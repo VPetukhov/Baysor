@@ -304,17 +304,11 @@ TEST(ExpectedCounts, LoomLayerAndFloat10xH5) {
                                            static_cast<int>(exp.cols()), genes, cells, h5,
                                            /*integer_values=*/false);
     }
-    hid_t f = H5Fopen(h5.c_str(), H5F_ACC_RDONLY, H5P_DEFAULT);
-    ASSERT_GE(f, 0);
-    hid_t ds = H5Dopen2(f, "/matrix/data", H5P_DEFAULT);
-    hid_t type = H5Dget_type(ds);
-    EXPECT_EQ(H5Tget_class(type), H5T_FLOAT);
-    std::vector<float> data(3);
-    H5Dread(ds, H5T_NATIVE_FLOAT, H5S_ALL, H5S_ALL, H5P_DEFAULT, data.data());
-    EXPECT_EQ(data, (std::vector<float>{1.75f, 0.25f, 0.5f}));   // column (cell) major
-    H5Tclose(type);
-    H5Dclose(ds);
-    H5Fclose(f);
+    const auto f = baysor_test::h5_open(h5);
+    ASSERT_GE(f.id, 0);
+    EXPECT_EQ(baysor_test::h5_type_class(f, "/matrix/data"), H5T_FLOAT);
+    EXPECT_EQ(baysor_test::h5_numbers<float>(f, "/matrix/data"),
+              (std::vector<float>{1.75f, 0.25f, 0.5f}));   // column (cell) major
 
     const auto p = baysor::get_output_paths("out", baysor::OutputStyle::Parquet, "loom");
     EXPECT_EQ(p.counts_expected, "out/feature_matrix_expected.h5");

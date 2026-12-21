@@ -28,14 +28,13 @@
 #include <type_traits>
 #include <vector>
 
-#ifndef _WIN32
 #include <sys/resource.h>
-#endif
 
 #include "baysor/data_loading/data.h"
 #include "baysor/reporting/output.h"
 
 #include "test_cov_helpers.h"
+#include "test_arrow_helpers.h"
 #include "test_h5_helpers.h"
 
 namespace {
@@ -46,59 +45,22 @@ using baysor_test::read_text_file;
 using baysor_test::h5_numbers;
 using baysor_test::h5_strings;
 
-class Cov4OutputFiles : public ::testing::Test {
+class OutputFiles : public ::testing::Test {
 protected:
     std::string path(const std::string& name) const { return tmp_.file(name); }
 
     baysor_test::TempDir tmp_{"cov4_output"};
 };
 
-#ifndef _WIN32
 /// Temporarily cap the maximum file size of this process and ignore SIGXFSZ
 /// so that writes past the cap fail with an error instead of killing it.
 /// Restore happens in the destructor (RAII); ok() reports whether both the
 /// rlimit query and the update succeeded.
-class ScopedFileSizeLimit {
-public:
-    explicit ScopedFileSizeLimit(rlim_t bytes) {
-        ok_ = (::getrlimit(RLIMIT_FSIZE, &old_) == 0);
-        if (!ok_) return;
-        keep_ = old_;
-        keep_.rlim_cur = bytes;
-        ok_ = (::setrlimit(RLIMIT_FSIZE, &keep_) == 0);
-        if (!ok_) return;
-        old_handler_ = std::signal(SIGXFSZ, SIG_IGN);
-    }
-    ~ScopedFileSizeLimit() {
-        if (!ok_) return;
-        std::signal(SIGXFSZ, old_handler_);
-        ::setrlimit(RLIMIT_FSIZE, &old_);
-    }
-    ScopedFileSizeLimit(const ScopedFileSizeLimit&) = delete;
-    ScopedFileSizeLimit& operator=(const ScopedFileSizeLimit&) = delete;
-    bool ok() const { return ok_; }
-
-private:
-    struct rlimit old_ {};
-    struct rlimit keep_ {};
-    bool ok_ = false;
-    void (*old_handler_)(int) = nullptr;
-};
-#endif  // !_WIN32
 
 template <typename T>
 T unwrap_arrow(arrow::Result<T>&& result) {
     EXPECT_TRUE(result.ok()) << result.status().ToString();
     return std::move(*result);
-}
-
-std::shared_ptr<arrow::Table> read_parquet(const std::string& path) {
-    auto infile = unwrap_arrow(arrow::io::ReadableFile::Open(path));
-    auto reader = unwrap_arrow(parquet::arrow::OpenFile(infile, arrow::default_memory_pool()));
-    std::shared_ptr<arrow::Table> table;
-    auto status = reader->ReadTable(&table);
-    EXPECT_TRUE(status.ok()) << status.ToString();
-    return table;
 }
 
 // Values of column `name` (first chunk).
@@ -145,16 +107,12 @@ struct LoomMatrix {
 
 LoomMatrix h5_read_matrix(hid_t fid) {
     LoomMatrix m;
-    baysor_test::H5Handle ds(H5Dopen2(fid, "/matrix", H5P_DEFAULT), H5Dclose);
-    EXPECT_GE(ds.id, 0);
-    if (ds.id < 0) return m;
-    baysor_test::H5Handle space(H5Dget_space(ds), H5Sclose);
-    hsize_t dims[2] = {0, 0};
-    EXPECT_EQ(H5Sget_simple_extent_dims(space, dims, nullptr), 2);
+    const auto dims = baysor_test::h5_dims(fid, "/matrix");
+    EXPECT_EQ(dims.size(), 2u) << "/matrix";
+    if (dims.size() < 2) return m;
     m.rows = dims[0];
     m.cols = dims[1];
-    m.values.assign(static_cast<size_t>(m.rows * m.cols), -1.0f);
-    EXPECT_GE(H5Dread(ds, H5T_NATIVE_FLOAT, H5S_ALL, H5S_ALL, H5P_DEFAULT, m.values.data()), 0);
+    m.values = baysor_test::h5_numbers<float>(fid, "/matrix");
     return m;
 }
 
@@ -164,7 +122,7 @@ LoomMatrix h5_read_matrix(hid_t fid) {
 // Output style / paths
 // ============================================================================
 
-TEST(Cov4OutputStyle, ToStringAndParseRoundTrip) {
+TEST(OutputStyle, ToStringAndParseRoundTrip) {
     EXPECT_EQ(baysor::to_string(baysor::OutputStyle::Legacy), "legacy");
     EXPECT_EQ(baysor::to_string(baysor::OutputStyle::Parquet), "parquet");
     EXPECT_EQ(baysor::to_string(baysor::parse_output_style("legacy")),
@@ -177,7 +135,7 @@ TEST(Cov4OutputStyle, ToStringAndParseRoundTrip) {
                      "Unknown output style: xenium");
 }
 
-TEST_F(Cov4OutputFiles, GetOutputPathsSupportsBothStyles) {
+TEST_F(OutputFiles, GetOutputPathsSupportsBothStyles) {
     auto p = baysor::get_output_paths("out", baysor::OutputStyle::Legacy, "loom");
     EXPECT_EQ(p.segmented_df, "out/segmentation.csv");
     EXPECT_EQ(p.cell_stats, "out/segmentation_cell_stats.csv");
@@ -207,7 +165,7 @@ TEST_F(Cov4OutputFiles, GetOutputPathsSupportsBothStyles) {
 // save_molecule_table (CSV)
 // ============================================================================
 
-TEST_F(Cov4OutputFiles, SaveSegmentedDf2DWithoutOptionalColumns) {
+TEST_F(OutputFiles, SaveSegmentedDf2DWithoutOptionalColumns) {
     baysor::MoleculeData data;
     data.x = {1.5, 2.5, 3.5};
     data.y = {4.5, 5.5, 6.5};
@@ -226,7 +184,7 @@ TEST_F(Cov4OutputFiles, SaveSegmentedDf2DWithoutOptionalColumns) {
               "cell_2,5,3.5,6.5,false\n");
 }
 
-TEST_F(Cov4OutputFiles, SaveSegmentedDf3DWithAllOptionalColumns) {
+TEST_F(OutputFiles, SaveSegmentedDf3DWithAllOptionalColumns) {
     baysor::MoleculeData data;
     data.x = {1.0, 2.0};
     data.y = {2.0, 3.0};
@@ -255,7 +213,7 @@ TEST_F(Cov4OutputFiles, SaveSegmentedDf3DWithAllOptionalColumns) {
 
 // Xenium transcript ids above 2^32 (2^48) are written as integers, not as
 // exponent notation, in the legacy CSV.
-TEST_F(Cov4OutputFiles, SaveSegmentedDfWritesWideTranscriptIds) {
+TEST_F(OutputFiles, SaveSegmentedDfWritesWideTranscriptIds) {
     baysor::MoleculeData data;
     data.x = {1.0, 2.0};
     data.y = {3.0, 4.0};
@@ -275,7 +233,7 @@ TEST_F(Cov4OutputFiles, SaveSegmentedDfWritesWideTranscriptIds) {
 
 // The prior label each molecule was loaded with: written next to the other
 // per-molecule columns, before `is_noise`, and absent without a prior.
-TEST_F(Cov4OutputFiles, SaveSegmentedDfWritesPriorSegmentation) {
+TEST_F(OutputFiles, SaveSegmentedDfWritesPriorSegmentation) {
     baysor::MoleculeData data;
     data.x = {1.0, 2.0, 3.0};
     data.y = {4.0, 5.0, 6.0};
@@ -304,7 +262,7 @@ TEST_F(Cov4OutputFiles, SaveSegmentedDfWritesPriorSegmentation) {
 // save_molecule_table (Parquet)
 // ============================================================================
 
-TEST_F(Cov4OutputFiles, SaveSegmentedDfParquetWritesAllColumnsIn3D) {
+TEST_F(OutputFiles, SaveSegmentedDfParquetWritesAllColumnsIn3D) {
     baysor::MoleculeData data;
     data.x = {1.0, 2.0};
     data.y = {2.0, 3.0};
@@ -323,7 +281,7 @@ TEST_F(Cov4OutputFiles, SaveSegmentedDfParquetWritesAllColumnsIn3D) {
     baysor_test::write_molecule_table(data, assignment, data.gene_names, baysor::OutputStyle::Parquet, out,
                                       &ncv_color, &assign_conf, &cluster);
 
-    auto table = read_parquet(out);
+    auto table = baysor_test::arrow_test::read_parquet_table(out);
     ASSERT_NE(table, nullptr);
     EXPECT_EQ(table->num_rows(), 2);
     EXPECT_EQ(field_names(*table),
@@ -349,7 +307,7 @@ TEST_F(Cov4OutputFiles, SaveSegmentedDfParquetWritesAllColumnsIn3D) {
     EXPECT_EQ(bool_column(*table, "is_noise"), (std::vector<bool>{false, true}));
 }
 
-TEST_F(Cov4OutputFiles, SaveSegmentedDfParquetMinimal2D) {
+TEST_F(OutputFiles, SaveSegmentedDfParquetMinimal2D) {
     baysor::MoleculeData data;
     data.x = {1.0, 2.0};
     data.y = {3.0, 4.0};
@@ -360,7 +318,7 @@ TEST_F(Cov4OutputFiles, SaveSegmentedDfParquetMinimal2D) {
     const std::string out = path("molecules_min.parquet");
     baysor_test::write_molecule_table(data, assignment, data.gene_names, baysor::OutputStyle::Parquet, out);
 
-    auto table = read_parquet(out);
+    auto table = baysor_test::arrow_test::read_parquet_table(out);
     ASSERT_NE(table, nullptr);
     EXPECT_EQ(table->num_rows(), 2);
     // No z/confidence/cluster/ncv_color/assignment_confidence columns.
@@ -373,7 +331,7 @@ TEST_F(Cov4OutputFiles, SaveSegmentedDfParquetMinimal2D) {
 }
 
 // The Parquet molecule table gets the same column, and `is_noise` stays last.
-TEST_F(Cov4OutputFiles, SaveSegmentedDfParquetWritesPriorSegmentation) {
+TEST_F(OutputFiles, SaveSegmentedDfParquetWritesPriorSegmentation) {
     baysor::MoleculeData data;
     data.x = {1.0, 2.0, 3.0};
     data.y = {4.0, 5.0, 6.0};
@@ -390,7 +348,7 @@ TEST_F(Cov4OutputFiles, SaveSegmentedDfParquetWritesPriorSegmentation) {
     baysor_test::write_molecule_table(data, assignment, data.gene_names, baysor::OutputStyle::Parquet, out,
                                       &ncv_color, &assign_conf, &cluster);
 
-    auto table = read_parquet(out);
+    auto table = baysor_test::arrow_test::read_parquet_table(out);
     ASSERT_NE(table, nullptr);
     EXPECT_EQ(field_names(*table),
               (std::vector<std::string>{"cell", "gene", "x", "y", "cluster",
@@ -405,7 +363,7 @@ TEST_F(Cov4OutputFiles, SaveSegmentedDfParquetWritesPriorSegmentation) {
 // save_cell_stats_rows (CSV + Parquet, from the run's matrix)
 // ============================================================================
 
-TEST_F(Cov4OutputFiles, SaveCellStatDfCsvWritesHeaderAndRows) {
+TEST_F(OutputFiles, SaveCellStatDfCsvWritesHeaderAndRows) {
     Eigen::MatrixXd stats(2, 3);
     stats << 1.5, 2.0, 3.0,
              4.0, 5.0, 6.5;
@@ -430,7 +388,7 @@ TEST_F(Cov4OutputFiles, SaveCellStatDfCsvWritesHeaderAndRows) {
     EXPECT_EQ(read_text_file(out_empty), "cell,area,density,qc_flags\n");
 }
 
-TEST_F(Cov4OutputFiles, SaveCellStatDfParquetWritesColumns) {
+TEST_F(OutputFiles, SaveCellStatDfParquetWritesColumns) {
     Eigen::MatrixXd stats(2, 2);
     stats << 10.0, 0.5,
              20.0, 1.5;
@@ -441,7 +399,7 @@ TEST_F(Cov4OutputFiles, SaveCellStatDfParquetWritesColumns) {
     baysor_test::MatrixCellStatsRows rows(stats, cells);
     baysor::save_cell_stats_rows(rows, cols, baysor::OutputStyle::Parquet, out);
 
-    auto table = read_parquet(out);
+    auto table = baysor_test::arrow_test::read_parquet_table(out);
     ASSERT_NE(table, nullptr);
     EXPECT_EQ(table->num_rows(), 2);
     EXPECT_EQ(field_names(*table),
@@ -455,7 +413,7 @@ TEST_F(Cov4OutputFiles, SaveCellStatDfParquetWritesColumns) {
 // save_matrix_to_tsv
 // ============================================================================
 
-TEST_F(Cov4OutputFiles, SaveMatrixToTsvWritesDenseGeneRows) {
+TEST_F(OutputFiles, SaveMatrixToTsvWritesDenseGeneRows) {
     // 3 cells x 2 genes; cell c2 is empty (no counts at all).
     Eigen::SparseMatrix<float, Eigen::RowMajor, int> matrix(3, 2);
     std::vector<Eigen::Triplet<float>> trips = {{0, 0, 2.0f}, {2, 1, 5.0f}};
@@ -475,7 +433,7 @@ TEST_F(Cov4OutputFiles, SaveMatrixToTsvWritesDenseGeneRows) {
               "G2\t0\t0\t5\n");
 }
 
-TEST_F(Cov4OutputFiles, SaveMatrixToTsvRejectsMismatchedNames) {
+TEST_F(OutputFiles, SaveMatrixToTsvRejectsMismatchedNames) {
     Eigen::SparseMatrix<float, Eigen::RowMajor, int> matrix(2, 1);
     matrix.insert(0, 0) = 1.0f;
     matrix.makeCompressed();
@@ -504,7 +462,7 @@ TEST_F(Cov4OutputFiles, SaveMatrixToTsvRejectsMismatchedNames) {
 // save_polygons_geojson
 // ============================================================================
 
-TEST_F(Cov4OutputFiles, SavePolygonsGeoJsonGeometryCollection) {
+TEST_F(OutputFiles, SavePolygonsGeoJsonGeometryCollection) {
     auto coll = baysor_test::triangle_polygon(1);
     const std::string out = path("geom.json");
     baysor::save_polygons_geojson(coll, out, baysor::PolygonFormat::GeometryCollection);
@@ -520,7 +478,7 @@ TEST_F(Cov4OutputFiles, SavePolygonsGeoJsonGeometryCollection) {
     EXPECT_FALSE(json.contains("features"));
 }
 
-TEST_F(Cov4OutputFiles, SavePolygonsGeoJsonSkipsTinyFeaturesAndRingsAreClosed) {
+TEST_F(OutputFiles, SavePolygonsGeoJsonSkipsTinyFeaturesAndRingsAreClosed) {
     baysor::PolygonCollection coll;
     Eigen::MatrixXd tiny(2, 2);  // only 2 vertices -> skipped in FeatureCollection
     tiny << 0.0, 1.0,
@@ -557,7 +515,7 @@ TEST_F(Cov4OutputFiles, SavePolygonsGeoJsonSkipsTinyFeaturesAndRingsAreClosed) {
     EXPECT_EQ(n_closed, 1);
 }
 
-TEST_F(Cov4OutputFiles, SavePolygonsGeoJsonNoOpFormatsWriteNothing) {
+TEST_F(OutputFiles, SavePolygonsGeoJsonNoOpFormatsWriteNothing) {
     auto coll = baysor_test::triangle_polygon(1);
     for (const char* name : {"none.json", "none_upper.json"}) {
         const std::string none_out = path(name);
@@ -575,7 +533,7 @@ TEST_F(Cov4OutputFiles, SavePolygonsGeoJsonNoOpFormatsWriteNothing) {
 // save_polygons_geoparquet
 // ============================================================================
 
-TEST_F(Cov4OutputFiles, SavePolygonsGeoParquetSkipsDegenerate) {
+TEST_F(OutputFiles, SavePolygonsGeoParquetSkipsDegenerate) {
     baysor::PolygonCollection coll;
     Eigen::MatrixXd tri(2, 3);
     tri << 0.0, 1.0, 0.0,
@@ -588,7 +546,7 @@ TEST_F(Cov4OutputFiles, SavePolygonsGeoParquetSkipsDegenerate) {
     const std::string out = path("boundaries.parquet");
     baysor::save_polygons_geoparquet(coll, out, "geom");
 
-    auto table = read_parquet(out);
+    auto table = baysor_test::arrow_test::read_parquet_table(out);
     ASSERT_NE(table, nullptr);
     EXPECT_EQ(table->num_rows(), 1);
     EXPECT_EQ(field_names(*table), (std::vector<std::string>{"cell", "n_vertices", "geom"}));
@@ -624,7 +582,7 @@ TEST_F(Cov4OutputFiles, SavePolygonsGeoParquetSkipsDegenerate) {
     // The default call writes the same layout with its own column name.
     const std::string default_out = path("boundaries_default.parquet");
     baysor::save_polygons_geoparquet(coll, default_out);
-    auto default_table = read_parquet(default_out);
+    auto default_table = baysor_test::arrow_test::read_parquet_table(default_out);
     ASSERT_NE(default_table, nullptr);
     EXPECT_EQ(field_names(*default_table),
               (std::vector<std::string>{"cell", "n_vertices", "geometry"}));
@@ -637,7 +595,7 @@ TEST_F(Cov4OutputFiles, SavePolygonsGeoParquetSkipsDegenerate) {
 // (65,536 polygons, the old single Arrow binary array held about 3.2 M of the
 // 40-vertex `smooth` polygons before it threw) keeps every row, and the 3D
 // file above 2 GiB of WKB is no longer one array.
-TEST_F(Cov4OutputFiles, SavePolygonsGeoParquetStreamsRecordBatches) {
+TEST_F(OutputFiles, SavePolygonsGeoParquetStreamsRecordBatches) {
     constexpr int k_cells = 70000;  // above one batch of 65,536
     baysor::PolygonCollection coll;
     Eigen::MatrixXd tri(2, 3);
@@ -650,7 +608,7 @@ TEST_F(Cov4OutputFiles, SavePolygonsGeoParquetStreamsRecordBatches) {
 
     const std::string out = path("batched.parquet");
     baysor::save_polygons_geoparquet(coll, out, "geom");
-    auto table = read_parquet(out);
+    auto table = baysor_test::arrow_test::read_parquet_table(out);
     ASSERT_NE(table, nullptr);
     EXPECT_EQ(table->num_rows(), static_cast<int64_t>(k_cells));
     EXPECT_EQ(field_names(*table), (std::vector<std::string>{"cell", "n_vertices", "geom"}));
@@ -676,16 +634,16 @@ TEST_F(Cov4OutputFiles, SavePolygonsGeoParquetStreamsRecordBatches) {
     paths.polygons_3d = path("batched_3d.parquet");
     baysor::PolygonStack stack = {{"2d", baysor_test::triangle_polygon(2)}, {"z0", coll}, {"z1", coll}};
     baysor::save_polygon_stack_geoparquet(stack, paths, "geom");
-    auto t3d = read_parquet(paths.polygons_3d);
+    auto t3d = baysor_test::arrow_test::read_parquet_table(paths.polygons_3d);
     ASSERT_NE(t3d, nullptr);
     EXPECT_EQ(t3d->num_rows(), 2 * static_cast<int64_t>(k_cells));
     EXPECT_EQ(field_names(*t3d), (std::vector<std::string>{"cell", "layer", "n_vertices", "geom"}));
-    auto t2d = read_parquet(paths.polygons_2d);
+    auto t2d = baysor_test::arrow_test::read_parquet_table(paths.polygons_2d);
     ASSERT_NE(t2d, nullptr);
     EXPECT_EQ(t2d->num_rows(), 1);
 }
 
-TEST_F(Cov4OutputFiles, SavePolygonsGeoParquetWritesNothingWithoutValidCells) {
+TEST_F(OutputFiles, SavePolygonsGeoParquetWritesNothingWithoutValidCells) {
     Eigen::MatrixXd bad(3, 3);
     bad.setZero();
     baysor::PolygonCollection only_bad;
@@ -704,7 +662,7 @@ TEST_F(Cov4OutputFiles, SavePolygonsGeoParquetWritesNothingWithoutValidCells) {
 // save_polygon_stack_geojson / save_polygon_stack_geoparquet
 // ============================================================================
 
-TEST_F(Cov4OutputFiles, SavePolygonStackGeoJsonWrites2dAnd3dOutputs) {
+TEST_F(OutputFiles, SavePolygonStackGeoJsonWrites2dAnd3dOutputs) {
     auto coll2d = baysor_test::triangle_polygon(2);
     auto coll_z = baysor_test::triangle_polygon(3);
 
@@ -724,7 +682,7 @@ TEST_F(Cov4OutputFiles, SavePolygonStackGeoJsonWrites2dAnd3dOutputs) {
     EXPECT_EQ(j3d["z0"]["features"][0]["id"], "cell_3");
 }
 
-TEST_F(Cov4OutputFiles, SavePolygonStackGeoJsonEdgeCases) {
+TEST_F(OutputFiles, SavePolygonStackGeoJsonEdgeCases) {
     auto coll2d = baysor_test::triangle_polygon(2);
 
     // 2D-only stack: 3D file must not be created.
@@ -748,7 +706,7 @@ TEST_F(Cov4OutputFiles, SavePolygonStackGeoJsonEdgeCases) {
     EXPECT_FALSE(fs::exists(noop.polygons_3d));
 }
 
-TEST_F(Cov4OutputFiles, SavePolygonStackGeoParquetSplitsLayers) {
+TEST_F(OutputFiles, SavePolygonStackGeoParquetSplitsLayers) {
     auto coll2d = baysor_test::triangle_polygon(2);
     auto coll_z = baysor_test::triangle_polygon(3);
     Eigen::MatrixXd bad(3, 3);
@@ -761,7 +719,7 @@ TEST_F(Cov4OutputFiles, SavePolygonStackGeoParquetSplitsLayers) {
     baysor::PolygonStack stack = {{"2d", coll2d}, {"z0", coll_z}};
     baysor::save_polygon_stack_geoparquet(stack, paths, "geom");
 
-    auto t2d = read_parquet(paths.polygons_2d);
+    auto t2d = baysor_test::arrow_test::read_parquet_table(paths.polygons_2d);
     ASSERT_NE(t2d, nullptr);
     EXPECT_EQ(t2d->num_rows(), 1);
     EXPECT_EQ(string_column(*t2d, "cell"), (std::vector<std::string>{"cell_2"}));
@@ -769,7 +727,7 @@ TEST_F(Cov4OutputFiles, SavePolygonStackGeoParquetSplitsLayers) {
                   .find("\"primary_column\":\"geom\""),
               std::string::npos);
 
-    auto t3d = read_parquet(paths.polygons_3d);
+    auto t3d = baysor_test::arrow_test::read_parquet_table(paths.polygons_3d);
     ASSERT_NE(t3d, nullptr);
     EXPECT_EQ(t3d->num_rows(), 1);  // degenerate cell dropped
     EXPECT_EQ(field_names(*t3d),
@@ -778,7 +736,7 @@ TEST_F(Cov4OutputFiles, SavePolygonStackGeoParquetSplitsLayers) {
     EXPECT_EQ(string_column(*t3d, "layer"), (std::vector<std::string>{"z0"}));
 }
 
-TEST_F(Cov4OutputFiles, SavePolygonStackGeoParquetEdgeCases) {
+TEST_F(OutputFiles, SavePolygonStackGeoParquetEdgeCases) {
     auto coll2d = baysor_test::triangle_polygon(2);
 
     // 2D-only stack: no 3D parquet output.
@@ -802,7 +760,7 @@ TEST_F(Cov4OutputFiles, SavePolygonStackGeoParquetEdgeCases) {
 // save_matrix_to_loom (HDF5)
 // ============================================================================
 
-TEST_F(Cov4OutputFiles, SaveLoomWithColAttrsWritesStringAndDoubleDatasets) {
+TEST_F(OutputFiles, SaveLoomWithColAttrsWritesStringAndDoubleDatasets) {
     // Row-major cells x genes; cell 2 is empty (all-zero row).
     Eigen::SparseMatrix<float, Eigen::RowMajor> matrix(2, 3);
     std::vector<Eigen::Triplet<float>> trips = {{0, 0, 2.0f}, {0, 2, 5.0f}};
@@ -842,7 +800,7 @@ TEST_F(Cov4OutputFiles, SaveLoomWithColAttrsWritesStringAndDoubleDatasets) {
                                             5.0f, 0.0f}));
 }
 
-TEST_F(Cov4OutputFiles, SaveLoomColMajorOverloadWithColAttrs) {
+TEST_F(OutputFiles, SaveLoomColMajorOverloadWithColAttrs) {
     Eigen::SparseMatrix<float> matrix(2, 3);  // column-major cells x genes
     std::vector<Eigen::Triplet<float>> trips = {{1, 1, 7.0f}};
     matrix.setFromTriplets(trips.begin(), trips.end());
@@ -867,7 +825,7 @@ TEST_F(Cov4OutputFiles, SaveLoomColMajorOverloadWithColAttrs) {
                                             0.0f, 0.0f}));
 }
 
-TEST_F(Cov4OutputFiles, SaveLoomRejectsMismatchedNames) {
+TEST_F(OutputFiles, SaveLoomRejectsMismatchedNames) {
     Eigen::SparseMatrix<float> matrix(2, 3);
     matrix.insert(0, 0) = 1.0f;
     matrix.makeCompressed();
@@ -886,7 +844,7 @@ TEST_F(Cov4OutputFiles, SaveLoomRejectsMismatchedNames) {
 
 // The in-memory 10x writer: shape (genes x cells), one data value per nonzero
 // and one name per gene.
-TEST_F(Cov4OutputFiles, SaveMatrixTo10xH5WritesExpectedStructure) {
+TEST_F(OutputFiles, SaveMatrixTo10xH5WritesExpectedStructure) {
     Eigen::SparseMatrix<float, Eigen::RowMajor> matrix(2, 3);  // cells x genes
     std::vector<Eigen::Triplet<float>> trips = {{0, 0, 2.0f}, {0, 2, 5.0f}, {1, 1, 7.0f}};
     matrix.setFromTriplets(trips.begin(), trips.end());
@@ -909,7 +867,7 @@ TEST_F(Cov4OutputFiles, SaveMatrixTo10xH5WritesExpectedStructure) {
 // Parquet writer error paths
 // ============================================================================
 
-TEST_F(Cov4OutputFiles, ParquetOpenFailureThrowsRuntimeError) {
+TEST_F(OutputFiles, ParquetOpenFailureThrowsRuntimeError) {
     Eigen::MatrixXd stats(1, 1);
     stats << 1.0;
     const std::vector<std::string> cells{"c1"};
@@ -920,16 +878,12 @@ TEST_F(Cov4OutputFiles, ParquetOpenFailureThrowsRuntimeError) {
                      "Could not write '" + path("no_such_dir/cells.parquet") + "': Open parquet output");
 }
 
-#ifndef _WIN32
-TEST_F(Cov4OutputFiles, ParquetMidStreamWriteFailureThrowsRuntimeError) {
+TEST_F(OutputFiles, ParquetMidStreamWriteFailureThrowsRuntimeError) {
     // Cap the file size so the header write succeeds but a later write fails:
     // this exercises the arrow_check() error path (a failure during
-    // FileWriter::Open itself would take the arrow_unwrap path instead).
-    ScopedFileSizeLimit limit(4096);
-    if (!limit.ok()) {
-        GTEST_SKIP() << "cannot lower RLIMIT_FSIZE in this process";
-    }
-
+    // FileWriter::Open itself would take the arrow_unwrap path instead). The
+    // cap lives in a child process (TESTB3-7: run_with_file_size_limit), so
+    // a throw cannot leave this process with a lowered limit.
     // Random doubles do not compress away, so the parquet file is far larger
     // than the 4 KiB cap.
     Eigen::MatrixXd stats(5000, 1);
@@ -939,19 +893,23 @@ TEST_F(Cov4OutputFiles, ParquetMidStreamWriteFailureThrowsRuntimeError) {
     std::vector<std::string> cells(5000, "cell");
 
     const std::string out = path("too_big.parquet");
-    baysor_test::MatrixCellStatsRows rows(stats, cells);
-    try {
-        baysor::save_cell_stats_rows(rows, {"area"}, baysor::OutputStyle::Parquet, out);
-        FAIL() << "expected std::runtime_error once the file-size limit is hit";
-    } catch (const std::runtime_error& e) {
-        const std::string msg = e.what();
-        // Failure happened after the writer was opened -> arrow_check() path.
-        EXPECT_EQ(msg.find("Open parquet"), std::string::npos) << msg;
-        EXPECT_NE(msg.find("IOError"), std::string::npos) << msg;
-        EXPECT_NE(msg.find("parquet"), std::string::npos) << msg;
-    }
+    const int rc = baysor_test::run_with_file_size_limit(4096, [&]() -> int {
+        baysor_test::MatrixCellStatsRows rows(stats, cells);
+        try {
+            baysor::save_cell_stats_rows(rows, {"area"}, baysor::OutputStyle::Parquet, out);
+            return 3;  // no throw
+        } catch (const std::runtime_error& e) {
+            const std::string msg = e.what();
+            if (msg.find("Open parquet") != std::string::npos) return 1;  // wrong path
+            if (msg.find("IOError") == std::string::npos) return 2;  // not arrow_check()
+            if (msg.find("parquet") == std::string::npos) return 2;
+            return 0;  // the mid-stream IOError path
+        }
+    });
+    if (rc == 125) GTEST_SKIP() << "cannot lower RLIMIT_FSIZE in this process";
+    EXPECT_EQ(rc, 0) << "0 = arrow_check()'s mid-stream IOError; 1 = failed at Open; "
+                     << "2 = another message; 3 = no throw";
 }
-#endif  // !_WIN32
 
 namespace {
 
@@ -985,7 +943,7 @@ private:
 // matrix row source and from a hand-written source, with empty rows at the
 // start, in the middle and at the end, and cell counts around the 65,536
 // entries of its `indptr` block.
-TEST_F(Cov4OutputFiles, StreamedTenXMatrixMatchesTheMatrixRowSource) {
+TEST_F(OutputFiles, StreamedTenXMatrixMatchesTheMatrixRowSource) {
     for (const int n_cells : {3, 65535, 65536, 70001}) {
         const int n_genes = 5;
         std::vector<Eigen::Triplet<float>> triplets;
@@ -1011,10 +969,10 @@ TEST_F(Cov4OutputFiles, StreamedTenXMatrixMatchesTheMatrixRowSource) {
         baysor::save_matrix_rows_to_10x_h5(rows, matrix.nonZeros(), n_cells, n_genes, genes, cells,
                                            streamed);
 
-        hid_t a = H5Fopen(dense.c_str(), H5F_ACC_RDONLY, H5P_DEFAULT);
-        hid_t b = H5Fopen(streamed.c_str(), H5F_ACC_RDONLY, H5P_DEFAULT);
-        ASSERT_GE(a, 0);
-        ASSERT_GE(b, 0);
+        const auto a = baysor_test::h5_open(dense);
+        const auto b = baysor_test::h5_open(streamed);
+        ASSERT_GE(a.id, 0);
+        ASSERT_GE(b.id, 0);
         const auto indptr = h5_numbers<std::int64_t>(b, "matrix/indptr", H5T_NATIVE_INT64);
         ASSERT_EQ(indptr.size(), static_cast<std::size_t>(n_cells) + 1) << n_cells;
         EXPECT_EQ(indptr.front(), 0) << n_cells;
@@ -1067,7 +1025,7 @@ private:
 
 // E-26: the Parquet tables of both run modes have row groups of kParquetRowGroupRows rows: a
 // table of exactly that many rows is one group, one more row opens a second group of one row.
-TEST_F(Cov4OutputFiles, ParquetTablesHaveOneRowGroupLength) {
+TEST_F(OutputFiles, ParquetTablesHaveOneRowGroupLength) {
     constexpr std::int64_t k = baysor::kParquetRowGroupRows;
     ASSERT_EQ(k, 1048576);
     for (const std::int64_t n : {k, k + 1}) {
@@ -1089,7 +1047,7 @@ TEST_F(Cov4OutputFiles, ParquetTablesHaveOneRowGroupLength) {
 
 // WRITE-10: the molecule table formats numbers with std::to_chars; the text is the stream's
 // default `<<` (6 significant digits), including exponents, negative zero and NaN.
-TEST_F(Cov4OutputFiles, MoleculeTableNumbersAreTheStreamText) {
+TEST_F(OutputFiles, MoleculeTableNumbersAreTheStreamText) {
     const std::vector<double> values = {1.19053e-23, 123456789.0, 0.1, -0.0, 1e+06, 999999.5,
                                         -2.5e-05, 3.0, std::numeric_limits<double>::quiet_NaN(),
                                         std::numeric_limits<double>::infinity()};
@@ -1110,7 +1068,7 @@ TEST_F(Cov4OutputFiles, MoleculeTableNumbersAreTheStreamText) {
 }
 
 // E-26: the molecule table of both run modes has row groups of kParquetRowGroupRows rows.
-TEST_F(Cov4OutputFiles, MoleculeTableRowGroupsAtTheBoundary) {
+TEST_F(OutputFiles, MoleculeTableRowGroupsAtTheBoundary) {
     constexpr std::int64_t k = baysor::kParquetRowGroupRows;
     for (const std::int64_t n : {k, k + 1}) {
         baysor::MoleculeData data;

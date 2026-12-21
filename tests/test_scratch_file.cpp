@@ -23,7 +23,9 @@ namespace {
 using namespace baysor;
 
 int kind_id(ScratchKind kind) {
-    return static_cast<int>(std::hash<int>{}(static_cast<int>(kind)) % 97) + 1;
+    // A per-kind id distinct across the enum (TESTA3-11: the old hash made
+    // the file names unreadable).
+    return static_cast<int>(kind) + 1;
 }
 
 }  // namespace

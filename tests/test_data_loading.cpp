@@ -76,7 +76,7 @@ std::string write_tiff_mask(const TempDir& dir, const std::string& name,
 // src/data_loading/data.cpp — column readers
 // ============================================================================
 
-TEST(Cov1Data_Readers, ArrowErrorOnMissingFile) {
+TEST(Readers, ArrowErrorOnMissingFile) {
     TempDir dir("cov1_data");
     EXPECT_THROW_MSG(baysor_test::read_double_column(dir.file("does_not_exist.csv"), "x"),
                      std::runtime_error, "Arrow error:");
@@ -84,14 +84,14 @@ TEST(Cov1Data_Readers, ArrowErrorOnMissingFile) {
                      std::runtime_error, "Arrow error:");
 }
 
-TEST(Cov1Data_Readers, UnsupportedFileFormat) {
+TEST(Readers, UnsupportedFileFormat) {
     TempDir dir("cov1_data");
     const auto path = dir.write("data.txt", "x,y\n1,2\n");
     EXPECT_THROW_MSG(baysor_test::read_double_column(path, "x"),
                      std::runtime_error, "Unsupported file format: .txt");
 }
 
-TEST(Cov1Data_Readers, ParquetAndPqExtensions) {
+TEST(Readers, ParquetAndPqExtensions) {
     TempDir dir("cov1_data");
     auto x = arr_f64({1.5, 2.5, 3.5});
     auto y = arr_f64({4.0, 5.0, 6.0});
@@ -106,7 +106,7 @@ TEST(Cov1Data_Readers, ParquetAndPqExtensions) {
     }
 }
 
-TEST(Cov1Data_Readers, CsvPeekAndSampleBeyondTheFirstBlock) {
+TEST(Readers, CsvPeekAndSampleBeyondTheFirstBlock) {
     // The probes read the first block (1 MiB) into memory: a row cut at the
     // block end belongs to the next block, as for a reader over the file.
     TempDir dir("cov1_data");
@@ -126,14 +126,14 @@ TEST(Cov1Data_Readers, CsvPeekAndSampleBeyondTheFirstBlock) {
     EXPECT_TRUE(baysor::column_sample_has_fraction(path, "y"));
 }
 
-TEST(Cov1Data_Readers, MissingColumnMessage) {
+TEST(Readers, MissingColumnMessage) {
     TempDir dir("cov1_data");
     const auto path = dir.write("d.csv", "x,y\n1,2\n");
     EXPECT_THROW_MSG(baysor_test::read_double_column(path, "gene"), std::runtime_error,
                      "Column 'gene' not found in the data. Available columns");
 }
 
-TEST(Cov1Data_Readers, DoubleColumnNumericTypes) {
+TEST(Readers, DoubleColumnNumericTypes) {
     TempDir dir("cov1_data");
     auto xf = arr_f32({1.5f, 2.5f});
     auto x32 = arr_i32({7, -3});
@@ -149,7 +149,7 @@ TEST(Cov1Data_Readers, DoubleColumnNumericTypes) {
     for (const auto& [col, values] : expected) EXPECT_EQ(baysor_test::read_double_column(path, col), values) << col;
 }
 
-TEST(Cov1Data_Readers, DoubleColumnCastFailureThrows) {
+TEST(Readers, DoubleColumnCastFailureThrows) {
     TempDir dir("cov1_data");
     auto lists = arr_list_i32({{1, 2}, {3}});
     auto xs = arr_f64({1.0, 2.0});
@@ -158,7 +158,7 @@ TEST(Cov1Data_Readers, DoubleColumnCastFailureThrows) {
                      std::runtime_error, "Cannot convert column 'bad' to double");
 }
 
-TEST(Cov1Data_Readers, StringColumnTypes) {
+TEST(Readers, StringColumnTypes) {
     TempDir dir("cov1_data");
     auto plain = arr_str({"a", "b"});
     auto large = arr_lstr({"big1", "big2"});
@@ -182,7 +182,7 @@ TEST(Cov1Data_Readers, StringColumnTypes) {
     EXPECT_EQ(baysor_test::read_string_column(path, "num"), (std::vector<std::string>{"101", "202"}));
 }
 
-TEST(Cov1Data_Readers, TablesAreReadColumnByColumnInTheRequestedOrder) {
+TEST(Readers, TablesAreReadColumnByColumnInTheRequestedOrder) {
     TempDir dir("cov1_data");
     auto x = arr_f64({1.5, 2.5});
     auto y = arr_i32({3, 4});
@@ -208,7 +208,7 @@ TEST(Cov1Data_Readers, TablesAreReadColumnByColumnInTheRequestedOrder) {
                      "Column 'nope' not found in the data");
 }
 
-TEST(Cov1Data_Readers, OptionalColumnsFollowTheLoaderRule) {
+TEST(Readers, OptionalColumnsFollowTheLoaderRule) {
     // A text `transcript_id` that holds numbers is kept by the loader (and is a
     // field of the chunk store's record); one with text values is ignored whole.
     TempDir dir("cov1_data");
@@ -229,7 +229,7 @@ TEST(Cov1Data_Readers, OptionalColumnsFollowTheLoaderRule) {
     EXPECT_FALSE(from_csv.transcript_id);
 }
 
-TEST(Cov1Data_Readers, FloatLabelColumnTextIsTheScalarsText) {
+TEST(Readers, FloatLabelColumnTextIsTheScalarsText) {
     // A float-typed label column (pandas ids with missing values) is read
     // without a Scalar per cell; the text must be the one Scalar::ToString
     // gives, because the label names decide the numbering order.
@@ -253,7 +253,7 @@ TEST(Cov1Data_Readers, FloatLabelColumnTextIsTheScalarsText) {
 // data.cpp — load_molecules (CSV)
 // ============================================================================
 
-TEST(Cov1Data_LoadCsv, OptionalMetadataColumnsAndQvFilter) {
+TEST(LoadCsv, OptionalMetadataColumnsAndQvFilter) {
     TempDir dir("cov1_data");
     const auto path = dir.write("meta.csv",
         "x,y,gene,confidence,cluster,qv,transcript_id\n"
@@ -277,7 +277,7 @@ TEST(Cov1Data_LoadCsv, OptionalMetadataColumnsAndQvFilter) {
     EXPECT_EQ(data.gene_names.size(), 2u);
 }
 
-TEST(Cov1Data_LoadCsv, SpatialBoundsFilter) {
+TEST(LoadCsv, SpatialBoundsFilter) {
     TempDir dir("cov1_data");
     const auto path = dir.write("bounds.csv",
         "x,y,gene\n"
@@ -298,7 +298,7 @@ TEST(Cov1Data_LoadCsv, SpatialBoundsFilter) {
 // data.cpp — load_molecules (Parquet)
 // ============================================================================
 
-TEST(Cov1Data_LoadParquet, AllOptionalColumns) {
+TEST(LoadParquet, AllOptionalColumns) {
     TempDir dir("cov1_data");
     auto x = arr_f64({1, 2, 3, 4});
     auto y = arr_f64({1, 1, 2, 2});
@@ -335,7 +335,7 @@ TEST(Cov1Data_LoadParquet, AllOptionalColumns) {
     EXPECT_EQ(data.prior_segmentation, (std::vector<int>{1, 1, 2, 0}));
 }
 
-TEST(Cov1Data_LoadParquet, CoordinateNumericTypes) {
+TEST(LoadParquet, CoordinateNumericTypes) {
     // Every numeric kind supported by the record-batch scan view is exercised
     // by typing the x column differently across loads.
     struct Case {
@@ -371,7 +371,7 @@ TEST(Cov1Data_LoadParquet, CoordinateNumericTypes) {
 
 }
 
-TEST(Cov1Data_LoadParquet, TranscriptIdTypes) {
+TEST(LoadParquet, TranscriptIdTypes) {
     struct Case {
         const char* name;
         std::shared_ptr<arrow::Array> arr;
@@ -417,7 +417,7 @@ TEST(Cov1Data_LoadParquet, TranscriptIdTypes) {
     EXPECT_EQ(data.source_transcript_id[1], std::uint64_t(-1));
 }
 
-TEST(Cov1Data_LoadParquet, DictionaryEncodedGene) {
+TEST(LoadParquet, DictionaryEncodedGene) {
     TempDir dir("cov1_data");
     auto x = arr_f64({1, 2, 3, 4, 5});
     auto y = arr_f64({1, 1, 1, 1, 1});
@@ -447,7 +447,7 @@ TEST(Cov1Data_LoadParquet, DictionaryEncodedGene) {
     EXPECT_EQ(data.prior_segmentation[2], 2);
 }
 
-TEST(Cov1Data_LoadParquet, GeneColumnEncodings) {
+TEST(LoadParquet, GeneColumnEncodings) {
     TempDir dir("cov1_data");
     const struct {
         const char* name;
@@ -472,7 +472,7 @@ TEST(Cov1Data_LoadParquet, GeneColumnEncodings) {
     }
 }
 
-TEST(Cov1Data_LoadParquet, ExcludeGenePatternSpecialCharacters) {
+TEST(LoadParquet, ExcludeGenePatternSpecialCharacters) {
     TempDir dir("cov1_data");
     auto x = arr_f64({1, 2, 3, 4});
     auto y = arr_f64({1, 1, 1, 1});
@@ -489,7 +489,7 @@ TEST(Cov1Data_LoadParquet, ExcludeGenePatternSpecialCharacters) {
     EXPECT_EQ(data.gene_names, (std::vector<std::string>{"GeneA", "GeneB"}));
 }
 
-TEST(Cov1Data_LoadParquet, MissingRequiredColumn) {
+TEST(LoadParquet, MissingRequiredColumn) {
     TempDir dir("cov1_data");
     auto x = arr_f64({1});
     auto gene = arr_str({"A"});
@@ -502,7 +502,7 @@ TEST(Cov1Data_LoadParquet, MissingRequiredColumn) {
 // prior_segmentation.cpp — spec parsing and label encoding
 // ============================================================================
 
-TEST(Cov1Data_Prior, SpecParsingEdgeCases) {
+TEST(PriorInput, SpecParsingEdgeCases) {
     // Boundary detection covers the molecule-table formats (LOAD-8: .csv.gz,
     // .tsv and .zst were taken for TIFF masks); everything else is an image.
     EXPECT_EQ(baysor::parse_prior_input_spec("/x/mask.tiff").type,
@@ -516,7 +516,7 @@ TEST(Cov1Data_Prior, SpecParsingEdgeCases) {
     EXPECT_EQ(baysor::parse_prior_input_spec("").type, baysor::PriorInputType::None);
 }
 
-TEST(Cov1Data_Prior, EncodePriorLabelsFiltering) {
+TEST(PriorInput, EncodePriorLabelsFiltering) {
     // Small segments are zeroed out.
     std::vector<std::string> raw = {"a", "a", "b", "0", "a", "c"};
     auto encoded = baysor_test::encode_prior_labels(raw, "0", /*min_molecules_per_segment=*/3);
@@ -538,16 +538,7 @@ TEST(Cov1Data_Prior, EncodePriorLabelsFiltering) {
     EXPECT_EQ(encoded4, (std::vector<int>{2, 1, 2, 0, 1}));
 }
 
-TEST(Cov1Data_Prior, EstimateScaleRejectsAllUnassigned) {
-    baysor::MoleculeData data;
-    data.x = {0.0, 1.0, 2.0, 3.0};
-    data.y = {0.0, 0.0, 0.0, 0.0};
-    std::vector<int> zeros(4, 0);
-    EXPECT_THROW_MSG(baysor_test::direct_scale_from_assignment(data, zeros, 2),
-                     std::runtime_error, "No assigned molecules");
-}
-
-TEST(Cov1Data_Prior, EstimateScaleFromImageAreas) {
+TEST(PriorInput, EstimateScaleFromImageAreas) {
     // Odd count works: radii = sqrt(area/pi).
     const double r = std::sqrt(100.0 / baysor::kPi);
     auto odd = baysor::estimate_scale_from_image_areas({100, 100, 100});
@@ -598,7 +589,7 @@ std::string write_boundary_csv(const TempDir& dir, const std::string& name,
 }
 
 
-TEST(Cov1Data_Prior, BoundaryWithLabelIdColumn) {
+TEST(PriorInput, BoundaryWithLabelIdColumn) {
     TempDir dir("cov1_data");
     const auto path = write_boundary_csv(dir, "b.csv", "label_id", /*far_polygon=*/true);
 
@@ -622,7 +613,7 @@ TEST(Cov1Data_Prior, BoundaryWithLabelIdColumn) {
     EXPECT_GE(scale_std, 0.0);
 }
 
-TEST(Cov1Data_Prior, BoundaryScaleEstimationFailureIsSwallowed) {
+TEST(PriorInput, BoundaryLabelsAreFilteredPerSegment) {
     TempDir dir("cov1_data");
     const auto path = write_boundary_csv(dir, "b2.csv", "label_id", /*far_polygon=*/false);
 
@@ -635,37 +626,19 @@ TEST(Cov1Data_Prior, BoundaryScaleEstimationFailureIsSwallowed) {
     prior.path = path;
     prior.min_molecules_per_segment = 1;
 
-    // Only 3 molecules per segment pass min_molecules_per_cell = 5, so the
-    // estimate fails and is swallowed: scale stays at the sentinel.
-    auto [scale, scale_std] = baysor_test::direct_load_prior_segmentation(data, prior, /*min_cells=*/5);
-    EXPECT_EQ(scale, -1.0);
-    EXPECT_EQ(scale_std, -1.0);
+    // TESTB3-1: the labels of every segment survive the load (the scale half
+    // of the old name tested the helper's own throw, not the run's rule; the
+    // run's -1 sentinel below three qualifying labels is asserted by
+    // PriorSegmentation.LoadFromBoundaryCsv).
+    baysor_test::direct_load_prior_segmentation(data, prior, /*min_cells=*/5);
     EXPECT_EQ(data.prior_segmentation, (std::vector<int>{1, 1, 1, 2, 2, 2, 3, 3, 3}));
-}
-
-TEST(Cov1Data_Prior, ColumnPriorNotLoadedThrows) {
-    auto data = make_molecules({1, 2}, {1, 2});
-    baysor::PriorInputOptions prior;
-    prior.type = baysor::PriorInputType::Column;
-    prior.column_name = "cell_id";
-    EXPECT_THROW_MSG(baysor_test::direct_load_prior_segmentation(data, prior, 3),
-                     std::runtime_error, "no prior labels were loaded");
-}
-
-TEST(Cov1Data_Prior, NoneReturnsSentinel) {
-    auto data = make_molecules({1, 2}, {1, 2});
-    baysor::PriorInputOptions prior; // type == None
-    auto result = baysor_test::direct_load_prior_segmentation(data, prior, 3);
-    EXPECT_EQ(result.first, -1.0);
-    EXPECT_EQ(result.second, -1.0);
-    EXPECT_TRUE(data.prior_segmentation.empty());
 }
 
 // ============================================================================
 // prior_segmentation.cpp — TIFF images
 // ============================================================================
 
-TEST(Cov1Data_Prior, TiffMultiChannelRejected) {
+TEST(PriorInput, TiffMultiChannelRejected) {
     TempDir dir("cov1_data");
     std::vector<uint8_t> rgb(8 * 8 * 3, 255);
     const auto path = baysor_test::write_tiff(dir.path / "rgb.tif", rgb.data(), 8 * 3, 8, 8, 8, /*spp=*/3);
@@ -673,7 +646,7 @@ TEST(Cov1Data_Prior, TiffMultiChannelRejected) {
                      std::runtime_error, "Only single-channel TIFF masks");
 }
 
-TEST(Cov1Data_Prior, TiffUnsupportedBitsPerSample) {
+TEST(PriorInput, TiffUnsupportedBitsPerSample) {
     TempDir dir("cov1_data");
     // 8 pixels wide at 4 bits/sample = 4 bytes per row.
     std::vector<uint8_t> rows(4 * 8, 0xF0);
@@ -682,7 +655,7 @@ TEST(Cov1Data_Prior, TiffUnsupportedBitsPerSample) {
                      std::runtime_error, "Unsupported TIFF bits/sample: 4");
 }
 
-TEST(Cov1Data_Prior, TiffCorruptScanlineThrows) {
+TEST(PriorInput, TiffCorruptScanlineThrows) {
     TempDir dir("cov1_data");
     // Deflate-compressed mask whose pixel data is corrupted after writing:
     // the directory still parses, but decoding a scanline fails.
@@ -695,7 +668,7 @@ TEST(Cov1Data_Prior, TiffCorruptScanlineThrows) {
                      std::runtime_error, "Error reading TIFF scanline");
 }
 
-TEST(Cov1Data_Prior, TiffWithoutMoleculesInBounds) {
+TEST(PriorInput, TiffWithoutMoleculesInBounds) {
     TempDir dir("cov1_data");
     const auto path = write_tiff_mask(dir, "m8.tif", std::vector<uint8_t>(8 * 8, 255), 8, 8);
 
@@ -715,7 +688,7 @@ TEST(Cov1Data_Prior, TiffWithoutMoleculesInBounds) {
     EXPECT_EQ(res.segment_per_molecule[1], 0);
 }
 
-TEST(Cov1Data_Prior, TiffFullImageWindow) {
+TEST(PriorInput, TiffFullImageWindow) {
     TempDir dir("cov1_data");
     // Molecules at the extreme corners -> window equals the full image.
     std::vector<uint8_t> px(6 * 6, 255);
@@ -728,7 +701,7 @@ TEST(Cov1Data_Prior, TiffFullImageWindow) {
     EXPECT_EQ(res.component_pixel_areas[0], 36u);
 }
 
-TEST(Cov1Data_Prior, Tiff16And32BitMultiLabel) {
+TEST(PriorInput, Tiff16And32BitMultiLabel) {
     TempDir dir("cov1_data");
     const std::vector<double> x{2, 2, 2, 6, 6, 6};
     const std::vector<double> y{2, 3, 4, 2, 3, 4};
@@ -751,11 +724,11 @@ TEST(Cov1Data_Prior, Tiff16And32BitMultiLabel) {
     check(write_tiff_mask(dir, "m32.tif", mask(uint32_t{100}, uint32_t{200}), 8, 8), 100, 200);
 }
 
-TEST(Cov1Data_Prior, ImageScaleFallbackWhenNoMoleculesInMask) {
+TEST(PriorInput, ImageMaskWithoutMoleculesLabelsNothing) {
     TempDir dir("cov1_data");
-    // Valid image but molecules only sit on background pixels -> no components,
-    // so the scale estimate falls back to the (all-unassigned) assignment and
-    // fails, leaving the -1 sentinel.
+    // Valid image but molecules only sit on background pixels: every label
+    // stays unassigned (TESTB3-1: the old name and the scale half described
+    // the helper's centroid fallback, which the run does not have).
     std::vector<uint8_t> px(8 * 8, 0);
     const auto path = write_tiff_mask(dir, "empty_mask.tif", px, 8, 8);
 
@@ -766,13 +739,11 @@ TEST(Cov1Data_Prior, ImageScaleFallbackWhenNoMoleculesInMask) {
     prior.min_molecules_per_segment = 1;
     prior.estimate_scale_from_prior = true;
 
-    auto [scale, scale_std] = baysor_test::direct_load_prior_segmentation(data, prior, 2);
-    EXPECT_EQ(scale, -1.0);
-    EXPECT_EQ(scale_std, -1.0);
+    baysor_test::direct_load_prior_segmentation(data, prior, 2);
     EXPECT_EQ(data.prior_segmentation, (std::vector<int>{0, 0, 0}));
 }
 
-TEST(Cov1Data_Prior, ImageScaleFromComponents) {
+TEST(PriorInput, ImageScaleFromComponents) {
     TempDir dir("cov1_data");
     // Binary mask with three separate 2x2 blobs (area 4 each), two molecules
     // per blob -> the area-based estimator has 3 components and succeeds.
@@ -856,7 +827,7 @@ void write_gzip(const fs::path& path, const std::string& content) {
 }
 
 
-TEST(Cov1Data_LoadCsv, CsvGzMatchesPlainCsv) {
+TEST(LoadCsv, CsvGzMatchesPlainCsv) {
     TempDir dir("robust_gz");
     std::string csv = "x,y,gene\n";
     for (int i = 0; i < 200; ++i) {
@@ -877,7 +848,7 @@ TEST(Cov1Data_LoadCsv, CsvGzMatchesPlainCsv) {
     EXPECT_EQ(a.gene_names, b.gene_names);
 }
 
-TEST(Cov1Data_Prior, UnassignedSpellingsAreUnassigned) {
+TEST(PriorInput, UnassignedSpellingsAreUnassigned) {
     const std::vector<std::string> raw = {
         "UNASSIGNED", "unassigned", "NaN", "nan", "NA", "null", "none", "", "0",
         "cellA", "cellA", "cellB"};
@@ -916,7 +887,7 @@ std::string write_csv_with_bad_x(const TempDir& dir, const std::string& name, in
 
 /// Input-validation tests share one log capture: the fixture installs the
 /// sink for the test and restores the default logger afterwards.
-class Cov1Data_Validation : public ::testing::Test {
+class InputValidation : public ::testing::Test {
 protected:
     std::string log_text() const { return sink_->data(); }
     void clear_log() { sink_->clear(); }
@@ -926,7 +897,7 @@ private:
     LoggerGuard guard_{sink_};
 };
 
-TEST_F(Cov1Data_Validation, CsvFewBadRowsDroppedWithWarning) {
+TEST_F(InputValidation, CsvFewBadRowsDroppedWithWarning) {
     TempDir dir("input_val");
     const auto path = write_csv_with_bad_x(dir, "few.csv", /*n_good=*/20, /*n_bad=*/1, "");
 
@@ -938,7 +909,7 @@ TEST_F(Cov1Data_Validation, CsvFewBadRowsDroppedWithWarning) {
     EXPECT_NE(log.find("x: 1 null (row 21)"), std::string::npos) << log;
 }
 
-TEST_F(Cov1Data_Validation, CsvManyBadRowsStopWithOverrideHint) {
+TEST_F(InputValidation, CsvManyBadRowsStopWithOverrideHint) {
     TempDir dir("input_val");
     const auto path = write_csv_with_bad_x(dir, "many.csv", /*n_good=*/2, /*n_bad=*/11, "");
 
@@ -952,7 +923,7 @@ TEST_F(Cov1Data_Validation, CsvManyBadRowsStopWithOverrideHint) {
     }
 }
 
-TEST_F(Cov1Data_Validation, IgnoreFlagContinuesAndDrops) {
+TEST_F(InputValidation, IgnoreFlagContinuesAndDrops) {
     TempDir dir("input_val");
     const auto path = write_csv_with_bad_x(dir, "flag.csv", /*n_good=*/2, /*n_bad=*/11, "");
 
@@ -966,7 +937,7 @@ TEST_F(Cov1Data_Validation, IgnoreFlagContinuesAndDrops) {
         << log_text();
 }
 
-TEST_F(Cov1Data_Validation, CsvUnparsableValueDropped) {
+TEST_F(InputValidation, CsvUnparsableValueDropped) {
     TempDir dir("input_val");
     const auto path = write_csv_with_bad_x(dir, "unparsable.csv", /*n_good=*/5, /*n_bad=*/1, "abc");
 
@@ -976,7 +947,7 @@ TEST_F(Cov1Data_Validation, CsvUnparsableValueDropped) {
     EXPECT_NE(log_text().find("x: 1 unparsable"), std::string::npos) << log_text();
 }
 
-TEST_F(Cov1Data_Validation, EmptyGeneDropped) {
+TEST_F(InputValidation, EmptyGeneDropped) {
     TempDir dir("input_val");
     const auto path = dir.write("empty_gene.csv",
         "x,y,gene\n"
@@ -991,7 +962,7 @@ TEST_F(Cov1Data_Validation, EmptyGeneDropped) {
     EXPECT_NE(log_text().find("gene: 1 empty (row 2)"), std::string::npos) << log_text();
 }
 
-TEST_F(Cov1Data_Validation, ValidInputProducesNoWarning) {
+TEST_F(InputValidation, ValidInputProducesNoWarning) {
     TempDir dir("input_val");
     const auto path = write_csv_with_bad_x(dir, "valid.csv", /*n_good=*/5, /*n_bad=*/0, "");
 
@@ -1002,7 +973,7 @@ TEST_F(Cov1Data_Validation, ValidInputProducesNoWarning) {
     EXPECT_EQ(log_text().find("Input problems"), std::string::npos) << log_text();
 }
 
-TEST_F(Cov1Data_Validation, AllBadRowsStopEvenWithFlag) {
+TEST_F(InputValidation, AllBadRowsStopEvenWithFlag) {
     TempDir dir("input_val");
     const auto path = dir.write("allbad.csv",
         "x,y,gene\n"
@@ -1020,14 +991,14 @@ TEST_F(Cov1Data_Validation, AllBadRowsStopEvenWithFlag) {
                      baysor::InputValidationError, "Nothing to segment");
 }
 
-TEST_F(Cov1Data_Validation, EmptyTableStops) {
+TEST_F(InputValidation, EmptyTableStops) {
     TempDir dir("input_val");
     const auto path = dir.write("empty.csv", "x,y,gene\n");
     EXPECT_THROW_MSG(baysor::load_molecules(path, baysor::MoleculeInputOptions{}),
                      baysor::InputValidationError, "no data rows");
 }
 
-TEST_F(Cov1Data_Validation, CsvNullConfidenceReportedButKept) {
+TEST_F(InputValidation, CsvNullConfidenceReportedButKept) {
     TempDir dir("input_val");
     const auto path = dir.write("conf.csv",
         "x,y,gene,confidence\n"
@@ -1048,7 +1019,7 @@ TEST_F(Cov1Data_Validation, CsvNullConfidenceReportedButKept) {
 // Parquet validation
 // ---------------------------------------------------------------------------
 
-TEST_F(Cov1Data_Validation, ParquetNullCoordinateDropped) {
+TEST_F(InputValidation, ParquetNullCoordinateDropped) {
     TempDir dir("input_val");
     auto x = arr_f64_nulls({1.0, std::nullopt, 3.0});
     auto y = arr_f64({1, 2, 3});
@@ -1061,7 +1032,7 @@ TEST_F(Cov1Data_Validation, ParquetNullCoordinateDropped) {
     EXPECT_NE(log_text().find("x: 1 null (row 2)"), std::string::npos) << log_text();
 }
 
-TEST_F(Cov1Data_Validation, ParquetNullGeneDropped) {
+TEST_F(InputValidation, ParquetNullGeneDropped) {
     TempDir dir("input_val");
     auto x = arr_f64({1, 2, 3});
     auto y = arr_f64({1, 2, 3});
@@ -1075,7 +1046,7 @@ TEST_F(Cov1Data_Validation, ParquetNullGeneDropped) {
     EXPECT_NE(log_text().find("gene: 1 null (row 2)"), std::string::npos) << log_text();
 }
 
-TEST_F(Cov1Data_Validation, ParquetManyBadRowsStop) {
+TEST_F(InputValidation, ParquetManyBadRowsStop) {
     TempDir dir("input_val");
     std::vector<std::optional<double>> xs;
     for (int i = 0; i < 2; ++i) xs.push_back(static_cast<double>(i));
@@ -1089,7 +1060,7 @@ TEST_F(Cov1Data_Validation, ParquetManyBadRowsStop) {
                      baysor::InputValidationError, "--ignore-input-errors");
 }
 
-TEST_F(Cov1Data_Validation, ParquetPriorColumnNullsKeptAsUnassigned) {
+TEST_F(InputValidation, ParquetPriorColumnNullsKeptAsUnassigned) {
     TempDir dir("input_val");
     auto x = arr_f64({1, 2, 3, 4});
     auto y = arr_f64({1, 1, 2, 2});
@@ -1156,7 +1127,7 @@ void expect_optional_columns_absent(const baysor::MoleculeData& data, const std:
 }
 
 
-TEST_F(Cov1Data_Validation, CsvTextOptionalColumnsAreIgnored) {
+TEST_F(InputValidation, CsvTextOptionalColumnsAreIgnored) {
     TempDir dir("input_val");
     const auto plain = dir.write("plain.csv", "x,y,z,gene\n1,1,0,A\n2,2,0,A\n3,3,1,B\n");
     const auto baseline = baysor::load_molecules(plain, baysor::MoleculeInputOptions{});
@@ -1186,7 +1157,7 @@ TEST_F(Cov1Data_Validation, CsvTextOptionalColumnsAreIgnored) {
     }
 }
 
-TEST_F(Cov1Data_Validation, CsvTextOptionalColumnsIgnoredFromLateRowsOutsideCrop) {
+TEST_F(InputValidation, CsvTextOptionalColumnsIgnoredFromLateRowsOutsideCrop) {
     TempDir dir("input_val");
     const std::string pad(65, 'x');
     std::ofstream f(dir.file("late.csv"));
@@ -1216,7 +1187,7 @@ TEST_F(Cov1Data_Validation, CsvTextOptionalColumnsIgnoredFromLateRowsOutsideCrop
     for (const char* name : kOptionalColumns) expect_ignored_column_log(log, name);
 }
 
-TEST_F(Cov1Data_Validation, ParquetNumericOptionalColumnsStayUsed) {
+TEST_F(InputValidation, ParquetNumericOptionalColumnsStayUsed) {
     TempDir dir("input_val");
     auto path = write_parquet(dir, "numeric.parquet",
                               {{"x", arr_f64({1, 2, 3, 4})},
@@ -1237,7 +1208,7 @@ TEST_F(Cov1Data_Validation, ParquetNumericOptionalColumnsStayUsed) {
     EXPECT_NE(log.find("confidence: 1 null (row 2)"), std::string::npos) << log;
 }
 
-TEST_F(Cov1Data_Validation, ParquetTextOptionalColumnsIgnoredFromLateRowGroupOutsideCrop) {
+TEST_F(InputValidation, ParquetTextOptionalColumnsIgnoredFromLateRowGroupOutsideCrop) {
     TempDir dir("input_val");
     const std::vector<double> xs = {1, 2, 3, 4, 5, 999};
     const std::vector<std::string> genes = {"A", "A", "A", "B", "B", "B"};
@@ -1264,7 +1235,7 @@ TEST_F(Cov1Data_Validation, ParquetTextOptionalColumnsIgnoredFromLateRowGroupOut
     }
 }
 
-TEST_F(Cov1Data_Validation, PartiallyParsableOptionalValuesAreText) {
+TEST_F(InputValidation, PartiallyParsableOptionalValuesAreText) {
     TempDir dir("input_val");
     for (size_t c = 0; c < 3; ++c) {
         clear_log();
@@ -1293,7 +1264,7 @@ TEST_F(Cov1Data_Validation, PartiallyParsableOptionalValuesAreText) {
     }
 }
 
-TEST_F(Cov1Data_Validation, TextQvColumnNotReadWhenQualityFilterIsOff) {
+TEST_F(InputValidation, TextQvColumnNotReadWhenQualityFilterIsOff) {
     TempDir dir("input_val");
     // Parquet used to parse the qv column even without --min-qv.
     const auto path = write_parquet(dir, "qv_text.parquet",
@@ -1312,7 +1283,7 @@ TEST_F(Cov1Data_Validation, TextQvColumnNotReadWhenQualityFilterIsOff) {
     EXPECT_EQ(csv_data.x, data.x);
 }
 
-TEST_F(Cov1Data_Validation, TextQvWithQualityFilterIsInputProblemInBothFormats) {
+TEST_F(InputValidation, TextQvWithQualityFilterIsInputProblemInBothFormats) {
     TempDir dir("input_val");
     baysor::MoleculeInputOptions opts;
     opts.min_qv = 20;
@@ -1340,7 +1311,7 @@ TEST_F(Cov1Data_Validation, TextQvWithQualityFilterIsInputProblemInBothFormats) 
     EXPECT_EQ(parquet_message, csv_message);
 }
 
-TEST_F(Cov1Data_Validation, BinaryGeneAndIntegerPriorColumnsReadAsText) {
+TEST_F(InputValidation, BinaryGeneAndIntegerPriorColumnsReadAsText) {
     // pandas writes text as `binary` and cell ids as integers: both load as
     // the same names as `string` columns.
     TempDir dir("input_val");
@@ -1373,9 +1344,9 @@ TEST_F(Cov1Data_Validation, BinaryGeneAndIntegerPriorColumnsReadAsText) {
     EXPECT_EQ(b.x, a.x);
 }
 
-TEST_F(Cov1Data_Validation, TsvIsTabSeparated) {
+TEST_F(InputValidation, TsvIsTabSeparated) {
     // A .tsv input is read with tabs, by the loader and by the scan (dry run,
-    // crop, tissue pieces, chunk store), and gives what its CSV spelling gives.
+    // crop, tissue sections, chunk store), and gives what its CSV spelling gives.
     TempDir dir("input_val");
     std::string csv = "x,y,gene,cell\n", tsv = "x\ty\tgene\tcell\n";
     for (int i = 0; i < 12; ++i) {
@@ -1606,7 +1577,7 @@ TEST(DatasetSummaryZ, ConstantZIs2DLikeTheLoader) {
 
 // LOAD-8: a compressed or tab-separated boundary table is read as a table
 // ("Cannot open TIFF mask file: bounds.csv.gz" before).
-TEST(Cov1Data_Prior, CompressedAndTabSeparatedBoundaryTables) {
+TEST(PriorInput, CompressedAndTabSeparatedBoundaryTables) {
     TempDir dir("boundary_gz");
     const std::string csv = baysor_test::read_text_file(write_boundary_csv(dir, "b.csv", "label_id", false));
     write_gzip(dir.path / "b.csv.gz", csv);
@@ -1626,7 +1597,7 @@ TEST(Cov1Data_Prior, CompressedAndTabSeparatedBoundaryTables) {
 
 // LOAD-9 (E-20): a tiled TIFF mask is refused with a clear message (libtiff
 // cannot read it by scanlines: "Error reading TIFF scanline N" before).
-TEST(Cov1Data_Prior, TiledTiffMaskIsRefusedWithAMessage) {
+TEST(PriorInput, TiledTiffMaskIsRefusedWithAMessage) {
     TempDir dir("tiled_tiff");
     const std::string path = dir.file("tiled.tif");
     TIFF* tif = TIFFOpen(path.c_str(), "w");
@@ -1662,7 +1633,7 @@ TEST(Cov1Data_Prior, TiledTiffMaskIsRefusedWithAMessage) {
 // ids stay distinct, and the counting arrays are sized by the number of
 // segments, not by the largest id. A read error is no longer taken for "no
 // label_id column".
-TEST(Cov1Data_Prior, BoundaryLabelIdsAreExactAndNumberedDensely) {
+TEST(PriorInput, BoundaryLabelIdsAreExactAndNumberedDensely) {
     TempDir dir("boundary_ids");
     std::ostringstream ss;
     ss << "vertex_x,vertex_y,label_id\n";

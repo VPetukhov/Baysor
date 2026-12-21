@@ -5,6 +5,7 @@
 
 #include <arrow/api.h>
 #include <arrow/io/api.h>
+#include <parquet/arrow/reader.h>
 #include <parquet/arrow/writer.h>
 
 #include <cstdint>
@@ -117,6 +118,17 @@ inline std::string write_parquet(const TempDir& dir, const std::string& name,
                                  const Columns& columns, bool store_schema = false,
                                  int64_t row_group_size = 3) {
     return write_parquet(dir.path / name, columns, store_schema, row_group_size);
+}
+
+/// The whole Parquet table of `path` (EXPECTs on open/read failures).
+inline std::shared_ptr<arrow::Table> read_parquet_table(const std::string& path) {
+    auto infile = arrow::io::ReadableFile::Open(path);
+    EXPECT_TRUE(infile.ok()) << path;
+    auto reader = parquet::arrow::OpenFile(*infile, arrow::default_memory_pool());
+    EXPECT_TRUE(reader.ok()) << path;
+    std::shared_ptr<arrow::Table> table;
+    EXPECT_TRUE((*reader)->ReadTable(&table).ok()) << path;
+    return table;
 }
 
 }  // namespace arrow_test

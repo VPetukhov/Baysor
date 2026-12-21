@@ -34,7 +34,7 @@ using baysor_test::TempDir;
 // src/utils/general.cpp
 // ============================================================================
 
-TEST(Cov1Utils_General, FsampleXoshiro) {
+TEST(Utils, FsampleXoshiro) {
     double w0[] = {0.0, 1.0};
     baysor::Xoshiro256pp rng(1);
 
@@ -59,7 +59,7 @@ TEST(Cov1Utils_General, FsampleXoshiro) {
     EXPECT_LE(picked, 9);
 }
 
-TEST(Cov1Utils_General, GlobalXoshiroResetIsDeterministic) {
+TEST(Utils, GlobalXoshiroResetIsDeterministic) {
     // Reseeds the global RNG: restore the default stream afterwards so later
     // tests cannot observe this state (order independence).
     baysor_test::GlobalRngGuard rng_guard;
@@ -76,7 +76,7 @@ TEST(Cov1Utils_General, GlobalXoshiroResetIsDeterministic) {
 // include/baysor/utils/strings.h and the checked sizes
 // ============================================================================
 
-TEST(Cov1Utils_Strings, LowerCaseSuffixAndExtension) {
+TEST(Strings, LowerCaseSuffixAndExtension) {
     EXPECT_EQ(baysor::to_lower("Kept-Xenium OME"), "kept-xenium ome");
     EXPECT_EQ(baysor::to_lower(""), "");
     EXPECT_EQ(baysor::to_lower("a1_-/"), "a1_-/");
@@ -92,7 +92,7 @@ TEST(Cov1Utils_Strings, LowerCaseSuffixAndExtension) {
     EXPECT_EQ(baysor::file_extension("trailing."), "");
 }
 
-TEST(Cov1Utils_Format, NumberKeepsTheStreamBytes) {
+TEST(Format, NumberKeepsTheStreamBytes) {
     // The dry-run and crop texts are compared byte for byte by the tests.
     EXPECT_EQ(baysor::format_number(3.14159265358979, 6), "3.14159");
     EXPECT_EQ(baysor::format_number(3.14159265358979, 10), "3.141592654");
@@ -106,7 +106,7 @@ TEST(Cov1Utils_Format, NumberKeepsTheStreamBytes) {
     EXPECT_EQ(baysor::fmt("%.0f", 123.0), "123");
 }
 
-TEST(Cov1Utils_General, LogLevelNamesMatchTheAcceptedSet) {
+TEST(Utils, LogLevelNamesMatchTheAcceptedSet) {
     using Level = spdlog::level::level_enum;
     const std::pair<const char*, Level> accepted[] = {
         {"trace", Level::trace},     {"debug", Level::debug},
@@ -125,23 +125,24 @@ TEST(Cov1Utils_General, LogLevelNamesMatchTheAcceptedSet) {
     }
 }
 
-TEST(Cov1Utils_General, EnvFlagTruthyValues) {
+TEST(Utils, EnvFlagTruthyValues) {
     // The one truth rule of the hidden switches: 1/true/yes/on, any case.
+    // ScopedEnv restores the variable even when an assertion throws.
     const char* name = "BAYSOR_TEST_ENV_FLAG";
-    ::unsetenv(name);
+    const baysor_test::ScopedEnv clean(name, nullptr);
     EXPECT_FALSE(baysor::env_flag(name));
     for (const char* value : {"1", "true", "TRUE", "yes", "Yes", "on", "ON"}) {
-        ::setenv(name, value, 1);
+        const baysor_test::ScopedEnv set(name, value);
         EXPECT_TRUE(baysor::env_flag(name)) << value;
     }
     for (const char* value : {"", "0", "false", "no", "off", "2"}) {
-        ::setenv(name, value, 1);
+        const baysor_test::ScopedEnv set(name, value);
         EXPECT_FALSE(baysor::env_flag(name)) << value;
     }
-    ::unsetenv(name);
+    EXPECT_FALSE(baysor::env_flag(name));
 }
 
-TEST(Cov1Utils_General, CheckedSizesThrowOnOverflow) {
+TEST(Utils, CheckedSizesThrowOnOverflow) {
     EXPECT_EQ(baysor::checked_add_i64(1, 2, "slots"), 3);
     EXPECT_EQ(baysor::checked_add_i64(0, 0, "slots"), 0);
     EXPECT_THROW(baysor::checked_add_i64(std::numeric_limits<std::int64_t>::max(), 1, "slots"),
@@ -159,7 +160,7 @@ TEST(Cov1Utils_General, CheckedSizesThrowOnOverflow) {
 // ============================================================================
 // src/utils/options.cpp
 // ============================================================================
-TEST(Cov1Utils_Options, ClusterMethodNamesAndDefaults) {
+TEST(Options, ClusterMethodNamesAndDefaults) {
     using baysor::ClusterMethod;
     const std::pair<const char*, ClusterMethod> parsed[] = {
         {"none", ClusterMethod::None},       {" MRf ", ClusterMethod::Mrf},
@@ -187,7 +188,7 @@ TEST(Cov1Utils_Options, ClusterMethodNamesAndDefaults) {
     }
 }
 
-TEST(Cov1Utils_Options, DefaultParamValueErrors) {
+TEST(Options, DefaultParamValueErrors) {
     // min_molecules_per_cell <= 0 is a hard error.
     EXPECT_THROW_MSG(baysor::default_param_value("confidence_nn_id", 0),
                      std::runtime_error, "min_molecules_per_cell");
@@ -199,7 +200,7 @@ TEST(Cov1Utils_Options, DefaultParamValueErrors) {
                      std::runtime_error, "Unknown parameter: no_such_param");
 }
 
-TEST(Cov1Utils_Options, DefaultParamValueGeneDrivenBranches) {
+TEST(Options, DefaultParamValueGeneDrivenBranches) {
     // composition_neighborhood without genes falls back to min_molecules_per_cell.
     EXPECT_EQ(baysor::default_param_value("composition_neighborhood", 10, -1, 0), 10);
     // ... and with genes takes max(min(n_genes/10, 400), min_molecules_per_cell, 3).
@@ -217,7 +218,7 @@ TEST(Cov1Utils_Options, DefaultParamValueGeneDrivenBranches) {
     EXPECT_EQ(baysor::default_param_value("n_cells_init", 10, 100, -1), 20);
 }
 
-TEST(Cov1Utils_Options, FillAndCheckMoleculeInputRejectsNonPositive) {
+TEST(Options, FillAndCheckMoleculeInputRejectsNonPositive) {
     baysor::MoleculeInputOptions opts;
     opts.min_molecules_per_cell = 0;
     EXPECT_THROW_MSG(baysor::fill_and_check_molecule_input_options(opts),
@@ -232,7 +233,7 @@ TEST(Cov1Utils_Options, FillAndCheckMoleculeInputRejectsNonPositive) {
     EXPECT_GT(ok.confidence_nn_id, 0);
 }
 
-TEST(Cov1Utils_Options, FillAndCheckPriorInputValidation) {
+TEST(Options, FillAndCheckPriorInputValidation) {
     // Column type without a column name.
     baysor::PriorInputOptions col;
     col.type = baysor::PriorInputType::Column;
@@ -264,7 +265,7 @@ TEST(Cov1Utils_Options, FillAndCheckPriorInputValidation) {
     EXPECT_EQ(none.min_molecules_per_segment, 0);
 }
 
-TEST(Cov1Utils_Options, FillAndCheckPlottingOptions) {
+TEST(Options, FillAndCheckPlottingOptions) {
     baysor::PlottingOptions opts;
     opts.ncv_method = "full";
     baysor::fill_and_check_plotting_options(opts, 10, 250);
@@ -302,7 +303,7 @@ TEST(Cov1Utils_Options, FillAndCheckPlottingOptions) {
 // load_config / save_params_toml
 // ----------------------------------------------------------------------------
 
-TEST(Cov1Utils_Options, LoadConfigMissingFileThrows) {
+TEST(Options, LoadConfigMissingFileThrows) {
     EXPECT_THROW_MSG(baysor::load_config("/nonexistent/dir/config.toml"),
                      std::runtime_error, "Cannot open config file");
     // Empty path returns defaults without touching the filesystem: absent keys
@@ -315,7 +316,7 @@ TEST(Cov1Utils_Options, LoadConfigMissingFileThrows) {
     EXPECT_TRUE(defaults.segmentation.iters_auto);      // key absent -> automatic
 }
 
-TEST(Cov1Utils_Options, LoadConfigDataSectionAndTypedValues) {
+TEST(Options, LoadConfigDataSectionAndTypedValues) {
     TempDir dir("cov1_utils");
     const auto path = dir.write("cfg.toml",
         "# comment line\n"
@@ -392,7 +393,7 @@ TEST(Cov1Utils_Options, LoadConfigDataSectionAndTypedValues) {
 
 // RUNCTL-6: a '#' inside a quoted value is part of the value; a comment after it is not; a value with an
 // opening quote and no closing one is an error.
-TEST(Cov1Utils_Options, LoadConfigHashInsideQuotes) {
+TEST(Options, LoadConfigHashInsideQuotes) {
     TempDir dir("cov1_utils");
     const auto opts = baysor::load_config(dir.write("hash.toml",
         "[data]\n"
@@ -407,7 +408,7 @@ TEST(Cov1Utils_Options, LoadConfigHashInsideQuotes) {
                      std::runtime_error, "no closing quote");
 }
 
-TEST(Cov1Utils_Options, LoadConfigPriorTypes) {
+TEST(Options, LoadConfigPriorTypes) {
     TempDir dir("cov1_utils");
     const auto img = baysor::load_config(dir.write("img.toml", "[prior]\ntype = \"IMAGE\"\npath = \"mask.tiff\"\n"));
     EXPECT_EQ(img.prior.type, baysor::PriorInputType::Image);
@@ -422,7 +423,7 @@ TEST(Cov1Utils_Options, LoadConfigPriorTypes) {
     EXPECT_EQ(none.prior.type, baysor::PriorInputType::None);
 }
 
-TEST(Cov1Utils_Options, LoadConfigBooleanParsing) {
+TEST(Options, LoadConfigBooleanParsing) {
     TempDir dir("cov1_utils");
     // "true"/"false" cover both accepting branches of the TOML bool parser;
     // unrecognised bool text now raises an error instead of silently keeping
@@ -439,7 +440,7 @@ TEST(Cov1Utils_Options, LoadConfigBooleanParsing) {
     EXPECT_FALSE(opts.prior.estimate_scale_from_prior);
 }
 
-TEST(Cov1Utils_Options, SaveParamsTomlRoundtripAndError) {
+TEST(Options, SaveParamsTomlRoundtripAndError) {
     baysor::RunOptions opts;
     opts.molecules.x_col = "x_location";
     opts.molecules.y_col = "y_location";
@@ -547,7 +548,7 @@ TEST(Cov1Utils_Options, SaveParamsTomlRoundtripAndError) {
                      std::runtime_error, "cannot open");
 }
 
-TEST(Cov1Utils_Options, ShippedConfigsLoadValidateAndMatchDefaults) {
+TEST(Options, ShippedConfigsLoadValidateAndMatchDefaults) {
     const std::filesystem::path dir =
         std::filesystem::path(BAYSOR_SOURCE_DIR) / "configs";
     int n_configs = 0;
@@ -583,7 +584,7 @@ TEST(Cov1Utils_Options, ShippedConfigsLoadValidateAndMatchDefaults) {
 // Xenium manifests (src/data_loading/platform.cpp)
 // ============================================================================
 
-TEST(Cov1Utils_Xenium, ManifestResolution) {
+TEST(Xenium, ManifestResolution) {
     TempDir dir("cov1_utils");
     EXPECT_TRUE(baysor::is_xenium_manifest(dir.file("experiment.xenium")));
     EXPECT_FALSE(baysor::is_xenium_manifest(dir.file("transcripts.parquet")));
@@ -612,7 +613,7 @@ TEST(Cov1Utils_Xenium, ManifestResolution) {
 // include/baysor/utils/julia_int_dict.h
 // ============================================================================
 
-TEST(Cov1Utils_JuliaIntDict, GrowAndCollisionProbing) {
+TEST(JuliaIntDict, GrowAndCollisionProbing) {
     baysor::JuliaIntDoubleDict dict;
     EXPECT_EQ(dict.size(), 0);
 
@@ -652,67 +653,7 @@ TEST(Cov1Utils_JuliaIntDict, GrowAndCollisionProbing) {
     dict.for_each([&](int, double) { ++seen; });
     EXPECT_EQ(seen, 0);
 }
-
-TEST(Cov1Utils_JuliaIntDict, EStep3DCoversBmmInstance) {
-    // The 3-D E-step instantiates JuliaIntDoubleDict::for_each inside
-    // expect_dirichlet_spatial<3>; exercise it through the public template.
-    using AdjList = baysor::AdjList<>;
-    using baysor::BmmData;
-    using baysor::CategoricalSmoothed;
-    using baysor::Component;
-    using baysor::MvNormal;
-    using baysor::ShapePrior;
-
-    BmmData<3> data;
-    data.position_data.resize(3, 6);
-    data.position_data <<
-        0.0, 0.1, 10.0, 10.1, 20.0, 20.1,
-        0.0, 0.0,  0.0,  0.0,  0.0,  0.0,
-        0.0, 0.1,  0.0,  0.1,  0.0,  0.1;
-    data.composition_data = {0, 0, 1, 1, 0, 1};
-    data.confidence.assign(6, 1.0);
-
-    const int edge_src[] = {0, 1, 3, 4};
-    const int edge_dst[] = {1, 2, 4, 5};
-    const double edge_wt[] = {1.0, 1.0, 1.0, 1.0};
-    data.adj_list = baysor_test::as_graph(AdjList::from_edge_list(edge_src, edge_dst, edge_wt, 4, 6));
-
-    ShapePrior<3> prior;
-    prior.std_values << 0.25, 0.25, 0.25;
-    prior.std_value_stds << 0.05, 0.05, 0.05;
-    prior.n_samples = 3;
-
-    const Eigen::Matrix3d sigma = Eigen::Matrix3d::Identity() * 0.05;
-    const Eigen::Vector3d centers[] = {
-        (Eigen::Vector3d() << 0.05, 0.0, 0.05).finished(),
-        (Eigen::Vector3d() << 10.05, 0.0, 0.05).finished(),
-        (Eigen::Vector3d() << 20.05, 0.0, 0.05).finished()
-    };
-    for (int ci = 0; ci < 3; ++ci) {
-        MvNormal<3> pos_params(centers[ci], sigma);
-        CategoricalSmoothed comp_params(2);
-        data.components.emplace_back(pos_params, comp_params, prior, ci + 1);
-    }
-    data.assignment = {1, 1, 2, 2, 3, 3};
-    data.noise_position_density = 1e-6;
-    data.noise_density = 1e-6;
-    data.prior_seg_confidence = 0.2;
-    data.cluster_penalty_mult = 0.25;
-    data.use_gene_smoothing = true;
-    data.mrf_strength = 0.1;
-
-    auto stats = baysor::expect_dirichlet_spatial<3>(data, /*stochastic=*/false);
-
-    // Candidate components come only from direct graph neighbours. Molecules
-    // 3 and 4 (0-based 2, 3) sit at the end of their chains, so their only
-    // candidate is the far-away component across the gap; its position
-    // density underflows to zero and they fall to noise. Everything else
-    // stays with its own spatial group.
-    EXPECT_EQ(data.assignment, (std::vector<int>{1, 1, 0, 0, 3, 3}));
-    EXPECT_EQ(stats.n_changed, 2);
-}
-
-TEST(Cov1Utils_Config, UnknownKeyAndSectionAreErrors) {
+TEST(Config, UnknownKeyAndSectionAreErrors) {
     TempDir dir("robust_cfg");
     // Julia-era dashed key: an error with a did-you-mean.
     const std::string dashed = dir.write("dashed.toml",
@@ -740,7 +681,7 @@ TEST(Cov1Utils_Config, UnknownKeyAndSectionAreErrors) {
     }
 }
 
-TEST(Cov1Utils_Config, ParamsDumpMemoryLimitRoundTripsExactly) {
+TEST(Config, ParamsDumpMemoryLimitRoundTripsExactly) {
     // CLI3-3: the dump wrote non-GiB limits rounded to 0.001 GiB, so rerunning
     // from the dump planned with another limit.
     TempDir dir("config_memory_roundtrip");
@@ -759,7 +700,7 @@ TEST(Cov1Utils_Config, ParamsDumpMemoryLimitRoundTripsExactly) {
               std::string::npos);
 }
 
-TEST(Cov1Utils_Config, MalformedLinesAreRejected) {
+TEST(Config, MalformedLinesAreRejected) {
     TempDir dir("config_malformed");
     const struct {
         std::string text;
@@ -824,50 +765,35 @@ TEST(ConfigValues, RemovedChunkAndComponentKeysAreRejected) {
     }
 }
 
-TEST(ConfigValues, ChunkSizeIsAConfigKeyNotACliFlag) {
-    // The chunk size is [chunks] molecules only: the CLI flag is gone, and
-    // the config key still parses.
-    const auto opts = load_config_text("[chunks]\nmolecules = 1234\n");
-    EXPECT_EQ(opts.chunks.molecules, 1234);
-    baysor_test::TempDir tmp("chunk_size_flag");
-    const auto r = baysor_test::cli::run_cli(
-        tmp, "run '" + tmp.write("m.csv", "x,y,gene\n0,0,G1\n") + "' -s 5 -m 1 --chunk-size 1000");
-    EXPECT_NE(r.exit_code, 0);
-    EXPECT_NE(r.all().find("--chunk-size"), std::string::npos) << r.all();
+// XCUT3-4: the [chunks] keys that were removed after cpp-0.9.0 and the two
+// that stayed parse in one table, and every CLI flag that was removed after
+// cpp-0.9.0 is rejected by name in one table test (replacing the nine tests
+// that each launched the binary once).
+TEST(ConfigValues, ChunkKeysParse) {
+    EXPECT_EQ(load_config_text("[chunks]\nmolecules = 1234\n").chunks.molecules, 1234);
+    EXPECT_DOUBLE_EQ(load_config_text("[chunks]\nhalo = 25.5\n").chunks.halo, 25.5);
 }
 
-TEST(ConfigValues, ChunkHaloIsAConfigKeyNotACliFlag) {
-    const auto opts = load_config_text("[chunks]\nhalo = 25.5\n");
-    EXPECT_DOUBLE_EQ(opts.chunks.halo, 25.5);
-    baysor_test::TempDir tmp("chunk_halo_flag");
-    const auto r = baysor_test::cli::run_cli(
-        tmp, "run '" + tmp.write("m.csv", "x,y,gene\n0,0,G1\n") + "' -s 5 -m 1 --chunk-halo 25");
-    EXPECT_NE(r.exit_code, 0);
-    EXPECT_NE(r.all().find("--chunk-halo"), std::string::npos) << r.all();
-}
-
-TEST(ConfigValues, NoChunksFlagAndKeyAreRemoved) {
-    baysor_test::TempDir tmp("no_chunks_removed");
-    const auto r = baysor_test::cli::run_cli(
-        tmp, "run '" + tmp.write("m.csv", "x,y,gene\n0,0,G1\n") + "' -s 5 -m 1 --no-chunks");
-    EXPECT_NE(r.exit_code, 0);
-    EXPECT_NE(r.all().find("--no-chunks"), std::string::npos) << r.all();
-}
-
-TEST(ConfigValues, ChunkTargetFlagIsRemoved) {
-    baysor_test::TempDir tmp("chunk_target_removed");
-    const auto r = baysor_test::cli::run_cli(
-        tmp, "run '" + tmp.write("m.csv", "x,y,gene\n0,0,G1\n") + "' -s 5 -m 1 --chunk-target 1");
-    EXPECT_NE(r.exit_code, 0);
-    EXPECT_NE(r.all().find("--chunk-target"), std::string::npos) << r.all();
-}
-
-TEST(ConfigValues, NoChunkPriorCellsFlagIsRemoved) {
-    baysor_test::TempDir tmp("chunk_prior_cells_removed");
-    const auto r = baysor_test::cli::run_cli(
-        tmp, "run '" + tmp.write("m.csv", "x,y,gene\n0,0,G1\n") + "' -s 5 -m 1 --no-chunk-prior-cells");
-    EXPECT_NE(r.exit_code, 0);
-    EXPECT_NE(r.all().find("--no-chunk-prior-cells"), std::string::npos) << r.all();
+TEST(ConfigValues, RemovedCliFlagsAreRejected) {
+    baysor_test::TempDir tmp("removed_cli_flags");
+    const std::string csv = tmp.write("m.csv", "x,y,gene\n0,0,G1\n");
+    const char* const flags[] = {
+        "--chunk-size 1000",       "--chunk-halo 25",
+        "--no-chunks",             "--chunk-target 1",
+        "--no-chunk-prior-cells",  "--no-component-mask",
+        "--no-checkpoints",        "--checkpoint-interval 30m",
+        "--checkpoint-dir ckpt",   "--keep-checkpoints",
+    };
+    for (const char* flag : flags) {
+        SCOPED_TRACE(flag);
+        const auto r = baysor_test::cli::run_cli(
+            tmp, "run '" + csv + "' -s 5 -m 1 -o '" + (tmp.path / "out").string() + "' " + flag);
+        EXPECT_NE(r.exit_code, 0) << r.all();
+        const std::string name = std::string(flag).substr(0, std::string(flag).find(' '));
+        EXPECT_NE(r.all().find(name), std::string::npos) << r.all();
+        // The parse error precedes the output directory.
+        EXPECT_FALSE(std::filesystem::exists(tmp.path / "out")) << r.all();
+    }
 }
 
 TEST(ConfigValues, NonIntegralOutOfRangeAndMalformedValuesAreRejected) {

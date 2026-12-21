@@ -54,20 +54,6 @@ std::vector<std::string> write_overlapping_prior_csv(const std::string& path, bo
 }
 
 // Reads the "cell" column of a legacy segmentation.csv, in row order.
-std::vector<std::string> read_cell_column(const std::string& path) {
-    std::ifstream f(path);
-    std::string line;
-    EXPECT_TRUE(static_cast<bool>(std::getline(f, line))) << path;
-    const std::size_t comma = line.find(',');
-    EXPECT_EQ(line.substr(0, comma), "cell");
-    std::vector<std::string> cells;
-    while (std::getline(f, line)) {
-        if (line.empty()) continue;
-        cells.push_back(line.substr(0, line.find(',')));
-    }
-    return cells;
-}
-
 void expect_invariant_holds(const TempDir& tmp, bool dups) {
     const std::string csv = tmp.file("mols.csv");
     const std::vector<std::string> labels = write_overlapping_prior_csv(csv, dups);
@@ -88,7 +74,7 @@ void expect_invariant_holds(const TempDir& tmp, bool dups) {
                                        " -o '" + out + "'");
         ASSERT_EQ(r.exit_code, 0) << r.out << "\n" << r.err;
         cells_per_threads.push_back(
-            read_cell_column(out + "/segmentation.csv"));
+            baysor_test::csv_column(out + "/segmentation.csv", "cell"));
         ASSERT_EQ(cells_per_threads.back().size(), labels.size());
     }
     EXPECT_EQ(cells_per_threads[0], cells_per_threads[1])
@@ -120,11 +106,11 @@ void expect_invariant_holds(const TempDir& tmp, bool dups) {
 
 }  // namespace
 
-TEST(Bug117PriorConsistency, ConfidenceOneKeepsOverlappingPriorCellsTogether) {
+TEST(PriorConfidenceOneCli, ConfidenceOneKeepsOverlappingPriorCellsTogether) {
     expect_invariant_holds(TempDir("bug117_prior"), /*dups=*/false);
 }
 
-TEST(Bug117PriorConsistency, ConfidenceOneKeepsDuplicatedMoleculesTogether) {
+TEST(PriorConfidenceOneCli, ConfidenceOneKeepsDuplicatedMoleculesTogether) {
     expect_invariant_holds(TempDir("bug117_prior_dup"), /*dups=*/true);
 }
 

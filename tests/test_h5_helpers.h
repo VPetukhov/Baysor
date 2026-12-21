@@ -84,6 +84,16 @@ inline std::vector<hsize_t> h5_dims(hid_t f, const char* name) {
     return dims;
 }
 
+/// The stored type class of a dataset (H5T_NO_CLASS when the file or the
+/// dataset cannot be opened).
+inline H5T_class_t h5_type_class(hid_t f, const char* name) {
+    if (!h5_has(f, name)) return H5T_NO_CLASS;
+    H5Handle ds(H5Dopen2(f, name, H5P_DEFAULT), H5Dclose);
+    if (ds.id < 0) return H5T_NO_CLASS;
+    H5Handle type(H5Dget_type(ds), H5Tclose);
+    return H5Tget_class(type);
+}
+
 /// The HDF5 native type that reads a dataset as `T`.
 template<class T> struct H5NativeType;
 template<> struct H5NativeType<float> { static hid_t value() { return H5T_NATIVE_FLOAT; } };

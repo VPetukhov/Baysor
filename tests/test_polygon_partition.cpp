@@ -337,7 +337,7 @@ TEST(PolygonPartition, CellPolygonDoesNotDependOnOtherCellsLabels) {
 }
 
 TEST(PolygonPartition, StrictKeepsCompactCellsMoleculesInside) {
-    // Well separated compact cells: one piece each, so Strict puts every
+    // Well separated compact cells: one section each, so Strict puts every
     // molecule inside (or on) its own polygon and none inside another one.
     std::mt19937 rng(11);
     std::normal_distribution<double> g(0.0, 1.0);

@@ -173,7 +173,7 @@ std::string clumped_csv(int per_clump) {
 // --help / --version
 // ============================================================================
 
-TEST(Cov5CliHelp, HelpListsSubcommandsAndOptions) {
+TEST(CliHelp, HelpListsSubcommandsAndOptions) {
     TempDir tmp("help");
     const struct {
         const char* args;
@@ -189,7 +189,7 @@ TEST(Cov5CliHelp, HelpListsSubcommandsAndOptions) {
     }
 }
 
-TEST(Cov5CliHelp, VersionFlags) {
+TEST(CliHelp, VersionFlags) {
     TempDir tmp("version");
     auto r = run_cli(tmp, "--version");
     EXPECT_EQ(r.exit_code, 0) << r.err;
@@ -202,7 +202,7 @@ TEST(Cov5CliHelp, VersionFlags) {
     }
 }
 
-TEST(Cov5Cli, ThreadCountFromOmpNumThreads) {
+TEST(Cli, ThreadCountFromOmpNumThreads) {
     // The thread count is logged before the (missing) input is read. The
     // output directory is created before that, so it goes to `tmp`.
     TempDir tmp("threads");
@@ -224,10 +224,10 @@ TEST(Cov5Cli, ThreadCountFromOmpNumThreads) {
               std::string::npos) << r.out;
 }
 
-// MAIN-6: a failed tissue-piece detection stops the run with one error (it
+// MAIN-6: a failed tissue-section detection stops the run with one error (it
 // was logged as "The run goes on without them", and the loader then printed
 // the same input error a second time).
-TEST(Cov5Cli, FailedSectionDetectionStopsTheRunWithOneError) {
+TEST(Cli, FailedSectionDetectionStopsTheRunWithOneError) {
     TempDir tmp("detect_fail");
     const auto r = run_cli(tmp, "run -s 5 -m 10 -o '" + (tmp.path / "seg").string() + "' '" +
                                     (tmp.path / "missing.csv").string() + "'");
@@ -243,7 +243,7 @@ TEST(Cov5Cli, FailedSectionDetectionStopsTheRunWithOneError) {
 
 // `-c FILE`, `-cFILE` and `--config=FILE` all load the config: its thread
 // count reaches the "Using N threads" line of the run.
-TEST(Cov5Cli, ConfigFlagValueFormsLoadTheConfig) {
+TEST(Cli, ConfigFlagValueFormsLoadTheConfig) {
     TempDir tmp("cli_config_forms");
     tmp.write("threads.toml", "threads = 3\n");
     const std::string toml = (tmp.path / "threads.toml").string();
@@ -261,7 +261,7 @@ TEST(Cov5Cli, ConfigFlagValueFormsLoadTheConfig) {
 // and guarded paths of cmd_run / cmd_preview
 // ============================================================================
 
-TEST(Cov5Cli, InvalidInvocationsFailWithMessage) {
+TEST(Cli, InvalidInvocationsFailWithMessage) {
     TempDir tmp("cli_errors");
     const std::string csv = "'" + write_2d_csv(tmp, 20).string() + "'";
     const std::string wide_csv = "'" + write_table_csv(tmp, "wide.csv", make_clumped_table(20, false, 5, true)).string() + "'";
@@ -335,7 +335,7 @@ TEST(Cov5Cli, InvalidInvocationsFailWithMessage) {
 // dimensionality matrix
 // ============================================================================
 
-TEST(Cov5CliRun, PriorColumnLegacy2DBundle) {
+TEST(CliRun, PriorColumnLegacy2DBundle) {
     TempDir tmp("run_prior_col");
     // The last clump yields a zero-area cell: NaN density/elongation.
     auto csv = write_2d_csv(tmp, 50, /*wide=*/false, /*collinear_last=*/true);
@@ -379,7 +379,7 @@ TEST(Cov5CliRun, PriorColumnLegacy2DBundle) {
     EXPECT_NE(read_text_file(out / "segmentation_log.log").find("Segmentation complete"), std::string::npos);
 }
 
-TEST(Cov5CliRun, PriorColumnLegacyGeometryCollectionLegacyHasIntegerCellIds) {
+TEST(CliRun, PriorColumnLegacyGeometryCollectionLegacyHasIntegerCellIds) {
     TempDir tmp("run_legacy_poly");
     // The collinear clump's polygon estimation fails and the fallback keeps
     // it in the polygons file (kharchenkolab/Baysor#165).
@@ -406,14 +406,14 @@ TEST(Cov5CliRun, PriorColumnLegacyGeometryCollectionLegacyHasIntegerCellIds) {
     EXPECT_FALSE(poly_ids.empty());
 }
 
-TEST(Cov5CliRun, ParquetStyleWithPlotAndIgnoredFormatWarnings) {
+TEST(CliRun, ParquetStyleWithPlotAndIgnoredFormatWarnings) {
     TempDir tmp("run_parquet_plot");
     auto csv = write_wide_csv(tmp, 40);
     const fs::path out = tmp.path / "seg";
 
-    // --no-independent-sections keeps the four distant clumps in one piece: this test
-    // is about the monolith's one report (the split overview is tested in
-    // test_component_split.cpp).
+    // --no-independent-sections keeps the four distant clumps in one section:
+    // this test is about the run's one report (the split overview is tested in
+    // test_chunk_report.cpp).
     auto r = run_cli(tmp, "run '" + csv.string() + "' -m 10 -s 2.5 --iters 12 -p --output-style parquet"
                           " --cluster-method none --polygon-format GeometryCollection"
                           " --count-matrix-format tsv --no-independent-sections -o '" + out.string() + "'");
@@ -430,8 +430,6 @@ TEST(Cov5CliRun, ParquetStyleWithPlotAndIgnoredFormatWarnings) {
     expect_files(out, {"molecules.parquet", "cells.parquet", "cell_boundaries.parquet", "feature_matrix.h5",
                        "report.html", "run_params.toml", "run.log"});
     EXPECT_NE(read_text_file(out / "report.html").find("id=\"tab-stats\""), std::string::npos);
-    EXPECT_FALSE(fs::exists(out / "dataset_report.html"));
-    EXPECT_FALSE(fs::exists(out / "segmentation_report.html"));
     int html_files = 0;
     for (const auto& f : fs::directory_iterator(out)) html_files += f.path().extension() == ".html";
     EXPECT_EQ(html_files, 1);
@@ -439,7 +437,7 @@ TEST(Cov5CliRun, ParquetStyleWithPlotAndIgnoredFormatWarnings) {
     EXPECT_FALSE(fs::exists(out / "segmentation_counts.loom"));
 }
 
-TEST(Cov5CliRun, ConfigFileWithCliOverride3DAndLouvain) {
+TEST(CliRun, ConfigFileWithCliOverride3DAndLouvain) {
     TempDir tmp("run_config3d");
     auto csv = write_table_csv(tmp, "mols3d.csv", make_clumped_table(30, /*with_z=*/true, 5));
     const auto cfg = tmp.write("baysor.toml",
@@ -469,7 +467,7 @@ TEST(Cov5CliRun, ConfigFileWithCliOverride3DAndLouvain) {
 // CLI-3: a `-c` config must not freeze n_clusters to the default of the
 // config's method before --cluster-method is applied. The params dump is
 // written before the input is read, so a missing input still leaves one.
-TEST(Cov5CliRun, ClusterMethodOverridePicksItsOwnDefaultNClusters) {
+TEST(CliRun, ClusterMethodOverridePicksItsOwnDefaultNClusters) {
     TempDir tmp("run_cluster_override");
     const auto louvain = tmp.write("louvain.toml",
                                    "[segmentation]\nscale = 6.0\ncluster_method = \"louvain\"\n");
@@ -503,7 +501,7 @@ TEST(Cov5CliRun, ClusterMethodOverridePicksItsOwnDefaultNClusters) {
 
 // D-6: a positional `.zip` is the native Atera store and needs --atera; the
 // check runs before loading, so any `.zip` file reaches it.
-TEST(Cov5Cli, PositionalAteraZipRequiresTheAteraFlag) {
+TEST(Cli, PositionalAteraZipRequiresTheAteraFlag) {
     TempDir tmp("cli_atera_zip");
     tmp.write("transcripts.zarr.zip", "not a zip");
     const std::string zip = "'" + (tmp.path / "transcripts.zarr.zip").string() + "'";
@@ -523,7 +521,7 @@ TEST(Cov5Cli, PositionalAteraZipRequiresTheAteraFlag) {
         << flagged.out << flagged.err;
 }
 
-TEST(Cov5CliRun, Leiden3DParquetBundle) {
+TEST(CliRun, Leiden3DParquetBundle) {
     TempDir tmp("run_leiden3d");
     auto csv = write_table_csv(tmp, "mols3d.csv", make_clumped_table(30, /*with_z=*/true, 5));
     const fs::path out = tmp.path / "seg";
@@ -539,7 +537,7 @@ TEST(Cov5CliRun, Leiden3DParquetBundle) {
     EXPECT_EQ(toml_value(dump, "cluster_method"), "\"leiden\"") << dump;
 }
 
-TEST(Cov5CliRun, PlotHtmlWriteFailuresAreReported) {
+TEST(CliRun, PlotHtmlWriteFailuresAreReported) {
     TempDir tmp("run_plot_fail");
     auto csv = write_wide_csv(tmp, 20);
     const fs::path out = tmp.path / "seg";
@@ -567,7 +565,7 @@ TEST(Cov5CliRun, PlotHtmlWriteFailuresAreReported) {
 // the same command with --resume writes them from the kept chunk scratch.
 // Stain images only affect the reports, so they may be added on resume
 // without the parameter check refusing the scratch.
-TEST(Cov5CliRun, ResumeAfterReportFailureWritesTheReportsWithNewImages) {
+TEST(CliRun, ResumeAfterReportFailureWritesTheReportsWithNewImages) {
     TempDir tmp("run_plot_resume");
     auto csv = write_wide_csv(tmp, 20);
     auto tif = write_mask_tiff(tmp.path / "stain.tif", make_clumped_table(10, false, 0));
@@ -579,7 +577,6 @@ TEST(Cov5CliRun, ResumeAfterReportFailureWritesTheReportsWithNewImages) {
     auto failed = run_cli(tmp, base);
     EXPECT_EQ(failed.exit_code, 3) << failed.out << failed.err;
     EXPECT_TRUE(fs::exists(out / "chunks"));
-    EXPECT_FALSE(fs::exists(out / "checkpoint"));
     EXPECT_NE((failed.out + failed.err).find("--resume"), std::string::npos) << failed.all();
 
     fs::remove(out / "report.html");
@@ -589,12 +586,10 @@ TEST(Cov5CliRun, ResumeAfterReportFailureWritesTheReportsWithNewImages) {
     // without refusing the parameters; the report is written anew.
     EXPECT_NE(read_text_file(out / "report.html").find("data-g=\"bg\" data-k=\"s0\" data-all=\"1\""),
               std::string::npos);
-    EXPECT_FALSE(fs::exists(out / "dataset_report.html"));
-    EXPECT_FALSE(fs::exists(out / "segmentation_report.html"));
     EXPECT_FALSE(fs::exists(out / "chunks"));
 }
 
-TEST(Cov5CliRun, ImagePriorNoClusteringTsvWithoutPolygons) {
+TEST(CliRun, ImagePriorNoClusteringTsvWithoutPolygons) {
     TempDir tmp("run_image");
     auto table = make_clumped_table(50, /*with_z=*/false, 0);
     auto csv = write_table_csv(tmp, "mols.csv", table);
@@ -627,7 +622,7 @@ TEST(Cov5CliRun, ImagePriorNoClusteringTsvWithoutPolygons) {
     EXPECT_GT(std::stod(toml_value(dump, "scale")), 0.0) << dump;
 }
 
-TEST(Cov5CliRun, ZeroCellsGuardStopsBeforeOutputs) {
+TEST(CliRun, ZeroCellsGuardStopsBeforeOutputs) {
     TempDir tmp("run_zero_cells");
     // Isolated molecules spread over a huge area: with a unit scale the model
     // finds no cells.
@@ -641,7 +636,7 @@ TEST(Cov5CliRun, ZeroCellsGuardStopsBeforeOutputs) {
     const fs::path path = tmp.write("isolated.csv", csv);
     const fs::path out = tmp.path / "seg";
 
-    // --no-independent-sections: the guard is the subject, not the 7 s of tissue-piece
+    // --no-independent-sections: the guard is the subject, not the 7 s of tissue-section
     // detection on this huge sparse area (TRUN-2).
     auto r = run_cli(tmp, "run '" + path.string() +
                           "' -m 5 -s 1 --iters 5 --skip-ncv-color --no-independent-sections -o '" +
@@ -654,14 +649,13 @@ TEST(Cov5CliRun, ZeroCellsGuardStopsBeforeOutputs) {
     EXPECT_FALSE(fs::exists(out / "segmentation_counts.loom"));
     // The error is in the log and no output or legacy checkpoint directory
     // is left.
-    EXPECT_FALSE(fs::exists(out / "checkpoint"));
     EXPECT_NE(read_text_file(out / "segmentation_log.log").find("0 cells"), std::string::npos);
 }
 
 // Invalid input stops after the log and the parameter dump are written: the
 // error goes to stderr and to the log, no scratch is started and no resume
 // hint is printed.
-TEST(Cov5CliRun, InvalidInputStopsWithoutScratch) {
+TEST(CliRun, InvalidInputStopsWithoutScratch) {
     TempDir tmp("run_invalid_input");
     std::string csv = "x,y,gene\n";
     for (int i = 0; i < 200; ++i) {
@@ -678,11 +672,10 @@ TEST(Cov5CliRun, InvalidInputStopsWithoutScratch) {
     EXPECT_EQ(r.out.find("Input validation failed"), std::string::npos) << r.out;
     EXPECT_NE(read_text_file(out / "segmentation_log.log").find("Input validation failed"), std::string::npos);
     EXPECT_FALSE(fs::exists(out / "chunks"));
-    EXPECT_FALSE(fs::exists(out / "checkpoint"));
     EXPECT_EQ(r.err.find("--resume"), std::string::npos) << r.err;
 }
 
-TEST(Cov5CliRun, BoundaryPriorWithCellIdDoesNotLogUnassignedMolecules) {
+TEST(CliRun, BoundaryPriorWithCellIdDoesNotLogUnassignedMolecules) {
     // DATA3-2: boundary vertices have no unassigned label; the molecule-prior
     // messages "No unassigned molecules found" and "0 unassigned molecules"
     // must not be logged for a cell_id boundary table.
@@ -701,7 +694,7 @@ TEST(Cov5CliRun, BoundaryPriorWithCellIdDoesNotLogUnassignedMolecules) {
     EXPECT_EQ(log.find("(0 unassigned molecules)"), std::string::npos) << log;
 }
 
-TEST(Cov5CliRun, PriorCoverageMismatchWithExplicitScaleStops) {
+TEST(CliRun, PriorCoverageMismatchWithExplicitScaleStops) {
     TempDir tmp("run_prior_cov");
     auto csv = write_2d_csv(tmp, 20);
     // Boundary polygon far outside the molecule bounding box: it is filtered
@@ -737,30 +730,24 @@ struct H5Sum { long long rows = -1, cols = -1; double sum = 0.0; double min = 0.
 
 H5Sum h5_sum_2d(const fs::path& file, const char* name) {
     H5Sum out;
-    hid_t f = H5Fopen(file.string().c_str(), H5F_ACC_RDONLY, H5P_DEFAULT);
-    if (f < 0) return out;
+    const auto f = baysor_test::h5_open(file.string());
+    if (f.id < 0) return out;
     const bool exists = H5Lexists(f, "layers", H5P_DEFAULT) > 0 || std::string(name) == "/matrix";
-    hid_t ds = exists ? H5Dopen2(f, name, H5P_DEFAULT) : -1;
-    if (ds >= 0) {
-        hid_t space = H5Dget_space(ds);
-        hsize_t dims[2] = {0, 0};
-        H5Sget_simple_extent_dims(space, dims, nullptr);
-        std::vector<float> v(dims[0] * dims[1]);
-        H5Dread(ds, H5T_NATIVE_FLOAT, H5S_ALL, H5S_ALL, H5P_DEFAULT, v.data());
+    if (!exists) return out;
+    const auto dims = baysor_test::h5_dims(f, name);
+    if (dims.size() >= 2) {
+        const auto v = baysor_test::h5_numbers<float>(f, name);
         out.rows = static_cast<long long>(dims[0]);
         out.cols = static_cast<long long>(dims[1]);
         for (float x : v) out.sum += x;
         out.min = v.empty() ? 0.0 : *std::min_element(v.begin(), v.end());
-        H5Sclose(space);
-        H5Dclose(ds);
     }
-    H5Fclose(f);
     return out;
 }
 
 } // namespace
 
-TEST(Cov5CliRun, ExpectedCountsLayerAndOptOut) {
+TEST(CliRun, ExpectedCountsLayerAndOptOut) {
     TempDir tmp("run_expected");
     auto csv = write_2d_csv(tmp, 50);
     const fs::path out = tmp.path / "seg";
@@ -790,7 +777,7 @@ TEST(Cov5CliRun, ExpectedCountsLayerAndOptOut) {
               std::string::npos);
 }
 
-TEST(Cov5CliRun, ExpectedCountsParquetAndTsvFiles) {
+TEST(CliRun, ExpectedCountsParquetAndTsvFiles) {
     TempDir tmp("run_expected_files");
     auto csv = write_2d_csv(tmp, 40);
     const fs::path pq = tmp.path / "pq";
@@ -799,14 +786,9 @@ TEST(Cov5CliRun, ExpectedCountsParquetAndTsvFiles) {
     ASSERT_TRUE(cli_success(r));
     expect_files(pq, {"feature_matrix.h5", "feature_matrix_expected.h5"});
     {
-        hid_t f = H5Fopen((pq / "feature_matrix_expected.h5").string().c_str(), H5F_ACC_RDONLY, H5P_DEFAULT);
-        ASSERT_GE(f, 0);
-        hid_t ds = H5Dopen2(f, "/matrix/data", H5P_DEFAULT);
-        hid_t type = H5Dget_type(ds);
-        EXPECT_EQ(H5Tget_class(type), H5T_FLOAT);
-        H5Tclose(type);
-        H5Dclose(ds);
-        H5Fclose(f);
+        const auto f = baysor_test::h5_open((pq / "feature_matrix_expected.h5").string());
+        ASSERT_GE(f.id, 0);
+        EXPECT_EQ(baysor_test::h5_type_class(f, "/matrix/data"), H5T_FLOAT);
     }
     const fs::path tsv = tmp.path / "tsv";
     r = run_cli(tmp, "run '" + csv.string() + "' ':cell_id' -m 10 --iters 12 --count-matrix-format tsv"
@@ -826,7 +808,7 @@ TEST(Cov5CliRun, ExpectedCountsParquetAndTsvFiles) {
 // restores them from the loop's position matrix afterwards. The molecule
 // table must carry the input coordinates bit for bit (2D and 3D; with MRF
 // clustering and the chunk scratch files).
-TEST(Cov5CliRun, CoordinatesAreRestoredBitForBitAfterTheSegmentation) {
+TEST(CliRun, CoordinatesAreRestoredBitForBitAfterTheSegmentation) {
     for (bool with_z : {false, true}) {
         SCOPED_TRACE(with_z ? "3D" : "2D");
         TempDir tmp(with_z ? "run_coords3d" : "run_coords2d");
@@ -878,7 +860,7 @@ TEST(Cov5CliRun, CoordinatesAreRestoredBitForBitAfterTheSegmentation) {
 // preview / segfree
 // ============================================================================
 
-TEST(Cov5CliPreview, WritesHtmlReport) {
+TEST(CliPreview, WritesHtmlReport) {
     TempDir tmp("preview_ok");
     auto csv = write_wide_csv(tmp, 40);
     const fs::path out = tmp.path / "preview.html";
@@ -889,7 +871,7 @@ TEST(Cov5CliPreview, WritesHtmlReport) {
     EXPECT_NE(read_text_file(out).find("html"), std::string::npos);
 }
 
-TEST(Cov5CliPreview, StainImagesInTheReport) {
+TEST(CliPreview, StainImagesInTheReport) {
     TempDir tmp("preview_image");
     auto table = make_clumped_table(30, /*with_z=*/false, 0);
     auto csv = write_table_csv(tmp, "mols.csv", table);
@@ -906,7 +888,7 @@ TEST(Cov5CliPreview, StainImagesInTheReport) {
     EXPECT_EQ(html.find("src=\"http"), std::string::npos);
 }
 
-TEST(Cov5CliRun, StainImageArgumentsAreCheckedBeforeTheRun) {
+TEST(CliRun, StainImageArgumentsAreCheckedBeforeTheRun) {
     TempDir tmp("run_image_args");
     auto csv = write_wide_csv(tmp, 20);
     auto tif = write_mask_tiff(tmp.path / "stain.tif", make_clumped_table(10, false, 0));
@@ -935,7 +917,7 @@ TEST(Cov5CliRun, StainImageArgumentsAreCheckedBeforeTheRun) {
     EXPECT_NE((no_plot.out + no_plot.err).find("add --plot"), std::string::npos) << no_plot.out;
 }
 
-TEST(Cov5CliSegfree, InfersDefaultKAndWritesLoom) {
+TEST(CliSegfree, InfersDefaultKAndWritesLoom) {
     TempDir tmp("segfree_default");
     auto csv = write_2d_csv(tmp, 50);
     const fs::path out = tmp.path / "ncvs.loom";
@@ -947,7 +929,7 @@ TEST(Cov5CliSegfree, InfersDefaultKAndWritesLoom) {
     expect_files(tmp.path, {"ncvs.loom"});
 }
 
-TEST(Cov5CliSegfree, IgnoreInputErrorsFlagContinues) {
+TEST(CliSegfree, IgnoreInputErrorsFlagContinues) {
     TempDir tmp("segfree_ignore");
     // 200 valid molecules plus 11 rows with a missing x (above the 10-row floor).
     std::string csv = "x,y,gene,cell_id\n";
@@ -975,7 +957,7 @@ TEST(Cov5CliSegfree, IgnoreInputErrorsFlagContinues) {
     expect_files(tmp.path, {"ncvs.loom"});
 }
 
-TEST(Cov5CliSegfree, ExplicitKWithXeniumManifestInput) {
+TEST(CliSegfree, ExplicitKWithXeniumManifestInput) {
     TempDir tmp("segfree_xenium");
     fs::create_directories(tmp.path / "xen");
     tmp.write("xen/experiment.xenium", "run_folder,panel\nsynthetic,none\n");
@@ -991,7 +973,7 @@ TEST(Cov5CliSegfree, ExplicitKWithXeniumManifestInput) {
 // The NCV colour strings and the transcript IDs are released after the
 // molecule table when --plot is off; a run with NCV colours and polygons must
 // still write the table with both columns.
-TEST(Cov5CliRun, NcvColorsAndTranscriptIdsAreWrittenBeforeRelease) {
+TEST(CliRun, NcvColorsAndTranscriptIdsAreWrittenBeforeRelease) {
     TempDir tmp("ncv_release");
     const MoleculeTable table = make_clumped_table(50, /*with_z=*/false, 0);
     const fs::path csv = tmp.path / "mols.csv";
@@ -1021,7 +1003,7 @@ TEST(Cov5CliRun, NcvColorsAndTranscriptIdsAreWrittenBeforeRelease) {
     }
 }
 
-TEST(Cov5CliRun, QcFlagsInEveryOutputStyleAndTheReportSummary) {
+TEST(CliRun, QcFlagsInEveryOutputStyleAndTheReportSummary) {
     TempDir tmp("wave2_columns");
     const auto csv = write_cells_csv(tmp, "mols.csv", 3, 3);
     const auto r = run_cli(tmp, resume_run_args(csv, tmp.path / "out", " -p"));
@@ -1058,7 +1040,7 @@ TEST(Cov5CliRun, QcFlagsInEveryOutputStyleAndTheReportSummary) {
     EXPECT_TRUE(std::any_of(loom_qc.begin(), loom_qc.end(), [](const std::string& f) { return !f.empty(); }));
 }
 
-TEST(Cov5Cli, RunInfoAndPriorDiagnostics) {
+TEST(Cli, RunInfoAndPriorDiagnostics) {
     TempDir tmp("robust_info");
     const std::string csv = tmp.write("m.csv", clumped_csv(20));
     const fs::path out = tmp.path / "seg";
@@ -1088,7 +1070,7 @@ TEST(Cov5Cli, RunInfoAndPriorDiagnostics) {
     EXPECT_EQ(dump.find("baysor_version"), std::string::npos) << dump;
 }
 
-TEST(Cov5Cli, RecordedCommandIsShellQuoted) {
+TEST(Cli, RecordedCommandIsShellQuoted) {
     // MAIN-14 item 5: the dump, run_info.json and the report record one
     // shell-quoted command, so arguments with spaces can be pasted again.
     TempDir tmp("quoted_cmd");
@@ -1112,7 +1094,7 @@ TEST(Cov5Cli, RecordedCommandIsShellQuoted) {
     EXPECT_NE(report.find(esc_out), std::string::npos);
 }
 
-TEST(Cov5Cli, WarningsAndErrorsAlsoOnStderr) {
+TEST(Cli, WarningsAndErrorsAlsoOnStderr) {
     TempDir tmp("robust_stderr");
     const std::string csv = tmp.write("m.csv", clumped_csv(20));
     const fs::path out = tmp.path / "seg";
@@ -1130,7 +1112,7 @@ TEST(Cov5Cli, WarningsAndErrorsAlsoOnStderr) {
     EXPECT_NE(r2.err.find("Scale/unit check"), std::string::npos) << r2.out << r2.err;
 }
 
-TEST(Cov5Cli, JuliaEraFlagsGetAMigrationHint) {
+TEST(Cli, JuliaEraFlagsGetAMigrationHint) {
     TempDir tmp("robust_julia");
     const std::string csv = tmp.write("m.csv", clumped_csv(20));
     const auto r = run_cli(tmp, "run '" + csv + "' -m 5 -s 2.5 --save-polygons GeoJSON -o '" +
@@ -1146,7 +1128,7 @@ TEST(Cov5Cli, JuliaEraFlagsGetAMigrationHint) {
     EXPECT_NE(dotted.err.find("dotted overrides"), std::string::npos) << dotted.err;
 }
 
-TEST(Cov5Cli, FileLikeOutputDirectoryWarns) {
+TEST(Cli, FileLikeOutputDirectoryWarns) {
     TempDir tmp("robust_outfile");
     const std::string csv = tmp.write("m.csv", clumped_csv(20));
     const auto r = run_cli(tmp, "run '" + csv + "' -m 5 -s 2.5 --iters 5 --skip-ncv-color "
@@ -1154,7 +1136,7 @@ TEST(Cov5Cli, FileLikeOutputDirectoryWarns) {
     EXPECT_NE((r.out + r.err).find("looks like a file"), std::string::npos) << r.out << r.err;
 }
 
-TEST(Cov5Cli, JuliaNumThreadsWarnsWhenUnused) {
+TEST(Cli, JuliaNumThreadsWarnsWhenUnused) {
     TempDir tmp("robust_julia_threads");
     const std::string csv = tmp.write("m.csv", clumped_csv(20));
     const auto r = run_cli(tmp, "run '" + csv + "' -m 5 -s 2.5 --iters 5 --skip-ncv-color "
@@ -1168,7 +1150,7 @@ TEST(Cov5Cli, JuliaNumThreadsWarnsWhenUnused) {
 // E-21 / SEG-OD-2 and NCV-OD-4: the segmentation (with its prior, MRF
 // clustering, colour values and count outputs) is identical at 1 and 4
 // threads.
-TEST(Cov5CliRun, MrfThreadCountDoesNotChangeTheSegmentation) {
+TEST(CliRun, MrfThreadCountDoesNotChangeTheSegmentation) {
     TempDir tmp("run_threads_mrf");
     const fs::path csv = write_2d_csv(tmp, 40, /*wide=*/true);
     const auto base = "run '" + csv.string() + "' :cell_id --prior-segmentation-confidence 0.5"
@@ -1184,7 +1166,7 @@ TEST(Cov5CliRun, MrfThreadCountDoesNotChangeTheSegmentation) {
     EXPECT_EQ(seg1, read_text_file(out4 / "segmentation.csv"));
 }
 
-TEST(Cov5CliRun, LeidenThreadCountDoesNotChangeTheSegmentation) {
+TEST(CliRun, LeidenThreadCountDoesNotChangeTheSegmentation) {
     TempDir tmp("run_threads_leiden");
     const fs::path csv = write_2d_csv(tmp, 40, /*wide=*/true);
     const auto base = "run '" + csv.string() + "' :cell_id --prior-segmentation-confidence 0.5"

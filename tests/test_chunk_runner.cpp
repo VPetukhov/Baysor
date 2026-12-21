@@ -1,5 +1,5 @@
-// Tests of the chunk runner (data_loading/chunk_runner.h): the .seg file, the
-// single-chunk control against a monolith run of the same segmentation stage,
+// Tests of the chunk runner (chunked/chunk_runner.h): the .seg file, the
+// single-chunk control against the in-memory run of the same segmentation stage,
 // and resume (a finished chunk is kept, a truncated or foreign one is not).
 
 #include <gtest/gtest.h>
@@ -54,26 +54,10 @@ using baysor_test::chunk_ids;
 using baysor_test::fixture_molecule_options;
 using baysor_test::fixture_prior_options;
 using baysor_test::PoolSizeGuard;
+using baysor_test::mrf_fit_options;
 using baysor_test::read_binary;
 using baysor_test::StoreFixture;
 using baysor_test::TempDir;
-
-ChunkFitOptions mrf_fit_options() {
-    ChunkFitOptions opts;
-    opts.nn_id = 10;
-    opts.prior_confidence = 0.2;
-    opts.min_molecules_per_cell = 20;
-    opts.min_molecules_per_gene = 1;
-    opts.scale = 6.0;
-    opts.scale_std = "25%";
-    opts.n_clusters = 4;
-    opts.cluster_method = ClusterMethod::Mrf;
-    opts.cluster_tolerance = 0.01;
-    opts.cluster_mrf_weight = 1.0;
-    opts.ncv = false;  // the NCV test below enables the shared colour model explicitly
-    opts.log = false;
-    return opts;
-}
 
 ChunkSegOptions seg_options(int iters = 20) {
     ChunkSegOptions opts;
@@ -94,7 +78,7 @@ ChunkSegOptions seg_options(int iters = 20) {
 
 // ---------------------------------------------------------------------------
 // A monolith reference: the same sequence of calls as cmd_run() between the
-// loaded molecules and the cell stats, with the piece's fitted parameters.
+// loaded molecules and the cell stats, with the section's fitted parameters.
 // ---------------------------------------------------------------------------
 
 struct MonolithReference {
@@ -173,12 +157,12 @@ MonolithReference run_monolith(MoleculeData data, int nn_id, double psc, int n_c
 // The single-chunk control
 // ===========================================================================
 
-TEST(ChunkRunner, SingleChunkSegmentationMatchesTheMonolith) {
+TEST(ChunkRunner, SingleChunkSegmentationMatchesTheInMemory) {
     PoolSizeGuard guard(1);
     TempDir dir("chunk_runner_single");
     const StoreFixture fixture = build_store(dir, 3, 60.0, /*single_chunk=*/true,
                                              /*halo_um=*/100.0, /*budget=*/1);
-    const ChunkFitOptions fit_opts = mrf_fit_options();
+    const ChunkFitOptions fit_opts = mrf_fit_options(/*keep=*/false, /*ncv=*/false);
     const ChunkSectionFit fit = fit_chunk_section(fixture.store, 1, fit_opts);
     write_chunk_fits_json(fixture.store, {fit});
     const ChunkSegOptions opts = seg_options();
@@ -199,7 +183,7 @@ TEST(ChunkRunner, SingleChunkSegmentationMatchesTheMonolith) {
     ASSERT_EQ(seg.molecules.size(), static_cast<std::size_t>(seg.n_rows));
     ASSERT_EQ(seg.cells.size(), static_cast<std::size_t>(seg.n_cells));
 
-    // The expected-count section read on its own (the piece's expected layer
+    // The expected-count section read on its own (the section's expected layer
     // is written from it) holds the same entries.
     ChunkSegMeta expected_meta;
     std::vector<ChunkSegExpected> expected;
@@ -242,7 +226,7 @@ TEST(ChunkRunner, SingleChunkSegmentationMatchesTheMonolith) {
     EXPECT_EQ(bad_ac, 0);
     EXPECT_EQ(bad_conf, 0);
     EXPECT_EQ(bad_cluster, 0);
-    EXPECT_EQ(bad_core, 0);  // the whole piece is core
+    EXPECT_EQ(bad_core, 0);  // the whole section is core
 
     // Per cell: the five values the stitch and the finalisation read, bit for
     // bit (the other cell stats are recomputed by the finalisation from the
@@ -285,12 +269,12 @@ TEST(ChunkRunner, SingleChunkSegmentationMatchesTheMonolith) {
 // ===========================================================================
 
 
-TEST(ChunkRunner, SingleChunkNcvColorsMatchTheMonolith) {
+TEST(ChunkRunner, SingleChunkNcvColorsMatchTheInMemory) {
     PoolSizeGuard guard(1);
     TempDir dir("chunk_runner_ncv_single");
     const StoreFixture fixture = build_store(dir, 3, 60.0, /*single_chunk=*/true,
                                              /*halo_um=*/100.0, /*budget=*/1);
-    ChunkFitOptions fit_opts = mrf_fit_options();
+    ChunkFitOptions fit_opts = mrf_fit_options(/*keep=*/false, /*ncv=*/false);
     fit_opts.ncv = true;
     fit_opts.ncv_sample_size = 64;
     const ChunkSectionFit fit = fit_chunk_section(fixture.store, 1, fit_opts);
@@ -306,7 +290,7 @@ TEST(ChunkRunner, SingleChunkNcvColorsMatchTheMonolith) {
     ASSERT_TRUE(seg.has_ncv());
 
     // The reference: the same fitted confidence and the monolith's full NCV fit on
-    // the whole piece in its processing order, then back to the input order.
+    // the whole section in its processing order, then back to the input order.
     ChunkStore store(fixture.store);
     MoleculeData data = store.load_chunk(1);
     const std::int64_t n = data.n_molecules();
@@ -345,7 +329,7 @@ TEST(ChunkRunner, NcvAnchorsDoNotDependOnTheChunking) {
     ASSERT_NE(ChunkStore(first.store).meta().chunks.size(),
               ChunkStore(second.store).meta().chunks.size());
 
-    ChunkFitOptions fit_opts = mrf_fit_options();
+    ChunkFitOptions fit_opts = mrf_fit_options(/*keep=*/false, /*ncv=*/false);
     fit_opts.cluster_method = ClusterMethod::None;
     fit_opts.n_clusters = 1;
     fit_opts.ncv = true;
@@ -375,7 +359,7 @@ TEST(ChunkRunner, ResumeKeepsFinishedChunksAndRecomputesIdentically) {
                                              /*halo_um=*/1000.0, /*budget=*/300);
     ChunkStore store(fixture.store);
     ASSERT_GE(store.meta().chunks.size(), 2u);
-    const ChunkFitOptions fit_opts = mrf_fit_options();
+    const ChunkFitOptions fit_opts = mrf_fit_options(/*keep=*/false, /*ncv=*/false);
     const ChunkSectionFit fit = fit_chunk_section(fixture.store, 1, fit_opts);
     write_chunk_fits_json(fixture.store, {fit});
 
@@ -444,7 +428,7 @@ TEST(ChunkRunner, AChunkWithoutCentresStartsFromOneCell) {
                                              /*halo_um=*/40.0, /*budget=*/300);
     ChunkStore store(fixture.store);
     ASSERT_GE(store.meta().chunks.size(), 2u);
-    const ChunkSectionFit fit = fit_chunk_section(fixture.store, 1, mrf_fit_options());
+    const ChunkSectionFit fit = fit_chunk_section(fixture.store, 1, mrf_fit_options(/*keep=*/false, /*ncv=*/false));
     write_chunk_fits_json(fixture.store, {fit});
     const std::string path = chunk_section_centres_path(fixture.store, 1);
     const std::vector<SectionCentre> centres = read_section_centres(path);
@@ -488,7 +472,7 @@ TEST(ChunkRunner, ResumeRejectsResultsOfAnotherRun) {
     TempDir dir("chunk_runner_fingerprint");
     const StoreFixture fixture = build_store(dir, 3, 60.0, /*single_chunk=*/true,
                                              /*halo_um=*/100.0, /*budget=*/1);
-    const ChunkFitOptions fit_opts = mrf_fit_options();
+    const ChunkFitOptions fit_opts = mrf_fit_options(/*keep=*/false, /*ncv=*/false);
     const ChunkSectionFit fit = fit_chunk_section(fixture.store, 1, fit_opts);
     write_chunk_fits_json(fixture.store, {fit});
 
@@ -507,15 +491,15 @@ TEST(ChunkRunner, ResumeRejectsResultsOfAnotherRun) {
     EXPECT_NE(baysor_test::read_text_file(chunk_seg_path(fixture.store, 1)), before);
 }
 
-// CHUNKOUT-4: the summary of a one-chunk piece in a chunked run is sampled with the run's
-// stride like the cut pieces' (it held every molecule, and the report weighted them as if it
+// CHUNKOUT-4: the summary of a one-chunk section in a chunked run is sampled with the run's
+// stride like the cut sections' (it held every molecule, and the report weighted them as if it
 // were sampled).
 TEST(ChunkRunner, OneChunkSectionReportSummaryIsSampledWithTheRunsStride) {
     PoolSizeGuard guard(1);
     TempDir dir("chunk_runner_sample");
     const StoreFixture fixture = build_store(dir, 3, 60.0, /*single_chunk=*/true,
                                              /*halo_um=*/100.0, /*budget=*/1);
-    const ChunkSectionFit fit = fit_chunk_section(fixture.store, 1, mrf_fit_options());
+    const ChunkSectionFit fit = fit_chunk_section(fixture.store, 1, mrf_fit_options(/*keep=*/false, /*ncv=*/false));
     write_chunk_fits_json(fixture.store, {fit});
     segment_chunks(fixture.store, seg_options());
     ChunkStitchOptions stitch;
@@ -548,7 +532,7 @@ TEST(ChunkRunner, ResumeRewritesReportSummariesWhenTheSampleStrideChanges) {
     TempDir dir("chunk_runner_sample_resume");
     const StoreFixture fixture = build_store(dir, 3, 60.0, /*single_chunk=*/true,
                                              /*halo_um=*/100.0, /*budget=*/1);
-    const ChunkSectionFit fit = fit_chunk_section(fixture.store, 1, mrf_fit_options());
+    const ChunkSectionFit fit = fit_chunk_section(fixture.store, 1, mrf_fit_options(/*keep=*/false, /*ncv=*/false));
     write_chunk_fits_json(fixture.store, {fit});
     segment_chunks(fixture.store, seg_options());
     ChunkStitchOptions stitch;
@@ -575,16 +559,15 @@ TEST(ChunkRunner, ResumeRewritesReportSummariesWhenTheSampleStrideChanges) {
     EXPECT_LT(resumed.molecules.size(), first.molecules.size());
 }
 
-// The .seg format version at its boundary: this build reads its own file back
-// and refuses a file of the previous version (the cell table and the record
-// layout changed once, in wave B) instead of reading its bytes as the new
-// layout.
-TEST(ChunkRunner, TheSegFormatVersionIsChecked) {
+// The .seg header's truncation check: a file one byte short of its header's
+// size is refused as truncated instead of being read as a short record. The
+// format version itself is checked once, in ScratchFile.
+TEST(ChunkRunner, ASegFileOneByteShortIsTruncated) {
     PoolSizeGuard guard(1);
     TempDir dir("chunk_seg_version");
     const StoreFixture fixture = build_store(dir, 3, 60.0, /*single_chunk=*/true,
                                              /*halo_um=*/100.0, /*budget=*/1);
-    const ChunkFitOptions fit_opts = mrf_fit_options();
+    const ChunkFitOptions fit_opts = mrf_fit_options(/*keep=*/false, /*ncv=*/false);
     write_chunk_fits_json(fixture.store, {fit_chunk_section(fixture.store, 1, fit_opts)});
     segment_chunks(fixture.store, seg_options());
     const std::string path = chunk_seg_path(fixture.store, 1);
@@ -605,17 +588,4 @@ TEST(ChunkRunner, TheSegFormatVersionIsChecked) {
     }
     EXPECT_THROW_MSG(read_chunk_seg_meta(path), std::runtime_error,
                      "is truncated or has a size that does not match its header");
-
-    // A file of another build: refused with the one message.
-    {
-        std::string old = bytes;
-        const std::int32_t version = kScratchVersion + 1;
-        std::memcpy(old.data() + 12, &version, sizeof(version));
-        std::ofstream out(path, std::ios::binary | std::ios::trunc);
-        out.write(old.data(), static_cast<std::streamsize>(old.size()));
-    }
-    EXPECT_THROW_MSG(read_chunk_seg_meta(path), std::runtime_error,
-                     "was written by another build; run without --resume");
-    EXPECT_THROW_MSG(read_chunk_seg(path), std::runtime_error,
-                     "was written by another build; run without --resume");
 }

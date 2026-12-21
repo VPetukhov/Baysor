@@ -2,7 +2,7 @@
 
 `tests/test_chunks.cpp` plans the grids of the chunk-geometry study
 (`notes/limited-memory/chunks/REPORT.md`) with the seam planner and checks the
-budget, the partition of every piece and the halo on them:
+budget, the partition of every section and the halo on them:
 
 | file | slide |
 | --- | --- |

@@ -111,7 +111,7 @@ std::string write_table_parquet(const TempDir& tmp, const std::string& name, con
 
 TEST(EstimateModel, StoreRowIsChargedPerPriorLabel) {
     // The store's tables are held per prior label; the row's cell
-    // term is the per-label coefficient, and the piece-wide summary takes the
+    // term is the per-label coefficient, and the section-wide summary takes the
     // plan's prior-label count (not the predicted cells) for the store. The
     // boundary is 0 labels (no prior: rows and floor only) and one label.
     const baysor::ChunkStageModel& store = baysor::chunk_stage_model("store");

@@ -26,18 +26,6 @@ namespace {
 using baysor::AdjList;
 using baysor::AdjacencyResult;
 
-AdjList<> chain_adj(int n) {
-    std::vector<int> src, dst;
-    std::vector<double> weights;
-    for (int i = 0; i + 1 < n; ++i) {
-        src.push_back(i);
-        dst.push_back(i + 1);
-        weights.push_back(0.6 + 0.1 * (i % 4));
-    }
-    return AdjList<>::from_edge_list(src.data(), dst.data(), weights.data(),
-                                     static_cast<int>(src.size()), n);
-}
-
 
 std::vector<std::tuple<int, int, std::uint64_t>> graph_entries(
     const baysor::MoleculeGraph& graph
@@ -66,7 +54,7 @@ TEST(GlobalParamsNoise, PosteriorEqualsTheFitsFinalProbabilitiesBitwise) {
     for (int i = 0; i < 1200; ++i)
         distances.push_back(std::max(0.0, pick_signal(rng) ? signal(rng) : noise(rng)));
 
-    const auto adj = chain_adj(static_cast<int>(distances.size()));
+    const auto adj = baysor_test::chain_adj(static_cast<int>(distances.size()), [](int i) { return 0.6 + 0.1 * (i % 4); });
     std::vector<double> min_confidence(distances.size());
     for (std::size_t i = 0; i < min_confidence.size(); ++i)
         min_confidence[i] = (i % 11 == 0) ? 0.2 * 0.2 : 0.0;
@@ -82,7 +70,11 @@ TEST(GlobalParamsNoise, PosteriorEqualsTheFitsFinalProbabilitiesBitwise) {
         EXPECT_EQ(std::memcmp(posterior.data(), fit.signal_probs.data(),
                               posterior.size() * sizeof(double)), 0);
         ASSERT_EQ(fit.params.molecule_count, static_cast<double>(distances.size()));
-        ASSERT_EQ(fit.params.signal_count, fit.params.signal_count);
+        // The fixture is about 70 % signal: the fit counts a positive share
+        // and fewer signal molecules than the input (TESTB3-4: the old line
+        // compared signal_count with itself).
+        EXPECT_GT(fit.params.signal_count, 0.0);
+        EXPECT_LT(fit.params.signal_count, fit.params.molecule_count);
     }
 }
 

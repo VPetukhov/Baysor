@@ -14,6 +14,7 @@
 #include <string>
 #include <vector>
 
+#include "baysor/chunked/chunk_fits.h"
 #include "baysor/chunked/chunks.h"
 #include "baysor/data_loading/sections.h"
 #include "baysor/data_loading/data.h"
@@ -24,6 +25,64 @@
 namespace baysor_test {
 
 using namespace baysor;
+
+/// Two tissue blobs `side` x `side` cells (40 molecules each), 240 um apart,
+/// seed 7: the two-section fixture of the CLI tests (TESTA3-9: the copies in
+/// test_chunk_cli.cpp and test_chunk_report.cpp, and the 3D twin).
+/// `with_z` adds a z column of 25 distinct values, `extra_gene` gives some
+/// molecules of the second blob the gene A0 (a gene only one section has).
+inline std::string write_two_blobs(const TempDir& tmp, const std::string& name,
+                                   int side = 10, bool with_z = false,
+                                   bool extra_gene = false) {
+    std::mt19937 rng(7);
+    std::normal_distribution<double> jitter(0.0, 2.5);
+    std::uniform_int_distribution<int> z_index(0, 24);
+    std::ofstream f(tmp.path / name);
+    f.precision(10);
+    f << (with_z ? "x,y,z,gene\n" : "x,y,gene\n");
+    for (int blob = 0; blob < 2; ++blob) {
+        const double x0 = 240.0 * blob;
+        for (int cj = 0; cj < side; ++cj) {
+            for (int ci = 0; ci < side; ++ci) {
+                const int g0 = (ci + cj) % 2 == 0 ? 1 : 3;
+                for (int m = 0; m < 40; ++m) {
+                    f << x0 + ci * 12.0 + 6.0 + jitter(rng) << ','
+                      << cj * 12.0 + 6.0 + jitter(rng) << ',';
+                    if (with_z) f << 0.5 * static_cast<double>(z_index(rng)) << ',';
+                    if (extra_gene && blob == 1 && m % 8 == 0) f << "A0\n";
+                    else f << "G" << g0 << "\n";
+                }
+            }
+        }
+    }
+    return tmp.file(name);
+}
+
+/// The fit options of the synthetic-store tests: the fixture's scale and a
+/// small MRF (TESTA3-9: the copies in test_chunk_fits.cpp and
+/// test_chunk_runner.cpp; the runner's tests turn `keep` and `ncv` off).
+inline ChunkFitOptions fit_options(int nn_id) {
+    ChunkFitOptions opts;
+    opts.nn_id = nn_id;
+    opts.prior_confidence = 0.2;
+    opts.min_molecules_per_cell = 20;
+    opts.min_molecules_per_gene = 1;
+    opts.scale = 6.0;
+    opts.scale_std = "25%";
+    opts.log = false;
+    return opts;
+}
+
+inline ChunkFitOptions mrf_fit_options(bool keep = true, bool ncv = true) {
+    ChunkFitOptions opts = fit_options(10);
+    opts.keep_probabilities = keep;
+    opts.n_clusters = 4;
+    opts.cluster_method = ClusterMethod::Mrf;
+    opts.cluster_tolerance = 0.01;
+    opts.cluster_mrf_weight = 1.0;
+    opts.ncv = ncv;
+    return opts;
+}
 
 /// A CSV of cells on a jittered lattice plus a little uniform background.
 /// `quantum` rounds the coordinates so that many molecules share one;
@@ -127,9 +186,9 @@ inline PriorInputOptions fixture_prior_options() {
     return prior;
 }
 
-/// Plan and write a chunk store for the one piece of the CSV. `single_chunk`
-/// uses a budget above the piece's mass so the piece stays one chunk.
-/// `halo_um` larger than the piece makes every halo cover the whole piece.
+/// Plan and write a chunk store for the one section of the CSV. `single_chunk`
+/// uses a budget above the section's mass so the section stays one chunk.
+/// `halo_um` larger than the section makes every halo cover the whole section.
 inline StoreFixture build_store(const TempDir& dir, int n_side, double step, bool single_chunk,
                                 double halo_um, std::int64_t budget,
                                 int min_molecules_per_gene = 1, int n_gene_names = 7,

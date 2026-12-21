@@ -1,7 +1,6 @@
 // `--iters auto`: option parsing, the config key, the parameter dump and the
 // CLI behaviour (the stop equals a fixed --iters run, resume after SIGTERM).
-// The plateau rule and the loop are covered in test_bmm_history.cpp and
-// test_bmm_history.cpp.
+// The plateau rule and the loop are covered in test_bmm_history.cpp.
 
 #include <gtest/gtest.h>
 
@@ -15,7 +14,6 @@
 #include <stdexcept>
 #include <string>
 
-#include <sys/wait.h>
 
 namespace {
 
@@ -241,22 +239,20 @@ TEST(ItersAutoCli, StopEqualsFixedIterationsAndResumes) {
     EXPECT_EQ(fixed.all().find("Plateau reached"), std::string::npos);
     expect_same_iters_outputs(tmp.path / "auto", tmp.path / "fixed");
 
-    // Interrupted (test hook = SIGTERM) at a chunk boundary after the
-    // automatic stop: the resumed run keeps the finished work and writes the
-    // same outputs as the uninterrupted auto run.
-    int i = 0;
-    for (const char* point : {"store", "fit:1"}) {
-        SCOPED_TRACE(std::string("interrupt at ") + point);
-        const std::string out = "int_" + std::to_string(i++);
-        const auto first = run_cli(tmp, args(out, "auto:400"),
-                                   std::string("BAYSOR_TEST=interrupt_at=") + point);
-        ASSERT_EQ(first.exit_code, 143) << first.all();
-        const auto resumed = run_cli(tmp, args(out, "auto:400", " --resume"));
-        ASSERT_EQ(resumed.exit_code, 0) << resumed.all();
-        EXPECT_EQ(plateau_iteration(resumed.all()), t) << resumed.all();
-        expect_same_iters_outputs(tmp.path / "auto", tmp.path / out);
-    }
-
+    // Interrupted (test hook = SIGTERM) at the fit of the first section: a
+    // resumed `--iters auto:400` run is accepted, reaches the same plateau
+    // and writes the same outputs as the uninterrupted auto run (TESTB3-8:
+    // the store point came before any segmentation and its promise of a
+    // chunk-boundary stop cannot exist — a chunk has no checkpoint inside
+    // its loop).
+    const std::string out = "int_fit";
+    const auto first = run_cli(tmp, args(out, "auto:400"),
+                               "BAYSOR_TEST=interrupt_at=fit:1");
+    ASSERT_EQ(first.exit_code, 143) << first.all();
+    const auto resumed = run_cli(tmp, args(out, "auto:400", " --resume"));
+    ASSERT_EQ(resumed.exit_code, 0) << resumed.all();
+    EXPECT_EQ(plateau_iteration(resumed.all()), t) << resumed.all();
+    expect_same_iters_outputs(tmp.path / "auto", tmp.path / out);
 }
 
 // The report's Summary and Convergence sections name the automatic stop; a
