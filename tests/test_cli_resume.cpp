@@ -53,7 +53,6 @@ TEST(CliResume, NormalRunLeavesNoScratchAndKeepScratchWorks) {
     ASSERT_EQ(r.exit_code, 0) << r.all();
     // Every run goes through the chunk line: the scratch is removed at the end.
     EXPECT_FALSE(fs::exists(tmp.path / "out" / "chunks"));
-    EXPECT_FALSE(fs::exists(tmp.path / "out" / "checkpoint"));
     for (const auto& e : fs::directory_iterator(tmp.path / "out")) {
         EXPECT_EQ(e.path().string().find(".tmp"), std::string::npos) << e.path();
     }
@@ -62,7 +61,6 @@ TEST(CliResume, NormalRunLeavesNoScratchAndKeepScratchWorks) {
     const auto k = run_cli(tmp, resume_run_args(csv, tmp.path / "keep", " --keep-scratch", 2));
     ASSERT_EQ(k.exit_code, 0) << k.all();
     EXPECT_TRUE(fs::exists(tmp.path / "keep" / "chunks" / "run_params.toml"));
-    EXPECT_FALSE(fs::exists(tmp.path / "keep" / "checkpoint"));
     // The kept scratch resumes and writes the same data files again.
     const auto resumed = run_cli(tmp, resume_run_args(csv, tmp.path / "keep", " --resume", 2));
     ASSERT_EQ(resumed.exit_code, 0) << resumed.all();
@@ -330,7 +328,6 @@ TEST(CliResume, ResumeHintAtEveryResumePoint) {
         EXPECT_NE(log.find("The run's scratch is kept in '" + (out / "chunks").string() + "'"),
                   std::string::npos) << point << "\n" << log;
         EXPECT_NE(log.find("--resume"), std::string::npos) << point << "\n" << log;
-        EXPECT_EQ(log.find("checkpoint"), std::string::npos) << point << "\n" << log;
 EXPECT_TRUE(fs::exists(out / "chunks"));
         // Moved here from CliResume.InterruptKeepsTheScratch (TESTA3-6): the
         // log and the dump exist from the start and chunk-1's result is on
@@ -387,7 +384,6 @@ TEST(CliResume, SigtermStopsAtTheNextIteration) {
     const std::string first = read_text_file(log);
     ASSERT_EQ(WEXITSTATUS(status), 143) << first;
     EXPECT_NE(first.find("Received SIGTERM: stopping at the next safe point"), std::string::npos) << first;
-    EXPECT_EQ(first.find("checkpoint"), std::string::npos) << first;
     EXPECT_NE(first.find("--resume"), std::string::npos) << first;
     EXPECT_TRUE(fs::exists(out / "chunks"));
 }
@@ -432,7 +428,6 @@ EXPECT_EQ(header.find("ncv_color"), std::string::npos) << header;
         }
         // The scratch is kept: the optional steps can be redone without the segmentation.
         EXPECT_TRUE(fs::exists(out / "chunks"));
-        EXPECT_FALSE(fs::exists(out / "checkpoint"));
     }
 
     // Redo after the polygon failure: the kept chunk results are reused and

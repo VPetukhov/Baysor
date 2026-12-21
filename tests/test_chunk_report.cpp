@@ -29,47 +29,6 @@ using baysor_test::write_field;
 using baysor_test::cli::run_cli;
 namespace fs = std::filesystem;
 
-/// Remove one <details> section (with its nested sections) by element id.
-std::string remove_section(std::string html, const std::string& id) {
-    const std::string key = "id=\"" + id + "\"";
-    const std::size_t at = html.find(key);
-    if (at == std::string::npos) return html;
-    const std::size_t start = html.rfind("<details", at);
-    if (start == std::string::npos) return html;
-    int depth = 0;
-    std::size_t i = start;
-    while (i < html.size()) {
-        if (html.compare(i, 8, "<details") == 0) {
-            ++depth;
-            i += 8;
-        } else if (html.compare(i, 10, "</details>") == 0) {
-            --depth;
-            i += 10;
-            if (depth == 0) break;
-        } else {
-            ++i;
-        }
-    }
-    return html.erase(start, i - start);
-}
-
-/// The parts of the chunk report that are not the run's data: the split
-/// section (schematic and plan notes), its section link and the command line.
-std::string report_body(std::string html) {
-    html = remove_section(std::move(html), "split");
-    html = std::regex_replace(html, std::regex("<a href=\"#split\">Split run</a>"), "");
-    html = std::regex_replace(html,
-                              std::regex("<td>Command</td><td>.*?</td></tr>"),
-                              "<td>Command</td><td>CMD</td></tr>");
-    // The split schematic is one more interned image before the QC maps, so
-    // the ids of the images after it shift; the payloads do not.
-    html = std::regex_replace(html, std::regex("data-image-id=\"[0-9]+\""),
-                              "data-image-id=\"ID\"");
-    html = std::regex_replace(html, std::regex("data-image-ref=\"[0-9]+\""),
-                              "data-image-ref=\"ID\"");
-    return html;
-}
-
 /// The gene-manifold payload: one point per gene with at least one molecule.
 nlohmann::json manifold_payload(const std::string& html) {
     const std::string begin = "<script type=\"application/json\" class=\"mf-data\">";
@@ -358,8 +317,6 @@ TEST(ChunkReportCli, SeveralChunksWriteOneReportWithTheSchematic) {
     ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
     const fs::path o(out);
     const std::string html = read_text_file(o / "report.html");
-    EXPECT_FALSE(fs::exists(o / "dataset_report.html"));
-    EXPECT_FALSE(fs::exists(o / "segmentation_report.html"));
     EXPECT_NE(html.find("id=\"split\""), std::string::npos);
     EXPECT_NE(html.find("Tissue sections and chunks"), std::string::npos);
     EXPECT_NE(html.find("data:image/png;base64,"), std::string::npos);

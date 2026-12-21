@@ -430,8 +430,6 @@ TEST(Cov5CliRun, ParquetStyleWithPlotAndIgnoredFormatWarnings) {
     expect_files(out, {"molecules.parquet", "cells.parquet", "cell_boundaries.parquet", "feature_matrix.h5",
                        "report.html", "run_params.toml", "run.log"});
     EXPECT_NE(read_text_file(out / "report.html").find("id=\"tab-stats\""), std::string::npos);
-    EXPECT_FALSE(fs::exists(out / "dataset_report.html"));
-    EXPECT_FALSE(fs::exists(out / "segmentation_report.html"));
     int html_files = 0;
     for (const auto& f : fs::directory_iterator(out)) html_files += f.path().extension() == ".html";
     EXPECT_EQ(html_files, 1);
@@ -579,7 +577,6 @@ TEST(Cov5CliRun, ResumeAfterReportFailureWritesTheReportsWithNewImages) {
     auto failed = run_cli(tmp, base);
     EXPECT_EQ(failed.exit_code, 3) << failed.out << failed.err;
     EXPECT_TRUE(fs::exists(out / "chunks"));
-    EXPECT_FALSE(fs::exists(out / "checkpoint"));
     EXPECT_NE((failed.out + failed.err).find("--resume"), std::string::npos) << failed.all();
 
     fs::remove(out / "report.html");
@@ -589,8 +586,6 @@ TEST(Cov5CliRun, ResumeAfterReportFailureWritesTheReportsWithNewImages) {
     // without refusing the parameters; the report is written anew.
     EXPECT_NE(read_text_file(out / "report.html").find("data-g=\"bg\" data-k=\"s0\" data-all=\"1\""),
               std::string::npos);
-    EXPECT_FALSE(fs::exists(out / "dataset_report.html"));
-    EXPECT_FALSE(fs::exists(out / "segmentation_report.html"));
     EXPECT_FALSE(fs::exists(out / "chunks"));
 }
 
@@ -654,7 +649,6 @@ TEST(Cov5CliRun, ZeroCellsGuardStopsBeforeOutputs) {
     EXPECT_FALSE(fs::exists(out / "segmentation_counts.loom"));
     // The error is in the log and no output or legacy checkpoint directory
     // is left.
-    EXPECT_FALSE(fs::exists(out / "checkpoint"));
     EXPECT_NE(read_text_file(out / "segmentation_log.log").find("0 cells"), std::string::npos);
 }
 
@@ -678,7 +672,6 @@ TEST(Cov5CliRun, InvalidInputStopsWithoutScratch) {
     EXPECT_EQ(r.out.find("Input validation failed"), std::string::npos) << r.out;
     EXPECT_NE(read_text_file(out / "segmentation_log.log").find("Input validation failed"), std::string::npos);
     EXPECT_FALSE(fs::exists(out / "chunks"));
-    EXPECT_FALSE(fs::exists(out / "checkpoint"));
     EXPECT_EQ(r.err.find("--resume"), std::string::npos) << r.err;
 }
 

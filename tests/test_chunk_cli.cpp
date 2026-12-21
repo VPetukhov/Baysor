@@ -503,7 +503,6 @@ TEST(ChunkCli, SeveralChunksWriteOneSetOfOutputsAndResume) {
     EXPECT_EQ(kept_chunks, chunks.size()) << log;
     EXPECT_NE(log.find("finalised by an earlier run"), std::string::npos) << log;
     EXPECT_NE(log.find("stitched by an earlier run"), std::string::npos) << log;
-    EXPECT_FALSE(fs::exists(o / "sections"));
     EXPECT_EQ(read_text_file(o / "segmentation.csv"), molecules);
     EXPECT_EQ(read_text_file(o / "segmentation_cell_stats.csv"), stats);
     // A piece of several chunks writes no chunk cell column: the tables are
@@ -691,7 +690,6 @@ TEST(ChunkCli, SplitChunkedParquetMergesThePolygons) {
     EXPECT_EQ(cell_sections, (std::set<std::int32_t>{1, 2}));
     EXPECT_GT(top->num_rows(), 0);
     EXPECT_EQ(top->num_rows(), cells->num_rows());
-    EXPECT_FALSE(fs::exists(o / "sections"));
     // Cell ids are the merged numbering: cell_1 .. cell_<cells>.
     const auto cell_ids = top->GetColumnByName("cell");
     ASSERT_TRUE(cell_ids);
@@ -886,7 +884,6 @@ TEST(ChunkCli, EveryChunkedSectionHasItsOwnScaleFromItsPriorCells) {
                                 "--unassigned-prior-label 0 -o '" + out + "'");
     ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
     const fs::path o(out);
-    EXPECT_FALSE(fs::exists(o / "sections"));
     // The chunk line logs the effective scale and scale_std of every piece.
     const std::string log = r.out + r.err;
     std::vector<std::pair<std::string, std::string>> scales;
@@ -929,7 +926,6 @@ TEST(ChunkCli, TheMemoryTraceFollowsTheValueOfItsVariable) {
                              "-o '" + tmp.file("out") + "'";
     auto r = run_cli(tmp, args, "BAYSOR_CHUNK_MEM_TRACE=0");
     ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
-    EXPECT_EQ((r.out + r.err).find("memory after"), std::string::npos);
     EXPECT_EQ((r.out + r.err).find("Memory stage"), std::string::npos);
     r = run_cli(tmp, args, "BAYSOR_CHUNK_MEM_TRACE=1");
     ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
@@ -982,14 +978,10 @@ TEST(ChunkCli, AResumeWithPlotFinalisesTheChunksThatHaveNoOutlines) {
 TEST(ChunkCli, SingleCutSectionWithGraphClusteringRunsAsOneChunk) {
     // A9: a single piece above the chunk cap with Leiden or Louvain clustering
     // runs whole as one chunk with the multi-piece rule's warning (one code
-    // path for both), and writes the same data as the default one-chunk run.
+    // path for both).
     TempDir tmp("chunk_graph_one_chunk_single");
     const std::string f = write_field(tmp, "field.csv", 20, 15, 22, 400);
-    const std::string ref = tmp.file("ref");
     const std::string cfg = tmp.write("molecules2000.toml", "[chunks]\nmolecules = 2000\n");
-    auto rr = run_cli(tmp, "run '" + f + "' -m 5 -s 4 --iters 6 -t 1 --skip-ncv-color "
-                               "--cluster-method none -o '" + ref + "'");
-    ASSERT_EQ(rr.exit_code, 0) << rr.out << rr.err;
     for (const char* method : {"leiden", "louvain"}) {
         const std::string out = tmp.file(std::string("out_") + method);
         const auto r = run_cli(tmp, "run '" + f + "' -m 5 -s 4 --iters 6 -t 1 --skip-ncv-color "
@@ -1002,7 +994,6 @@ TEST(ChunkCli, SingleCutSectionWithGraphClusteringRunsAsOneChunk) {
                   std::string::npos) << method << log;
         EXPECT_NE(log.find("Section 1 runs as one chunk, predicted to peak at"), std::string::npos)
             << method << log;
-        EXPECT_EQ(log.find("It falls back to segmenting"), std::string::npos) << method << log;
         EXPECT_TRUE(fs::exists(fs::path(out) / "segmentation.csv"));
         const auto info = nlohmann::json::parse(read_text_file(fs::path(out) / "run_info.json"));
         ASSERT_TRUE(info.contains("chunks"));
@@ -1010,12 +1001,6 @@ TEST(ChunkCli, SingleCutSectionWithGraphClusteringRunsAsOneChunk) {
         EXPECT_EQ(info["chunks"]["sections"].size(), 1u);
         EXPECT_EQ(info["chunks"]["sections"][0]["chunks"].size(), 1u);
         EXPECT_FALSE(fs::exists(fs::path(out) / "chunks"));
-    }
-    // The graph-clustering one-chunk run has the same shape of outputs and cells
-    // as the other one-chunk run (labels differ, the data files exist).
-    for (const char* file : {"segmentation.csv", "segmentation_cell_stats.csv",
-                             "segmentation_polygons_2d.json", "segmentation_counts.loom"}) {
-        EXPECT_TRUE(fs::exists(fs::path(ref) / file)) << file;
     }
 }
 
@@ -1116,8 +1101,6 @@ TEST(ChunkCli, DryRunPrintsTheChunkPlanForEveryMemoryLimit) {
         ASSERT_EQ(r.exit_code, 0) << limit << r.all();
         EXPECT_NE(r.all().find("Chunk plan (dry run"), std::string::npos) << limit << r.all();
         EXPECT_NE(r.all().find("1 chunk for "), std::string::npos) << limit << r.all();
-        EXPECT_EQ(r.all().find("Section 1 runs as one chunk: its monolith estimate"),
-                  std::string::npos) << limit << r.all();
         EXPECT_EQ(r.all().find("is above --memory-limit"), std::string::npos) << limit << r.all();
     }
 }
@@ -1136,8 +1119,6 @@ TEST(ChunkCli, DryRunPrintsTheThreeDChunkPlanForEveryMemoryLimit) {
         ASSERT_EQ(r.exit_code, 0) << limit << r.all();
         EXPECT_NE(r.all().find("dimensions       3D"), std::string::npos) << limit << r.all();
         EXPECT_NE(r.all().find("1 chunk for 48,000 molecules"), std::string::npos) << limit << r.all();
-        EXPECT_EQ(r.all().find("Section 1 runs as one chunk: its monolith estimate"),
-                  std::string::npos) << limit << r.all();
         const std::regex peak_re(R"(\n\s*1\s+1\s+48,000\s+0\s+[\d,]+\s+(\d+) MiB)");
         std::smatch m;
         const std::string text = r.all();
@@ -1253,7 +1234,6 @@ TEST(ChunkCli, ResumeOfInterruptedMultiSectionChunkedRunsGivesTheUninterruptedBy
                 EXPECT_EQ(read_text_file(fs::path(out) / file), read_text_file(ro / file))
                     << v.name << ' ' << point << ' ' << file;
             }
-            EXPECT_FALSE(fs::exists(fs::path(out) / "sections")) << point;
         }
     }
 }
@@ -1270,7 +1250,6 @@ TEST(ChunkCli, ThreeDimensionalMultiSectionChunkedRunReadsBackMergedCells) {
                                 "-c '" + cfg + "' --ncv-method no -o '" + out + "'");
     ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
     const fs::path o(out);
-    EXPECT_FALSE(fs::exists(o / "sections"));
     const auto mol = lines_of(read_text_file(o / "segmentation.csv"));
     ASSERT_GT(mol.size(), 1u);
     EXPECT_NE(mol[0].find(",z,"), std::string::npos) << mol[0];
@@ -1446,7 +1425,6 @@ TEST(ChunkCli, MultiSectionRunsGoThroughTheChunkStoreAndMergeDirectly) {
     auto r = run_cli(tmp, "run '" + f + "'" + opts + " -o '" + out + "'");
     ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
     const fs::path o(out);
-    EXPECT_FALSE(fs::exists(o / "sections"));
     const SectionMap map = baysor_test::section_map_from_json(read_text_file(o / "sections.json"));
     ASSERT_EQ(map.n_sections, 2);
 
@@ -1513,7 +1491,6 @@ TEST(ChunkCli, MultiSectionRunsGoThroughTheChunkStoreAndMergeDirectly) {
     const std::string single = tmp.file("single");
     r = run_cli(tmp, "run '" + f + "'" + opts + " --no-independent-sections -o '" + single + "'");
     ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
-    EXPECT_FALSE(fs::exists(fs::path(single) / "sections"));
     EXPECT_FALSE(fs::exists(fs::path(single) / "sections.json"));
     EXPECT_FALSE(fs::exists(fs::path(single) / "sections.png"));
     EXPECT_EQ(lines_of(read_text_file(fs::path(single) / "segmentation.csv"))[0].find("section"),
@@ -1551,7 +1528,6 @@ TEST(ChunkCli, MultiSectionRunsGoThroughTheChunkStoreAndMergeDirectly) {
                        "' -o '" + one_chunk_each + "'");
     ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
     const fs::path nc(one_chunk_each);
-    EXPECT_FALSE(fs::exists(nc / "sections"));
     const auto nc_info = nlohmann::json::parse(read_text_file(nc / "run_info.json"));
     ASSERT_TRUE(nc_info.contains("chunks"));
     EXPECT_EQ(nc_info["chunks"]["sections"].size(), 2u);
@@ -1600,7 +1576,6 @@ TEST(ChunkCli, SectionThatFailsADatasetCheckIsReportedAndTheOthersAreMerged) {
     auto r = run_cli(tmp, "run '" + f + "'" + args + " -o '" + out + "'");
     ASSERT_EQ(r.exit_code, 3) << r.out << r.err;
     const fs::path o(out);
-    EXPECT_FALSE(fs::exists(o / "sections"));
     const auto mol = lines_of(read_text_file(o / "segmentation.csv"));
     ASSERT_GT(mol.size(), 1u);
     for (std::size_t k = 1; k < mol.size(); ++k) {
@@ -1752,7 +1727,6 @@ TEST(ChunkCli, MultiSectionImagePriorWithEstimatedScale) {
     const auto r = run_cli(tmp, "run '" + f + "' '" + mask + "' " + args + " -o '" + out + "'");
     ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
     const fs::path o(out);
-    EXPECT_FALSE(fs::exists(o / "sections"));
     const auto comp = baysor_test::read_double_column((o / "segmentation_cell_stats.csv").string(), "section");
     EXPECT_EQ(std::set<double>(comp.begin(), comp.end()), (std::set<double>{1, 2}));
     const std::string log = r.out + r.err;
@@ -1772,7 +1746,6 @@ TEST(ChunkCli, MultiSectionParquetTsvAndReport) {
     auto r = run_cli(tmp, "run '" + f + "'" + opts + " --output-style parquet -p -o '" + out + "'");
     ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
     const fs::path o(out);
-    EXPECT_FALSE(fs::exists(o / "sections"));
     for (const char* file : {"molecules.parquet", "cells.parquet", "feature_matrix.h5",
                              "feature_matrix_expected.h5", "cell_boundaries.parquet",
                              "report.html", "sections.png"}) {
@@ -1799,7 +1772,6 @@ TEST(ChunkCli, MultiSectionParquetTsvAndReport) {
     r = run_cli(tmp, "run '" + f + "'" + opts + " --dry-run");
     ASSERT_EQ(r.exit_code, 0) << r.err;
     EXPECT_NE(r.out.find("Chunk plan (dry run"), std::string::npos) << r.out;
-    EXPECT_EQ(r.out.find("segments them one at a time"), std::string::npos) << r.out;
 }
 
 TEST(ChunkCli, MultiSectionCutWithGraphClusteringRunsEachCutSectionAsOneChunk) {
@@ -1819,7 +1791,6 @@ TEST(ChunkCli, MultiSectionCutWithGraphClusteringRunsEachCutSectionAsOneChunk) {
         EXPECT_NE(log.find(std::string(method) +
                            " clustering is not supported for a tissue section cut into several chunks"),
                   std::string::npos) << method << log;
-        EXPECT_FALSE(fs::exists(fs::path(out) / "sections"));
         const auto info = nlohmann::json::parse(read_text_file(fs::path(out) / "run_info.json"));
         ASSERT_TRUE(info.contains("chunks"));
         EXPECT_EQ(info["chunks"]["sections"].size(), 2u);

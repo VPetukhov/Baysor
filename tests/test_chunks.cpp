@@ -61,9 +61,6 @@ bool chunk_halo_contains(const ChunkPlan& plan, int chunk, double x, double y) {
     return std::find(near.begin(), near.end(), chunk) != near.end();
 }
 
-
-
-
 // The target at the cap on grids whose bin masses do not divide the quantiles:
 // every chunk fits the cap, the cores cover the piece, the count is at least
 // ceil(mass / T), and no cut reports a cap window whose bounds cross.
@@ -113,7 +110,6 @@ TEST(ChunksPlanner, TargetAtTheCapKeepsEveryChunkWithinTheBudget) {
         EXPECT_EQ(sum, mass) << "trial " << trial;
     }
 }
-
 
 // PLAN-7: an over-full region (one a parent cut left with more mass than its
 // planned chunks hold) gets ceil(mass / target) chunks, not ceil(mass / cap):
@@ -483,7 +479,6 @@ TEST(ChunksPlanner, PlanIsDeterministicAndHaloFollowsTheRule) {
         }
     }
 }
-
 
 // ---------------------------------------------------------------------------
 // Store round trip
@@ -1065,18 +1060,6 @@ TEST(ChunksStore, PriorScaleEqualsTheMonolithsWithExcludedAndDroppedGenesInParqu
     expect_prior_scale_equals_the_monoliths(true, 3);
 }
 
-
-
-
-
-
-
-
-
-
-
-
-
 // A chunk that no cut can split (one occupied bin above the row cap) is tried
 // once: the plan reports it as still above the cap and counts no split and no
 // round (the loop used to run all eight rounds on it, each with a "split 1
@@ -1136,17 +1119,6 @@ TEST(ChunksPlanner, PostHaloSplitMakesEveryChunkFitTheMemoryLimit) {
     EXPECT_EQ(sum, mass);
     EXPECT_TRUE(plan.notes.size() > 0);
 }
-
-
-
-
-
-
-
-
-
-
-
 
 // ===========================================================================
 // The EM loops' residency (the fill rule)
