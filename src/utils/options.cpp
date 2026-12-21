@@ -863,8 +863,8 @@ std::string params_toml_string(const RunOptions& opts, const std::string& cli_cm
         f.precision(old_precision);
     }
 
-    // The same for the tissue-section detection, which does not change the
-    // segmentation.
+    // The section detection keys only decide which molecules are fitted and
+    // segmented together: each section gets its own parameters.
     if (!section_options_are_default(opts.sections)) {
         f << "\n[sections]\n";
         f << "independent = " << (opts.sections.independent ? "true" : "false") << "\n";

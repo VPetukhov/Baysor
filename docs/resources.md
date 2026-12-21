@@ -63,7 +63,8 @@ A dry run checks the options as a real run does (for example a positive `-m`,
 the prior options, the stain image paths and the `--crop` value) and exits with
 code 1 on an error, but it does not validate the input rows (null or `NaN`
 values are only detected when a run loads the data). It writes nothing: no
-output directory, log or parameter dump, also when `--resume` is given.
+output directory, log or parameter dump, also when `--resume` is given. It
+exits with `1` when the plan is refused, as the run does.
 
 The prediction is **peak memory only**. It covers the chunk store, the shared
 fits (noise, MRF clustering and NCV colours), the per-chunk segmentation and

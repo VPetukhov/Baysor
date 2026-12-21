@@ -595,10 +595,12 @@ int run_command(
         return e.exit_code();
     } catch (const InputValidationError& e) {
         // Errors of the inputs go to stderr, so that pipelines that keep stderr
-        // see the cause, and to the log; they are reported before the store or
-        // are a dataset check, so no resume hint is printed.
+        // see the cause, and to the log. Errors raised after the store started
+        // (a prior covering almost no molecules, a segmentation with 0 cells)
+        // leave the scratch behind; the hint names its directory.
         std::cerr << "Error: " << e.what() << "\n";
         spdlog::logger("baysor", file_sink).error("{}", e.what());
+        log_hint();
         return 1;
     } catch (const std::bad_alloc&) {
         spdlog::error("Out of memory during {}.", run_control::stage());

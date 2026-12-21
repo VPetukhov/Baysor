@@ -180,9 +180,9 @@ Two environment variables control the behaviour:
 On Ctrl-C or SIGTERM the bar line is ended before the interruption messages
 and the resume command are printed (see [Resume and scratch](resume.md)).
 
-Warnings and errors go to **stderr** as well as to the log and stdout, so a
-pipeline that keeps only stderr (Nextflow `.command.err`, sopa) still sees the
-reason a run failed. The run's provenance — version, git commit, full command,
+Warnings and errors go to **stderr** and to the log; information lines go to
+stdout and the log, so a pipeline that keeps only stderr (Nextflow
+`.command.err`, sopa) still sees the reason a run failed. The run's provenance — version, git commit, full command,
 thread count and input size — is logged at startup and written to
 [`run_info.json`](output_files.md#run_infojson) in the output directory.
 

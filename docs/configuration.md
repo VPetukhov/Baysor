@@ -150,7 +150,8 @@ the dump does not serialize every setting.
 ## `[sections]`
 
 [Detection of disconnected tissue sections](resources.md#tissue-sections) before
-loading. It never changes the segmentation.
+loading. Section detection decides which molecules are fitted and segmented
+together; each section gets its own parameters.
 
 | Key | Type | Default | Meaning |
 | --- | --- | --- | --- |
