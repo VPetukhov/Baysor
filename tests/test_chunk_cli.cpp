@@ -1194,63 +1194,86 @@ std::string write_two_blobs_3d(const TempDir& tmp, const std::string& name) {
     return tmp.file(name);
 }
 
-// D3 (PIECES-OD-1): an interrupted multi-piece chunked run resumes at every
+// D3 (PIECES-OD-1): an interrupted multi-section chunked run resumes at every
 // named point (the store pass, a piece's fit, the stitch, the finalisation of
 // the second piece) and writes the bytes of an uninterrupted run. The shared
 // output files are written once for the whole run, so resume reuses the kept
-// chunk fragments and rewrites them.
+// chunk fragments and rewrites them. TESTA3-4 adds the paths only a cut
+// section with a prior column or with z takes: prior-cell snapping, the
+// prior's halo bins and the 3D layer breaks shared across chunks.
 TEST(ChunkCli, ResumeOfInterruptedMultiSectionChunkedRunsGivesTheUninterruptedBytes) {
     TempDir tmp("chunk_multi_resume_points");
-    const std::string f = write_two_blobs(tmp, "two.csv");
     const std::string cfg = tmp.write("cfg600.toml", "[sections]\ngap = 50\n[chunks]\nmolecules = 600\n");
     const std::string opts =
         " -m 5 -s 4 --iters 8 -t 1 --n-clusters 2 -c '" + cfg + "' "
         "--ncv-method no --count-matrix-format tsv";
-    const std::string ref_out = tmp.file("ref_out");
-    const std::string ref_scratch = tmp.file("ref_scratch");
-    const auto make_run = [&](const std::string& out, const std::string& scratch,
-                              const std::string& extra) -> std::string {
-        return "run '" + f + "'" + opts + " --chunk-scratch '" + scratch +
-               "' --keep-scratch " + extra + " -o '" + out + "'";
-    };
-    auto r = run_cli(tmp, make_run(ref_out, ref_scratch, ""));
-    ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
-    const fs::path ro(ref_out);
-    const auto info = nlohmann::json::parse(read_text_file(ro / "run_info.json"));
-    ASSERT_TRUE(info.contains("chunks"));
-    const auto& chunk_sections = info["chunks"]["sections"];
-    ASSERT_EQ(chunk_sections.size(), 2u);
-    std::vector<int> section2_chunks;
-    for (const auto& section : chunk_sections) {
-        if (section["id"].get<int>() != 2) continue;
-        for (const auto& chunk : section["chunks"]) section2_chunks.push_back(chunk["id"].get<int>());
-    }
-    ASSERT_GE(section2_chunks.size(), 2u) << info["chunks"].dump();
-    const std::vector<std::string> points = {
-        "store", "fit:1", "fit:2", "stitch:1", "stitch:2",
-        "finalize:" + std::to_string(section2_chunks.front()),
-        "finalize:" + std::to_string(section2_chunks.back()),
-    };
     const std::vector<std::string> files = {
         "segmentation.csv", "segmentation_cell_stats.csv", "segmentation_polygons_2d.json",
-        "segmentation_counts.tsv", "segmentation_counts_expected.tsv",
+        "segmentation_polygons_3d.json", "segmentation_counts.tsv",
+        "segmentation_counts_expected.tsv",
     };
-    for (const std::string& point : points) {
-        std::string tag = point;
-        std::replace(tag.begin(), tag.end(), ':', '_');
-        const std::string out = tmp.file("out_" + tag);
-        const std::string scratch = tmp.file("scratch_" + tag);
-        const auto first = run_cli(tmp, make_run(out, scratch, ""),
-                                   "BAYSOR_TEST=interrupt_at=" + point);
-        EXPECT_EQ(first.exit_code, 143) << point << first.out << first.err;
-        EXPECT_FALSE(fs::exists(fs::path(out) / "segmentation.csv")) << point;
-        const auto resumed = run_cli(tmp, make_run(out, scratch, "--resume"));
-        ASSERT_EQ(resumed.exit_code, 0) << point << resumed.out << resumed.err;
-        for (const auto& file : files) {
-            EXPECT_EQ(read_text_file(fs::path(out) / file), read_text_file(ro / file))
-                << point << ' ' << file;
+    struct Variant {
+        const char* name;
+        std::string csv;
+        std::string extra;  // prior / z arguments of both runs
+    };
+    const std::vector<Variant> variants = {
+        {"base", write_two_blobs(tmp, "two.csv"), ""},
+        {"prior", write_two_prior_blobs(tmp, "prior.csv"),
+         " :prior --unassigned-prior-label 0"},
+        {"3d", write_two_blobs_3d(tmp, "two3d.csv"), " -z z"},
+    };
+    for (const auto& v : variants) {
+        SCOPED_TRACE(v.name);
+        const auto make_run = [&](const std::string& out, const std::string& scratch,
+                                  const std::string& resume) -> std::string {
+            return "run '" + v.csv + "'" + opts + v.extra + " --chunk-scratch '" + scratch +
+                   "' --keep-scratch " + resume + " -o '" + out + "'";
+        };
+        const std::string ref_out = tmp.file(std::string("ref_out_") + v.name);
+        const std::string ref_scratch = tmp.file(std::string("ref_scratch_") + v.name);
+        const auto r = run_cli(tmp, make_run(ref_out, ref_scratch, ""));
+        ASSERT_EQ(r.exit_code, 0) << v.name << r.out << r.err;
+        const fs::path ro(ref_out);
+        const auto info = nlohmann::json::parse(read_text_file(ro / "run_info.json"));
+        ASSERT_TRUE(info.contains("chunks"));
+        const auto& chunk_sections = info["chunks"]["sections"];
+        ASSERT_EQ(chunk_sections.size(), 2u) << info["chunks"].dump();
+        std::vector<int> section2_chunks;
+        for (const auto& section : chunk_sections) {
+            if (section["id"].get<int>() != 2) continue;
+            for (const auto& chunk : section["chunks"]) section2_chunks.push_back(chunk["id"].get<int>());
         }
-        EXPECT_FALSE(fs::exists(fs::path(out) / "sections")) << point;
+        ASSERT_GE(section2_chunks.size(), 2u) << info["chunks"].dump();
+        std::vector<std::string> points;
+        if (std::string(v.name) == "base") {
+            points = {"store", "fit:1", "fit:2", "stitch:1", "stitch:2",
+                      "finalize:" + std::to_string(section2_chunks.front()),
+                      "finalize:" + std::to_string(section2_chunks.back())};
+        } else {
+            points = {"fit:2", "stitch:2",
+                      "finalize:" + std::to_string(section2_chunks.back())};
+        }
+        for (const std::string& point : points) {
+            std::string tag = std::string(v.name) + "_" + point;
+            std::replace(tag.begin(), tag.end(), ':', '_');
+            const std::string out = tmp.file("out_" + tag);
+            const std::string scratch = tmp.file("scratch_" + tag);
+            const auto first = run_cli(tmp, make_run(out, scratch, ""),
+                                       "BAYSOR_TEST=interrupt_at=" + point);
+            EXPECT_EQ(first.exit_code, 143) << point << first.out << first.err;
+            EXPECT_FALSE(fs::exists(fs::path(out) / "segmentation.csv")) << point;
+            const auto resumed = run_cli(tmp, make_run(out, scratch, "--resume"));
+            ASSERT_EQ(resumed.exit_code, 0) << point << resumed.out << resumed.err;
+            for (const auto& file : files) {
+                // A file the reference does not have (the 2-D polygons of a
+                // 3-D run) is not part of this variant's contract.
+                if (!fs::exists(ro / file)) continue;
+                EXPECT_EQ(read_text_file(fs::path(out) / file), read_text_file(ro / file))
+                    << v.name << ' ' << point << ' ' << file;
+            }
+            EXPECT_FALSE(fs::exists(fs::path(out) / "sections")) << point;
+        }
     }
 }
 
