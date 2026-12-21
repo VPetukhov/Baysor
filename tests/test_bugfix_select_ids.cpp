@@ -69,8 +69,6 @@ TEST(Bug1_SelectIds, SingleHighConfidenceMoleculeYieldsSingleCenter) {
     EXPECT_EQ(init.centers.rows(), 1);
 }
 
-#if !defined(_WIN32) && defined(BAYSOR_CLI_PATH)
-
 TEST(Bug1_Cli, AtMostOneInitialCellExitsCleanly) {
     baysor_test::TempDir tmp("bug1_cli");
     std::ostringstream csv;
@@ -97,10 +95,3 @@ TEST(Bug1_Cli, AtMostOneInitialCellExitsCleanly) {
     }
 }
 
-#else
-
-TEST(Bug1_Cli, RequiresPosixAndCliPath) {
-    GTEST_SKIP() << "requires POSIX and BAYSOR_CLI_PATH";
-}
-
-#endif

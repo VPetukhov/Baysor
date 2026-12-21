@@ -28,9 +28,7 @@
 #include <type_traits>
 #include <vector>
 
-#ifndef _WIN32
 #include <sys/resource.h>
-#endif
 
 #include "baysor/data_loading/data.h"
 #include "baysor/reporting/output.h"
@@ -53,7 +51,6 @@ protected:
     baysor_test::TempDir tmp_{"cov4_output"};
 };
 
-#ifndef _WIN32
 /// Temporarily cap the maximum file size of this process and ignore SIGXFSZ
 /// so that writes past the cap fail with an error instead of killing it.
 /// Restore happens in the destructor (RAII); ok() reports whether both the
@@ -84,7 +81,6 @@ private:
     bool ok_ = false;
     void (*old_handler_)(int) = nullptr;
 };
-#endif  // !_WIN32
 
 template <typename T>
 T unwrap_arrow(arrow::Result<T>&& result) {
@@ -920,7 +916,6 @@ TEST_F(Cov4OutputFiles, ParquetOpenFailureThrowsRuntimeError) {
                      "Could not write '" + path("no_such_dir/cells.parquet") + "': Open parquet output");
 }
 
-#ifndef _WIN32
 TEST_F(Cov4OutputFiles, ParquetMidStreamWriteFailureThrowsRuntimeError) {
     // Cap the file size so the header write succeeds but a later write fails:
     // this exercises the arrow_check() error path (a failure during
@@ -951,7 +946,6 @@ TEST_F(Cov4OutputFiles, ParquetMidStreamWriteFailureThrowsRuntimeError) {
         EXPECT_NE(msg.find("parquet"), std::string::npos) << msg;
     }
 }
-#endif  // !_WIN32
 
 namespace {
 

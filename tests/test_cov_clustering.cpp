@@ -888,8 +888,6 @@ TEST(Cov2Clust, LeidenPartitionSeparatesWeaklyConnectedCliques) {
 // on the hash-initialisation fallback.
 // ============================================================================
 
-#if !defined(_WIN32) && defined(BAYSOR_CLI_PATH)
-
 TEST(Bug2IcaFallback, CliThreeGeneDatasetWithDefaultOptionsExitsZero) {
     baysor_test::TempDir tmp("bug2_cli_3gene");
     // 4 clumps x 30 molecules, exactly 3 genes (cycling), no prior column.
@@ -918,10 +916,3 @@ TEST(Bug2IcaFallback, CliThreeGeneDatasetWithDefaultOptionsExitsZero) {
     EXPECT_GT(std::filesystem::file_size(seg_csv), 0u);
 }
 
-#else
-
-TEST(Bug2IcaFallback, CliThreeGeneDatasetWithDefaultOptionsExitsZero) {
-    GTEST_SKIP() << "CLI subprocess tests require POSIX and BAYSOR_CLI_PATH";
-}
-
-#endif

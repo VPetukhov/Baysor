@@ -379,13 +379,6 @@ TEST(MoleculeOrder, MoleculeDataRoundTrip) {
 // End to end: the outputs are in the input row order
 // ============================================================================
 
-#if !defined(BAYSOR_CLI_PATH) || defined(_WIN32)
-
-TEST(MoleculeOrderCli, SubprocessTestsNeedPosixAndCliPath) {
-    GTEST_SKIP() << "CLI tests need BAYSOR_CLI_PATH and a POSIX shell";
-}
-
-#else
 
 namespace {
 
@@ -494,5 +487,3 @@ TEST(MoleculeOrderCli, RunsAreDeterministicAndWidthIndependent) {
         EXPECT_EQ(a, read_text_file(wide / name)) << name << " (wide molecule ids)";
     }
 }
-
-#endif // !defined(BAYSOR_CLI_PATH) || defined(_WIN32)

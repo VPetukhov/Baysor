@@ -719,7 +719,6 @@ TEST(NcvFast, NcvMethodConfig) {
 // CLI (`run` / `preview` subprocesses)
 // ---------------------------------------------------------------------------
 
-#if defined(BAYSOR_CLI_PATH) && !defined(_WIN32)
 
 namespace {
 
@@ -992,7 +991,6 @@ TEST(NcvFastCli, PreviewMethods) {
     }
 }
 
-#endif
 
 TEST(NcvFast, BasisAnchorsFollowThePairBudget) {
     EXPECT_EQ(baysor::fast_ncv_basis_anchors(2000000, 400), 25000);

@@ -1,5 +1,5 @@
-// Shared test helpers. Everything except the CLI subprocess runner at the
-// bottom (POSIX only, needs BAYSOR_CLI_PATH) is portable.
+// Shared test helpers. The whole suite is POSIX-only: it runs on Linux
+// (the CLI subprocess runner at the bottom needs BAYSOR_CLI_PATH).
 #pragma once
 
 #include <algorithm>
