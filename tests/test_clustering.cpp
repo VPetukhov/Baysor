@@ -856,6 +856,57 @@ TEST(Clustering, GraphPartitionToTargetEdgeCases) {
     EXPECT_TRUE(none.empty());
 }
 
+// OD-10: the Louvain/Leiden aggregation builds each adjacency list in sorted
+// neighbour order and gives the same graph for any input edge order.
+TEST(Clustering, LouvainAggregationIsSortedAndOrderIndependent) {
+    struct E { int s, d; double w; };
+    const std::vector<E> edges = {
+        {0, 1, 1.0}, {0, 2, 2.0}, {1, 3, 3.0}, {2, 3, 1.0},
+        {3, 4, 2.0}, {4, 5, 4.0}, {0, 5, 5.0}, {2, 5, 1.0},
+    };
+    std::vector<E> reversed(edges.rbegin(), edges.rend());
+    for (auto& e : reversed) std::swap(e.s, e.d);
+    const std::vector<int> membership = {0, 0, 1, 1, 2, 2};
+
+    auto build = [](const std::vector<E>& es) {
+        std::vector<int> src, dst;
+        std::vector<double> wt;
+        for (const auto& e : es) {
+            src.push_back(e.s);
+            dst.push_back(e.d);
+            wt.push_back(e.w);
+        }
+        return AdjList::from_edge_list(src.data(), dst.data(), wt.data(),
+                                       static_cast<int>(src.size()), 6);
+    };
+    const auto a = baysor::detail::aggregate_louvain_graph(build(edges), membership, 3);
+    const auto b = baysor::detail::aggregate_louvain_graph(build(reversed), membership, 3);
+
+    EXPECT_EQ(a.indptr, b.indptr);
+    EXPECT_EQ(a.indices, b.indices);
+    EXPECT_EQ(a.weights, b.weights);
+
+    const std::vector<int> expected_indices = {
+        0, 1, 2,
+        0, 1, 2,
+        0, 1, 2,
+    };
+    const std::vector<double> expected_weights = {
+        2.0, 5.0, 5.0,
+        5.0, 2.0, 3.0,
+        5.0, 3.0, 8.0,
+    };
+    EXPECT_EQ(a.indices, expected_indices);
+    EXPECT_EQ(a.weights, expected_weights);
+    for (int i = 0; i < a.n_molecules(); ++i) {
+        const std::int64_t nc = a.neighbor_count(i);
+        const std::int32_t* ids = a.neighbor_ids(i);
+        for (std::int64_t j = 1; j < nc; ++j) {
+            EXPECT_LT(ids[j - 1], ids[j]) << "node " << i << " entry " << j;
+        }
+    }
+}
+
 TEST(Clustering, LeidenPartitionSeparatesWeaklyConnectedCliques) {
     const int edge_src[] = {0, 1, 0, 3, 4, 3, 2};
     const int edge_dst[] = {1, 2, 2, 4, 5, 5, 3};
