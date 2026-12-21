@@ -823,10 +823,16 @@ static std::map<int, std::string> check_chunked_prior_sections(
 /// section: its fitted scale, the signal mean of its noise fit (the chunked path
 /// keeps no per-edge distances) and its plan territory box.
 void check_chunked_scale(const ChunkSectionFit& fit, const ChunkStoreSection& section,
-                         const ChunkPlan& plan, const RunOptions& opts) {
+                         const ChunkPlan& plan, const ChunkStoreMeta& store,
+                         const RunOptions& opts) {
     if (!fit.params.noise) return;
     MoleculeExtent extent;
     extent.is_3d = section.is_3d;
+    if (section.is_3d && section.id >= 0 &&
+        static_cast<std::size_t>(section.id) < store.section_bounds.size()) {
+        const MoleculeBox& box = store.section_bounds[static_cast<std::size_t>(section.id)];
+        if (box.valid) extent.dz = box.z_max - box.z_min;
+    }
     bool have_box = false;
     for (const auto& chunk : plan.chunks) {
         if (chunk.section != fit.section) continue;
@@ -839,7 +845,6 @@ void check_chunked_scale(const ChunkSectionFit& fit, const ChunkStoreSection& se
         extent.dx = std::max(extent.dx, chunk.x_max - chunk.x_min);
         extent.dy = std::max(extent.dy, chunk.y_max - chunk.y_min);
     }
-    // The plan's territory boxes are 2D; a 3D section has no z extent here.
     warn_about_scale(fit.params.scale > 0 ? fit.params.scale : opts.segmentation.scale,
                      fit.params.noise->signal_mu, section.n_molecules, extent,
                      opts.molecules.min_molecules_per_cell);
@@ -1011,12 +1016,11 @@ struct ChunkedRun {
         write_chunk_fits_json(scratch_dir, fits);
     }
 
-    /// The report sample: a chunked run keeps one in K core rows, bounded by the
-    /// report's model (its fixed block, the measured per-sample-row cost and the
-    /// per-cell cost of the streamed cell table and outlines; see
-    /// kSectionWideStageModels). The cell count is the plan's predicted initial
-    /// cells, which bounds the kept cells. A one-chunk section writes every
-    /// molecule through its finalisation, so its report covers the whole section.
+    /// The report sample: every run keeps one in K core rows only when the
+    /// report's model requires it (its fixed block, the measured per-sample-row
+    /// cost and the per-cell cost of the streamed cell table and outlines; see
+    /// kSectionWideStageModels), with a 500,000-row floor. The cell count is the
+    /// plan's predicted initial cells, which bounds the kept cells.
     void plan_report_sample() {
         for (const auto& chunk : store.chunks) {
             if (runs[static_cast<std::size_t>(chunk.section - 1)].failure.empty())
@@ -1027,11 +1031,9 @@ struct ChunkedRun {
             if (runs[static_cast<std::size_t>(chunk.section - 1)].failure.empty())
                 planned_cells += chunk.predicted_cells_init;
         }
-        const bool one_section_one_chunk =
-            runs.size() == 1 && chunk_work.plan.chunks.size() == 1;
         report_sample_stride = report_sample_stride_for(
             static_cast<double>(opts.chunks.memory_limit), total_core_molecules, planned_cells,
-            tissue.n_genes, one_section_one_chunk);
+            tissue.n_genes);
         if (report_sample_stride > 1) {
             spdlog::info("Report sample: one in {} core rows ({} initial cells predicted, report model "
                          "{}, limit {}).", report_sample_stride, format_count(planned_cells),
@@ -1130,7 +1132,7 @@ struct ChunkedRun {
         section_opts.segmentation.scale = section_scale;
         section_opts.segmentation.scale_std = section_scale_std;
         if (fit && fit->n_cells_init > 0) section_opts.segmentation.n_cells_init = fit->n_cells_init;
-        if (fit) check_chunked_scale(*fit, section, chunk_work.plan, opts);
+        if (fit) check_chunked_scale(*fit, section, chunk_work.plan, store, opts);
         if (!split) save_params_toml(section_opts, cli_cmd, out_paths.params_dump);
         // Phase 2: the segmentation of every chunk of this section.
         ChunkStitchResult stitch;

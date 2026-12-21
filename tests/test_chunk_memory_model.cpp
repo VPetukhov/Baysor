@@ -683,11 +683,10 @@ TEST(ChunkMemoryModel, ReportModelReproducesTheTraces) {
     // sample stride uses the budget it leaves (the production rule, TESTA3-7:
     // no test-side copy of it).
     EXPECT_EQ(report_sample_stride_for(6.0 * 1024.0 * 1024.0 * 1024.0, 5'000'000,
-                                       50'000, /*n_genes=*/0, /*one_section_one_chunk=*/false),
+                                       50'000, /*n_genes=*/0),
               1);
     EXPECT_GT(report_sample_stride_for(1.0 * 1024.0 * 1024.0 * 1024.0, 120'455'555,
-                                       1'559'421, /*n_genes=*/0,
-                                       /*one_section_one_chunk=*/false),
+                                       1'559'421, /*n_genes=*/0),
               1);
 }
 
@@ -815,33 +814,82 @@ TEST(ChunkMemoryModel, OneChunkFinalisationOfTheCompactPolygonsIsPredictedWithin
     }
 }
 
-// R7: a run with one section and one chunk is not capped at 6 million report
-// rows: only the report model's memory budget decides. Multi-chunk and
-// multi-section runs keep the 6-million cap.
-TEST(ChunkMemoryModel, OneSectionOneChunkReportIsSampledOnlyByTheModelBudget) {
+// OD-4: the report keeps every molecule when the report model allows, for a
+// multi-chunk or multi-section plan too, and samples only when the model's
+// budget does not hold all rows. Before, multi-chunk and multi-section plans
+// capped the sample at 6 million rows.
+TEST(ChunkMemoryModel, ReportSampleFollowsTheModelForMultiChunkAndMultiSectionPlans) {
     constexpr double kGiB = 1024.0 * 1024.0 * 1024.0;
     const std::int64_t cells = 240'000;
     const std::int64_t genes = 300;
+    const std::int64_t total_rows = 8'000'000;
     const double limit = 6.0 * kGiB;
     const std::int64_t budget = report_sample_row_budget(limit, cells, genes);
-    ASSERT_GT(budget, 6'000'000);
-    // Multi-chunk / multi-section rule: the 6-million cap binds just above it.
-    EXPECT_EQ(report_sample_stride_for(limit, 6'000'000, cells, genes, false), 1);
-    EXPECT_EQ(report_sample_stride_for(limit, 6'000'001, cells, genes, false), 2);
-    // One section and one chunk: the cap does not apply; the model budget binds.
-    EXPECT_EQ(report_sample_stride_for(limit, 6'000'001, cells, genes, true), 1);
-    EXPECT_EQ(report_sample_stride_for(limit, budget, cells, genes, true), 1);
-    EXPECT_EQ(report_sample_stride_for(limit, budget + 1, cells, genes, true), 2);
-    // With a tighter limit, where the model budget is below 6 million, both
-    // rules sample at the same boundary.
+    ASSERT_GT(budget, total_rows);
+    EXPECT_EQ(report_sample_stride_for(limit, 6'000'001, cells, genes), 1);
+    EXPECT_EQ(report_sample_stride_for(limit, budget, cells, genes), 1);
+    EXPECT_EQ(report_sample_stride_for(limit, budget + 1, cells, genes), 2);
+
+    auto stage_bytes = [](const ChunkPlanPrediction& p, const char* name) {
+        for (const auto& stage : p.stages) {
+            if (stage.stage == name) return stage.bytes;
+        }
+        return std::int64_t{-1};
+    };
+    const ChunkStageModel& report = chunk_stage_model("report");
+    const double cpr = static_cast<double>(cells) / static_cast<double>(total_rows);
+    ChunkModelInputs inputs;
+    inputs.n_genes = static_cast<int>(genes);
+    inputs.dims = 2;
+    inputs.plot = true;
+    inputs.ncv_colors = false;
+    inputs.mrf_clustering = false;
+    inputs.n_clusters = 4;
+
+    // Multi-chunk plan, roomy limit: all 8 M rows are charged to the report.
+    ChunkPlan multi_chunk;
+    for (int i = 0; i < 2; ++i) {
+        ChunkInfo c;
+        c.id = i + 1;
+        c.section = 1;
+        c.core_molecules = total_rows / 2;
+        multi_chunk.chunks.push_back(c);
+    }
+    const ChunkPlanPrediction roomy =
+        predict_chunk_peaks(multi_chunk, inputs, cpr, static_cast<std::int64_t>(limit));
+    const std::int64_t full_report =
+        chunk_stage_peak_bytes(report, total_rows, cells, 2, genes);
+    EXPECT_EQ(stage_bytes(roomy, "report"), full_report);
+    // Not the 6-million-capped sample (two in eight million -> 4 M rows).
+    EXPECT_NE(full_report,
+              chunk_stage_peak_bytes(report, 4'000'000, cells, 2, genes));
+
+    // Multi-chunk plan, tight limit: the model budget decides, so it samples.
     const double tight = 1.0 * kGiB;
     const std::int64_t tight_budget = report_sample_row_budget(tight, cells, genes);
     ASSERT_GT(tight_budget, 500'000);
-    ASSERT_LT(tight_budget, 6'000'000);
-    for (bool one : {false, true}) {
-        EXPECT_EQ(report_sample_stride_for(tight, tight_budget, cells, genes, one), 1);
-        EXPECT_EQ(report_sample_stride_for(tight, tight_budget + 1, cells, genes, one), 2);
+    ASSERT_LT(tight_budget, total_rows);
+    ChunkPlan tight_plan = multi_chunk;
+    const ChunkPlanPrediction sampled =
+        predict_chunk_peaks(tight_plan, inputs, cpr, static_cast<std::int64_t>(tight));
+    const std::int64_t stride = (total_rows + tight_budget - 1) / tight_budget;
+    ASSERT_GT(stride, 1);
+    const std::int64_t sampled_rows = (total_rows + stride - 1) / stride;
+    EXPECT_EQ(stage_bytes(sampled, "report"),
+              chunk_stage_peak_bytes(report, sampled_rows, cells, 2, genes));
+
+    // Multi-section plan with one chunk per section, roomy limit: every row.
+    ChunkPlan multi_section;
+    for (int i = 0; i < 2; ++i) {
+        ChunkInfo c;
+        c.id = i + 1;
+        c.section = i + 1;
+        c.core_molecules = total_rows / 2;
+        multi_section.chunks.push_back(c);
     }
+    const ChunkPlanPrediction split =
+        predict_chunk_peaks(multi_section, inputs, cpr, static_cast<std::int64_t>(limit));
+    EXPECT_EQ(stage_bytes(split, "report"), full_report);
 }
 
 

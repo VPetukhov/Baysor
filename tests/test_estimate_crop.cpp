@@ -557,7 +557,14 @@ TEST(CliDryRun, PrintsTheEstimateAndWritesNothing) {
     EXPECT_NE(r.out.find("Predicted peak RSS"), std::string::npos);
     EXPECT_NE(r.out.find("NCV colours      fast"), std::string::npos);
     EXPECT_NE(r.out.find("4,000"), std::string::npos);
+    EXPECT_NE(r.out.find("Loom output"), std::string::npos) << r.out;
+    EXPECT_NE(r.out.find("predicted dense float32"), std::string::npos) << r.out;
+    EXPECT_NE(r.out.find("2 layers"), std::string::npos) << r.out;
     EXPECT_FALSE(std::filesystem::exists(out)) << "a dry run must not create the output directory";
+    const auto no_expected = run_cli(tmp, "run '" + path + "' -m 5 -s 5 -o '" + out.string() +
+                                            "' --dry-run --no-expected-counts");
+    ASSERT_EQ(no_expected.exit_code, 0) << no_expected.all();
+    EXPECT_NE(no_expected.out.find("1 layer)"), std::string::npos) << no_expected.out;
 
     // Option errors are reported before the estimate, also writing nothing.
     const auto bad = run_cli(tmp, "run '" + cells + "' -m 0 -s 3 --dry-run -o '" + out.string() + "'");
@@ -565,6 +572,36 @@ TEST(CliDryRun, PrintsTheEstimateAndWritesNothing) {
     EXPECT_NE(bad.all().find("'min_molecules_per_cell' must be positive"), std::string::npos) << bad.all();
     EXPECT_EQ(bad.all().find("Dry run"), std::string::npos) << bad.all();
     EXPECT_FALSE(fs::exists(out));
+
+    // The Loom line is only for the dense Loom layout; the Parquet style writes
+    // the sparse 10x HDF5 matrix instead.
+    const auto parquet = run_cli(tmp, "run '" + path + "' -m 5 -s 5 -o '" + out.string() +
+                                           "' --dry-run --output-style parquet");
+    ASSERT_EQ(parquet.exit_code, 0) << parquet.all();
+    EXPECT_EQ(parquet.all().find("Loom output"), std::string::npos) << parquet.all();
+}
+
+// OD-11: the predicted dense Loom payload counts the expected layer when it is
+// on, and the dry-run text warns above about 50 GiB naming the sparse 10x
+// output option.
+TEST(CliDryRun, LoomSizeEstimateWarnsAbove50GiB) {
+    EXPECT_EQ(baysor::loom_dense_bytes(1000, 500, false), 2'000'000);
+    EXPECT_EQ(baysor::loom_dense_bytes(1000, 500, true), 4'000'000);
+    const std::string small = baysor::format_loom_dry_run(262, 635, true);
+    EXPECT_NE(small.find("Loom output"), std::string::npos) << small;
+    EXPECT_NE(small.find("predicted dense float32"), std::string::npos) << small;
+    EXPECT_NE(small.find("2 layers"), std::string::npos) << small;
+    EXPECT_EQ(small.find("Warning"), std::string::npos) << small;
+    const std::string one = baysor::format_loom_dry_run(3000, 3'000'000, false);
+    EXPECT_EQ(one.find("Warning"), std::string::npos) << one;
+    const std::string two = baysor::format_loom_dry_run(3000, 3'000'000, true);
+    EXPECT_NE(two.find("Warning"), std::string::npos) << two;
+    EXPECT_NE(two.find("--output-style parquet"), std::string::npos) << two;
+    EXPECT_NE(two.find("sparse 10x"), std::string::npos) << two;
+    // The WTX whole-slide dense payload (18,935 genes x 2.95 M cells x 2 layers).
+    EXPECT_GT(baysor::loom_dense_bytes(18935, 2'950'000, true), std::int64_t{50} << 30);
+    EXPECT_NE(baysor::format_loom_dry_run(18935, 2'950'000, true).find("Warning"),
+              std::string::npos);
 }
 
 }  // namespace

@@ -339,20 +339,20 @@ styles:
  "reference_count": 902.0,
  "tissue_threshold": 22.55,
  "dense_threshold": 90.2,
- "debris_sections": 1,
+ "debris_regions": 1,
  "debris_molecules": 1955,
  "background_molecules": 3897,
  "predicted_peak_bytes_whole": 919965364.0,
  "sections": [
   {"id": 1, "molecules": 638600, "fraction": 0.541, "tissue_molecules": 637266,
    "tissue_area": 118784.0, "tissue_bbox": [0.0, 0.0, 352.0, 352.0],
-   "molecule_bbox": [0.0, 0.0, 592.0, 912.0], "dense_sections": 1, "label_position": [184.0, 168.0], "nearest": 2,
+   "molecule_bbox": [0.0, 0.0, 592.0, 912.0], "dense_regions": 1, "label_position": [184.0, 168.0], "nearest": 2,
    "nearest_distance": 496.0, "predicted_peak_bytes": 590778031.0},
   {"id": 2, "...": "..."}
  ],
  "mask": {"applied": true, "local_count_cut": 13, "rho_cut": 0.361, "signal_mean_um": 4.20,
           "factor": 4.0, "bin": 2.0, "window": 3, "dropped_fraction": 0.018,
-          "demoted_sections": 0, "demoted_molecules": 0},
+          "demoted_regions": 0, "demoted_molecules": 0},
  "close_pairs": [],
  "map": {"base_bin":16.0,"level":0,"bin":16.0,"origin":[0,0],"shape":[112,57],"n_sections":2,"labels_rle":[1,37,2,75,1,37,"..."]}
 }
@@ -363,7 +363,7 @@ the section whose tissue starts first in row-major order). Coordinates,
 distances and areas are in the input's coordinate units (after
 `[molecules] coordinate_scale`). Bounding boxes are `[x_min, y_min, x_max, y_max]` at
 bin resolution; `tissue_bbox` covers the section's tissue bins,
-`molecule_bbox` every bin with molecules assigned to it. `dense_sections` counts
+`molecule_bbox` every bin with molecules assigned to it. `dense_regions` counts
 the sections the section falls apart into at `dense_threshold` (more than one:
 dense tissue joined only by sparse tissue, kept together). `close_pairs` lists
 the sections closer than twice the gap threshold. `reference_count` is the
@@ -376,7 +376,7 @@ whose local count (over `window` × `window` cells of `bin` units) reaches it,
 `rho_cut` is that count as molecules per square unit, `signal_mean_um` the mean
 equivalent neighbour distance of the fitted signal component (the cut is at
 `factor` times it), `dropped_fraction` the share of molecules it removes from
-the tissue map, and `demoted_sections` / `demoted_molecules` the sections that
+the tissue map, and `demoted_regions` / `demoted_molecules` the sections that
 passed the size rule but held no dense tissue and joined the section of their closest bin to significant tissue.
 `applied` is false when the fit found a single density mode; the partition is
 then the unmasked one.
@@ -405,7 +405,7 @@ holds one chunk) has no `chunks` block and no plan notes.
   "bin_um":16.0, "halo_um":20.3,
   "halo_bins":3, "margin_bins":6, "n_chunks":78,
   "largest_chunk_molecules":15200000,
-  "map":{"base_bin":16.0,"bin":16.0,"origin":[416,2],"shape":[442,754],
+  "map":{"base_bin":16.0,"origin":[416,2],"shape":[442,754],
          "n_chunks":78,"labels_rle":[1,123,"..."]},
   "sections":[{"id":1,"chunks":[{"id":1,"local_id":1,"core_molecules":13900000,
     "core_bins":380,"halo_molecules":900000,"halo_bins":60,

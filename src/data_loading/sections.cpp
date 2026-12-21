@@ -1346,7 +1346,7 @@ std::string sections_json(const SectionDetection& det, const SectionPeaks& peaks
             {"tissue_area", c.tissue_area},
             {"tissue_bbox", {c.box.x_min, c.box.y_min, c.box.x_max, c.box.y_max}},
             {"molecule_bbox", {c.mol_box.x_min, c.mol_box.y_min, c.mol_box.x_max, c.mol_box.y_max}},
-            {"dense_sections", c.dense_pieces},
+            {"dense_regions", c.dense_pieces},
             {"label_position", {c.label_x, c.label_y}},
             {"nearest", c.nearest > 0 ? ojson(c.nearest) : ojson(nullptr)},
             {"nearest_distance", c.nearest > 0 ? ojson(c.nearest_distance) : ojson(nullptr)},
@@ -1377,7 +1377,7 @@ std::string sections_json(const SectionDetection& det, const SectionPeaks& peaks
         {"reference_count", det.reference_count},
         {"tissue_threshold", det.tissue_threshold},
         {"dense_threshold", det.dense_threshold},
-        {"debris_sections", det.n_debris},
+        {"debris_regions", det.n_debris},
         {"debris_molecules", det.debris_molecules},
         {"background_molecules", det.background_molecules},
         {"predicted_peak_bytes_whole", std::round(peaks.whole)},
@@ -1394,7 +1394,7 @@ std::string sections_json(const SectionDetection& det, const SectionPeaks& peaks
             {"bin", det.mask.bin_um},
             {"window", det.mask.window},
             {"dropped_fraction", det.mask.dropped_fraction},
-            {"demoted_sections", det.demoted_pieces},
+            {"demoted_regions", det.demoted_pieces},
             {"demoted_molecules", det.demoted_molecules},
         };
     }

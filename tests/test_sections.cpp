@@ -238,7 +238,7 @@ TEST(Sections, DenseSectionsJoinedBySparseTissueAreNotSplit) {
             if (m.text.find("pieces of denser tissue joined only by sparse tissue") != std::string::npos) reported = true;
         }
         EXPECT_EQ(reported, joined);
-        EXPECT_NE(sections_json(det, {}).find("\"dense_sections\": " + std::string(joined ? "2" : "1")),
+        EXPECT_NE(sections_json(det, {}).find("\"dense_regions\": " + std::string(joined ? "2" : "1")),
                   std::string::npos);
     }
 }

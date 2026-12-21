@@ -87,7 +87,7 @@ void warn_about_scale(double scale, double median_signal_nn, std::int64_t n_mole
         }
     }
 
-    if (!extent.known || scale <= 0 || extent.dx <= 0 || extent.dy <= 0) return;
+    if (scale <= 0 || extent.dx <= 0 || extent.dy <= 0) return;
     double cell_volume = 0.0, bbox_volume = 0.0;
     if (extent.is_3d) {
         if (extent.dz <= 0) return;  // no z extent: the density is unknown
