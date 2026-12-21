@@ -13,8 +13,11 @@ The checker fails (exit code 1) when:
    docs are listed in ``EXTERNAL_OPTIONS`` below);
 2. the docs mention a config key that ``src/utils/options.cpp`` does not
    parse. A "config key mention" is a snake_case identifier inside inline
-   code spans or a top-level ``key = value`` line in a fenced ``toml`` block;
-3. a fenced ``toml`` block uses an unknown key.
+   code spans or a top-level ``key = value`` line in a fenced ``toml`` block,
+   a shipped ``configs/*.toml`` file, or a `` `[table] key` `` span (whose
+   table must be a known section);
+3. a fenced ``toml`` block or a shipped ``configs/*.toml`` file uses an
+   unknown key or table.
 
 It warns (exit code 0) about Baysor CLI options and config keys that exist in
 the sources but are never mentioned in the docs.
@@ -42,10 +45,10 @@ EXTERNAL_OPTIONS = {
     "--units", "--localcores", "--localmem",
     # apt-get / lsb_release snippets in the installation page
     "--no-install-recommends", "--short", "--codename",
-    # mike (docs versioning, see docs/tools/migrate_gh_pages.py)
+    # mike (docs versioning, see .github/workflows/docs.yml)
     "--push", "--update-aliases",
     # baysor-benchmarks harness (external repo VPetukhov/baysor-benchmarks)
-    "--baysor", "--preset", "--run-id", "--expect", "--dry-run",
+    "--baysor", "--preset", "--run-id", "--expect",
     # git / docker / mkdocs / sha256sum snippets
     "--no-local", "--rm", "--strict", "--check", "--ignore-missing",
     # docker run (user override in the installation page's Docker section)
@@ -80,21 +83,13 @@ KNOWN_IDENTIFIERS = {
     # the mask block of sections.json
     "local_count_cut", "rho_cut", "signal_mean_um", "dropped_fraction",
     "demoted_sections", "demoted_molecules",
-    # fields of the sections block of run_info.json (split runs)
+    # fields of the sections block of run_info.json
     "cell_offset", "max_cell_label",
     # fields of the global-params JSON (output_files.md)
-    "min_edge_length", "long_edge_threshold_log", "normalization_factor",
-    "signal_count", "molecule_count", "scale_std", "n_cells_init",
+    "scale_std", "n_cells_init",
     # chunk plan / store fields and functions (resources.md, output_files.md)
-    "section_of", "chunk_of", "core_molecules", "halo_molecules", "core_bins",
-    "halo_bins", "predicted_peak_bytes", "predicted_peak_bytes_whole", "largest_chunk_molecules",
-    "molecule_budget", "target_molecules", "row_budget", "split_chunks",
-    "split_rounds", "shared_parameters", "halo_um", "margin_bins", "n_chunks",
-    "labels_rle", "local_id", "core_rows", "halo_rows", "scratch_bytes", "prior_cells",
-    "record_bytes", "has_z_column", "is_3d", "gene_counts", "n_prior_labels",
-    "n_input_rows", "stored_molecules", "input_rows", "n_sections",
-    "left_crossing_sections", "min_section_molecule_fraction", "min_section_molecules",
-    "min_section_area", "min_section_area_fraction",
+    "section_of", "chunk_of", "core_molecules", "halo_molecules", "predicted_peak_bytes", "predicted_peak_bytes_whole", "molecule_budget", "target_molecules", "row_budget", "split_chunks",
+    "split_rounds", "prior_cells",
     # vendor column, manifest and file names of the platform presets (platforms.md)
     "x_global_px", "y_global_px", "x_global_mm", "y_global_mm",
     "global_x", "global_y", "global_z", "global_z_um", "z_um", "analysis_sw_version", "xenium_ranger",
@@ -105,7 +100,6 @@ KNOWN_IDENTIFIERS = {
     # CLI positionals and accepted enum values, not config keys
     "prior_segmentation", "ica_mrf",
     # GitHub Actions event names referenced from the docs pages
-    "workflow_dispatch",
     # gene-name pattern examples
     "antisense_",
 }
@@ -119,6 +113,8 @@ IGNORE_END = "<!-- check-cli-docs: ignore-end -->"
 OPTION_TOKEN = re.compile(r"(?<![\w-])--[a-z0-9][a-z0-9-]*")
 SNAKE_TOKEN = re.compile(r"^[a-z][a-z0-9]*(?:_[a-z0-9]+)+$")
 TOML_KEY_LINE = re.compile(r"^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=")
+TOML_SECTION_LINE = re.compile(r"^\s*\[([A-Za-z_]+)\]\s*(?:#.*)?$")
+TABLE_KEY_SPAN = re.compile(r"^\[([A-Za-z_]+)\]\s+([a-z][a-z0-9_]*)(?:\s*=.*)?$")
 
 
 def extract_baysor_options():
@@ -141,7 +137,15 @@ def extract_configure_sh_options():
 def extract_config_keys():
     """Config keys parsed by src/utils/options.cpp."""
     src = (REPO / "src" / "utils" / "options.cpp").read_text()
-    return set(re.findall(r"toml_get(?:_\w+)?\(\s*\w+\s*,\s*\"([^\"]+)\"", src))
+    return set(re.findall(
+        r"toml_get(?:_\w+)?\(\s*(?:section\(\"[^\"]*\"\)|\w+)\s*,\s*\"([^\"]+)\"",
+        src))
+
+
+def extract_config_sections():
+    """Config tables parsed by src/utils/options.cpp."""
+    src = (REPO / "src" / "utils" / "options.cpp").read_text()
+    return set(re.findall(r'section\("([a-z]*)"\)', src))
 
 
 def strip_ignored(text):
@@ -188,6 +192,7 @@ def main():
 
     baysor_options = extract_baysor_options()
     config_keys = extract_config_keys()
+    config_sections = extract_config_sections()
     known_options = (baysor_options | extract_configure_sh_options()
                      | EXTERNAL_OPTIONS | UNIVERSAL_OPTIONS)
 
@@ -221,15 +226,48 @@ def main():
                                     f"in toml block")
                 continue
 
-            # 2. snake_case identifiers inside inline code spans
+            # 2. snake_case identifiers inside inline code spans, and
+            # `[table] key` spans
             for span in re.findall(r"`([^`\n]+)`", content):
                 span = span.strip()
+                table_key = TABLE_KEY_SPAN.match(span)
+                if table_key:
+                    table, key = table_key.group(1), table_key.group(2)
+                    if table not in config_sections:
+                        errors.append(f"{rel}: unknown config table '[{table}]' in '{span}'")
+                    if key not in config_keys:
+                        errors.append(f"{rel}: unknown config key '{key}' in '{span}'")
+                    else:
+                        mentioned_keys.add(key)
+                    continue
                 if span in config_keys:
                     mentioned_keys.add(span)
                 if SNAKE_TOKEN.fullmatch(span):
                     mentioned_keys.add(span)
                     if not (span in config_keys or is_known_identifier(span)):
                         errors.append(f"{rel}: unknown config key '{span}'")
+
+    # Shipped configs: every table and key must be a parsed config table/key.
+    config_files = sorted((REPO / "configs").glob("*.toml"))
+    for cfg in config_files:
+        rel = cfg.relative_to(REPO)
+        section = ""
+        for line_no, line in enumerate(cfg.read_text().splitlines(), 1):
+            stripped = line.split("#", 1)[0].strip()
+            if not stripped:
+                continue
+            header = TOML_SECTION_LINE.match(stripped)
+            if header:
+                section = header.group(1)
+                if section not in config_sections:
+                    errors.append(f"{rel}:{line_no}: unknown config table '[{section}]'")
+                continue
+            m = TOML_KEY_LINE.match(line)
+            if m:
+                key = m.group(1)
+                mentioned_keys.add(key)
+                if key not in config_keys:
+                    errors.append(f"{rel}:{line_no}: unknown config key '{key}'")
 
     # warnings for undocumented options / config keys
     for opt in sorted(baysor_options - mentioned_options - UNDOCUMENTED_OPTIONS):
@@ -242,7 +280,7 @@ def main():
     for e in errors:
         print(f"ERROR: {e}", file=sys.stderr)
 
-    print(f"\nchecked {len(md_files)} pages: "
+    print(f"\nchecked {len(md_files)} pages and {len(config_files)} configs: "
           f"{len(baysor_options)} CLI options, {len(config_keys)} config keys "
           f"({len(errors)} errors, {len(warnings)} warnings)")
     return 1 if errors else 0

@@ -179,7 +179,7 @@ stitches the cells that cross a seam and writes the section's merged outputs.
 Like `[sections]`, the table is written to the params dump only when a key
 differs from its default. The scratch directory is the `--chunk-scratch` CLI
 flag only: it belongs to the machine and the run, not to the analysis settings,
-and `[chunks] scratch` is rejected as an unknown key. To run a section without
+and `scratch` is rejected as an unknown key in `[chunks]`. To run a section without
 cutting it, use a `--memory-limit` above its peak (or `[chunks] molecules`
 above its molecule count). With a column, image or boundary prior, every
 eligible prior cell is snapped whole into one chunk; a cell too large, with too
