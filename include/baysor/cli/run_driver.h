@@ -18,7 +18,6 @@
 
 #include <cstdint>
 #include <functional>
-#include <optional>
 #include <string>
 #include <vector>
 
@@ -55,34 +54,22 @@ struct SegmentationSummary {
     double seconds = 0;
 };
 
-/// The tissue sections of a run and the predicted peak memory of each.
+/// The tissue sections of a run, the dataset summary from the same pass and
+/// the predicted peak memory of each section.
 struct TissueSections {
     SectionDetection det;
     SectionPeaks peaks;
-    /// The chunk plan's 16 µm mass/signal grid of the detection pass; empty
-    /// when chunking is off.
+    /// The chunk plan's 16 µm mass/signal grid of the detection pass.
     ChunkGrid plan_grid;
+    DatasetSummary summary;
     int n_dims = 2;
     int n_genes = 0;
 };
 
-/// The tissue sections of an input and the dataset summary, from one streaming
-/// pass: the numbers `--dry-run` prints and the run's own detection and sections.
-struct TissueDetection {
-    DatasetSummary summary;
-    std::optional<SectionDetection> det;  ///< empty with --no-independent-sections
-    ChunkGrid plan_grid;                    ///< empty when chunking is off
-
-    /// The sections as the chunk planner sees them (its peaks are filled from
-    /// the chunk plan after planning).
-    TissueSections tissue() const {
-        return {*det, SectionPeaks{}, plan_grid, summary.has_z ? 3 : 2, summary.n_genes};
-    }
-};
-
-/// Find the tissue sections of the input without logging or writing anything:
-/// `--dry-run` and report_tissue_sections share this pass.
-TissueDetection detect_tissue(const std::string& coordinates, const RunOptions& opts);
+/// Find the tissue sections of the input and the dataset summary from one
+/// streaming pass, without logging or writing anything: `baysor run`, its dry
+/// run and `preview` share this pass.
+TissueSections detect_tissue(const std::string& coordinates, const RunOptions& opts);
 
 /// Thread-pool size: --threads (or config `threads`), else OMP_NUM_THREADS
 /// (kept for existing scripts), else the physical cores.
@@ -113,15 +100,6 @@ void start_thread_pool(int n_threads, int requested_threads);
 /// Log level: BAYSOR_LOG_LEVEL (trace/debug/info/warn/error/critical/off),
 /// default info. `debug` restores the per-iteration lines for development.
 spdlog::level::level_enum resolve_log_level();
-
-/// `baysor run`: find the disconnected tissue sections with one streaming pass
-/// over the input, log the table and write sections.png / sections.json
-/// into the output directory. With two or more sections the run goes through
-/// the chunk store. A failure stops the run (`--no-independent-sections` runs without
-/// the detection): going on as one run would ignore --memory-limit.
-TissueSections report_tissue_sections(
-    const std::string& coordinates,
-    const RunOptions& opts);
 
 /// Apply `--crop auto[:N]` to the molecule input options.
 ///

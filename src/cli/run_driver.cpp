@@ -174,39 +174,32 @@ void write_run_info(const std::string& path, const std::string& cli_cmd,
 }
 
 
-TissueDetection detect_tissue(const std::string& coordinates, const RunOptions& opts) {
-    TissueDetection out;
+TissueSections detect_tissue(const std::string& coordinates, const RunOptions& opts) {
+    DatasetSummary summary;
+    SectionDetection det;
+    ChunkGrid plan_grid;
     if (!opts.sections.independent) {
         // No section detection: count the molecules on a density grid and build one
         // section over the whole dataset (no detection, no mask, no files).
         const DensityGrid grid = scan_density_grid(coordinates, opts.molecules, SectionParams{},
-                                                   &out.summary, nullptr);
-        out.det = single_section_detection(grid);
-        out.plan_grid = chunk_grid_from_detection(grid, *out.det);
-        return out;
+                                                   &summary, nullptr);
+        det = single_section_detection(grid);
+        plan_grid = chunk_grid_from_detection(grid, det);
+    } else {
+        const SectionParams params = section_params(opts.sections);
+        FineGrid fine;
+        const DensityGrid grid = scan_density_grid(coordinates, opts.molecules, params, &summary,
+                                                  &fine);
+        det = detect_sections(grid, &fine, params);
+        plan_grid = chunk_grid_from_detection(det.grid, det);
     }
-    const SectionParams params = section_params(opts.sections);
-    FineGrid fine;
-    const DensityGrid grid = scan_density_grid(coordinates, opts.molecules, params, &out.summary,
-                                              &fine);
-    const SectionDetection det = detect_sections(grid, &fine, params);
-    out.plan_grid = chunk_grid_from_detection(det.grid, det);
+    TissueSections out;
     out.det = std::move(det);
+    out.plan_grid = std::move(plan_grid);
+    out.summary = summary;
+    out.n_dims = summary.has_z ? 3 : 2;
+    out.n_genes = summary.n_genes;
     return out;
-}
-
-/// `baysor run`: find the disconnected tissue sections with one streaming pass
-/// over the input. The table, its messages and sections.png/json are logged
-/// and written after the chunk plan, when the plan's one model has their
-/// predicted peaks.
-TissueSections report_tissue_sections(
-    const std::string& coordinates,
-    const RunOptions& opts
-) {
-    spdlog::info("Finding the tissue sections (one pass over the input)...");
-    TissueDetection tissue = detect_tissue(coordinates, opts);
-    return TissueSections{std::move(*tissue.det), SectionPeaks{}, std::move(tissue.plan_grid),
-                            tissue.summary.has_z ? 3 : 2, tissue.summary.n_genes};
 }
 
 /// The section table's predicted peaks from the chunk plan's one model.
@@ -221,6 +214,18 @@ SectionPeaks peaks_from_prediction(const SectionDetection& det,
     return peaks;
 }
 
+/// The section table followed by its diagnostics: (line, is_warning) pairs
+/// for the log and the dry run's stdout.
+std::vector<SectionMessage> section_report_lines(const SectionDetection& det,
+                                                 const SectionPeaks& peaks) {
+    std::vector<SectionMessage> lines;
+    for (const auto& line : format_section_table(det, peaks))
+        lines.push_back({false, line});
+    for (auto& m : section_messages(det, peaks))
+        lines.push_back(std::move(m));
+    return lines;
+}
+
 /// Log the section table and messages and write sections.json / sections.png
 /// with the chunk plan's predicted peaks.
 void write_planned_sections(TissueSections& sections,
@@ -230,9 +235,7 @@ void write_planned_sections(TissueSections& sections,
         sections.peaks = peaks_from_prediction(sections.det, prediction);
     }
     const SectionDetection& det = sections.det;
-    for (const auto& line : format_section_table(det, sections.peaks))
-        spdlog::info("{}", line);
-    for (const auto& m : section_messages(det, sections.peaks)) {
+    for (const auto& m : section_report_lines(det, sections.peaks)) {
         if (m.warning) spdlog::warn("{}", m.text); else spdlog::info("{}", m.text);
     }
     const std::filesystem::path dir(output);
@@ -354,14 +357,13 @@ int cmd_run(
         save_params_toml(opts, cli_cmd, out_paths.params_dump);
     }
 
-    TissueSections sections = [&]() {
-        if (opts.sections.independent) {
-            set_stage("finding the tissue sections");
-            return report_tissue_sections(coordinates, opts);
-        }
+    if (opts.sections.independent) {
+        set_stage("finding the tissue sections");
+        spdlog::info("Finding the tissue sections (one pass over the input)...");
+    } else {
         set_stage("loading data");
-        return detect_tissue(coordinates, opts).tissue();
-    }();
+    }
+    TissueSections sections = detect_tissue(coordinates, opts);
     const bool composition_k_auto = opts.plotting.gene_composition_neighborhood <= 0;
     // Resolve the plotting options and their checks before the chunk plan and
     // the store (the params dump records the resolved values), with the
@@ -401,7 +403,7 @@ int dry_run(
         apply_auto_crop(coordinates, args.crop, opts);
     }
     // The tissue sections and the dataset summary, in one pass over the input.
-    TissueDetection tissue = detect_tissue(coordinates, opts);
+    TissueSections tissue = detect_tissue(coordinates, opts);
     const DatasetSummary& summary = tissue.summary;
     fill_and_check_plotting_options(opts.plotting, opts.molecules.min_molecules_per_cell,
                                     summary.n_genes);
@@ -436,16 +438,14 @@ int dry_run(
     } else {
         std::cout << "Memory available     unknown (no /proc/meminfo or cgroup limit).\n\n";
     }
-    const SectionDetection& sections = *tissue.det;
+    const SectionDetection& sections = tissue.det;
     try {
         const ChunkPreparation chunks = prepare_chunks(
-            tissue.tissue(), coordinates, opts, /*need_tables=*/false, args.plot);
+            tissue, coordinates, opts, /*need_tables=*/false, args.plot);
         const std::vector<std::string> plan_lines = chunk_plan_lines(chunks.plan);
         if (opts.sections.independent) {
             const SectionPeaks peaks = peaks_from_prediction(sections, chunks.prediction);
-            for (const auto& line : format_section_table(sections, peaks))
-                std::cout << line << "\n";
-            for (const auto& m : section_messages(sections, peaks)) {
+            for (const auto& m : section_report_lines(sections, peaks)) {
                 if (m.warning) spdlog::warn("{}", m.text); else std::cout << m.text << "\n";
             }
             std::cout << "\n";
