@@ -28,9 +28,6 @@ struct BBox {
         y_min = std::min(y_min, o.y_min);
         y_max = std::max(y_max, o.y_max);
     }
-    bool contains(double x, double y) const {
-        return x >= x_min && x <= x_max && y >= y_min && y <= y_max;
-    }
     bool intersects(const BBox& o) const {
         return !(o.x_min > x_max || o.x_max < x_min || o.y_min > y_max || o.y_max < y_min);
     }

@@ -33,15 +33,14 @@ using baysor_test::TempDir;
 // src/utils/general.cpp
 // ============================================================================
 
-TEST(Cov1Utils_General, FsampleMt19937) {
+TEST(Cov1Utils_General, FsampleXoshiro) {
     double w0[] = {0.0, 1.0};
-    std::mt19937 rng(42);
+    baysor::Xoshiro256pp rng(1);
 
-    // n == 0 -> -1
     EXPECT_EQ(baysor::fsample(w0, 0, rng), -1);
 
-    // weights[0] == 0 -> the cumulative sum starts at 0, so t > 0 forces the
-    // loop body to run and index 1 to be selected.
+    // total = 1 and weights[0] = 0, so the while loop body is entered and the
+    // second bin (the only one with weight) is returned.
     EXPECT_EQ(baysor::fsample(w0, 2, rng), 1);
 
     // Deterministic draws stay in range for generic weights.
@@ -52,27 +51,11 @@ TEST(Cov1Utils_General, FsampleMt19937) {
         ASSERT_LT(idx, 3);
     }
 
-    // arr overloads from the header (both rng flavours).
+    // arr overload from the header.
     const int arr[] = {7, 8, 9};
-    int picked = baysor::fsample(arr, w1, 3, rng);
+    const int picked = baysor::fsample(arr, w1, 3, rng);
     EXPECT_GE(picked, 7);
     EXPECT_LE(picked, 9);
-
-    baysor::Xoshiro256pp xrng(1);
-    picked = baysor::fsample(arr, w1, 3, xrng);
-    EXPECT_GE(picked, 7);
-    EXPECT_LE(picked, 9);
-}
-
-TEST(Cov1Utils_General, FsampleXoshiro) {
-    double w0[] = {0.0, 1.0};
-    baysor::Xoshiro256pp rng(1);
-
-    EXPECT_EQ(baysor::fsample(w0, 0, rng), -1);
-
-    // total = 1 and weights[0] = 0, so the while loop body is entered and the
-    // second bin (the only one with weight) is returned.
-    EXPECT_EQ(baysor::fsample(w0, 2, rng), 1);
 }
 
 TEST(Cov1Utils_General, GlobalXoshiroResetIsDeterministic) {

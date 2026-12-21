@@ -113,24 +113,6 @@ template std::vector<std::vector<std::int64_t>> split_ids<std::int64_t>(
 
 // --- Weighted sampling ---
 
-int fsample(const double* weights, int n, std::mt19937& rng) {
-    if (n == 0) return -1;
-
-    double total = 0.0;
-    for (int i = 0; i < n; ++i) total += weights[i];
-
-    std::uniform_real_distribution<double> dist(0.0, total);
-    double t = dist(rng);
-
-    double cw = weights[0];
-    int i = 0;
-    while (cw < t && i < n - 1) {
-        ++i;
-        cw += weights[i];
-    }
-    return i;
-}
-
 int fsample(const double* weights, int n, Xoshiro256pp& rng) {
     if (n == 0) return -1;
 

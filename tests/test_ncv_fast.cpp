@@ -924,7 +924,7 @@ TEST(NcvFastCli, ChunkedSectionsUseTheFastColours) {
         tmp, "run '" + csv + "' -m 10 -s 3 --dry-run -o '" +
                  (tmp.path / "dry").string() + "'");
     ASSERT_EQ(r.exit_code, 0) << r.all();
-    EXPECT_NE(r.out.find("NCV colours of the chunked sections: fast"), std::string::npos) << r.all();
+    EXPECT_NE(r.out.find("  NCV colours      fast"), std::string::npos) << r.all();
 }
 
 // A piece cut into several chunks: every chunk averages over its own core +

@@ -1,21 +1,10 @@
 #include <third_party/CLI11.hpp>
 #include "baysor/cli/run_driver.h"
-#include "baysor/pipeline/chunk_run.h"
 #include "baysor/utils/docs_links.h"
 #include <spdlog/spdlog.h>
-#include <spdlog/sinks/basic_file_sink.h>
 #include <spdlog/sinks/stdout_color_sinks.h>
 
 #include "baysor/utils/options.h"
-#include "baysor/utils/resource_estimate.h"
-#include "baysor/data_loading/sections.h"
-#include "baysor/chunked/chunk_fits.h"
-#include "baysor/chunked/chunk_ncv.h"
-#include "baysor/chunked/chunk_outputs.h"
-#include "baysor/chunked/chunk_runner.h"
-#include "baysor/chunked/chunk_stitch.h"
-#include "baysor/chunked/chunks.h"
-#include "baysor/chunked/chunk_report.h"
 #include "baysor/data_loading/crop.h"
 #include "baysor/data_loading/data.h"
 #include "baysor/data_loading/atera.h"
@@ -24,23 +13,15 @@
 #include "baysor/processing/data_processing/neighborhood_composition.h"
 #include "baysor/processing/data_processing/initialization.h"
 #include "baysor/processing/data_processing/molecule_order.h"
-#include "baysor/processing/bmm_algorithm/bmm_algorithm.h"
-#include "baysor/processing/bmm_algorithm/molecule_clustering.h"
-#include "baysor/processing/bmm_algorithm/segmentation_stage.h"
 #include "baysor/processing/utils/utils.h"
-#include "baysor/processing/models/expected_counts.h"
 #include "baysor/processing/color_utils.h"
 #include "baysor/processing/bmm_algorithm/gene_structure.h"
 #include "baysor/processing/ncv_fast.h"
 #include "baysor/reporting/output.h"
-#include "baysor/reporting/qc_flags.h"
-#include "baysor/reporting/report_image.h"
 #include "baysor/reporting/reports.h"
 
 #include "baysor/utils/file_io.h"
 #include "baysor/utils/general.h"
-#include "baysor/utils/run_control.h"
-#include "baysor/utils/thread_pool.h"
 #include "baysor/data_loading/platform.h"
 #include "baysor/utils/progress.h"
 #include "baysor/processing/utils/stats.h"
@@ -49,23 +30,15 @@
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
-#include <chrono>
 #include <cmath>
-#include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <new>
-#include <fstream>
-#include <functional>
 #include <iostream>
-#include <limits>
 #include <map>
 #include <optional>
-#include <sstream>
 #include <string>
 #include <tuple>
-#include <type_traits>
-#include <unordered_map>
 #include <utility>
 
 using namespace baysor;

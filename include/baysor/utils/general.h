@@ -69,7 +69,6 @@ extern template std::vector<std::vector<std::int64_t>> split_ids<std::int64_t>(
 // --- Weighted sampling ---
 
 /// Weighted categorical sample from weights[0..n-1], returns index
-int fsample(const double* weights, int n, std::mt19937& rng);
 int fsample(const double* weights, int n, Xoshiro256pp& rng);
 Xoshiro256pp& global_xoshiro_rng();
 void reset_global_xoshiro_rng(std::uint64_t seed = 1);
@@ -79,9 +78,6 @@ void reset_global_xoshiro_rng(std::uint64_t seed = 1);
 std::uint64_t test_seed_offset();
 
 /// Sample from arr[weights], returns arr[sampled_index]
-inline int fsample(const int* arr, const double* weights, int n, std::mt19937& rng) {
-    return arr[fsample(weights, n, rng)];
-}
 inline int fsample(const int* arr, const double* weights, int n, Xoshiro256pp& rng) {
     return arr[fsample(weights, n, rng)];
 }

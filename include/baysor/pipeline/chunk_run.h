@@ -17,6 +17,21 @@
 
 namespace baysor {
 
+/// What one segmentation or tissue section produced: the numbers of
+/// run_info.json and the reports.
+struct SegmentationSummary {
+    std::int64_t n_molecules = 0;
+    int n_genes = 0;
+    int n_dims = 2;
+    int n_cells = 0;
+    int max_cell_label = 0;   ///< largest cell number in the outputs (at least n_cells)
+    double scale = 0;
+    std::string scale_std;
+    int n_cells_init = 0;
+    int n_iters = 0;          ///< iterations run (the cap or the fixed number)
+    double seconds = 0;
+};
+
 /// Everything a chunked run needs before the store:
 struct ChunkPreparation {
     ChunkPlan plan;

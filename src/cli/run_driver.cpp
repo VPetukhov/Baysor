@@ -484,21 +484,7 @@ int dry_run(
                      "finalisation's cells and polygon streams; "
                      "the largest chunk is predicted to peak at "
                   << format_bytes(static_cast<double>(
-                         chunks.prediction.largest_chunk.bytes)) << ".\n"
-                  << "A run above the chunk cap writes the store under "
-                     "--chunk-scratch, fits the shared parameters from all chunks, "
-                     "segments every chunk with them, stitches the sections into the "
-                     "merged outputs and report, and removes the scratch unless "
-                     "--keep-scratch.\n";
-        if (opts.plotting.ncv_method == "fast") {
-            std::cout << "NCV colours of the chunked sections: fast (one set of gene "
-                         "vectors and gene coordinates per section, T calibrated over the "
-                         "chunks' graphs, the averaging per chunk and one Lab map for the "
-                         "whole section).\n";
-        } else if (opts.plotting.ncv_method == "full") {
-            std::cout << "NCV colours of the chunked sections: full (one NCV model per "
-                         "section, projected by every chunk).\n";
-        }
+                         chunks.prediction.largest_chunk.bytes)) << ".\n";
         std::cout << "Predicted peak RSS   " << format_bytes(plan_peak)
                   << "   (binding stage: "
                   << (chunks.prediction.whole.stage.empty()
