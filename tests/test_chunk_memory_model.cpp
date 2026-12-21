@@ -515,6 +515,34 @@ TEST(ChunkMemoryModel, ReportModelReproducesTheTraces) {
               1);
 }
 
+// The count-matrix stage row after OUT3-6: the streamed rows are charged per
+// largest-chunk row and per cell against four traced runs of the code (the
+// 15.4 M ovarian crop and three traced M2 ladder rows).
+TEST(ChunkMemoryModel, CountMatrixRowMatchesTheTracedPeaks) {
+    struct Trace {
+        const char* run;
+        std::int64_t rows;
+        std::int64_t cells;
+        std::int64_t genes;
+        std::int64_t measured;
+    };
+    const Trace traces[] = {
+        {"crop15.4M", 15'387'419, 383'985, 5099, 678'604'800},
+        {"xq", 129'786, 3'748, 262, 123'559'936},
+        {"breast2m", 1'990'535, 61'112, 312, 192'000'000},
+        {"sf-4.4M", 4'396'076, 87'920, 351, 271'810'560},
+    };
+    const ChunkStageModel& count = chunk_stage_model("count matrices");
+    EXPECT_GT(count.bytes_per_chunk_row, 0.0);
+    for (const Trace& t : traces) {
+        const std::int64_t predicted = chunk_stage_peak_bytes(
+            count, t.rows, t.cells, 0, t.genes, t.rows);
+        const double ratio = static_cast<double>(predicted) / static_cast<double>(t.measured);
+        EXPECT_GE(ratio, 0.90) << t.run;
+        EXPECT_LE(ratio, 1.15) << t.run;
+    }
+}
+
 // The report's own budget: the sample-row allowance shrinks with the section's
 // cells, and the report at that allowance fits the limit.
 TEST(ChunkMemoryModel, ReportSampleBudgetUsesTheCellTerm) {
