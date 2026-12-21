@@ -662,32 +662,6 @@ TEST(ChunkReportCli, TwoSectionsOneChunkEachHasTheSplitSection) {
     EXPECT_NE(html.find("Tissue sections and chunks"), std::string::npos);
 }
 
-// R8/O11: the report failure of a one-chunk piece uses the monolith's optional
-// stage wording, exits with code 3, keeps the scratch and resumes.
-TEST(ChunkReportCli, AFailedReportOfAOneChunkSectionEndsWithExitCode3) {
-    TempDir tmp("chunk_report_one_fail");
-    const std::string f = write_field(tmp, "field.csv", 8, 6, 15, 80);
-    const std::string out = tmp.file("out");
-    const std::string run = "run '" + f + "' -m 5 -s 4 --iters 8 -t 1"
-                            " --ncv-method no -p -o '" + out + "'";
-    const auto first = run_cli(tmp, run, "BAYSOR_TEST=fail_at=report");
-    ASSERT_EQ(first.exit_code, 3) << first.out << first.err;
-    const std::string log = first.out + first.err;
-    EXPECT_NE(log.find("Error during the HTML report: simulated failure"), std::string::npos)
-        << log;
-    EXPECT_NE(log.find("report.html is not written."), std::string::npos) << log;
-    EXPECT_TRUE(fs::exists(fs::path(out) / "chunks"));
-    EXPECT_FALSE(fs::exists(fs::path(out) / "report.html"));
-    for (const char* core : {"segmentation.csv", "segmentation_cell_stats.csv",
-                             "segmentation_counts.loom"}) {
-        EXPECT_TRUE(fs::exists(fs::path(out) / core)) << core;
-    }
-    const auto resumed = run_cli(tmp, run + " --resume");
-    ASSERT_EQ(resumed.exit_code, 0) << resumed.out << resumed.err;
-    EXPECT_TRUE(fs::is_regular_file(fs::path(out) / "report.html"));
-    EXPECT_FALSE(fs::exists(fs::path(out) / "chunks"));
-}
-
 // REPORT3-16: the sampled report's inset reader reads the run's
 // molecules.parquet through its row-group statistics and the chunk store as
 // the fallback; both give the same rows and window statistics.

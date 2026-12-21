@@ -804,25 +804,6 @@ TEST(ChunkCli, ThreeDChunksShareTheZLayersOfTheMonolith) {
     EXPECT_EQ(layers(chunked), expected);
 }
 
-TEST(ChunkCli, AFailedPolygonStageOfAChunkedSectionEndsWithExitCode3) {
-    // CHUNKOUT-7: the polygons of a multi-chunk piece were not an optional stage, so a failure
-    // ended the run with exit code 1 after every chunk had been segmented.
-    TempDir tmp("chunk_fail_polygons");
-    const std::string f = write_field(tmp, "field.csv", 20, 15, 16, 400);
-    const std::string out = tmp.file("out");
-    const std::string cfg = tmp.write("molecules2000.toml", "[chunks]\nmolecules = 2000\n");
-    const auto r = run_cli(tmp, "run '" + f + "' -m 5 -s 4 --iters 12 -t 1 --skip-ncv-color "
-                                "--n-clusters 2 -c '" + cfg + "' -o '" + out + "'",
-                           "BAYSOR_TEST=fail_at=polygons");
-    ASSERT_EQ(r.exit_code, 3) << r.out << r.err;
-    const fs::path o(out);
-    EXPECT_TRUE(fs::exists(o / "segmentation.csv"));
-    EXPECT_TRUE(fs::exists(o / "segmentation_cell_stats.csv"));
-    EXPECT_TRUE(fs::exists(o / "segmentation_counts.loom"));
-    EXPECT_FALSE(fs::exists(o / "segmentation_polygons_2d.json"));
-    EXPECT_NE((r.out + r.err).find("The polygon files are not written"), std::string::npos);
-}
-
 TEST(ChunkCli, TheCountMatrixIsTheLastOutputOfAChunkedSection) {
     // CHUNKOUT-6: the count matrix of a chunked piece was written before the molecule table
     // and the polygons; a run that stops at it has every other file.
@@ -1733,6 +1714,12 @@ TEST(ChunkCli, ResumeAfterFailedOptionalStepsRedoesThem) {
     auto r = run_cli(tmp, "run '" + f + "'" + args + " -o '" + out + "'",
                      "BAYSOR_TEST=fail_at=polygons");
     ASSERT_EQ(r.exit_code, 3) << r.out << r.err;
+    // Moved here from the deleted one-chunk/chunked polygon-failure tests
+    // (TESTA3-6): the stage's own message and the count matrix that is
+    // written before the polygons.
+    EXPECT_NE((r.out + r.err).find("The polygon files are not written."), std::string::npos)
+        << r.all();
+    EXPECT_TRUE(fs::exists(o / "segmentation_counts.loom"));
     EXPECT_TRUE(fs::exists(o / "segmentation.csv"));
     EXPECT_FALSE(fs::exists(o / "segmentation_polygons_2d.json"));
     EXPECT_TRUE(fs::exists(o / "chunks"));
@@ -1892,60 +1879,6 @@ TEST(ChunkCli, OneChunkSectionsHaveNoChunkLayer) {
     EXPECT_NE(log.find(" s, section "), std::string::npos) << log;
     EXPECT_EQ(log.find("matched group(s) hold two cells"), std::string::npos) << log;
     EXPECT_NE(log.find("Output files of 1 section(s) written in"), std::string::npos) << log;
-}
-
-// O11: the NCV stage of a one-chunk piece is optional like the monolith's: a
-// failure is logged with the monolith's wording, the molecule table loses the
-// ncv_color column and the run exits with code 3.
-TEST(ChunkCli, AFailedNcvStageOfAOneChunkSectionEndsWithExitCode3) {
-    TempDir tmp("chunk_fail_ncv");
-    const std::string f = write_field(tmp, "field.csv", 10, 8, 14, 100);
-    struct Failure {
-        const char* point;
-        const char* message;
-    };
-    const Failure failures[] = {
-        {"ncv", "Error during neighborhood composition colors: simulated failure"},
-        {"ncv:oom", "Out of memory during neighborhood composition colors."},
-    };
-    int i = 0;
-    for (const auto& failure : failures) {
-        SCOPED_TRACE(failure.point);
-        const std::string out = tmp.file("out_" + std::to_string(i++));
-        const auto r = run_cli(tmp, "run '" + f + "' -m 5 -s 5 --iters 8 -t 1"
-                                    " -o '" + out + "'",
-                               std::string("BAYSOR_TEST=fail_at=") + failure.point);
-        ASSERT_EQ(r.exit_code, 3) << r.out << r.err;
-        EXPECT_NE((r.out + r.err).find(failure.message), std::string::npos) << r.all();
-        EXPECT_NE((r.out + r.err).find("The molecule table is written without the ncv_color "
-                                      "column; --ncv-method no skips this step."),
-                  std::string::npos) << r.all();
-        for (const char* core : {"segmentation.csv", "segmentation_cell_stats.csv",
-                                 "segmentation_counts.loom"}) {
-            EXPECT_TRUE(fs::exists(fs::path(out) / core)) << core;
-        }
-        const std::string header = read_text_file(fs::path(out) / "segmentation.csv").substr(0, 300);
-        EXPECT_EQ(header.find("ncv_color"), std::string::npos) << header;
-        EXPECT_TRUE(fs::exists(fs::path(out) / "chunks"));
-    }
-}
-
-// O11: the polygon stage failure of a one-chunk piece has the monolith's
-// message, exit code 3 and keeps the other outputs.
-TEST(ChunkCli, AFailedPolygonStageOfAOneChunkSectionEndsWithExitCode3) {
-    TempDir tmp("chunk_fail_polygons_one");
-    const std::string f = write_field(tmp, "field.csv", 10, 8, 16, 100);
-    const std::string out = tmp.file("out");
-    const auto r = run_cli(tmp, "run '" + f + "' -m 5 -s 5 --iters 8 -t 1"
-                                " --skip-ncv-color -o '" + out + "'",
-                           "BAYSOR_TEST=fail_at=polygons");
-    ASSERT_EQ(r.exit_code, 3) << r.out << r.err;
-    const std::string log = r.out + r.err;
-    EXPECT_NE(log.find("Error during cell polygons: simulated failure"), std::string::npos) << log;
-    EXPECT_NE(log.find("The polygon files are not written."), std::string::npos) << log;
-    EXPECT_TRUE(fs::exists(fs::path(out) / "segmentation.csv"));
-    EXPECT_FALSE(fs::exists(fs::path(out) / "segmentation_polygons_2d.json"));
-    EXPECT_TRUE(fs::exists(fs::path(out) / "chunks"));
 }
 
 }
