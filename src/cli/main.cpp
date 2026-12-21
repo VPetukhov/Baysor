@@ -434,23 +434,25 @@ CLI::Option* add_flag_off(CLI::App* sub, const std::string& name, bool& field,
 
 // --xenium/--merscope/--cosmx/--atera PATH. The coordinate scales are config
 // keys only (`[molecules] coordinate_scale`, `z_coordinate_scale`): the presets
-// set them and a config file overrides them.
-void add_platform_options(CLI::App* sub, CliArgs& args) {
+// set them and a config file overrides them. Only `run` reads the vendor cells
+// as the prior.
+void add_platform_options(CLI::App* sub, CliArgs& args, bool with_prior) {
+    const std::string prior = with_prior ? " and the vendor cells as the prior" : "";
     auto* xenium = sub->add_option("--xenium", args.platform_path,
         "Xenium output bundle (directory with experiment.xenium, or its transcripts file): "
-        "sets the columns, filters (qv >= 20, control probes) and the vendor cells as the prior. "
+        "sets the columns, filters (qv >= 20, control probes)" + prior + ". "
         "Replaces the coordinates argument");
     auto* merscope = sub->add_option("--merscope", args.platform_path,
         "MERSCOPE region directory (with detected_transcripts.csv) or its transcript file: "
-        "sets the columns, filters and the vendor cells as the prior. "
+        "sets the columns, filters" + prior + ". "
         "Replaces the coordinates argument");
     auto* cosmx = sub->add_option("--cosmx", args.platform_path,
         "CosMx flat-file directory or *_tx_file.csv(.gz): sets the columns, pixel size, "
-        "filters and the vendor cells as the prior. Replaces the coordinates argument");
+        "filters" + prior + ". Replaces the coordinates argument");
     auto* atera = sub->add_option("--atera", args.platform_path,
-        "10x Atera bundle directory, experiment.spatial or transcripts.zarr.zip: native zarr input, "
-        "10x-compatible transcript IDs, gene_category control filtering and packed cell_id prior. "
-        "Replaces the coordinates argument");
+        std::string("10x Atera bundle directory, experiment.spatial or transcripts.zarr.zip: native zarr input, "
+                    "10x-compatible transcript IDs, gene_category control filtering") +
+        (with_prior ? " and packed cell_id prior" : "") + ". Replaces the coordinates argument");
     for (auto* a : {xenium, merscope, cosmx, atera})
         for (auto* b : {xenium, merscope, cosmx, atera}) if (a != b) a->excludes(b);
 }
@@ -564,10 +566,10 @@ void register_subcommands(CLI::App& app, CliArgs& args, RunOptions& opts, bool h
         ->required(!has_platform);
     opts_run->add_option("prior_segmentation", args.run_prior_seg,
         "Prior segmentation as image mask, boundary CSV/Parquet, or ':column_name' in the coordinates file");
-    add_platform_options(opts_run, args);
+    add_platform_options(opts_run, args, true);
     add_molecule_input_options(opts_run, args, opts, &args.run_crop, /*crop_to_dump=*/true);
     opts_run->add_option("-s,--scale", opts.segmentation.scale,
-        "Approximate cell radius. Sets estimate-scale-from-centers to false");
+        "Approximate cell radius; disables the scale estimate from the prior");
     opts_run->add_option("--scale-std", opts.segmentation.scale_std,
         "Std of scale across cells. Number or 'N%' relative to scale (default: 25%)");
     opts_run->add_option("--cluster-method", args.run_cluster_method,
@@ -603,9 +605,9 @@ void register_subcommands(CLI::App& app, CliArgs& args, RunOptions& opts, bool h
         "Scratch directory of the chunk store (default: <output>/chunks); flag only, "
         "no config key");
     opts_run->add_flag("--keep-scratch", opts.chunks.keep_scratch,
-        "Keep the chunk store after a run that no longer needs it");
+        "Keep the chunk scratch after a successful run");
     opts_run->add_flag("--dry-run", args.run_dry_run,
-        "Predict peak memory and CPU/wall time for these inputs, then exit "
+        "Print the chunk plan and the predicted peak memory for these inputs, then exit "
         "without segmenting");
     opts_run->add_option("-o,--output", args.run_output,
         "Output directory (default: segmentation)");
@@ -672,7 +674,7 @@ void register_subcommands(CLI::App& app, CliArgs& args, RunOptions& opts, bool h
     opts_preview->add_option("coordinates", args.prev_coordinates,
         "CSV/Parquet molecule table, or a Xenium experiment.xenium manifest")
         ->required(!has_platform);
-    add_platform_options(opts_preview, args);
+    add_platform_options(opts_preview, args, false);
     add_molecule_input_options(opts_preview, args, opts, &args.prev_crop, /*crop_to_dump=*/false);
     opts_preview->add_option("-o,--output", args.prev_output,
         "Output HTML file (default: preview.html)");
@@ -687,7 +689,7 @@ void register_subcommands(CLI::App& app, CliArgs& args, RunOptions& opts, bool h
     opts_segfree->add_option("coordinates", args.sf_coordinates,
         "CSV/Parquet molecule table, or a Xenium experiment.xenium manifest")
         ->required(!has_platform);
-    add_platform_options(opts_segfree, args);
+    add_platform_options(opts_segfree, args, false);
     add_molecule_input_options(opts_segfree, args, opts, /*crop=*/nullptr, /*crop_to_dump=*/false);
     opts_segfree->add_option("-k,--k-neighbors", args.sf_k_neighbors,
         "Number of neighbors for segmentation-free pseudo-cells (default: inferred)");
