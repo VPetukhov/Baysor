@@ -23,6 +23,7 @@
 #include <limits>
 #include <memory>
 #include <optional>
+#include <random>
 #include <sstream>
 #include <string>
 #include <type_traits>
@@ -1536,6 +1537,45 @@ TEST(StreamingCsv, SameRulesForCsvTsvGzAndParquet) {
         EXPECT_EQ(d.gene_names, ref.gene_names) << path;
         EXPECT_EQ(d.prior_segmentation, ref.prior_segmentation) << path;
     }
+}
+
+// A pass over a Parquet file holds the column chunks of the row group it is
+// decoding, not those of every row group read so far: with Arrow's
+// pre-buffering the reader kept all of them until the pass ended (4 bytes per
+// input row, 2.5 GB on a 631 M-row slide, even under a crop window).
+TEST(StreamingParquet, PassDoesNotHoldTheReadColumnChunks) {
+    TempDir dir("parquet_pass_memory");
+    constexpr int kGroups = 24;
+    constexpr int kRowsPerGroup = 50000;
+    const std::size_t n = static_cast<std::size_t>(kGroups) * kRowsPerGroup;
+    std::mt19937_64 rng(7);
+    std::uniform_real_distribution<double> uniform(0.0, 1000.0);
+    std::vector<double> xs(n), ys(n);
+    std::vector<std::string> genes(n);
+    for (std::size_t i = 0; i < n; ++i) {
+        xs[i] = uniform(rng);  // incompressible: 16 bytes per row in the file
+        ys[i] = uniform(rng);
+        genes[i] = "g" + std::to_string(i % 50);
+    }
+    const std::string path = write_parquet(
+        dir, "rows.parquet", {{"x", arr_f64(xs)}, {"y", arr_f64(ys)}, {"gene", arr_str(genes)}},
+        false, kRowsPerGroup);
+    const auto file_bytes = static_cast<std::int64_t>(fs::file_size(path));
+    ASSERT_GT(file_bytes, static_cast<std::int64_t>(16 * n));
+
+    arrow::MemoryPool* pool = arrow::default_memory_pool();
+    const std::int64_t before = pool->bytes_allocated();
+    std::int64_t held = 0;
+    std::size_t rows = 0;
+    baysor::MoleculeTable table(path, baysor::MoleculeInputOptions{});
+    table.for_each_row({}, [&](const baysor::TableRow&) {
+        ++rows;
+        held = std::max(held, pool->bytes_allocated() - before);
+    });
+    EXPECT_EQ(rows, n);
+    // One row group's chunks and the decoded batch (4.1 MB), not the 25 MB
+    // file (27.9 MB held with pre-buffering).
+    EXPECT_LT(held, file_bytes / 4) << "file " << file_bytes << " B";
 }
 
 
