@@ -432,8 +432,8 @@ TEST(ChunkReportCli, TwoSectionsWriteOneReportForTheWholeRun) {
         }
         return clusters;
     };
-    const auto plain_clusters = gene_clusters(html);
-    const auto extra_clusters =
+    auto plain_clusters = gene_clusters(html);
+    auto extra_clusters =
         gene_clusters(read_text_file(fs::path(tmp.file("extra")) / "report.html"));
     ASSERT_TRUE(plain_clusters.count("G1") && plain_clusters.count("G3"));
     EXPECT_NE(plain_clusters["G1"], plain_clusters["G3"]);

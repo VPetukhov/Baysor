@@ -54,7 +54,7 @@ TEST(GlobalParamsNoise, PosteriorEqualsTheFitsFinalProbabilitiesBitwise) {
     for (int i = 0; i < 1200; ++i)
         distances.push_back(std::max(0.0, pick_signal(rng) ? signal(rng) : noise(rng)));
 
-    const auto adj = baysor_test::chain_adj(static_cast<int>(distances.size(, [](int i) { return 0.6 + 0.1 * (i % 4); })));
+    const auto adj = baysor_test::chain_adj(static_cast<int>(distances.size()), [](int i) { return 0.6 + 0.1 * (i % 4); });
     std::vector<double> min_confidence(distances.size());
     for (std::size_t i = 0; i < min_confidence.size(); ++i)
         min_confidence[i] = (i % 11 == 0) ? 0.2 * 0.2 : 0.0;

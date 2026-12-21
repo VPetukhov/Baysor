@@ -1490,7 +1490,7 @@ TEST(NoiseEstimation, JuliaParityWithoutPrior) {
     };
     const std::vector<int> expected_assignment = {1, 2, 1, 2, 1, 1, 1, 1, 1, 2};
 
-    auto adj = baysor_test::chain_adj(static_cast<int>(edge_lengths.size(, [](int i) { return 1.0 + 0.2 * (i % 3); })));
+    auto adj = baysor_test::chain_adj(static_cast<int>(edge_lengths.size()), [](int i) { return 1.0 + 0.2 * (i % 3); });
     auto result = baysor::fit_noise_probabilities(
         edge_lengths, baysor_test::as_graph(adj), nullptr, /*max_iters=*/10000, /*tol=*/0.005,
         /*verbose=*/false);
@@ -1524,7 +1524,7 @@ TEST(NoiseEstimation, JuliaParityWithPriorFloor) {
     };
     const std::vector<int> expected_assignment = {1, 1, 1, 1, 1, 1, 1, 1, 2, 1};
 
-    auto adj = baysor_test::chain_adj(static_cast<int>(edge_lengths.size(, [](int i) { return 1.0 + 0.2 * (i % 3); })));
+    auto adj = baysor_test::chain_adj(static_cast<int>(edge_lengths.size()), [](int i) { return 1.0 + 0.2 * (i % 3); });
     auto result = baysor::fit_noise_probabilities(
         edge_lengths, baysor_test::as_graph(adj), &min_confidence, /*max_iters=*/10000,
         /*tol=*/0.005, /*verbose=*/false);

@@ -45,7 +45,7 @@ using baysor_test::read_text_file;
 using baysor_test::h5_numbers;
 using baysor_test::h5_strings;
 
-class Cov4OutputFiles : public ::testing::Test {
+class OutputFiles : public ::testing::Test {
 protected:
     std::string path(const std::string& name) const { return tmp_.file(name); }
 

@@ -74,7 +74,7 @@ void expect_invariant_holds(const TempDir& tmp, bool dups) {
                                        " -o '" + out + "'");
         ASSERT_EQ(r.exit_code, 0) << r.out << "\n" << r.err;
         cells_per_threads.push_back(
-            baysor_test::csv_column(out + "/segmentation.csv"));
+            baysor_test::csv_column(out + "/segmentation.csv", "cell"));
         ASSERT_EQ(cells_per_threads.back().size(), labels.size());
     }
     EXPECT_EQ(cells_per_threads[0], cells_per_threads[1])

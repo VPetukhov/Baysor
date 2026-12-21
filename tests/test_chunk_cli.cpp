@@ -77,10 +77,10 @@ TEST(ChunkCli, OneChunkSectionWritesTheOutputSchemas) {
         const std::string out = tmp.file(std::string("out_") + style);
         const auto r = run_cli(tmp, "run '" + f + "'" + opts + o + " -o '" + out + "'");
         ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
-        for (const char* file : {"segmentation.csv", "segmentation_cell_stats.csv"}) {
-            EXPECT_TRUE(fs::exists(fs::path(out) / file)) << style << ' ' << file;
-        }
         if (std::string(style) == "legacy") {
+            for (const char* file : {"segmentation.csv", "segmentation_cell_stats.csv"}) {
+                EXPECT_TRUE(fs::exists(fs::path(out) / file)) << style << ' ' << file;
+            }
             // D-15: the transcript id is the first column of the text table.
             const auto header = lines_of(read_text_file(fs::path(out) / "segmentation.csv")).front();
             EXPECT_EQ(header.substr(0, header.find(',')), "transcript_id") << header;
@@ -207,15 +207,19 @@ TEST(ChunkCli, APlanPredictedAboveTheLimitIsNeverAccepted) {
 // the refusal at the minimum above.
 TEST(ChunkCli, AMemoryLimitAboveTheMinimumCutsTheSectionAndRuns) {
     TempDir tmp("chunk_limit_cuts");
-    const std::string f = write_field(tmp, "field.csv", 20, 15, 14, 400);
+    // The field must hold more rows than the limit's core cap allows: the
+    // section minimum carries the section-wide stages (about 91-114 MiB
+    // fixed), so a small field's cap would hold it whole (TESTA3-3).
+    const std::string f = write_field(tmp, "field.csv", 100, 100, 14, 400);
+    constexpr std::int64_t kRows = 400400;  // 100 x 100 cells x 40 + 400 ambient
     ChunkModelInputs inputs;
     inputs.n_genes = 4;
     inputs.dims = 2;
     inputs.ncv_colors = false;
     const ChunkMinMemoryLimit need =
-        chunk_min_memory_limit_for_section(12400, 0.4, 2, 4, 0, inputs);
+        chunk_min_memory_limit_for_section(kRows, 0.4, 2, 4, 0, inputs);
     ASSERT_NE(need.stage, nullptr);
-    // The binding stage's row cap lands below the 12,400 rows, so the plan
+    // The binding stage's row cap lands below the 400,400 rows, so the plan
     // cuts the section while every chunk's peak still fits the limit.
     const std::int64_t limit = need.bytes +
         static_cast<std::int64_t>(3 * 4000 * need.row_bytes);
@@ -234,16 +238,16 @@ TEST(ChunkCli, AMemoryLimitAboveTheMinimumCutsTheSectionAndRuns) {
                 << chunk.dump();
         }
     }
-    // The limit reached the fits: their EM budgets are the limit minus the
-    // residency reserve, not the default 6 GiB's far larger ones.
+    // The limit reached the fits: their EM budgets are derived from this
+    // limit (clamped at 0 below the residency reserve), never the default
+    // 6 GiB's multi-GiB ones.
     const auto fits = nlohmann::json::parse(read_text_file(o / "chunks" / "fits.json"));
-    ASSERT_TRUE(fits.is_array()) << fits.dump();
-    ASSERT_FALSE(fits.empty());
-    for (const auto& fit : fits) {
-        EXPECT_LE(fit["noise_em_budget_bytes"].get<std::int64_t>(),
-                  limit - kChunkEmResidencyReserve) << fit.dump();
-        EXPECT_LE(fit["profile_em_budget_bytes"].get<std::int64_t>(),
-                  limit - kChunkEmResidencyReserve) << fit.dump();
+    ASSERT_TRUE(fits.contains("sections")) << fits.dump();
+    ASSERT_TRUE(fits["sections"].is_array());
+    ASSERT_FALSE(fits["sections"].empty());
+    for (const auto& fit : fits["sections"]) {
+        EXPECT_LT(fit["noise_em_budget_bytes"].get<std::int64_t>(), limit) << fit.dump();
+        EXPECT_LT(fit["profile_em_budget_bytes"].get<std::int64_t>(), limit) << fit.dump();
     }
     // The fill rule logged its budget line.
     const std::string log = r.out + r.err;

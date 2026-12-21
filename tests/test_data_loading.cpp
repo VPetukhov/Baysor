@@ -886,7 +886,7 @@ std::string write_csv_with_bad_x(const TempDir& dir, const std::string& name, in
 
 /// Input-validation tests share one log capture: the fixture installs the
 /// sink for the test and restores the default logger afterwards.
-class Cov1Data_Validation : public ::testing::Test {
+class InputValidation : public ::testing::Test {
 protected:
     std::string log_text() const { return sink_->data(); }
     void clear_log() { sink_->clear(); }

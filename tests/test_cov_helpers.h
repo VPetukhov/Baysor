@@ -578,24 +578,6 @@ struct LoggerGuard {
     LoggerGuard& operator=(const LoggerGuard&) = delete;
 };
 
-// ---------------------------------------------------------------------------
-// CLI subprocess runner (POSIX only)
-// ---------------------------------------------------------------------------
-
-namespace cli {
-
-using baysor_test::read_text_file;
-
-/// Exit code plus captured stdout/stderr of a CLI subprocess run.
-struct CliResult {
-    int exit_code = -1;  // -1 = process did not exit normally (e.g. signal)
-    std::string out;     // stdout
-    std::string err;     // stderr
-
-    /// stdout and stderr in one string, for messages that may go either way.
-    std::string all() const { return out + err; }
-};
-
 /// A 20 x 12-cell checkerboard (7,200 molecules, seed 17): two cell types
 /// on a jittered lattice with one gene variant, for the chunked colour and
 /// cell-set CLI tests (TESTB3-2 moved it here from test_ncv_fast.cpp).
@@ -615,6 +597,24 @@ inline std::string write_checkerboard_field(const TempDir& tmp, const std::strin
     }
     return tmp.write(name, csv);
 }
+
+// ---------------------------------------------------------------------------
+// CLI subprocess runner (POSIX only)
+// ---------------------------------------------------------------------------
+
+namespace cli {
+
+using baysor_test::read_text_file;
+
+/// Exit code plus captured stdout/stderr of a CLI subprocess run.
+struct CliResult {
+    int exit_code = -1;  // -1 = process did not exit normally (e.g. signal)
+    std::string out;     // stdout
+    std::string err;     // stderr
+
+    /// stdout and stderr in one string, for messages that may go either way.
+    std::string all() const { return out + err; }
+};
 
 /// Run the `baysor` binary (BAYSOR_CLI_PATH) with `args` in a POSIX shell,
 /// `env` inserted before the binary (e.g. "OMP_NUM_THREADS=3" or

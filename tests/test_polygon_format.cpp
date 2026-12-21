@@ -72,7 +72,7 @@ const std::vector<std::string> kCellNames = {"cell_1", "cell_2", "cell_3"};
 
 }  // namespace
 
-TEST(Cov165PolygonFormat, ParsingIsCaseInsensitiveAndValidated) {
+TEST(PolygonFiles, ParsingIsCaseInsensitiveAndValidated) {
     using baysor::PolygonFormat;
     const std::pair<const char*, PolygonFormat> cases[] = {
         {"FeatureCollection", PolygonFormat::FeatureCollection},
@@ -91,7 +91,7 @@ TEST(Cov165PolygonFormat, ParsingIsCaseInsensitiveAndValidated) {
 // The #165 contract on the in-memory writer, for every format and its
 // lower-case spelling: the polygon cell set equals the CSV's (TESTB3-2
 // merged test_xenium_consistency.cpp's all-formats test into this one).
-TEST(Cov165PolygonFormat, LegacyWritesIntegerCellIdsAndKeepsCellSetConsistent) {
+TEST(PolygonFiles, LegacyWritesIntegerCellIdsAndKeepsCellSetConsistent) {
     baysor_test::TempDir tmp("cov165_format");
     const baysor::MoleculeData data = make_consistency_data();
     const auto& assignment = kAssignment;
@@ -131,7 +131,7 @@ TEST(Cov165PolygonFormat, LegacyWritesIntegerCellIdsAndKeepsCellSetConsistent) {
     }
 }
 
-TEST(Cov165PolygonFormat, LegacyRejectsNonPositiveCellIds) {
+TEST(PolygonFiles, LegacyRejectsNonPositiveCellIds) {
     baysor_test::TempDir tmp("cov165_legacy_bad");
     EXPECT_THROW_MSG(baysor::save_polygons_geojson(baysor_test::triangle_polygon(0), tmp.file("bad.json"),
                                                    baysor::PolygonFormat::GeometryCollectionLegacy),
@@ -144,7 +144,7 @@ TEST(Cov165PolygonFormat, LegacyRejectsNonPositiveCellIds) {
 // handoff, the degenerate-cell fallback and the shared cell names.
 // ============================================================================
 
-TEST(Cov165Consistency, CsvAndPolygonsCellSetsMatchIn3D) {
+TEST(PolygonFiles, CsvAndPolygonsCellSetsMatchIn3D) {
     baysor_test::TempDir tmp("cov165_3d");
     baysor::MoleculeData data = make_consistency_data();
     // Give every molecule a per-cell z so the input is 3D; the collinear cell
@@ -171,7 +171,7 @@ TEST(Cov165Consistency, CsvAndPolygonsCellSetsMatchIn3D) {
     EXPECT_EQ(joined.size(), csv_cells.size());
 }
 
-TEST(Cov165Consistency, DegenerateCellGetsFallbackPolygon) {
+TEST(PolygonFiles, DegenerateCellGetsFallbackPolygon) {
     Eigen::MatrixXd pos(2, 5);
     pos << 100.0, 105.0, 110.0, 115.0, 120.0,
             0.0,   0.0,   0.0,   0.0,   0.0;
@@ -184,7 +184,7 @@ TEST(Cov165Consistency, DegenerateCellGetsFallbackPolygon) {
     EXPECT_GT(baysor::polygon_area(cell1->polygon), 0.0);
 }
 
-TEST(Cov165Consistency, PolygonFilesUseTheCsvCellNames) {
+TEST(PolygonFiles, PolygonFilesUseTheCsvCellNames) {
     // Two separated 2x2 squares: the files name them `cell_<id>`, the same as
     // the molecule table.
     baysor_test::TempDir tmp("cov165_names");
