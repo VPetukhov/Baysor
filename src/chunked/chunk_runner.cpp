@@ -325,13 +325,13 @@ std::vector<T> read_pod_file(const std::string& path, ScratchKind kind, std::int
     return in.get_vector<T>(static_cast<std::size_t>(n), what);
 }
 
-// A chunk has at most 2^31 - 1 rows (the width of the phase-1 files), so the
-// runner is narrow-index only.
-using IdxT = NarrowMoleculeIndex;
 using NcvHex = std::array<char, 7>;
 
 /// The chunk's rows in their processing order, the phase-1 core flags, the
 /// section's centres among the rows and the graph the segmentation uses.
+/// `IdxT` is the chunk's molecule-ID type (one rule on its core + halo rows,
+/// molecule_index.h); every step below runs at it.
+template <class IdxT>
 struct ChunkInputs {
     MoleculeData data;
     std::vector<std::uint8_t> core;
@@ -346,11 +346,12 @@ struct ChunkInputs {
 /// Step 1: the chunk's rows, its fitted confidence and the section's MRF labels
 /// (both in the store's order), the chunk's processing order, the section's
 /// centres among its rows and the graph built from the phase-1 edges.
-ChunkInputs load_chunk_inputs(const std::string& dir, const ChunkStore& store,
-                              const ChunkStoreChunk& chunk,
-                              const std::vector<SectionCentre>& centres,
-                              const GraphParams& graph_params, ChunkSegResult* result) {
-    ChunkInputs in;
+template <class IdxT>
+ChunkInputs<IdxT> load_chunk_inputs(const std::string& dir, const ChunkStore& store,
+                                    const ChunkStoreChunk& chunk,
+                                    const std::vector<SectionCentre>& centres,
+                                    const GraphParams& graph_params, ChunkSegResult* result) {
+    ChunkInputs<IdxT> in;
     in.data = store.load_chunk(chunk.id);
     const std::int64_t n = in.n();
     if (n <= 0) {
@@ -361,16 +362,12 @@ ChunkInputs load_chunk_inputs(const std::string& dir, const ChunkStore& store,
         throw std::runtime_error("chunk runner: chunk " + std::to_string(chunk.id) +
                                  " does not match the store's metadata");
     }
-    if (n > std::numeric_limits<std::int32_t>::max()) {
-        throw std::runtime_error("chunk runner: chunk " + std::to_string(chunk.id) +
-                                 " is too large for the phase-1 files");
-    }
     result->rows = n;
 
     // The phase-1 graph: the core flags and the unfiltered edges, in the
     // chunk's processing order. The edge arrays are moved (not copied), so a
     // 3D chunk's three edges per molecule exist once while the graph is built.
-    ChunkEdgeFile edge_file = load_chunk_edge_file(dir, chunk.id);
+    ChunkEdgeFile<IdxT> edge_file = load_chunk_edge_file<IdxT>(dir, chunk.id);
     if (edge_file.n_rows != n || edge_file.n_core != chunk.core_rows) {
         throw std::runtime_error("chunk runner: the .nbr file of chunk " +
                                  std::to_string(chunk.id) + " does not match the store");
@@ -444,8 +441,9 @@ ChunkInputs load_chunk_inputs(const std::string& dir, const ChunkStore& store,
 /// Step 2 (fast colours): average the gene coordinates over the chunk's graph
 /// with the section's calibrated number of rounds and write the core rows to
 /// `chunk-<id>.ncvavg` in the store's row order.
+template <class IdxT>
 void average_fast_colours(const std::string& dir, const ChunkStoreChunk& chunk,
-                          const NcvColorModel& model, const ChunkInputs& in, bool log,
+                          const NcvColorModel& model, const ChunkInputs<IdxT>& in, bool log,
                           bool one_chunk_log, ChunkSegResult* result) {
     const auto t0 = clock_type::now();
     const std::int64_t n = in.n();
@@ -500,8 +498,9 @@ void average_fast_colours(const std::string& dir, const ChunkStoreChunk& chunk,
 /// Step 2 (full colours): project the section's fixed model on the chunk's core
 /// molecules, a block of molecules at a time. With `plot`, also accumulate and
 /// write the per-gene sums of the report's whole-section manifold.
+template <class IdxT>
 std::vector<NcvHex> project_full_ncv(const std::string& dir, const ChunkStoreChunk& chunk,
-                                     const NcvColorModel& model, const ChunkInputs& in,
+                                     const NcvColorModel& model, const ChunkInputs<IdxT>& in,
                                      bool plot, double* seconds) {
     const auto t0 = clock_type::now();
     const std::int64_t n = in.n();
@@ -522,7 +521,7 @@ std::vector<NcvHex> project_full_ncv(const std::string& dir, const ChunkStoreChu
         gene_sums = Eigen::MatrixXd::Zero(model.n_components, n_genes);
         gene_molecules.assign(static_cast<std::size_t>(n_genes), 0);
     }
-    project_ncv_colors_streaming<NarrowMoleculeIndex>(
+    project_ncv_colors_streaming<IdxT>(
         model, pos, in.data.gene, n_genes, &core_ids,
         [&](std::int64_t first, const std::vector<std::uint32_t>& block) {
             for (std::size_t j = 0; j < block.size(); ++j) {
@@ -555,7 +554,9 @@ std::vector<NcvHex> project_full_ncv(const std::string& dir, const ChunkStoreChu
 /// Step 4: the `.seg` file: the cell table and one record per row. The cell
 /// centroid is summed in the same per-cell order as the one-chunk section's cell
 /// stats, so the stitch's home decisions are the one-chunk section's.
-void write_chunk_seg(const std::string& dir, const ChunkStoreChunk& chunk, const ChunkInputs& in,
+template <class IdxT>
+void write_chunk_seg(const std::string& dir, const ChunkStoreChunk& chunk,
+                     const ChunkInputs<IdxT>& in,
                      const SegmentationResult& seg, const std::vector<NcvHex>& ncv_colors,
                      std::uint64_t fingerprint, ChunkSegResult* result) {
     const std::int64_t n = in.n();
@@ -633,7 +634,7 @@ void write_chunk_seg(const std::string& dir, const ChunkStoreChunk& chunk, const
     result->seg_bytes = seg_file_bytes(meta);
 }
 
-template <int N>
+template <int N, class IdxT>
 ChunkSegResult segment_one(const std::string& dir, const ChunkStore& store,
                            const ChunkStoreChunk& chunk, const ChunkParamsInput& params,
                            const std::vector<SectionCentre>& centres,
@@ -660,7 +661,8 @@ ChunkSegResult segment_one(const std::string& dir, const ChunkStore& store,
     stage.emplace("segmentation", chunk.section, chunk.id,
                   chunk.core_rows + chunk.halo_rows);
     const auto t_load = clock_type::now();
-    ChunkInputs in = load_chunk_inputs(dir, store, chunk, centres, *params.params.graph, &result);
+    ChunkInputs<IdxT> in =
+        load_chunk_inputs<IdxT>(dir, store, chunk, centres, *params.params.graph, &result);
     const std::int64_t n = in.n();
     result.load_seconds = seconds_since(t_load);
     release_free_heap();
@@ -1035,15 +1037,16 @@ std::vector<ChunkSegResult> segment_chunks(const std::string& dir,
                          chunk.core_rows, chunk.halo_rows, params.n_cells,
                          has_labels ? "MRF cluster labels" : "no molecule clustering");
         }
-        ChunkSegResult result;
         const bool one_chunk_log = options.log && n_section_chunks == 1;
-        if (section.is_3d()) {
-            result = segment_one<3>(dir, store, chunk, params, section.section_centres(),
-                                    options, one_chunk_log, fingerprint);
-        } else {
-            result = segment_one<2>(dir, store, chunk, params, section.section_centres(),
-                                    options, one_chunk_log, fingerprint);
-        }
+        const ChunkSegResult result =
+            with_molecule_index(chunk.core_rows + chunk.halo_rows, [&](auto tag) {
+                using IdxT = typename decltype(tag)::type;
+                return section.is_3d()
+                    ? segment_one<3, IdxT>(dir, store, chunk, params, section.section_centres(),
+                                           options, one_chunk_log, fingerprint)
+                    : segment_one<2, IdxT>(dir, store, chunk, params, section.section_centres(),
+                                           options, one_chunk_log, fingerprint);
+            });
         if (options.log) {
             const std::int64_t peak = process_peak_rss_bytes();
             spdlog::info("Chunk {}/{}: {} cells, {} expected-count entries; {:.1f} s "

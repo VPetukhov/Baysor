@@ -96,21 +96,25 @@ std::string chunk_section_params_path(const std::string& dir, int section);
 /// order: the confidence adjacency (the one graph stage the run builds). The
 /// lengths are in the chunk's normalised units and `normalization_factor` is
 /// the divisor they refer to, so a reader applies the section's `GraphParams`
-/// with the same ratio the fits use.
+/// with the same ratio the fits use. `IdxT` is the chunk's molecule-ID type
+/// (molecule_index.h: one rule on the chunk's core + halo rows); the file was
+/// written at it.
+template <class IdxT>
 struct ChunkEdgeFile {
     std::int64_t n_rows = 0;
     std::int64_t n_core = 0;
     std::int64_t n_edges = 0;
     double normalization_factor = 1.0;
     std::vector<std::uint8_t> core;       ///< 1 = core, processing order
-    std::vector<std::int32_t> src;        ///< edge endpoints, processing order
-    std::vector<std::int32_t> dst;
+    std::vector<IdxT> src;                ///< edge endpoints, processing order
+    std::vector<IdxT> dst;
     std::vector<double> lengths;          ///< chunk-normalised edge lengths
 };
 
 /// Read one chunk's unfiltered graph (`ChunkEdgeFile`) from `chunk-<id>.nbr`.
 /// Throws on a missing or inconsistent file.
-ChunkEdgeFile load_chunk_edge_file(const std::string& dir, int chunk_id);
+template <class IdxT>
+ChunkEdgeFile<IdxT> load_chunk_edge_file(const std::string& dir, int chunk_id);
 
 /// A chunk's rows with its core flags and fitted confidence, in store order
 /// (default) or in phase-1 processing order.
@@ -119,18 +123,23 @@ struct ChunkProcessingRows {
     std::vector<std::uint8_t> core;
     std::vector<double> confidence;
 };
+/// `IdxT` is the chunk's molecule-ID type (the processing order's IDs).
+template <class IdxT>
 ChunkProcessingRows load_chunk_processing_rows(const ChunkStore& store,
                                                const std::string& dir, int chunk_id,
                                                bool processing_order = true);
 /// The `.nbr` row map of one chunk: the core flag and the store row of every
 /// row, both in the chunk's processing (spatial) order.
+template <class IdxT>
 struct ChunkProcessingRowOrder {
     std::vector<std::uint8_t> core;
-    std::vector<std::int32_t> store_row;
+    std::vector<IdxT> store_row;
 };
-ChunkProcessingRowOrder load_chunk_processing_row_order(const std::string& dir, int chunk_id,
-                                                        std::int64_t expected_rows,
-                                                        std::int64_t expected_core);
+template <class IdxT>
+ChunkProcessingRowOrder<IdxT> load_chunk_processing_row_order(const std::string& dir,
+                                                              int chunk_id,
+                                                              std::int64_t expected_rows,
+                                                              std::int64_t expected_core);
 std::vector<double> read_chunk_confidence(const std::string& dir, int chunk_id,
                                           std::int64_t n);
 

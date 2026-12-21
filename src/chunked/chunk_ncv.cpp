@@ -53,22 +53,21 @@ std::vector<std::int64_t> core_ids(const ChunkProcessingRows& rows) {
     return ids;
 }
 
-MoleculeGraph chunk_filtered_graph(const std::string& dir, int chunk_id,
-                                                        std::int64_t n,
-                                                        const GraphParams* graph_params) {
-    ChunkEdgeFile edge_file = load_chunk_edge_file(dir, chunk_id);
+template <class IdxT>
+MoleculeGraph chunk_filtered_graph(const std::string& dir, int chunk_id, std::int64_t n,
+                                   const GraphParams* graph_params) {
+    ChunkEdgeFile<IdxT> edge_file = load_chunk_edge_file<IdxT>(dir, chunk_id);
     if (edge_file.n_rows != n) {
         throw std::runtime_error("chunk ncv: the .nbr file of chunk " + std::to_string(chunk_id) +
                                  " does not match its rows");
     }
-    AdjacencyResult<NarrowMoleculeIndex> edges;
+    AdjacencyResult<IdxT> edges;
     edges.edge_src = std::move(edge_file.src);
     edges.edge_dst = std::move(edge_file.dst);
     edges.edge_dists = std::move(edge_file.lengths);
     edges.normalization_factor = edge_file.normalization_factor;
     filter_long_edges(edges, /*n_mads=*/2.0, graph_params, edges.normalization_factor, nullptr);
-    return build_molecule_graph_compact_from_edges<NarrowMoleculeIndex>(edges, n, graph_params,
-                                                                       nullptr);
+    return build_molecule_graph_compact_from_edges<IdxT>(edges, n, graph_params, nullptr);
 }
 
 /// The chunk's share of the section's calibration sample: evenly spaced core
@@ -172,8 +171,10 @@ ChunkNcvFitResult fit_chunk_ncv_model(const std::string& dir, int section,
         // The graph clustering's NCV model (one chunk): its basis anchors,
         // gene vectors and distance floor are the one-chunk section's colour basis.
         const auto t_basis = clock_type::now();
-        ChunkProcessingRows rows = load_chunk_processing_rows(store, dir, phase1.front().chunk_id,
-                                 /*processing_order=*/true);
+        ChunkProcessingRows rows = with_molecule_index(phase1.front().rows, [&](auto tag) {
+            return load_chunk_processing_rows<typename decltype(tag)::type>(
+                store, dir, phase1.front().chunk_id, /*processing_order=*/true);
+        });
         const std::int64_t n = rows.data.n_molecules();
         const std::size_t n_anchors = shared_basis->basis_ids.size();
         std::vector<double> anchor_conf(n_anchors);
@@ -236,75 +237,79 @@ ChunkNcvFitResult fit_chunk_ncv_model(const std::string& dir, int section,
     for (std::size_t ci = 0; ci < phase1.size(); ++ci) {
         const auto& info = phase1[ci];
         const bool calibrate = options.fast && calibration_selected[ci] != 0;
-        ChunkProcessingRows rows = load_chunk_processing_rows(store, dir, info.chunk_id, /*processing_order=*/true);
-        std::vector<std::int64_t> ids = core_ids(rows);
-        const std::int64_t floor_want = std::max<std::int64_t>(
-            0, static_cast<std::int64_t>(std::llround(
-                   static_cast<double>(kNcvFloorSample) * static_cast<double>(ids.size()) /
-                   static_cast<double>(n_core))));
-        std::vector<std::int64_t> floor_sample;
-        if (floor_want > 0) {
-            for (std::int64_t p : even_sample_ids(static_cast<std::int64_t>(ids.size()), floor_want)) {
-                floor_sample.push_back(ids[static_cast<std::size_t>(p)]);
+        with_molecule_index(info.rows, [&](auto tag) {
+            using IdxT = typename decltype(tag)::type;
+            ChunkProcessingRows rows = load_chunk_processing_rows<IdxT>(
+                store, dir, info.chunk_id, /*processing_order=*/true);
+            std::vector<std::int64_t> ids = core_ids(rows);
+            const std::int64_t floor_want = std::max<std::int64_t>(
+                0, static_cast<std::int64_t>(std::llround(
+                       static_cast<double>(kNcvFloorSample) * static_cast<double>(ids.size()) /
+                       static_cast<double>(n_core))));
+            std::vector<std::int64_t> floor_sample;
+            if (floor_want > 0) {
+                for (std::int64_t p : even_sample_ids(static_cast<std::int64_t>(ids.size()), floor_want)) {
+                    floor_sample.push_back(ids[static_cast<std::size_t>(p)]);
+                }
             }
-        }
-        const std::vector<std::int64_t> cal_sample =
-            calibrate && !ids.empty() ? calibration_sample(ids, calibration_core) : kNoIds;
-        if (!shared_fast && !floor_sample.empty()) {
-            const Eigen::MatrixXd pos = rows.data.position_matrix();
-            for (double d : closest_nonzero_distances<NarrowMoleculeIndex>(pos, floor_sample)) {
-                pooled_floor_distances.push_back(d);
-            }
-        }
-        for (std::int64_t i : ids) {
-            const std::size_t k = static_cast<std::size_t>(i);
-            const int gene = rows.data.gene[k];
-            if (gene >= 1 && gene <= n_genes) ++gene_counts[static_cast<std::size_t>(gene - 1)];
-            const double c = rows.confidence[k];
-            const double x = rows.data.x[k];
-            const double y = rows.data.y[k];
-            for (std::size_t t = 0; t < kNcvConfidenceLadder.size(); ++t) {
-                if (c < kNcvConfidenceLadder[t]) continue;
-                ++counts[t];
-                boxes[t][0] = std::min(boxes[t][0], x);
-                boxes[t][1] = std::max(boxes[t][1], x);
-                boxes[t][2] = std::min(boxes[t][2], y);
-                boxes[t][3] = std::max(boxes[t][3], y);
-            }
-        }
-        if (calibrate && !ids.empty()) {
-            const auto t_cal = clock_type::now();
-            if (one_chunk_log)
-                spdlog::info("NCV colours (fast): building the molecule graph...");
-            const MoleculeGraph graph =
-                chunk_filtered_graph(dir, info.chunk_id, rows.data.n_molecules(), options.graph);
-            if (one_chunk_log)
-                spdlog::info("NCV colours (fast): calibrating the number of averaging rounds...");
-            // A one-chunk section's calibration sample is the whole curve, so its
-            // target spread is known before the rounds and they stop at it
-            // (the one-chunk section's stop); a cut section adds the chunks' per-round
-            // sums, so every chunk runs all the rounds.
-            double stop_at = -1.0;
-            if (one_chunk) {
-                const double floor = shared_fast
-                    ? shared_basis->distance_floor
-                    : median_closest_nonzero_distances(pooled_floor_distances);
+            const std::vector<std::int64_t> cal_sample =
+                calibrate && !ids.empty() ? calibration_sample(ids, calibration_core) : kNoIds;
+            if (!shared_fast && !floor_sample.empty()) {
                 const Eigen::MatrixXd pos = rows.data.position_matrix();
-                const double target_sum =
-                    fast_ncv_target_spread_sum<NarrowMoleculeIndex>(pos, cal_sample, spatial_k, floor);
-                curve.target_sum += target_sum;
-                stop_at = target_sum / static_cast<double>(cal_sample.size());
+                for (double d : closest_nonzero_distances<IdxT>(pos, floor_sample)) {
+                    pooled_floor_distances.push_back(d);
+                }
             }
-            static const std::vector<double> kNoZ;
-            accumulate_fast_ncv_calibration(
-                graph, rows.data.x, rows.data.y, rows.data.is_3d() ? rows.data.z : kNoZ,
-                cal_sample, curve, kFastNcvMaxRounds, stop_at);
-            ++calibration_chunks;
-            calibration_seconds += seconds_since(t_cal);
-            // The graph and the rounds' moment buffers of this chunk are gone:
-            // hand their pages back, as a stage boundary between chunks would.
-            release_free_heap();
-        }
+            for (std::int64_t i : ids) {
+                const std::size_t k = static_cast<std::size_t>(i);
+                const int gene = rows.data.gene[k];
+                if (gene >= 1 && gene <= n_genes) ++gene_counts[static_cast<std::size_t>(gene - 1)];
+                const double c = rows.confidence[k];
+                const double x = rows.data.x[k];
+                const double y = rows.data.y[k];
+                for (std::size_t t = 0; t < kNcvConfidenceLadder.size(); ++t) {
+                    if (c < kNcvConfidenceLadder[t]) continue;
+                    ++counts[t];
+                    boxes[t][0] = std::min(boxes[t][0], x);
+                    boxes[t][1] = std::max(boxes[t][1], x);
+                    boxes[t][2] = std::min(boxes[t][2], y);
+                    boxes[t][3] = std::max(boxes[t][3], y);
+                }
+            }
+            if (calibrate && !ids.empty()) {
+                const auto t_cal = clock_type::now();
+                if (one_chunk_log)
+                    spdlog::info("NCV colours (fast): building the molecule graph...");
+                const MoleculeGraph graph =
+                    chunk_filtered_graph<IdxT>(dir, info.chunk_id, rows.data.n_molecules(), options.graph);
+                if (one_chunk_log)
+                    spdlog::info("NCV colours (fast): calibrating the number of averaging rounds...");
+                // A one-chunk section's calibration sample is the whole curve, so its
+                // target spread is known before the rounds and they stop at it
+                // (the one-chunk section's stop); a cut section adds the chunks' per-round
+                // sums, so every chunk runs all the rounds.
+                double stop_at = -1.0;
+                if (one_chunk) {
+                    const double floor = shared_fast
+                        ? shared_basis->distance_floor
+                        : median_closest_nonzero_distances(pooled_floor_distances);
+                    const Eigen::MatrixXd pos = rows.data.position_matrix();
+                    const double target_sum =
+                        fast_ncv_target_spread_sum<IdxT>(pos, cal_sample, spatial_k, floor);
+                    curve.target_sum += target_sum;
+                    stop_at = target_sum / static_cast<double>(cal_sample.size());
+                }
+                static const std::vector<double> kNoZ;
+                accumulate_fast_ncv_calibration(
+                    graph, rows.data.x, rows.data.y, rows.data.is_3d() ? rows.data.z : kNoZ,
+                    cal_sample, curve, kFastNcvMaxRounds, stop_at);
+                ++calibration_chunks;
+                calibration_seconds += seconds_since(t_cal);
+                // The graph and the rounds' moment buffers of this chunk are gone:
+                // hand their pages back, as a stage boundary between chunks would.
+                release_free_heap();
+            }
+        });
     }
     const double distance_floor = shared_fast
         ? shared_basis->distance_floor
@@ -465,77 +470,81 @@ ChunkNcvFitResult fit_chunk_ncv_model(const std::string& dir, int section,
 
     for (std::size_t ci = 0; ci < phase1.size(); ++ci) {
         const auto& info = phase1[ci];
-        ChunkProcessingRows rows = load_chunk_processing_rows(store, dir, info.chunk_id, /*processing_order=*/true);
-        const Eigen::MatrixXd pos = rows.data.position_matrix();
-        std::vector<std::int64_t> ids = core_ids(rows);
-        if (!one_chunk && options.fast && calibration_selected[ci] != 0 && !ids.empty()) {
-            curve.target_sum += fast_ncv_target_spread_sum<NarrowMoleculeIndex>(
-                pos, calibration_sample(ids, calibration_core), spatial_k, distance_floor);
-        }
-        std::vector<std::int64_t> local_ids;
-        std::vector<std::size_t> global_ids;
-        for (std::int64_t i : ids) {
-            const std::size_t k = static_cast<std::size_t>(i);
-            const NcvAnchorCandidate c = make_ncv_anchor_candidate(
-                rows.data.input_row[k], rows.data.x[k], rows.data.y[k],
-                rows.data.z.empty() ? 0.0 : rows.data.z[k], rows.data.gene[k]);
-            const std::size_t anchor = anchor_of(c);
-            if (anchor == n_anchors) continue;
-            local_ids.push_back(i);
-            global_ids.push_back(anchor);
-            if (!options.fast) anchor_confidence[anchor] = rows.confidence[k];
-            if (one_chunk) one_chunk_anchor_rows[anchor] = i;
-        }
-        if (local_ids.empty()) continue;
-
-        if (one_chunk &&
-            std::none_of(one_chunk_anchor_rows.begin(), one_chunk_anchor_rows.end(),
-                         [](std::int64_t id) { return id < 0; })) {
-            // The rows are mapped: the sorted candidates and their confidence
-            // vector are not read again by the fast fit, so drop them before
-            // the neighbourhood matrix's 32 MiB query block.
-            if (options.fast) {
-                std::vector<NcvAnchorCandidate>().swap(anchors);
-                std::vector<double>().swap(anchor_confidence);
-                // Only the genes and positions are read by the matrix builder;
-                // the row copies (3D z, confidence, input rows, ids) are not.
-                std::vector<std::int64_t>().swap(local_ids);
-                std::vector<std::size_t>().swap(global_ids);
-                std::vector<std::int64_t>().swap(ids);
-                std::vector<double>().swap(rows.confidence);
-                std::vector<std::uint8_t>().swap(rows.core);
-                std::vector<double>().swap(rows.data.x);
-                std::vector<double>().swap(rows.data.y);
-                std::vector<double>().swap(rows.data.z);
-                std::vector<double>().swap(rows.data.confidence);
-                std::vector<int>().swap(rows.data.cluster);
-                std::vector<int>().swap(rows.data.prior_segmentation);
-                std::vector<std::uint64_t>().swap(rows.data.source_transcript_id);
-                std::vector<std::int64_t>().swap(rows.data.input_row);
+        with_molecule_index(info.rows, [&](auto tag) {
+            using IdxT = typename decltype(tag)::type;
+            ChunkProcessingRows rows = load_chunk_processing_rows<IdxT>(
+                store, dir, info.chunk_id, /*processing_order=*/true);
+            const Eigen::MatrixXd pos = rows.data.position_matrix();
+            std::vector<std::int64_t> ids = core_ids(rows);
+            if (!one_chunk && options.fast && calibration_selected[ci] != 0 && !ids.empty()) {
+                curve.target_sum += fast_ncv_target_spread_sum<IdxT>(
+                    pos, calibration_sample(ids, calibration_core), spatial_k, distance_floor);
             }
-            one_chunk_anchor_cm = neighborhood_count_matrix_subset(
-                pos, rows.data.gene, one_chunk_anchor_rows, spatial_k, n_genes, distance_floor);
-            for (int col = 0; col < one_chunk_anchor_cm.outerSize(); ++col) {
-                for (Eigen::SparseMatrix<float>::InnerIterator it(one_chunk_anchor_cm, col); it; ++it) {
-                    it.valueRef() = ncv_log_transform(it.value());
+            std::vector<std::int64_t> local_ids;
+            std::vector<std::size_t> global_ids;
+            for (std::int64_t i : ids) {
+                const std::size_t k = static_cast<std::size_t>(i);
+                const NcvAnchorCandidate c = make_ncv_anchor_candidate(
+                    rows.data.input_row[k], rows.data.x[k], rows.data.y[k],
+                    rows.data.z.empty() ? 0.0 : rows.data.z[k], rows.data.gene[k]);
+                const std::size_t anchor = anchor_of(c);
+                if (anchor == n_anchors) continue;
+                local_ids.push_back(i);
+                global_ids.push_back(anchor);
+                if (!options.fast) anchor_confidence[anchor] = rows.confidence[k];
+                if (one_chunk) one_chunk_anchor_rows[anchor] = i;
+            }
+            if (local_ids.empty()) return;
+
+            if (one_chunk &&
+                std::none_of(one_chunk_anchor_rows.begin(), one_chunk_anchor_rows.end(),
+                             [](std::int64_t id) { return id < 0; })) {
+                // The rows are mapped: the sorted candidates and their confidence
+                // vector are not read again by the fast fit, so drop them before
+                // the neighbourhood matrix's 32 MiB query block.
+                if (options.fast) {
+                    std::vector<NcvAnchorCandidate>().swap(anchors);
+                    std::vector<double>().swap(anchor_confidence);
+                    // Only the genes and positions are read by the matrix builder;
+                    // the row copies (3D z, confidence, input rows, ids) are not.
+                    std::vector<std::int64_t>().swap(local_ids);
+                    std::vector<std::size_t>().swap(global_ids);
+                    std::vector<std::int64_t>().swap(ids);
+                    std::vector<double>().swap(rows.confidence);
+                    std::vector<std::uint8_t>().swap(rows.core);
+                    std::vector<double>().swap(rows.data.x);
+                    std::vector<double>().swap(rows.data.y);
+                    std::vector<double>().swap(rows.data.z);
+                    std::vector<double>().swap(rows.data.confidence);
+                    std::vector<int>().swap(rows.data.cluster);
+                    std::vector<int>().swap(rows.data.prior_segmentation);
+                    std::vector<std::uint64_t>().swap(rows.data.source_transcript_id);
+                    std::vector<std::int64_t>().swap(rows.data.input_row);
+                }
+                one_chunk_anchor_cm = neighborhood_count_matrix_subset<IdxT>(
+                    pos, rows.data.gene, one_chunk_anchor_rows, spatial_k, n_genes, distance_floor);
+                for (int col = 0; col < one_chunk_anchor_cm.outerSize(); ++col) {
+                    for (Eigen::SparseMatrix<float>::InnerIterator it(one_chunk_anchor_cm, col); it; ++it) {
+                        it.valueRef() = ncv_log_transform(it.value());
+                    }
+                }
+                if (options.fast)
+                    std::vector<std::int64_t>().swap(one_chunk_anchor_rows);
+                return;
+            }
+            column_genes.resize(n_anchors);
+            column_values.resize(n_anchors);
+            Eigen::SparseMatrix<float> anchor_cm = neighborhood_count_matrix_subset<IdxT>(
+                pos, rows.data.gene, local_ids, spatial_k, n_genes, distance_floor
+            );
+            for (int col = 0; col < anchor_cm.outerSize(); ++col) {
+                const std::size_t global = global_ids[static_cast<std::size_t>(col)];
+                for (Eigen::SparseMatrix<float>::InnerIterator it(anchor_cm, col); it; ++it) {
+                    column_genes[global].push_back(static_cast<int>(it.row()));
+                    column_values[global].push_back(ncv_log_transform(it.value()));
                 }
             }
-            if (options.fast)
-                std::vector<std::int64_t>().swap(one_chunk_anchor_rows);
-            continue;
-        }
-        column_genes.resize(n_anchors);
-        column_values.resize(n_anchors);
-        Eigen::SparseMatrix<float> anchor_cm = neighborhood_count_matrix_subset(
-            pos, rows.data.gene, local_ids, spatial_k, n_genes, distance_floor
-        );
-        for (int col = 0; col < anchor_cm.outerSize(); ++col) {
-            const std::size_t global = global_ids[static_cast<std::size_t>(col)];
-            for (Eigen::SparseMatrix<float>::InnerIterator it(anchor_cm, col); it; ++it) {
-                column_genes[global].push_back(static_cast<int>(it.row()));
-                column_values[global].push_back(ncv_log_transform(it.value()));
-            }
-        }
+        });
     }
 
     std::int64_t nnz = 0;
@@ -674,20 +683,21 @@ Eigen::MatrixXf read_chunk_ncv_average(const std::string& dir, int chunk_id,
     return out;
 }
 
+template <class IdxT>
 std::vector<std::int64_t> one_chunk_lab_sample_columns(
     std::int64_t core_rows, std::int64_t sample_rows,
-    const std::vector<std::uint8_t>& core, const std::vector<std::int32_t>& store_row) {
+    const std::vector<std::uint8_t>& core, const std::vector<IdxT>& store_row) {
     if (core_rows < 0 || sample_rows < 0 || sample_rows > core_rows ||
         core.size() != store_row.size()) {
         throw std::invalid_argument("chunk ncv: invalid one-chunk Lab-map sample arguments");
     }
     const std::int64_t n_rows = static_cast<std::int64_t>(core.size());
-    std::vector<std::int32_t> core_store_rows;
+    std::vector<IdxT> core_store_rows;
     core_store_rows.reserve(static_cast<std::size_t>(core_rows));
-    std::vector<int> column_of_store(static_cast<std::size_t>(n_rows), -1);
+    std::vector<IdxT> column_of_store(static_cast<std::size_t>(n_rows), -1);
     for (std::int64_t i = 0; i < n_rows; ++i) {
         if (!core[static_cast<std::size_t>(i)]) continue;
-        const int row = store_row[static_cast<std::size_t>(i)];
+        const IdxT row = store_row[static_cast<std::size_t>(i)];
         if (row < 0 || row >= n_rows || column_of_store[static_cast<std::size_t>(row)] >= 0) {
             throw std::runtime_error("chunk ncv: the chunk's store rows are not a core-row map");
         }
@@ -697,21 +707,28 @@ std::vector<std::int64_t> one_chunk_lab_sample_columns(
     if (static_cast<std::int64_t>(core_store_rows.size()) != core_rows) {
         throw std::runtime_error("chunk ncv: the chunk's core-row map has the wrong size");
     }
-    std::vector<std::int32_t> sorted_rows = core_store_rows;
+    std::vector<IdxT> sorted_rows = core_store_rows;
     std::sort(sorted_rows.begin(), sorted_rows.end());
     for (std::int64_t c = 0; c < core_rows; ++c) {
         column_of_store[static_cast<std::size_t>(sorted_rows[static_cast<std::size_t>(c)])] =
-            static_cast<int>(c);
+            static_cast<IdxT>(c);
     }
     const std::vector<std::int64_t> positions = even_sample_ids(core_rows, sample_rows);
     std::vector<std::int64_t> columns;
     columns.reserve(positions.size());
     for (std::int64_t position : positions) {
-        const std::int32_t row = core_store_rows[static_cast<std::size_t>(position)];
+        const IdxT row = core_store_rows[static_cast<std::size_t>(position)];
         columns.push_back(column_of_store[static_cast<std::size_t>(row)]);
     }
     return columns;
 }
+
+template std::vector<std::int64_t> one_chunk_lab_sample_columns<NarrowMoleculeIndex>(
+    std::int64_t, std::int64_t, const std::vector<std::uint8_t>&,
+    const std::vector<NarrowMoleculeIndex>&);
+template std::vector<std::int64_t> one_chunk_lab_sample_columns<WideMoleculeIndex>(
+    std::int64_t, std::int64_t, const std::vector<std::uint8_t>&,
+    const std::vector<WideMoleculeIndex>&);
 
 ChunkNcvColorsResult apply_chunk_ncv_colors(const std::string& dir, int section,
                                               const NcvColorModel& model, bool log) {
@@ -760,10 +777,14 @@ ChunkNcvColorsResult apply_chunk_ncv_colors(const std::string& dir, int section,
     // store-order sample.
     if (chunks.size() == 1 && store.meta().sections.size() == 1) {
         const ChunkStoreChunk& chunk = chunks.front();
-        const ChunkProcessingRowOrder order = load_chunk_processing_row_order(
-            dir, chunk.id, chunk.core_rows + chunk.halo_rows, chunk.core_rows);
-        const std::vector<std::int64_t> columns = one_chunk_lab_sample_columns(
-            result.core_rows, result.sample_rows, order.core, order.store_row);
+        const std::int64_t rows = chunk.core_rows + chunk.halo_rows;
+        const std::vector<std::int64_t> columns = with_molecule_index(rows, [&](auto tag) {
+            using IdxT = typename decltype(tag)::type;
+            const ChunkProcessingRowOrder<IdxT> order =
+                load_chunk_processing_row_order<IdxT>(dir, chunk.id, rows, chunk.core_rows);
+            return one_chunk_lab_sample_columns(result.core_rows, result.sample_rows,
+                                                order.core, order.store_row);
+        });
         const Eigen::MatrixXf averaged =
             read_chunk_ncv_average(dir, chunk.id, segments[0].n_core);
         if (static_cast<std::int64_t>(averaged.cols()) != result.core_rows) {

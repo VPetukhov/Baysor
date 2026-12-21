@@ -407,12 +407,12 @@ if(BAYSOR_WITH_TESTS)
     add_test(NAME baysor_cli_tests COMMAND baysor_tests --gtest_filter=${BAYSOR_CLI_TESTS})
     set_tests_properties(baysor_cli_tests PROPERTIES TIMEOUT 900 LABELS cli
         ENVIRONMENT "TMPDIR=${CMAKE_BINARY_DIR}/test-tmp")
-    # E-30 / TRUN-OD-4: the resume matrix and the BMM loop tests run a second
-    # time with 64-bit molecule indices (the wide instantiations, the test
-    # part of D-3). `run_cli` passes the environment on to the `baysor` child.
-    add_test(NAME baysor_resume_wide
-        COMMAND baysor_tests --gtest_filter=CliResume.*:CliPreview.*:NcvFastCli.Preview*)
-    set_tests_properties(baysor_resume_wide PROPERTIES TIMEOUT 900
+    # OD-1: the whole suite runs a second time with 64-bit molecule IDs (every
+    # chunk, and the polygon partition, take the wide instantiation that a
+    # chunk above 2^31 - 1 rows runs). `run_cli` passes the environment on to
+    # the `baysor` child. `ctest -LE wide` skips it.
+    add_test(NAME baysor_tests_wide COMMAND baysor_tests)
+    set_tests_properties(baysor_tests_wide PROPERTIES TIMEOUT 1800 LABELS wide
         ENVIRONMENT "TMPDIR=${CMAKE_BINARY_DIR}/test-tmp;BAYSOR_FORCE_WIDE_INDICES=1")
 endif()
 

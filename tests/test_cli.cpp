@@ -16,6 +16,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <random>
 #include <set>
 #include <string>
@@ -620,6 +621,58 @@ TEST(CliRun, ImagePriorNoClusteringTsvWithoutPolygons) {
     const std::string dump = read_text_file(out / "segmentation_params.dump.toml");
     EXPECT_EQ(toml_value(dump, "type"), "\"image\"") << dump;
     EXPECT_GT(std::stod(toml_value(dump, "scale")), 0.0) << dump;
+}
+
+// The molecule-ID width is chosen per chunk by its size (OD-1): every chunk of
+// these runs fits 32-bit IDs, and BAYSOR_FORCE_WIDE_INDICES=1 runs the same
+// chunks through the 64-bit instantiation of the whole chunk line (phase 1,
+// the fits, the segmentation, the polygons and the outputs). Every output is
+// the narrow run's; only the log names the forced width.
+TEST(CliRun, WideMoleculeIdsGiveTheNarrowOutputs) {
+    TempDir tmp("run_wide_ids");
+    const std::string csv2d = write_cells_csv(tmp, "mols.csv", 3, 3);
+    const std::string csv3d = write_cells_csv(tmp, "mols3d.csv", 3, 3, 40, /*with_z=*/true);
+    // A 20 x 12-cell checkerboard (7,200 molecules) in chunks of 2,500.
+    const std::string field = baysor_test::write_checkerboard_field(tmp, "field.csv");
+    const std::string chunked = tmp.write("chunks.toml", "[chunks]\nmolecules = 2500\n");
+    struct Case {
+        const char* name;
+        std::function<std::string(const fs::path&)> args;
+    };
+    const Case cases[] = {
+        {"one chunk, MRF clusters, fast NCV",
+         [&](const fs::path& out) { return resume_run_args(csv2d, out, " -p", 2); }},
+        {"one chunk 3D",
+         [&](const fs::path& out) { return resume_run_args(csv3d, out, " -p", 2); }},
+        {"several chunks",
+         [&](const fs::path& out) {
+             // TSV counts: Loom (HDF5) files differ in their header timestamps.
+             return "run '" + field + "' -m 10 -s 4 --iters 10 -t 2 -p --count-matrix-format "
+                    "tsv -c '" + chunked + "' -o '" + out.string() + "'";
+         }},
+        {"graph clustering, full NCV",
+         [&](const fs::path& out) {
+             return resume_run_args(csv2d, out,
+                                    " --cluster-method louvain --ncv-method full -p", 2);
+         }},
+    };
+    for (const Case& c : cases) {
+        SCOPED_TRACE(c.name);
+        const fs::path narrow = tmp.path / (std::string("narrow-") + c.name);
+        const fs::path wide = tmp.path / (std::string("wide-") + c.name);
+        const auto rn = run_cli(tmp, c.args(narrow), "BAYSOR_FORCE_WIDE_INDICES=0");
+        ASSERT_EQ(rn.exit_code, 0) << rn.all();
+        const auto rw = run_cli(tmp, c.args(wide), "BAYSOR_FORCE_WIDE_INDICES=1");
+        ASSERT_EQ(rw.exit_code, 0) << rw.all();
+        EXPECT_EQ(rn.all().find("64-bit molecule IDs"), std::string::npos) << rn.all();
+        EXPECT_NE(rw.all().find("64-bit molecule IDs forced by BAYSOR_FORCE_WIDE_INDICES"),
+                  std::string::npos) << rw.all();
+        baysor_test::expect_same_outputs(narrow, wide);
+    }
+    // The several-chunks case is cut (the chunk line's cut-section fits ran).
+    const auto info = nlohmann::json::parse(
+        read_text_file(tmp.path / "wide-several chunks" / "run_info.json"));
+    EXPECT_GE(info["chunks"]["sections"][0]["chunks"].size(), 2u);
 }
 
 TEST(CliRun, ZeroCellsGuardStopsBeforeOutputs) {

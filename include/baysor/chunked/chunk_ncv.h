@@ -95,10 +95,11 @@ void write_chunk_ncv_average(const std::string& dir, int chunk_id,
 /// Columns of a one-chunk section's averaged coordinates (`chunk-<id>.ncvavg`,
 /// store row order) that make the fast Lab-map sample, in the one-chunk section's
 /// processing (spatial) order. `core` and `store_row` are the chunk's `.nbr`
-/// row maps in processing order.
+/// row maps in processing order, at the chunk's molecule-ID width.
+template <class IdxT>
 std::vector<std::int64_t> one_chunk_lab_sample_columns(
     std::int64_t core_rows, std::int64_t sample_rows,
-    const std::vector<std::uint8_t>& core, const std::vector<std::int32_t>& store_row);
+    const std::vector<std::uint8_t>& core, const std::vector<IdxT>& store_row);
 
 /// What the section-wide colour stage of one section measured. The Lab map is
 /// fitted on a deterministic sample of the section's core rows (at most

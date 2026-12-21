@@ -68,7 +68,10 @@ The test suite is GTest-based and lives in `tests/`. Build and run it with:
 ```
 
 `--test` runs `ctest` in the build directory. Please run the suite before
-submitting changes; do not weaken tests to make them pass.
+submitting changes; do not weaken tests to make them pass. `ctest` also runs
+the whole suite a second time with `BAYSOR_FORCE_WIDE_INDICES=1` (the 64-bit
+molecule IDs a chunk above 2^31 - 1 rows runs): `ctest -L wide` runs only that
+pass, `ctest -LE wide` skips it.
 
 ### Test-only switches
 
@@ -87,8 +90,10 @@ benchmarks. They are not a supported interface; they can change at any time:
   `BAYSOR_TEST=interrupt_at=chunk:2,fail_at=ncv`. `seed=<n>` adds n to every
   seed of the run's random streams (the global stream, the E-step streams, the
   ICA start): replicates of a benchmark run with one binary.
-- `BAYSOR_FORCE_WIDE_INDICES=1` runs with 64-bit molecule IDs below the size
-  that switches to them (see [Resources](resources.md#molecule-and-edge-limits)).
+- `BAYSOR_FORCE_WIDE_INDICES=1` runs every chunk, and every polygon
+  partition, with 64-bit molecule IDs below the size that switches to them (see
+  [Resources](resources.md#molecule-and-edge-limits)); the plan, the memory
+  predictions and the outputs do not change, the log names the forced width.
 - `BAYSOR_CHUNK_MEM_TRACE=1` prints the per-stage memory trace of a chunked
   run (see [Resources](resources.md#chunks)).
 - `BAYSOR_POOL_SPIN_US` is the spin time of an idle thread-pool worker in

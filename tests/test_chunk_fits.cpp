@@ -179,23 +179,33 @@ std::vector<double> read_conf(const std::string& path, std::size_t n) {
     return in.get_vector<double>(n, "confidence");
 }
 
-/// The store row of every processing-order row, from the `.nbr` header.
-std::vector<std::int32_t> read_store_rows(const std::string& path, std::size_t n) {
+/// The store row of every processing-order row, from the `.nbr` header (at
+/// the file's molecule-ID width: 4 or 8 bytes).
+std::vector<std::int64_t> read_store_rows(const std::string& path, std::size_t n) {
     std::ifstream in(path, std::ios::binary);
     ScratchPrefix prefix{};
     in.read(reinterpret_cast<char*>(&prefix), sizeof(prefix));
     EXPECT_TRUE(in.good()) << path;
     EXPECT_EQ(std::memcmp(prefix.magic, "BAYSORNBR", 9), 0);
     EXPECT_EQ(prefix.version, kScratchVersion);
-    std::array<std::int64_t, 13> header{};
+    std::array<std::int64_t, 14> header{};
     in.read(reinterpret_cast<char*>(header.data()),
             static_cast<std::streamsize>(sizeof(header)));
     EXPECT_TRUE(in.good()) << path;
-    const std::int64_t row_offset = header[12];
-    std::vector<std::int32_t> out(n);
+    const std::int64_t id_bytes = header[1];
+    EXPECT_TRUE(id_bytes == 4 || id_bytes == 8) << path;
+    const std::int64_t row_offset = header[13];
+    std::vector<std::int64_t> out(n);
     in.seekg(row_offset);
-    in.read(reinterpret_cast<char*>(out.data()),
-            static_cast<std::streamsize>(sizeof(std::int32_t) * n));
+    for (std::size_t i = 0; i < n; ++i) {
+        if (id_bytes == 8) {
+            in.read(reinterpret_cast<char*>(&out[i]), 8);
+        } else {
+            std::int32_t row = 0;
+            in.read(reinterpret_cast<char*>(&row), 4);
+            out[i] = row;
+        }
+    }
     EXPECT_TRUE(in.good()) << path;
     return out;
 }
@@ -773,7 +783,11 @@ TEST(ChunkFits, IsolatedMoleculesGetTheInMemorysDistance) {
     ChunkStore store(fixture.store);
     std::int64_t checked = 0;
     for (const auto& chunk : fit.chunks) {
-        const ChunkEdgeFile edges = load_chunk_edge_file(fixture.store, chunk.chunk_id);
+        // The phase-1 file at the chunk's molecule-ID width.
+        const std::vector<std::uint8_t> core = with_molecule_index(chunk.rows, [&](auto tag) {
+            return load_chunk_edge_file<typename decltype(tag)::type>(fixture.store,
+                                                                      chunk.chunk_id).core;
+        });
         const MoleculeData data = store.load_chunk(chunk.chunk_id);
         // The .nbr distances, in the chunk's processing order.
         const std::vector<NarrowMoleculeIndex> order = spatial_molecule_order<NarrowMoleculeIndex>(data);
@@ -782,7 +796,7 @@ TEST(ChunkFits, IsolatedMoleculesGetTheInMemorysDistance) {
         const std::vector<double> distances = chunk_phase1_distances(fixture.store, chunk.chunk_id);
         ASSERT_EQ(distances.size(), rows.size());
         for (std::size_t i = 0; i < rows.size(); ++i) {
-            if (!edges.core[i]) continue;
+            if (!core[i]) continue;
             const double expected = mono_by_row.at(rows[i]);
             EXPECT_EQ(std::memcmp(&distances[i], &expected, sizeof(double)), 0)
                 << "chunk " << chunk.chunk_id << " row " << rows[i] << ": " << distances[i]
@@ -1028,7 +1042,7 @@ TEST(MrfChunks, MrfInputStoresTheExactGenesAndConfidences) {
         // The file is in the chunk's processing order; the store and the
         // confidence are in the store's row order, so the comparison goes
         // through the `.nbr`'s store-row map.
-        const std::vector<std::int32_t> store_row =
+        const std::vector<std::int64_t> store_row =
             read_store_rows(chunk_nbr_path(fixture.store, info.chunk_id),
                             static_cast<std::size_t>(n_rows));
         for (std::int64_t i = 0; i < n_rows; ++i) {
@@ -1462,14 +1476,15 @@ void write_nbr_quantiles(const std::string& dir, const std::vector<double>& dist
     const std::int64_t n = static_cast<std::int64_t>(distances.size());
     const std::int64_t e = static_cast<std::int64_t>(lengths.size());
     const std::string path = chunk_nbr_path(dir, 1);
-    constexpr std::int64_t header_bytes = 16 + 13 * 8;
-    std::array<std::int64_t, 13> header{};
+    constexpr std::int64_t header_bytes = 16 + 14 * 8;
+    std::array<std::int64_t, 14> header{};
     header[0] = 1;       // chunk_id
-    header[1] = n;       // n_rows
-    header[2] = n;       // n_core
-    header[3] = e;       // n_edges
+    header[1] = 4;       // id_bytes
+    header[2] = n;       // n_rows
+    header[3] = n;       // n_core
+    header[4] = e;       // n_edges
     double factor = 1.0;
-    std::memcpy(&header[4], &factor, sizeof(factor));
+    std::memcpy(&header[5], &factor, sizeof(factor));
     const std::int64_t distance_offset = header_bytes;
     const std::int64_t core_offset = distance_offset + n * 8;
     const std::int64_t prior_offset = core_offset + n;
@@ -1480,7 +1495,7 @@ void write_nbr_quantiles(const std::string& dir, const std::vector<double>& dist
     const std::int64_t row_offset = counted_offset + e;
     const std::int64_t offsets[] = {distance_offset, core_offset, prior_offset, src_offset,
                                     dst_offset, length_offset, counted_offset, row_offset};
-    for (int i = 0; i < 8; ++i) header[static_cast<std::size_t>(5 + i)] = offsets[i];
+    for (int i = 0; i < 8; ++i) header[static_cast<std::size_t>(6 + i)] = offsets[i];
 
     ScratchWriter out(path, std::size_t{1} << 20);
     out.prefix(ScratchKind::ChunkNbr);

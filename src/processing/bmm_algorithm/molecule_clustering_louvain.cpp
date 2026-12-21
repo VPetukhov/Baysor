@@ -732,6 +732,7 @@ std::vector<int> leiden_partition(
     return membership;
 }
 
+template <class IdxT>
 std::shared_ptr<NcvProjectedModel> fit_graph_clustering_ncv_model(
     const Eigen::MatrixXd& pos_data,
     const std::vector<int>& genes,
@@ -748,12 +749,13 @@ std::shared_ptr<NcvProjectedModel> fit_graph_clustering_ncv_model(
                                         ? spatial_k
                                         : default_param_value("composition_neighborhood", 3, -1,
                                                              n_genes);
-    return std::make_shared<NcvProjectedModel>(fit_ncv_projected_model(
+    return std::make_shared<NcvProjectedModel>(fit_ncv_projected_model<IdxT>(
         pos_data, genes, n_genes, confidence, effective_spatial_k, basis_sample_size, n_dims,
         include_full_projection
     ));
 }
 
+template <class IdxT>
 static ClusteringResult cluster_molecules_graph_backend(
     ClusterMethod method,
     const Eigen::MatrixXd& pos_data,
@@ -769,7 +771,7 @@ static ClusteringResult cluster_molecules_graph_backend(
 ) {
     if (pos_data.cols() == 0) return {};
 
-    auto ncv_model = fit_graph_clustering_ncv_model(
+    auto ncv_model = fit_graph_clustering_ncv_model<IdxT>(
         pos_data, genes, confidence, spatial_k, n_dims, basis_sample_size);
     const int effective_spatial_k = ncv_model->basis.spatial_k;
     const std::vector<std::int64_t>& cluster_anchor_ids = ncv_model->basis.basis_ids;
@@ -822,6 +824,7 @@ static ClusteringResult cluster_molecules_graph_backend(
     };
 }
 
+template <class IdxT>
 ClusteringResult cluster_molecules(
     const Eigen::MatrixXd& pos_data,
     const std::vector<int>& genes,
@@ -832,7 +835,7 @@ ClusteringResult cluster_molecules(
     switch (options.method) {
         case ClusterMethod::Louvain:
         case ClusterMethod::Leiden:
-            return cluster_molecules_graph_backend(
+            return cluster_molecules_graph_backend<IdxT>(
                 options.method, pos_data, genes, confidence, options.resolution,
                 options.graph_k, options.spatial_k, options.n_clusters, options.n_dims,
                 options.basis_sample_size, verbose
@@ -841,5 +844,18 @@ ClusteringResult cluster_molecules(
             return {};
     }
 }
+
+#define BAYSOR_INSTANTIATE_GRAPH_CLUSTERING(IDXT)                                          \
+    template std::shared_ptr<NcvProjectedModel> fit_graph_clustering_ncv_model<IDXT>(      \
+        const Eigen::MatrixXd&, const std::vector<int>&, const std::vector<double>&, int,  \
+        int, int, bool);                                                                   \
+    template ClusteringResult cluster_molecules<IDXT>(                                     \
+        const Eigen::MatrixXd&, const std::vector<int>&, const std::vector<double>&,       \
+        const ClusteringOptions&, bool);
+
+BAYSOR_INSTANTIATE_GRAPH_CLUSTERING(NarrowMoleculeIndex)
+BAYSOR_INSTANTIATE_GRAPH_CLUSTERING(WideMoleculeIndex)
+
+#undef BAYSOR_INSTANTIATE_GRAPH_CLUSTERING
 
 } // namespace baysor

@@ -50,6 +50,8 @@ struct ClusteringOptions {
 
 /// Dispatcher of the graph-based molecule-clustering methods (louvain/leiden):
 /// they run on the NCV basis anchors. Other methods are the caller's concern.
+/// `IdxT` is the molecule-ID type of the molecules' NCV projection.
+template <class IdxT = NarrowMoleculeIndex>
 ClusteringResult cluster_molecules(
     const Eigen::MatrixXd& pos_data,
     const std::vector<int>& genes,
@@ -225,6 +227,7 @@ IcaWhitening ica_whitening_truncated(const Eigen::SparseMatrix<double>& X, int k
 /// The NCV model that graph clustering (louvain/leiden) fits and shares with
 /// the NCV colour step (ClusteringResult::ncv_projected_model). With
 /// `include_full_projection` false only the gene vectors are needed.
+template <class IdxT = NarrowMoleculeIndex>
 std::shared_ptr<NcvProjectedModel> fit_graph_clustering_ncv_model(
     const Eigen::MatrixXd& pos_data,
     const std::vector<int>& genes,

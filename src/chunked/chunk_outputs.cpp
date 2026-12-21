@@ -319,6 +319,8 @@ struct FinalChunkStats {
     std::map<int, long long> prior_totals;
 };
 
+/// `IdxT` is the chunk's molecule-ID type (the cells' molecule lists).
+template <class IdxT>
 FinalChunkStats finalize_one_chunk(const std::string& dir, const ChunkStoreChunk& chunk,
                                    int n_genes, int n_chunks, std::uint64_t stitch_fingerprint,
                                    const ChunkFinalizeOptions& options,
@@ -418,7 +420,7 @@ FinalChunkStats finalize_one_chunk(const std::string& dir, const ChunkStoreChunk
     }
     const std::int32_t g_last = g_first + m - 1;
 
-    std::vector<std::vector<NarrowMoleculeIndex>> ids_by_cell(static_cast<std::size_t>(m));
+    std::vector<std::vector<IdxT>> ids_by_cell(static_cast<std::size_t>(m));
     std::vector<double> ac(fin.size(), 0.0);
     std::vector<int> mol_cluster(fin.size(), 0);
     const bool has_mol_cluster = seg.has_cluster();
@@ -427,8 +429,7 @@ FinalChunkStats finalize_one_chunk(const std::string& dir, const ChunkStoreChunk
         mol_cluster[i] = has_mol_cluster ? seg.molecules[i].cluster : 0;
         const std::int32_t g = fin[i];
         if (g >= g_first && g <= g_last) {
-            ids_by_cell[static_cast<std::size_t>(g - g_first)].push_back(
-                static_cast<NarrowMoleculeIndex>(i));
+            ids_by_cell[static_cast<std::size_t>(g - g_first)].push_back(static_cast<IdxT>(i));
         }
     }
     for (int i = 0; i < m; ++i) {
@@ -451,7 +452,7 @@ FinalChunkStats finalize_one_chunk(const std::string& dir, const ChunkStoreChunk
             has_lifespan ? static_cast<int>(std::llround(cell.lifespan)) : 0;
     }
     t_rows = timer.step();
-    std::vector<CellStatsRow> rows = compute_cell_stats_rows<NarrowMoleculeIndex>(
+    std::vector<CellStatsRow> rows = compute_cell_stats_rows<IdxT>(
         data, ids_by_cell, &ac, mol_cluster,
         has_cell_cluster ? cluster_per_cell : std::vector<int>(),
         has_lifespan ? lifespan : std::vector<int>());
@@ -484,7 +485,7 @@ FinalChunkStats finalize_one_chunk(const std::string& dir, const ChunkStoreChunk
         std::int32_t stamp = 0;
         for (int i = 0; i < m; ++i) {
             ++stamp;
-            for (const NarrowMoleculeIndex mol : ids_by_cell[static_cast<std::size_t>(i)]) {
+            for (const IdxT mol : ids_by_cell[static_cast<std::size_t>(i)]) {
                 const int g = data.gene[static_cast<std::size_t>(mol)];
                 if (g > 0 && g <= n_genes && seen[static_cast<std::size_t>(g - 1)] != stamp) {
                     seen[static_cast<std::size_t>(g - 1)] = stamp;
@@ -578,7 +579,7 @@ FinalChunkStats finalize_one_chunk(const std::string& dir, const ChunkStoreChunk
     const Eigen::MatrixXd pos = data.position_matrix();
     data = MoleculeData();
     seg = ChunkSegFile();
-    std::vector<std::vector<NarrowMoleculeIndex>>().swap(ids_by_cell);
+    std::vector<std::vector<IdxT>>().swap(ids_by_cell);
     std::vector<double>().swap(ac);
     std::vector<int>().swap(mol_cluster);
     std::vector<CellStatsRow>().swap(rows);
@@ -1268,10 +1269,13 @@ ChunkFinalizeRunResult finalize_chunk_run(const std::string& dir,
             ChunkReportSummary summary;
             ChunkFinalizeOptions chunk_options = options;
             if (options.plot) chunk_options.report_summary = &summary;
-            const FinalChunkStats stats =
-                finalize_one_chunk(dir, chunk, static_cast<int>(info->gene_names.size()),
-                                   static_cast<int>(chunks.size()), stitch_fingerprint,
-                                   chunk_options, z_breaks, &final_chunk);
+            const FinalChunkStats stats = with_molecule_index(
+                chunk.core_rows + chunk.halo_rows, [&](auto tag) {
+                    return finalize_one_chunk<typename decltype(tag)::type>(
+                        dir, chunk, static_cast<int>(info->gene_names.size()),
+                        static_cast<int>(chunks.size()), stitch_fingerprint, chunk_options,
+                        z_breaks, &final_chunk);
+                });
             chunk_ids.push_back(chunk.id);
             p.result.chunks.push_back(final_chunk);
             for (const auto& [label, count] : stats.prior_totals) p.prior_totals[label] += count;

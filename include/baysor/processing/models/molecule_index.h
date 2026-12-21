@@ -6,9 +6,12 @@
 // 64-bit (they cost nothing: a counter in a register or a scalar in a struct).
 // Arrays whose *elements* are molecule IDs (per-edge, per-neighbour and
 // per-molecule ID lists) cost 4 bytes per element, so their type is chosen
-// once from the data size: int32_t up to 2^31 - 1 molecules, int64_t above.
-// The chosen type is a template parameter of the pipeline (AdjList, BmmData,
-// ...), so there is one dispatch per run and no branch in the inner loops.
+// from the data size: int32_t up to 2^31 - 1 molecules, int64_t above. `run`
+// chooses it per chunk from the chunk's core + halo rows (so a whole slide in
+// one chunk runs wide and every smaller chunk narrow), `preview` once for its
+// data. The chosen type is a template parameter of the pipeline (AdjList,
+// BmmData, the chunk line's files and steps), so there is one dispatch per
+// chunk step (with_molecule_index) and no branch in the inner loops.
 //
 // Other per-molecule arrays (cell assignment, cluster, confidence, prior
 // labels, coordinates) keep their element type: they store cell/cluster/label
@@ -47,9 +50,16 @@ inline constexpr std::int64_t kMaxNarrowPartitionMolecules =
 /// Defined in src/processing/models/molecule_index.cpp.
 bool force_wide_indices();
 
-/// True when a run with `n` molecules uses 64-bit molecule IDs.
+/// True when a run (or chunk) with `n` molecules uses 64-bit molecule IDs.
 inline bool use_wide_molecule_ids(std::int64_t n) {
     return n > kMaxNarrowMolecules || force_wide_indices();
+}
+
+/// The bytes of one molecule ID the memory model and the EM fill rule charge
+/// for `n` molecules: the size rule alone, so BAYSOR_FORCE_WIDE_INDICES
+/// changes no plan and no prediction.
+inline constexpr std::int64_t charged_molecule_id_bytes(std::int64_t n) {
+    return n > kMaxNarrowMolecules ? 8 : 4;
 }
 
 /// Value tag for dispatching a template on a type: the molecule-ID type of the
@@ -61,9 +71,9 @@ struct TypeTag {
     using type = T;
 };
 
-/// Runs `callback(TypeTag<IdxT>{})` with the molecule-ID type of a run with
-/// `n` molecules and returns its result. The single dispatch is `preview`'s
-/// entry point (main.cpp).
+/// Runs `callback(TypeTag<IdxT>{})` with the molecule-ID type of a run (or
+/// chunk) with `n` molecules and returns its result: `preview`'s entry point
+/// (main.cpp) and every step of the chunk line that visits one chunk.
 template<class Callback>
 auto with_molecule_index(std::int64_t n, Callback&& callback) {
     if (use_wide_molecule_ids(n)) return callback(TypeTag<WideMoleculeIndex>{});

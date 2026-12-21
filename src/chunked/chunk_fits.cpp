@@ -42,6 +42,7 @@
 #include <stdexcept>
 #include <string>
 #include <type_traits>
+#include <variant>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -79,9 +80,6 @@ struct EncodedGraphHeader {
 static_assert(std::is_trivially_copyable_v<EncodedGraphHeader>,
               "the encoded graph header is a POD block");
 static_assert(sizeof(EncodedGraphHeader) == 16 * 8, "the encoded graph header has no padding");
-/// The molecule index of the chunk fits: a chunk has at most 2^31 - 1 rows
-/// (phase 1 refuses more) and its files store 32-bit rows.
-using Idx = NarrowMoleculeIndex;
 
 double seconds_since(const clock_type::time_point& t0) {
     return std::chrono::duration<double>(clock_type::now() - t0).count();
@@ -92,13 +90,15 @@ double seconds_since(const clock_type::time_point& t0) {
 // ============================================================================
 
 /// Sections, in file order: distances (double), core flags (byte), prior
-/// labels (int32), edge sources (int32), edge targets (int32), edge lengths
-/// (double), counted flags (byte), store rows (int32). All of them are in the
+/// labels (int32), edge sources (ID), edge targets (ID), edge lengths
+/// (double), counted flags (byte), store rows (ID). All of them are in the
 /// chunk's processing (spatial) order; `store_row` maps back to the store
-/// file's row order. The header is one POD block after the 16-byte scratch
-/// prefix; its offsets follow from the counts.
+/// file's row order. An ID is the chunk's molecule-ID type (`id_bytes`: 4 or
+/// 8, see molecule_index.h). The header is one POD block after the 16-byte
+/// scratch prefix; its offsets follow from the counts.
 struct NbrHeader {
     std::int64_t chunk_id = 0;
+    std::int64_t id_bytes = 4;
     std::int64_t n_rows = 0;
     std::int64_t n_core = 0;
     std::int64_t n_edges = 0;
@@ -113,7 +113,7 @@ struct NbrHeader {
     std::int64_t row_offset = 0;
 };
 static_assert(std::is_trivially_copyable_v<NbrHeader>, "the .nbr header is a POD block");
-static_assert(sizeof(NbrHeader) == 13 * 8, "the .nbr header has no padding");
+static_assert(sizeof(NbrHeader) == 14 * 8, "the .nbr header has no padding");
 constexpr std::int64_t kNbrHeaderBytes = sizeof(ScratchPrefix) + sizeof(NbrHeader);
 
 NbrHeader read_nbr_header(std::ifstream& in, const std::string& path) {
@@ -121,7 +121,8 @@ NbrHeader read_nbr_header(std::ifstream& in, const std::string& path) {
     NbrHeader h{};
     in.read(reinterpret_cast<char*>(&h), static_cast<std::streamsize>(sizeof(h)));
     if (!in) throw std::runtime_error("chunk fits: '" + path + "' is truncated");
-    if (h.chunk_id <= 0 || h.n_rows < 0 || h.n_rows > std::numeric_limits<std::int32_t>::max() ||
+    if (h.chunk_id <= 0 || (h.id_bytes != 4 && h.id_bytes != 8) || h.n_rows < 0 ||
+        (h.id_bytes == 4 && h.n_rows > kMaxNarrowMolecules) ||
         h.n_edges < 0 || h.n_core < 0 || h.n_core > h.n_rows ||
         !(h.normalization_factor > 0.0)) {
         throw std::runtime_error("chunk fits: '" + path + "' has an invalid header");
@@ -130,8 +131,8 @@ NbrHeader read_nbr_header(std::ifstream& in, const std::string& path) {
     const std::int64_t core = base + h.n_rows * static_cast<std::int64_t>(sizeof(double));
     const std::int64_t prior = core + h.n_rows;
     const std::int64_t src = prior + h.n_rows * static_cast<std::int64_t>(sizeof(std::int32_t));
-    const std::int64_t dst = src + h.n_edges * static_cast<std::int64_t>(sizeof(std::int32_t));
-    const std::int64_t length = dst + h.n_edges * static_cast<std::int64_t>(sizeof(std::int32_t));
+    const std::int64_t dst = src + h.n_edges * h.id_bytes;
+    const std::int64_t length = dst + h.n_edges * h.id_bytes;
     const std::int64_t counted = length + h.n_edges * static_cast<std::int64_t>(sizeof(double));
     const std::int64_t row = counted + h.n_edges;
     if (h.distance_offset != base || h.core_offset != core || h.prior_offset != prior ||
@@ -153,6 +154,21 @@ public:
 
     const NbrHeader& header() const { return header_; }
     const std::string& path() const { return path_; }
+
+    /// Read a section of molecule IDs (edge ends, store rows) at the width the
+    /// chunk's caller runs; the file must have been written at that width.
+    template <class IdxT>
+    void read_ids(std::int64_t offset, std::int64_t begin, std::int64_t count,
+                  std::vector<IdxT>* out) {
+        if (header_.id_bytes != static_cast<std::int64_t>(sizeof(IdxT))) {
+            throw std::runtime_error("chunk fits: '" + path_ + "' holds " +
+                                     std::to_string(8 * header_.id_bytes) +
+                                     "-bit molecule IDs, the run reads " +
+                                     std::to_string(8 * sizeof(IdxT)) +
+                                     "-bit ones; run without --resume");
+        }
+        read(offset, begin, count, out);
+    }
 
     template <class T>
     void read(std::int64_t offset, std::int64_t begin, std::int64_t count,
@@ -323,12 +339,12 @@ std::uint64_t read_le_bytes(const std::uint8_t* p, std::int32_t n) {
 
 /// Check that edge `e` is an upper-triangle pair and, when `prev` >= 0, that it
 /// follows edge `prev` in (src, dst) order.
-void check_upper_sorted_edge(const std::vector<std::int32_t>& src,
-                             const std::vector<std::int32_t>& dst, std::int64_t e,
-                             std::int64_t prev, std::int64_t n_rows,
+template <class IdxT>
+void check_upper_sorted_edge(const std::vector<IdxT>& src, const std::vector<IdxT>& dst,
+                             std::int64_t e, std::int64_t prev, std::int64_t n_rows,
                              const std::string& path) {
-    const std::int32_t lo = src[static_cast<std::size_t>(e)];
-    const std::int32_t hi = dst[static_cast<std::size_t>(e)];
+    const std::int64_t lo = src[static_cast<std::size_t>(e)];
+    const std::int64_t hi = dst[static_cast<std::size_t>(e)];
     if (lo < 0 || hi <= lo || hi >= n_rows)
         throw std::runtime_error("chunk fits: '" + path +
                                  "' has an edge that is not an upper-triangle row pair");
@@ -352,12 +368,10 @@ struct GraphImage {
 /// The compact image of an edge list (src < dst, sorted by (src, dst)) with
 /// `weights[e]` the weight of edge e: exactly `MoleculeGraph::from_sorted_edges()`'s
 /// graph, so every E-step sum keeps its bits.
-GraphImage build_graph_image(std::int64_t n_rows, const std::int32_t* src,
-                             const std::int32_t* dst, const double* weights,
-                             std::int64_t n_edges, bool with_table = true) {
-    if (n_rows > std::numeric_limits<std::int32_t>::max())
-        throw std::runtime_error("chunk fits: a chunk of " + std::to_string(n_rows) +
-                                 " rows does not fit the 32-bit fit graph");
+template <class IdxT>
+GraphImage build_graph_image(std::int64_t n_rows, const IdxT* src, const IdxT* dst,
+                             const double* weights, std::int64_t n_edges,
+                             bool with_table = true) {
     GraphImage out;
     out.n_edges = n_edges;
     for (std::int64_t e = 0; e < n_edges; ++e) {
@@ -647,6 +661,7 @@ std::vector<double> read_chunk_confidence(const std::string& dir, int chunk_id,
     return in.get_vector<double>(static_cast<std::size_t>(n), "confidence");
 }
 
+template <class IdxT>
 ChunkProcessingRows load_chunk_processing_rows(const ChunkStore& store,
                                                const std::string& dir, int chunk_id,
                                                bool processing_order) {
@@ -655,8 +670,7 @@ ChunkProcessingRows load_chunk_processing_rows(const ChunkStore& store,
     const std::int64_t n = rows.data.n_molecules();
     rows.confidence = read_chunk_confidence(dir, chunk_id, n);
     if (!processing_order) return rows;
-    const std::vector<NarrowMoleculeIndex> order =
-        spatial_molecule_order<NarrowMoleculeIndex>(rows.data);
+    const std::vector<IdxT> order = spatial_molecule_order<IdxT>(rows.data);
     if (!order.empty()) {
         permute_molecules(rows.data, order);
         permute_to_order(rows.core, order);
@@ -665,10 +679,12 @@ ChunkProcessingRows load_chunk_processing_rows(const ChunkStore& store,
     return rows;
 }
 
-ChunkProcessingRowOrder load_chunk_processing_row_order(const std::string& dir, int chunk_id,
-                                                        std::int64_t expected_rows,
-                                                        std::int64_t expected_core) {
-    ChunkProcessingRowOrder out;
+template <class IdxT>
+ChunkProcessingRowOrder<IdxT> load_chunk_processing_row_order(const std::string& dir,
+                                                              int chunk_id,
+                                                              std::int64_t expected_rows,
+                                                              std::int64_t expected_core) {
+    ChunkProcessingRowOrder<IdxT> out;
     NbrFile file(chunk_nbr_path(dir, chunk_id));
     const NbrHeader& h = file.header();
     if (h.chunk_id != chunk_id) {
@@ -684,9 +700,9 @@ ChunkProcessingRowOrder load_chunk_processing_row_order(const std::string& dir, 
     }
     if (h.n_rows > 0) {
         file.read(h.core_offset, 0, h.n_rows, &out.core);
-        file.read(h.row_offset, 0, h.n_rows, &out.store_row);
+        file.read_ids(h.row_offset, 0, h.n_rows, &out.store_row);
     }
-    for (int row : out.store_row) {
+    for (const std::int64_t row : out.store_row) {
         if (row < 0 || row >= h.n_rows) {
             throw std::runtime_error("chunk fits: '" + file.path() + "' has a bad store row");
         }
@@ -694,19 +710,30 @@ ChunkProcessingRowOrder load_chunk_processing_row_order(const std::string& dir, 
     return out;
 }
 
+template ChunkProcessingRows load_chunk_processing_rows<NarrowMoleculeIndex>(
+    const ChunkStore&, const std::string&, int, bool);
+template ChunkProcessingRows load_chunk_processing_rows<WideMoleculeIndex>(
+    const ChunkStore&, const std::string&, int, bool);
+template ChunkProcessingRowOrder<NarrowMoleculeIndex>
+load_chunk_processing_row_order<NarrowMoleculeIndex>(const std::string&, int, std::int64_t,
+                                                     std::int64_t);
+template ChunkProcessingRowOrder<WideMoleculeIndex>
+load_chunk_processing_row_order<WideMoleculeIndex>(const std::string&, int, std::int64_t,
+                                                   std::int64_t);
+
 namespace {
 
 /// The phase-1 arrays a one-chunk section keeps for its noise fit: they are the
-/// same values the `.nbr` file holds, so the fit needs no cache file.
+/// same values the `.nbr` file holds, so the fit needs no cache file. The edges
+/// are at the chunk's molecule-ID width.
 struct Phase1Memory {
     std::vector<double> distances;
     std::vector<std::uint8_t> core;
     std::vector<std::int32_t> prior;
-    std::vector<std::int32_t> src;
-    std::vector<std::int32_t> dst;
-    std::vector<double> lengths;
+    std::variant<AdjacencyResult<NarrowMoleculeIndex>, AdjacencyResult<WideMoleculeIndex>> edges;
 };
 
+template <class IdxT>
 ChunkPhase1Info phase1_one(const std::string& dir, const ChunkStore& store, int chunk_id,
                            int nn_id, Phase1Memory* keep) {
     const auto t0 = clock_type::now();
@@ -724,10 +751,6 @@ ChunkPhase1Info phase1_one(const std::string& dir, const ChunkStore& store, int 
         throw std::runtime_error("chunk fits: chunk " + std::to_string(chunk_id) +
                                  " has no input rows (the store must record them)");
     }
-    if (n > std::numeric_limits<std::int32_t>::max()) {
-        throw std::runtime_error("chunk fits: chunk " + std::to_string(chunk_id) +
-                                 " is too large for a phase-1 file");
-    }
     for (const auto& chunk : store.meta().chunks) {
         if (chunk.id != chunk_id) continue;
         info.section = chunk.section;
@@ -739,15 +762,15 @@ ChunkPhase1Info phase1_one(const std::string& dir, const ChunkStore& store, int 
 
     // The one-chunk section's processing order, so that a section that fits one chunk
     // reproduces the one-chunk section's confidence stage bitwise.
-    std::vector<Idx> order = spatial_molecule_order<Idx>(data);
+    std::vector<IdxT> order = spatial_molecule_order<IdxT>(data);
     if (!order.empty()) {
         permute_molecules(data, order);
         permute_to_order(core, order);
     }
-    std::vector<std::int32_t> store_row(static_cast<std::size_t>(n));
+    std::vector<IdxT> store_row(static_cast<std::size_t>(n));
     for (std::int64_t j = 0; j < n; ++j) {
         store_row[static_cast<std::size_t>(j)] =
-            static_cast<std::int32_t>(order.empty() ? j : order[static_cast<std::size_t>(j)]);
+            static_cast<IdxT>(order.empty() ? j : order[static_cast<std::size_t>(j)]);
     }
 
     // Today's confidence stage: the k-th neighbour distances and the
@@ -757,9 +780,9 @@ ChunkPhase1Info phase1_one(const std::string& dir, const ChunkStore& store, int 
     // fits one chunk then gets exactly the one-chunk section's graph, and the order the
     // chunks are processed in does not matter.
     Eigen::MatrixXd pos = data.position_matrix();
-    std::vector<double> distances = knn_kth_distances<Idx>(pos, nn_id + 1, nn_id);
+    std::vector<double> distances = knn_kth_distances<IdxT>(pos, nn_id + 1, nn_id);
     reset_global_xoshiro_rng();
-    AdjacencyResult<Idx> edges = adjacency_list<Idx>(std::move(pos), /*filter=*/false);
+    AdjacencyResult<IdxT> edges = adjacency_list<IdxT>(std::move(pos), /*filter=*/false);
     info.jittered_points = static_cast<int>(edges.duplicates.size());
 
     // The exact bounding box of the chunk: the union over the chunks is the
@@ -811,8 +834,10 @@ ChunkPhase1Info phase1_one(const std::string& dir, const ChunkStore& store, int 
     }
 
     // The file: prefix, POD header, then the sections.
+    constexpr std::int64_t id_bytes = sizeof(IdxT);
     NbrHeader header;
     header.chunk_id = chunk_id;
+    header.id_bytes = id_bytes;
     header.n_rows = n;
     header.n_core = info.core_rows;
     header.n_edges = n_edges;
@@ -821,8 +846,8 @@ ChunkPhase1Info phase1_one(const std::string& dir, const ChunkStore& store, int 
     header.core_offset = header.distance_offset + n * static_cast<std::int64_t>(sizeof(double));
     header.prior_offset = header.core_offset + n * static_cast<std::int64_t>(sizeof(std::uint8_t));
     header.src_offset = header.prior_offset + n * static_cast<std::int64_t>(sizeof(std::int32_t));
-    header.dst_offset = header.src_offset + n_edges * static_cast<std::int64_t>(sizeof(std::int32_t));
-    header.length_offset = header.dst_offset + n_edges * static_cast<std::int64_t>(sizeof(std::int32_t));
+    header.dst_offset = header.src_offset + n_edges * id_bytes;
+    header.length_offset = header.dst_offset + n_edges * id_bytes;
     header.counted_offset = header.length_offset + n_edges * static_cast<std::int64_t>(sizeof(double));
     header.row_offset = header.counted_offset + n_edges * static_cast<std::int64_t>(sizeof(std::uint8_t));
 
@@ -832,12 +857,12 @@ ChunkPhase1Info phase1_one(const std::string& dir, const ChunkStore& store, int 
     out.write(distances.data(), static_cast<std::size_t>(n * sizeof(double)));
     out.write(core.data(), static_cast<std::size_t>(n));
     out.write(prior.data(), static_cast<std::size_t>(n * sizeof(std::int32_t)));
-    out.write(edges.edge_src.data(), static_cast<std::size_t>(n_edges * sizeof(std::int32_t)));
-    out.write(edges.edge_dst.data(), static_cast<std::size_t>(n_edges * sizeof(std::int32_t)));
+    out.write(edges.edge_src.data(), static_cast<std::size_t>(n_edges * id_bytes));
+    out.write(edges.edge_dst.data(), static_cast<std::size_t>(n_edges * id_bytes));
     out.write(edges.edge_dists.data(), static_cast<std::size_t>(n_edges * sizeof(double)));
     out.write(counted.data(), static_cast<std::size_t>(n_edges));
-    out.write(store_row.data(), static_cast<std::size_t>(n * sizeof(std::int32_t)));
-    out.set_expected_bytes(header.row_offset + n * static_cast<std::int64_t>(sizeof(std::int32_t)));
+    out.write(store_row.data(), static_cast<std::size_t>(n * id_bytes));
+    out.set_expected_bytes(header.row_offset + n * id_bytes);
     out.commit();
     info.nbr_digest = out.digest();
 
@@ -852,9 +877,8 @@ ChunkPhase1Info phase1_one(const std::string& dir, const ChunkStore& store, int 
         keep->distances = std::move(distances);
         keep->core = std::move(core);
         keep->prior = std::move(prior);
-        keep->src = std::move(edges.edge_src);
-        keep->dst = std::move(edges.edge_dst);
-        keep->lengths = std::move(edges.edge_dists);
+        std::vector<std::int64_t>().swap(edges.duplicates);
+        keep->edges = std::move(edges);
     }
 
     info.seconds = seconds_since(t0);
@@ -922,7 +946,7 @@ bool read_noise_fit_cache_header(std::ifstream& in, NoiseFitCacheHeader* out) {
     in.read(reinterpret_cast<char*>(&h), static_cast<std::streamsize>(sizeof(h)));
     if (!in) return false;
     const bool prior_flag = (h.flags & kNoiseFitCacheHasPrior) != 0;
-    if (h.n_rows < 0 || h.n_rows > std::numeric_limits<std::int32_t>::max() ||
+    if (h.n_rows < 0 ||
         h.n_edges < 0 || h.n_core < 0 || h.n_core > h.n_rows || h.n_distances < 0 ||
         h.distance_index_bytes < 2 || h.distance_index_bytes > 4 ||
         h.graph.weight_index_bytes < 2 || h.graph.weight_index_bytes > 4 ||
@@ -948,6 +972,7 @@ bool read_noise_fit_cache_header(const std::string& path, NoiseFitCacheHeader* o
 
 /// Write `chunk-<id>.nzg` from the chunk's `.nbr`. Phase 1 removed the caches
 /// of every chunk it rewrote, so this always writes.
+template <class IdxT>
 NoiseFitCacheHeader write_noise_fit_cache(const std::string& dir,
                                           const ChunkPhase1Info& info,
                                           double min_edge_length, bool has_prior,
@@ -955,9 +980,6 @@ NoiseFitCacheHeader write_noise_fit_cache(const std::string& dir,
     const std::string path = chunk_noise_cache_path(dir, info.chunk_id);
 
     const std::int64_t n_rows = info.rows;
-    if (n_rows > std::numeric_limits<std::int32_t>::max())
-        throw std::runtime_error("chunk fits: a chunk of " + std::to_string(n_rows) +
-                                 " rows does not fit the 32-bit noise graph cache");
     NbrFile file(chunk_nbr_path(dir, info.chunk_id));
     const NbrHeader& h = file.header();
     if (h.n_rows != n_rows)
@@ -988,9 +1010,9 @@ NoiseFitCacheHeader write_noise_fit_cache(const std::string& dir,
                 prior[static_cast<std::size_t>(i)] > 0 ? 1 : 0;
         }
     }
-    std::vector<std::int32_t> src, dst;
-    file.read(h.src_offset, 0, h.n_edges, &src);
-    file.read(h.dst_offset, 0, h.n_edges, &dst);
+    std::vector<IdxT> src, dst;
+    file.read_ids(h.src_offset, 0, h.n_edges, &src);
+    file.read_ids(h.dst_offset, 0, h.n_edges, &dst);
     std::vector<double> lengths;
     file.read(h.length_offset, 0, h.n_edges, &lengths);
 
@@ -1198,6 +1220,7 @@ private:
 // The final confidence of a chunk (`chunk-<id>.conf`, store row order)
 // ============================================================================
 
+template <class IdxT>
 std::uint64_t write_chunk_confidence(const std::string& dir, int chunk_id,
                                      const NoiseParams& params, bool has_prior,
                                      double prior_confidence) {
@@ -1205,9 +1228,10 @@ std::uint64_t write_chunk_confidence(const std::string& dir, int chunk_id,
     const NbrHeader& h = file.header();
     std::vector<double> distances;
     file.read(h.distance_offset, 0, h.n_rows, &distances);
-    std::vector<std::int32_t> prior, store_row;
+    std::vector<std::int32_t> prior;
     file.read(h.prior_offset, 0, h.n_rows, &prior);
-    file.read(h.row_offset, 0, h.n_rows, &store_row);
+    std::vector<IdxT> store_row;
+    file.read_ids(h.row_offset, 0, h.n_rows, &store_row);
     std::vector<double> min_confidence;
     const std::vector<double>* floor = nullptr;
     if (has_prior) {
@@ -1405,11 +1429,12 @@ std::int64_t mrf_input_file_bytes(std::int64_t n_rows, std::int32_t gene_bytes,
            n_confidence * static_cast<std::int64_t>(sizeof(double));
 }
 
+template <class IdxT>
 void write_mrf_input(const std::string& dir, int chunk_id) {
     NbrFile nbr(chunk_nbr_path(dir, chunk_id));
     const NbrHeader& h = nbr.header();
-    std::vector<std::int32_t> store_row;
-    nbr.read(h.row_offset, 0, h.n_rows, &store_row);
+    std::vector<IdxT> store_row;
+    nbr.read_ids(h.row_offset, 0, h.n_rows, &store_row);
 
     ChunkStore store(dir);
     const MoleculeData data = store.load_chunk(chunk_id);
@@ -1570,14 +1595,15 @@ struct MrfChunkGraph {
 /// Read the unfiltered phase-1 graph of one chunk into `out`. The endpoints
 /// are processing-order row indices and the lengths are in the chunk's
 /// normalised units; `out`'s core flags are left alone.
-void read_unfiltered_edges(const std::string& dir, int chunk_id, ChunkEdgeFile* out) {
+template <class IdxT>
+void read_unfiltered_edges(const std::string& dir, int chunk_id, ChunkEdgeFile<IdxT>* out) {
     NbrFile file(chunk_nbr_path(dir, chunk_id));
     const NbrHeader& h = file.header();
     out->n_rows = h.n_rows;
     out->n_edges = h.n_edges;
     out->normalization_factor = h.normalization_factor;
-    file.read(h.src_offset, 0, h.n_edges, &out->src);
-    file.read(h.dst_offset, 0, h.n_edges, &out->dst);
+    file.read_ids(h.src_offset, 0, h.n_edges, &out->src);
+    file.read_ids(h.dst_offset, 0, h.n_edges, &out->dst);
     file.read(h.length_offset, 0, h.n_edges, &out->lengths);
 }
 
@@ -1656,6 +1682,7 @@ std::int64_t mrf_fit_graph_image_bytes(const MrfFitGraphHeader& h) {
 /// The filtered graph cache of one chunk, written once after the quantiles fix
 /// the thresholds. Phase 1 removed the caches of every chunk it rewrote, so
 /// this always writes.
+template <class IdxT>
 MrfFitGraphHeader write_mrf_fit_graph(const std::string& dir, const ChunkPhase1Info& info,
                                       const ChunkQuantiles& quantiles) {
     const double ratio = quantiles.normalization_factor / info.normalization_factor;
@@ -1664,10 +1691,7 @@ MrfFitGraphHeader write_mrf_fit_graph(const std::string& dir, const ChunkPhase1I
     const std::string path = chunk_mrf_fit_graph_path(dir, info.chunk_id);
 
     const std::int64_t n_rows = info.rows;
-    if (n_rows > std::numeric_limits<std::int32_t>::max())
-        throw std::runtime_error("chunk fits: a chunk of " + std::to_string(n_rows) +
-                                 " rows does not fit the 32-bit fit graph");
-    ChunkEdgeFile edges;
+    ChunkEdgeFile<IdxT> edges;
     read_unfiltered_edges(dir, info.chunk_id, &edges);
     const std::int64_t unfiltered = edges.n_edges;
 
@@ -1743,15 +1767,17 @@ MrfChunkGraph read_mrf_fit_graph(const std::string& dir, const ChunkPhase1Info& 
 /// The core molecules of one chunk grouped by gene in increasing molecule
 /// order (the CSR of the one-chunk section's M-step): each gene's sums therefore see
 /// its molecules in the same order at any thread count, and one worker owns a
-/// gene's sum, so no atomics and no bit change.
+/// gene's sum, so no atomics and no bit change. The molecules are at the
+/// chunk's molecule-ID width.
 struct ProfileGeneIndex {
     std::vector<std::int64_t> offsets;
-    std::vector<NarrowMoleculeIndex> molecules;
+    std::variant<std::vector<NarrowMoleculeIndex>, std::vector<WideMoleculeIndex>> molecules;
 };
 
+template <class IdxT>
 void build_profile_gene_index(const MrfInput& input, const std::vector<std::uint8_t>& core,
                               int n_genes, ProfileGeneIndex* out) {
-    out->molecules = detail::molecules_by_gene<NarrowMoleculeIndex>(
+    out->molecules = detail::molecules_by_gene<IdxT>(
         input.genes, n_genes, out->offsets,
         [&](std::size_t i) { return core[i] != 0; }, input.n_rows);
 }
@@ -1764,22 +1790,24 @@ void build_profile_gene_index(const MrfInput& input, const std::vector<std::uint
 void accumulate_profile_sums(const MrfInput& input, const ProfileGeneIndex& index,
                              const float* probs, int n_clusters, Eigen::MatrixXd* sums) {
     const int n_genes = static_cast<int>(index.offsets.size()) - 1;
-    auto add_gene = [&](int g) {
-        const std::int64_t end = index.offsets[static_cast<std::size_t>(g) + 1];
-        for (std::int64_t j = index.offsets[static_cast<std::size_t>(g)]; j < end; ++j) {
-            const std::size_t i =
-                static_cast<std::size_t>(index.molecules[static_cast<std::size_t>(j)]);
-            const double conf = input.confidence[i];
-            const float* p = probs + i * static_cast<std::size_t>(n_clusters);
-            for (int k = 0; k < n_clusters; ++k)
-                (*sums)(k, g) += conf * static_cast<double>(p[k]);
+    std::visit([&](const auto& molecules) {
+        auto add_gene = [&](int g) {
+            const std::int64_t end = index.offsets[static_cast<std::size_t>(g) + 1];
+            for (std::int64_t j = index.offsets[static_cast<std::size_t>(g)]; j < end; ++j) {
+                const std::size_t i =
+                    static_cast<std::size_t>(molecules[static_cast<std::size_t>(j)]);
+                const double conf = input.confidence[i];
+                const float* p = probs + i * static_cast<std::size_t>(n_clusters);
+                for (int k = 0; k < n_clusters; ++k)
+                    (*sums)(k, g) += conf * static_cast<double>(p[k]);
+            }
+        };
+        if (thread_pool_size() <= 1) {
+            for (int g = 0; g < n_genes; ++g) add_gene(g);
+            return;
         }
-    };
-    if (thread_pool_size() <= 1) {
-        for (int g = 0; g < n_genes; ++g) add_gene(g);
-        return;
-    }
-    parallel_for(0, n_genes, 16, add_gene);
+        parallel_for(0, n_genes, 16, add_gene);
+    }, index.molecules);
 }
 
 /// Read a probabilities file into `buffer`, which a streamed fit reuses.
@@ -1821,8 +1849,19 @@ void log_em_residency(const char* loop, const char* probabilities, const char* c
                  format_bytes(static_cast<double>(r.streamed_bytes)));
 }
 
+/// The store row of every processing row of a chunk's `.nbr`, at the chunk's
+/// molecule-ID width.
+template <class IdxT>
+std::vector<IdxT> read_store_rows(const std::string& dir, int chunk_id) {
+    NbrFile nbr(chunk_nbr_path(dir, chunk_id));
+    std::vector<IdxT> store_row;
+    nbr.read_ids(nbr.header().row_offset, 0, nbr.header().n_rows, &store_row);
+    return store_row;
+}
+
+template <class IdxT>
 std::uint64_t write_chunk_labels(const std::string& dir, int chunk_id, std::int64_t n_rows,
-                                 const std::vector<std::int32_t>& store_row, const float* probs,
+                                 const std::vector<IdxT>& store_row, const float* probs,
                                  int n_clusters) {
     std::vector<std::int32_t> labels(static_cast<std::size_t>(n_rows));
     for (std::int64_t i = 0; i < n_rows; ++i)
@@ -1838,9 +1877,10 @@ std::uint64_t write_chunk_labels(const std::string& dir, int chunk_id, std::int6
     return out.digest();
 }
 
+template <class IdxT>
 std::uint64_t write_chunk_labels_from_assignment(const std::string& dir, int chunk_id,
                                                  std::int64_t n_rows,
-                                                 const std::vector<std::int32_t>& store_row,
+                                                 const std::vector<IdxT>& store_row,
                                                  const std::vector<int>& assignment) {
     std::vector<std::int32_t> labels(static_cast<std::size_t>(n_rows), 0);
     for (std::int64_t i = 0; i < n_rows; ++i) {
@@ -1892,7 +1932,9 @@ ProfileFitResult fit_profile_chunks(const std::string& dir,
     chunk_stream_bytes.reserve(chunks.size());
     std::int64_t largest_rows = 0;
     for (const auto& info : chunks) {
-        const MrfFitGraphHeader header = write_mrf_fit_graph(dir, info, quantiles);
+        const MrfFitGraphHeader header = with_molecule_index(info.rows, [&](auto tag) {
+            return write_mrf_fit_graph<typename decltype(tag)::type>(dir, info, quantiles);
+        });
         std::error_code ec;
         const std::int64_t input_bytes = static_cast<std::int64_t>(fs::file_size(
             chunk_mrf_input_path(dir, info.chunk_id), ec));
@@ -1900,7 +1942,7 @@ ProfileFitResult fit_profile_chunks(const std::string& dir,
         chunk_stream_bytes.push_back(header.graph.end_offset + input_bytes);
         chunk_resident_bytes.push_back(
             mrf_fit_graph_image_bytes(header) + mrf_input_bytes(info.rows) +
-            info.core_rows * static_cast<std::int64_t>(sizeof(NarrowMoleculeIndex)) +
+            info.core_rows * charged_molecule_id_bytes(info.rows) +
             (n_genes + 1) * static_cast<std::int64_t>(sizeof(std::int64_t)));
         largest_rows = std::max(largest_rows, info.rows);
     }
@@ -2034,8 +2076,11 @@ ProfileFitResult fit_profile_chunks(const std::string& dir,
     std::vector<ProfileGeneIndex> resident_gene_index(chunks.size());
     for (std::size_t c = 0; c < chunks.size(); ++c) {
         if (residency.chunk_resident[c])
-            build_profile_gene_index(resident_inputs[c], resident_graphs[c].core, n_genes,
-                                     &resident_gene_index[c]);
+            with_molecule_index(chunks[c].rows, [&](auto tag) {
+                build_profile_gene_index<typename decltype(tag)::type>(
+                    resident_inputs[c], resident_graphs[c].core, n_genes,
+                    &resident_gene_index[c]);
+            });
     }
     ProfileGeneIndex streamed_gene_index;
 
@@ -2142,7 +2187,10 @@ ProfileFitResult fit_profile_chunks(const std::string& dir,
             if (residency.chunk_resident[c]) {
                 gene_index = &resident_gene_index[c];
             } else {
-                build_profile_gene_index(*input, chunk->core, n_genes, &streamed_gene_index);
+                with_molecule_index(info.rows, [&](auto tag) {
+                    build_profile_gene_index<typename decltype(tag)::type>(
+                        *input, chunk->core, n_genes, &streamed_gene_index);
+                });
                 gene_index = &streamed_gene_index;
             }
             accumulate_profile_sums(*input, *gene_index, probs, n_clusters, &sums);
@@ -2217,11 +2265,6 @@ ProfileFitResult fit_profile_chunks(const std::string& dir,
 
     for (std::size_t c = 0; c < chunks.size(); ++c) {
         const ChunkPhase1Info& info = chunks[c];
-        std::vector<std::int32_t> store_row;
-        {
-            NbrFile nbr(chunk_nbr_path(dir, info.chunk_id));
-            nbr.read(nbr.header().row_offset, 0, nbr.header().n_rows, &store_row);
-        }
         const float* probs = nullptr;
         if (residency.probabilities_resident[c]) {
             probs = memory_probs[c].data();
@@ -2231,8 +2274,12 @@ ProfileFitResult fit_profile_chunks(const std::string& dir,
                                &streamed_probs);
             probs = streamed_probs.data();
         }
-        result.labels_digests[info.chunk_id] =
-            write_chunk_labels(dir, info.chunk_id, info.rows, store_row, probs, n_clusters);
+        result.labels_digests[info.chunk_id] = with_molecule_index(info.rows, [&](auto tag) {
+            using IdxT = typename decltype(tag)::type;
+            return write_chunk_labels(dir, info.chunk_id, info.rows,
+                                      read_store_rows<IdxT>(dir, info.chunk_id), probs,
+                                      n_clusters);
+        });
         if (!options.keep_probabilities) {
             std::error_code ec;
             // The probabilities are EM scratch; the labels are the section's
@@ -2352,21 +2399,23 @@ std::int64_t exact_far_distances(const std::string& dir, const std::vector<Chunk
         const NbrHeader& h = file.header();
         std::vector<double> distances;
         std::vector<std::uint8_t> core;
-        std::vector<std::int32_t> store_row;
         file.read(h.distance_offset, 0, h.n_rows, &distances);
         file.read(h.core_offset, 0, h.n_rows, &core);
-        file.read(h.row_offset, 0, h.n_rows, &store_row);
-        std::vector<std::pair<std::int32_t, double>> wanted;
-        for (std::int64_t i = 0; i < h.n_rows; ++i)
-            if (core[static_cast<std::size_t>(i)] &&
-                distances[static_cast<std::size_t>(i)] > halo)
-                wanted.emplace_back(store_row[static_cast<std::size_t>(i)],
-                                    distances[static_cast<std::size_t>(i)]);
+        std::vector<std::pair<std::int64_t, double>> wanted;
+        with_molecule_index(info.rows, [&](auto tag) {
+            std::vector<typename decltype(tag)::type> store_row;
+            file.read_ids(h.row_offset, 0, h.n_rows, &store_row);
+            for (std::int64_t i = 0; i < h.n_rows; ++i)
+                if (core[static_cast<std::size_t>(i)] &&
+                    distances[static_cast<std::size_t>(i)] > halo)
+                    wanted.emplace_back(store_row[static_cast<std::size_t>(i)],
+                                        distances[static_cast<std::size_t>(i)]);
+        });
         if (wanted.empty()) continue;
         std::sort(wanted.begin(), wanted.end());
         ChunkRowStream rows(store, info.chunk_id);
-        for (std::int32_t row = 0, w = 0;
-             w < static_cast<std::int32_t>(wanted.size()) && rows.next(); ++row) {
+        for (std::int64_t row = 0, w = 0;
+             w < static_cast<std::int64_t>(wanted.size()) && rows.next(); ++row) {
             if (row != wanted[static_cast<std::size_t>(w)].first) continue;
             const ChunkStoreRow& r = rows.row();
             far.push_back({r.input_row, r.x, r.y, r.z,
@@ -2422,53 +2471,56 @@ std::int64_t exact_far_distances(const std::string& dir, const std::vector<Chunk
     // built.
     const int k = nn_id + 1;
     std::vector<std::vector<double>> best(far.size());
-    std::vector<std::vector<std::pair<std::int32_t, int>>> copies(phase1.size());
+    std::vector<std::vector<std::pair<std::int64_t, int>>> copies(phase1.size());
     std::vector<std::int64_t> distance_offsets(phase1.size());
     for (std::size_t c = 0; c < phase1.size(); ++c) {
         const ChunkPhase1Info& info = phase1[c];
-        std::vector<std::int32_t> row_offset;
-        {
-            NbrFile nbr(chunk_nbr_path(dir, info.chunk_id));
-            distance_offsets[c] = nbr.header().distance_offset;
-            nbr.read(nbr.header().row_offset, 0, info.rows, &row_offset);
-        }
-        std::vector<std::int32_t> processing_of_store(static_cast<std::size_t>(info.rows));
-        for (std::int64_t i = 0; i < info.rows; ++i)
-            processing_of_store[static_cast<std::size_t>(
-                row_offset[static_cast<std::size_t>(i)])] = static_cast<std::int32_t>(i);
-        ChunkRowStream rows(store, info.chunk_id);
-        for (std::int32_t row = 0; rows.next(); ++row) {
-            const ChunkStoreRow& r = rows.row();
-            const auto it = grid.find(cell_of(r.x, r.y));
-            if (it == grid.end()) continue;
-            if (r.core) {
-                for (int u : it->second) {
-                    const Far& f = far[static_cast<std::size_t>(u)];
-                    const double dx = f.x - r.x;
-                    const double dy = f.y - r.y;
-                    double squared = dx * dx + dy * dy;
-                    if (has_z) {
-                        const double dz = f.z - r.z;
-                        squared += dz * dz;
-                    }
-                    const double d = std::sqrt(squared);
-                    auto& heap = best[static_cast<std::size_t>(u)];
-                    if (static_cast<int>(heap.size()) < k) {
-                        heap.push_back(d);
-                        std::push_heap(heap.begin(), heap.end());
-                    } else if (d < heap.front()) {
-                        std::pop_heap(heap.begin(), heap.end());
-                        heap.back() = d;
-                        std::push_heap(heap.begin(), heap.end());
+        with_molecule_index(info.rows, [&](auto tag) {
+            using IdxT = typename decltype(tag)::type;
+            std::vector<IdxT> row_offset;
+            {
+                NbrFile nbr(chunk_nbr_path(dir, info.chunk_id));
+                distance_offsets[c] = nbr.header().distance_offset;
+                nbr.read_ids(nbr.header().row_offset, 0, info.rows, &row_offset);
+            }
+            std::vector<IdxT> processing_of_store(static_cast<std::size_t>(info.rows));
+            for (std::int64_t i = 0; i < info.rows; ++i)
+                processing_of_store[static_cast<std::size_t>(
+                    row_offset[static_cast<std::size_t>(i)])] = static_cast<IdxT>(i);
+            ChunkRowStream rows(store, info.chunk_id);
+            for (std::int64_t row = 0; rows.next(); ++row) {
+                const ChunkStoreRow& r = rows.row();
+                const auto it = grid.find(cell_of(r.x, r.y));
+                if (it == grid.end()) continue;
+                if (r.core) {
+                    for (int u : it->second) {
+                        const Far& f = far[static_cast<std::size_t>(u)];
+                        const double dx = f.x - r.x;
+                        const double dy = f.y - r.y;
+                        double squared = dx * dx + dy * dy;
+                        if (has_z) {
+                            const double dz = f.z - r.z;
+                            squared += dz * dz;
+                        }
+                        const double d = std::sqrt(squared);
+                        auto& heap = best[static_cast<std::size_t>(u)];
+                        if (static_cast<int>(heap.size()) < k) {
+                            heap.push_back(d);
+                            std::push_heap(heap.begin(), heap.end());
+                        } else if (d < heap.front()) {
+                            std::pop_heap(heap.begin(), heap.end());
+                            heap.back() = d;
+                            std::push_heap(heap.begin(), heap.end());
+                        }
                     }
                 }
+                const auto match = far_by_row.find(r.input_row);
+                if (match != far_by_row.end()) {
+                    copies[c].emplace_back(
+                        processing_of_store[static_cast<std::size_t>(row)], match->second);
+                }
             }
-            const auto match = far_by_row.find(r.input_row);
-            if (match != far_by_row.end()) {
-                copies[c].emplace_back(
-                    processing_of_store[static_cast<std::size_t>(row)], match->second);
-            }
-        }
+        });
     }
 
     std::vector<double> kth(far.size());
@@ -2811,7 +2863,7 @@ ChunkEmDataBytes mrf_fit_data_bytes(const std::string& dir, int chunk_id,
     out.stream_bytes = header.graph.end_offset + input_stream;
     out.resident_bytes =
         mrf_fit_graph_image_bytes(header) + mrf_input_bytes(header.n_rows) +
-        core_rows * static_cast<std::int64_t>(sizeof(NarrowMoleculeIndex)) +
+        core_rows * charged_molecule_id_bytes(header.n_rows) +
         (n_genes + 1) * static_cast<std::int64_t>(sizeof(std::int64_t));
     return out;
 }
@@ -2882,16 +2934,22 @@ std::vector<SectionCentre> read_section_centres(const std::string& path) {
 }
 
 
-ChunkEdgeFile load_chunk_edge_file(const std::string& dir, int chunk_id) {
+template <class IdxT>
+ChunkEdgeFile<IdxT> load_chunk_edge_file(const std::string& dir, int chunk_id) {
     NbrFile nbr(chunk_nbr_path(dir, chunk_id));
     const NbrHeader& h = nbr.header();
-    ChunkEdgeFile out;
+    ChunkEdgeFile<IdxT> out;
     out.n_rows = h.n_rows;
     out.n_core = h.n_core;
     nbr.read(h.core_offset, 0, h.n_rows, &out.core);
     read_unfiltered_edges(dir, chunk_id, &out);
     return out;
 }
+
+template ChunkEdgeFile<NarrowMoleculeIndex> load_chunk_edge_file<NarrowMoleculeIndex>(
+    const std::string&, int);
+template ChunkEdgeFile<WideMoleculeIndex> load_chunk_edge_file<WideMoleculeIndex>(
+    const std::string&, int);
 
 /// The section's dense gene-pair matrix, for the single-chunk control.
 Eigen::MatrixXd chunk_gene_pair_matrix_dense(
@@ -2973,7 +3031,9 @@ std::vector<ChunkPhase1Info> write_chunk_phase1_impl(const std::string& dir,
             throw std::runtime_error("chunk fits: the store has no chunk " + std::to_string(chunk_id));
         }
         const MemoryStage stage("phase 1", section, chunk_id, rows);
-        out.push_back(phase1_one(dir, store, chunk_id, nn_id, keep));
+        out.push_back(with_molecule_index(rows, [&](auto tag) {
+            return phase1_one<typename decltype(tag)::type>(dir, store, chunk_id, nn_id, keep);
+        }));
     }
     return out;
 }
@@ -3660,10 +3720,13 @@ void fit_section_noise(const std::string& dir, int section, const SectionInputs&
         const ChunkPhase1Info& info = phase1[0];
         const double min_edge =
             out->quantiles.noise_min_edge_length * (section_factor / info.normalization_factor);
-        for (double& w : p1mem->lengths) w = edge_weight_from_length(w, min_edge);
-        GraphImage image = build_graph_image(
-            info.rows, p1mem->src.data(), p1mem->dst.data(), p1mem->lengths.data(),
-            static_cast<std::int64_t>(p1mem->lengths.size()), /*with_table=*/false);
+        GraphImage image = std::visit([&](auto& edges) {
+            std::vector<double>& lengths = edges.edge_dists;
+            for (double& w : lengths) w = edge_weight_from_length(w, min_edge);
+            return build_graph_image(info.rows, edges.edge_src.data(), edges.edge_dst.data(),
+                                     lengths.data(), static_cast<std::int64_t>(lengths.size()),
+                                     /*with_table=*/false);
+        }, p1mem->edges);
         GraphArrays arrays = std::move(image.arrays);
         if (arrays.weights.size() > 1) arrays.weights.resize(arrays.weights.size() - 1);
         noise_memory_resident =
@@ -3697,9 +3760,11 @@ void fit_section_noise(const std::string& dir, int section, const SectionInputs&
         noise_cache_headers.reserve(phase1.size());
         for (const auto& info : phase1) {
             const double ratio = section_factor / info.normalization_factor;
-            noise_cache_headers.push_back(write_noise_fit_cache(
-                dir, info, out->quantiles.noise_min_edge_length * ratio, inputs.has_prior,
-                opts.prior_confidence));
+            noise_cache_headers.push_back(with_molecule_index(info.rows, [&](auto tag) {
+                return write_noise_fit_cache<typename decltype(tag)::type>(
+                    dir, info, out->quantiles.noise_min_edge_length * ratio, inputs.has_prior,
+                    opts.prior_confidence);
+            }));
         }
     }
     std::vector<std::int64_t> chunk_cache_bytes;
@@ -3790,9 +3855,7 @@ void fit_section_noise(const std::string& dir, int section, const SectionInputs&
         std::vector<double>().swap(p1mem->distances);
         std::vector<std::uint8_t>().swap(p1mem->core);
         std::vector<std::int32_t>().swap(p1mem->prior);
-        std::vector<std::int32_t>().swap(p1mem->src);
-        std::vector<std::int32_t>().swap(p1mem->dst);
-        std::vector<double>().swap(p1mem->lengths);
+        p1mem->edges = AdjacencyResult<NarrowMoleculeIndex>();
     }
     out->params = section_global_params(inputs, opts, n_core, section_cells, fit.params,
                                         out->quantiles);
@@ -3801,11 +3864,14 @@ void fit_section_noise(const std::string& dir, int section, const SectionInputs&
     const auto tc = clock_type::now();
     stage.emplace("confidence", section, 0, largest_rows);
     for (auto& chunk : out->chunks) {
-        chunk.confidence_digest = write_chunk_confidence(
-            dir, chunk.chunk_id, fit.params, inputs.has_prior, opts.prior_confidence);
-        if (opts.cluster_method == ClusterMethod::Mrf && opts.n_clusters > 1) {
-            write_mrf_input(dir, chunk.chunk_id);
-        }
+        with_molecule_index(chunk.rows, [&](auto tag) {
+            using IdxT = typename decltype(tag)::type;
+            chunk.confidence_digest = write_chunk_confidence<IdxT>(
+                dir, chunk.chunk_id, fit.params, inputs.has_prior, opts.prior_confidence);
+            if (opts.cluster_method == ClusterMethod::Mrf && opts.n_clusters > 1) {
+                write_mrf_input<IdxT>(dir, chunk.chunk_id);
+            }
+        });
     }
     out->fit_seconds += seconds_since(tc);
     stage.reset();
@@ -3861,35 +3927,34 @@ std::shared_ptr<NcvProjectedModel> cluster_section(
         const auto tp = clock_type::now();
         const MemoryStage graph_stage("graph clustering", section, 0, largest_rows);
         const ChunkPhase1Info& info = phase1.front();
-        ChunkProcessingRows rows =
-            load_chunk_processing_rows(store, dir, info.chunk_id);
-        const std::int64_t n_rows = rows.data.n_molecules();
-        std::vector<std::int32_t> store_row;
-        {
-            NbrFile nbr(chunk_nbr_path(dir, info.chunk_id));
-            nbr.read(nbr.header().row_offset, 0, nbr.header().n_rows, &store_row);
-        }
-        ClusteringOptions clustering;
-        clustering.method = opts.cluster_method;
-        clustering.n_clusters = opts.n_clusters;
-        clustering.resolution = opts.cluster_resolution;
-        clustering.graph_k = opts.cluster_graph_k;
-        clustering.spatial_k = opts.cluster_spatial_k > 0
-            ? opts.cluster_spatial_k
-            : default_param_value("composition_neighborhood", opts.min_molecules_per_cell, -1,
-                                  static_cast<int>(inputs.gene_names.size()));
-        clustering.n_dims = opts.cluster_n_dims;
-        clustering.basis_sample_size = opts.cluster_basis_sample_size;
-        const Eigen::MatrixXd pos = rows.data.position_matrix();
-        ClusteringResult result = cluster_molecules(
-            pos, rows.data.gene, rows.confidence, clustering, opts.verbose);
-        if (!result.assignment.empty()) {
-            out->chunks.front().labels_digest = write_chunk_labels_from_assignment(
-                dir, info.chunk_id, n_rows, store_row, result.assignment);
-        } else {
-            remove_if_exists(chunk_labels_path(dir, info.chunk_id));
-        }
-        clustering_projected = std::move(result.ncv_projected_model);
+        with_molecule_index(info.rows, [&](auto tag) {
+            using IdxT = typename decltype(tag)::type;
+            ChunkProcessingRows rows =
+                load_chunk_processing_rows<IdxT>(store, dir, info.chunk_id);
+            const std::int64_t n_rows = rows.data.n_molecules();
+            ClusteringOptions clustering;
+            clustering.method = opts.cluster_method;
+            clustering.n_clusters = opts.n_clusters;
+            clustering.resolution = opts.cluster_resolution;
+            clustering.graph_k = opts.cluster_graph_k;
+            clustering.spatial_k = opts.cluster_spatial_k > 0
+                ? opts.cluster_spatial_k
+                : default_param_value("composition_neighborhood", opts.min_molecules_per_cell, -1,
+                                      static_cast<int>(inputs.gene_names.size()));
+            clustering.n_dims = opts.cluster_n_dims;
+            clustering.basis_sample_size = opts.cluster_basis_sample_size;
+            const Eigen::MatrixXd pos = rows.data.position_matrix();
+            ClusteringResult result = cluster_molecules<IdxT>(
+                pos, rows.data.gene, rows.confidence, clustering, opts.verbose);
+            if (!result.assignment.empty()) {
+                out->chunks.front().labels_digest = write_chunk_labels_from_assignment(
+                    dir, info.chunk_id, n_rows, read_store_rows<IdxT>(dir, info.chunk_id),
+                    result.assignment);
+            } else {
+                remove_if_exists(chunk_labels_path(dir, info.chunk_id));
+            }
+            clustering_projected = std::move(result.ncv_projected_model);
+        });
         out->profile_seconds = seconds_since(tp);
     } else if (opts.cluster_method == ClusterMethod::Mrf && opts.n_clusters > 1) {
         const auto tp = clock_type::now();
