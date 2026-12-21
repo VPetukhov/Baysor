@@ -82,7 +82,11 @@ TEST(GlobalParamsNoise, PosteriorEqualsTheFitsFinalProbabilitiesBitwise) {
         EXPECT_EQ(std::memcmp(posterior.data(), fit.signal_probs.data(),
                               posterior.size() * sizeof(double)), 0);
         ASSERT_EQ(fit.params.molecule_count, static_cast<double>(distances.size()));
-        ASSERT_EQ(fit.params.signal_count, fit.params.signal_count);
+        // The fixture is about 70 % signal: the fit counts a positive share
+        // and fewer signal molecules than the input (TESTB3-4: the old line
+        // compared signal_count with itself).
+        EXPECT_GT(fit.params.signal_count, 0.0);
+        EXPECT_LT(fit.params.signal_count, fit.params.molecule_count);
     }
 }
 
