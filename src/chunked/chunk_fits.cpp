@@ -1600,7 +1600,8 @@ void read_unfiltered_edges(const std::string& dir, int chunk_id, ChunkEdgeFile* 
 // every E-step sum keeps its bits.
 //
 // The image is ~25 B/row and is read and rebuilt at a few ns/row; a file of
-// another layout fails the version check and is rebuilt.
+// another layout fails the version check and throws, phase 1 deletes the
+// cache and the fit writes it again.
 
 /// The header of a `.mrfg` cache: one POD block after the scratch prefix,
 /// the thresholds and counts that identify the graph and the stored image's
@@ -3008,7 +3009,7 @@ namespace {
 /// One stream's exact counts: the fine histogram and the exact values of the
 /// bins a collect pass has read. A bin's membership is decided by the same
 /// `histogram_bin` that counted it, so a value counted into a bin is collected
-/// in it (the guarantee of `impl-quantile-fix.md`).
+/// in it.
 class StreamBins {
 public:
     void set_counts(const std::vector<std::uint64_t>& counts) {
@@ -3854,8 +3855,8 @@ std::shared_ptr<NcvProjectedModel> cluster_section(
         if (phase1.size() != 1) {
             throw std::runtime_error(
                 "chunk fits: " + cluster_method_to_string(opts.cluster_method) +
-                " clustering of section " + std::to_string(section) + " needs one chunk (the "
-                "the section runs as one chunk when a section is cut)");
+                " clustering of section " + std::to_string(section) +
+                " needs one chunk; the plan keeps a section of a graph-clustering run in one chunk");
         }
         const auto tp = clock_type::now();
         const MemoryStage graph_stage("graph clustering", section, 0, largest_rows);

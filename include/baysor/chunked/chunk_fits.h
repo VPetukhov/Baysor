@@ -108,8 +108,8 @@ struct ChunkEdgeFile {
     std::vector<double> lengths;          ///< chunk-normalised edge lengths
 };
 
-/// Read `load_chunk_edge_file`'s inputs from `chunk-<id>.nbr`. Throws on a
-/// missing or inconsistent file.
+/// Read one chunk's unfiltered graph (`ChunkEdgeFile`) from `chunk-<id>.nbr`.
+/// Throws on a missing or inconsistent file.
 ChunkEdgeFile load_chunk_edge_file(const std::string& dir, int chunk_id);
 
 /// A chunk's rows with its core flags and fitted confidence, in store order

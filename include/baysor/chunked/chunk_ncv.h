@@ -80,8 +80,8 @@ ChunkNcvFitResult fit_chunk_ncv_model(const std::string& dir, int section,
 /// rows (3 float32 each, the averaged gene coordinates), in the store's row
 /// order. The runner writes it after the segmentation loop; the section-wide
 /// colour stage (apply_chunk_ncv_colors) fits the Lab map on it and converts
-/// it to hex. Header: magic "BAYSORAVG\0" (10), uint32 version, int32 chunk id,
-/// int64 core rows, then 12 B per core row.
+/// it to hex. Header: the 16-byte `ScratchPrefix` (ScratchKind::ChunkNcvAverage),
+/// then `{int64 chunk_id, int64 n_core}`, then 12 B per core row.
 std::string chunk_ncv_average_path(const std::string& dir, int chunk_id);
 
 /// One chunk's averaged core coordinates, in store row order (3 x n_core).
@@ -115,10 +115,10 @@ struct ChunkNcvColorsResult {
 };
 
 /// Section-wide fast colours of `section`: fit the Lab map over the averaged
-/// coordinates of every chunk's core rows (the `.ncvavg` files) and write the
-/// hex colours into each chunk's `.seg` (idempotent; the `.seg` is replaced by
-/// an atomically renamed copy). `model` is the section's fast NCV model. The stage
-/// is skipped when every `.seg` of the section has the colours (`kSegHasNcv`).
+/// coordinates of every chunk's core rows (the `.ncvavg` files) and overwrite
+/// the colour bytes of each chunk's `.seg` in place (idempotent; `kSegHasNcv`
+/// is written last). `model` is the section's fast NCV model. The stage is
+/// skipped when every `.seg` of the section has the colours (`kSegHasNcv`).
 ChunkNcvColorsResult apply_chunk_ncv_colors(const std::string& dir, int section,
                                               const NcvColorModel& model, bool log);
 
