@@ -321,12 +321,14 @@ TEST(ChunkReport, StoreInsetsReadTheChunkBoxesFromDisk) {
     EXPECT_TRUE(excluded_rows.x.empty());
 }
 
-// A one-chunk section has no Split section or nav link, and its full NCV
-// colours carry the gene manifold.
+// A one-chunk section has no Split section or nav link and every report
+// section is present with the fast NCV colours (TESTA3-5: the full-colour
+// run cost 5 s of UMAP for a payload check SeveralChunks and TwoSections
+// already make).
 TEST(ChunkReportCli, OneChunkSectionHasNoSplitSection) {
     TempDir tmp("chunk_report_one");
     const std::string f = write_field(tmp, "field.csv", 10, 8, 11, 200);
-    const std::string opts = " -m 5 -s 6 --iters 10 -t 1 -p --ncv-method full";
+    const std::string opts = " -m 5 -s 6 --iters 10 -t 1 -p --ncv-method fast";
     const std::string run = tmp.file("run");
     auto r = run_cli(tmp, "run '" + f + "'" + opts + " -o '" + run + "'");
     ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
@@ -339,11 +341,6 @@ TEST(ChunkReportCli, OneChunkSectionHasNoSplitSection) {
         EXPECT_NE(html.find(std::string("id=\"") + section + "\""), std::string::npos) << section;
     }
     EXPECT_EQ(html.find("no data"), std::string::npos);
-    // The manifold payload of the full NCV colours is present and covers every gene.
-    const nlohmann::json mb = manifold_payload(html);
-    ASSERT_FALSE(mb.is_null());
-    ASSERT_EQ(mb.at("m").get<int>(), 4);
-    ASSERT_EQ(mb.at("q").size(), mb.at("m").get<std::size_t>());
 }
 
 TEST(ChunkReportCli, SeveralChunksWriteOneReportWithTheSchematic) {
@@ -480,6 +477,35 @@ TEST(ChunkReportCli, TwoSectionsWriteOneReportForTheWholeRun) {
     const int largest = per_section[2] > per_section[1] ? 2 : 1;
     const std::string charts = "Charts from</td><td>section " + std::to_string(largest);
     EXPECT_NE(html.find(charts, split), std::string::npos) << html.substr(split, 4000);
+
+    // CHUNKOUT-5: the cluster colours of the gene manifold are read with the
+    // first piece's gene columns while the points are numbered in the union of
+    // the pieces' genes: a gene that only the second piece has shifts every
+    // later gene by one (TESTA3-5: moved here from
+    // TheGeneManifoldColoursAreInTheReportsGeneOrder, whose plain run was this
+    // run; the extra run differs only in a gene only piece 2 has).
+    const std::string extra_csv = write_two_blobs(tmp, "extra.csv", true);
+    const auto extra_run =
+        run_cli(tmp, "run '" + extra_csv + "'" + opts + " -o '" + tmp.file("extra") + "'");
+    ASSERT_EQ(extra_run.exit_code, 0) << extra_run.out << extra_run.err;
+    const auto gene_clusters = [](const std::string& page) {
+        std::map<std::string, int> clusters;
+        const nlohmann::json mf = manifold_payload(page);
+        if (mf.is_null()) return clusters;
+        for (std::size_t i = 0; i < mf.at("g").size(); ++i) {
+            clusters[mf.at("g")[i].get<std::string>()] = mf.at("k")[i].get<int>();
+        }
+        return clusters;
+    };
+    const auto plain_clusters = gene_clusters(html);
+    const auto extra_clusters =
+        gene_clusters(read_text_file(fs::path(tmp.file("extra")) / "report.html"));
+    ASSERT_TRUE(plain_clusters.count("G1") && plain_clusters.count("G3"));
+    EXPECT_NE(plain_clusters["G1"], plain_clusters["G3"]);
+    for (const char* gene : {"G1", "G3"}) {
+        ASSERT_TRUE(extra_clusters.count(gene)) << gene;
+        EXPECT_EQ(extra_clusters[gene], plain_clusters[gene]) << gene;
+    }
 }
 
 // REPORT3-4: the Summary's Scale row takes scale_std from the same section as
@@ -660,36 +686,6 @@ TEST(ChunkReportCli, AFailedReportOfAOneChunkSectionEndsWithExitCode3) {
     ASSERT_EQ(resumed.exit_code, 0) << resumed.out << resumed.err;
     EXPECT_TRUE(fs::is_regular_file(fs::path(out) / "report.html"));
     EXPECT_FALSE(fs::exists(fs::path(out) / "chunks"));
-}
-
-TEST(ChunkReportCli, TheGeneManifoldColoursAreInTheReportsGeneOrder) {
-    // CHUNKOUT-5: the cluster colours of the gene manifold were read with the first piece's gene
-    // columns while the points are numbered in the union of the pieces' genes: a gene that only
-    // the second piece has shifted every later gene by one.
-    TempDir tmp("chunk_report_manifold_genes");
-    const std::string cfg = tmp.write("cfg600.toml", "[sections]\ngap = 50\n[chunks]\nmolecules = 600\n");
-    const std::string opts =
-        " -m 5 -s 4 --iters 8 -t 1 --n-clusters 2 -c '" + cfg + "' -p"
-        " --ncv-method full";
-    std::map<std::string, std::map<std::string, int>> cluster_of_gene;  // run -> gene -> k
-    for (const bool extra : {false, true}) {
-        const std::string name = extra ? "extra" : "plain";
-        const std::string f = write_two_blobs(tmp, name + ".csv", extra);
-        const auto r = run_cli(tmp, "run '" + f + "'" + opts + " -o '" + tmp.file(name) + "'");
-        ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
-        const nlohmann::json mf =
-            manifold_payload(read_text_file(fs::path(tmp.file(name)) / "report.html"));
-        ASSERT_FALSE(mf.is_null());
-        for (std::size_t i = 0; i < mf.at("g").size(); ++i) {
-            cluster_of_gene[name][mf.at("g")[i].get<std::string>()] = mf.at("k")[i].get<int>();
-        }
-    }
-    ASSERT_TRUE(cluster_of_gene["plain"].count("G1") && cluster_of_gene["plain"].count("G3"));
-    EXPECT_NE(cluster_of_gene["plain"]["G1"], cluster_of_gene["plain"]["G3"]);
-    for (const char* gene : {"G1", "G3"}) {
-        ASSERT_TRUE(cluster_of_gene["extra"].count(gene)) << gene;
-        EXPECT_EQ(cluster_of_gene["extra"][gene], cluster_of_gene["plain"][gene]) << gene;
-    }
 }
 
 // REPORT3-16: the sampled report's inset reader reads the run's
