@@ -73,10 +73,11 @@ on a default 6 GiB limit a one-chunk 2D report is therefore written in full
 up to the model's allowance. When the whole run fits the cap every molecule is
 kept, and a single one-chunk section's report equals the full one apart from the
 recorded command line. The dataset
-insets are the exception: once the windows are
-chosen from the sample, the report streams the chunks that meet them again and
-keeps every molecule inside (at most 400 000 per window; a denser window says
-"N of M molecules drawn" in its caption), so an inset never shows a sparse
+insets are the exception: once the windows are chosen from the sample, the
+report reads the windows' rows from the run's molecule table (Parquet row
+groups whose x/y statistics meet a window; with CSV output, the chunk store)
+and keeps every molecule inside (at most 400 000 per window; a denser window
+says "N of M molecules drawn" in its caption), so an inset never shows a sparse
 stand-in for a dense window. The extra rows are bounded per window and do not
 grow with the run. The sample is a reporting device only: the outputs, the
 cell statistics, the QC maps over cells and every count are exact.
@@ -94,7 +95,7 @@ reassignment and the cell drift are averages over the chunk runs weighted by
 their core molecules, and the auto-stop line reports the last plateau or says
 that a chunk hit the cap. The **molecule clustering** chart is the shared MRF
 fit's own per-iteration share of molecules above the stop tolerance: the same
-0.1 % / 21-iteration rule and caption as a monolith run, not a per-chunk
+0.1 % / 21-iteration rule and caption as an unsampled report, not a per-chunk
 summary.
 
 The **NCV manifold** covers the whole section: each chunk adds its core
@@ -230,10 +231,10 @@ Overlapping candidate tissue windows are grouped by k-means on composition
 of each group is shown, largest groups first. Edge windows shift inward to stay
 inside the data. Captions give the group's share of tissue windows, molecule
 count, unassigned fraction, enriched genes and main clusters. The molecule
-count is what the inset draws: a monolith and a one-chunk section draw every
-molecule of the window, and a sampled chunked report streams the window's
-molecules again (at most 400 000 per window; the caption then says "N of M
-molecules drawn").
+count is what the inset draws: an unsampled report draws every molecule of the
+window, and a sampled report reads the window's molecules from the run's table
+again (at most 400 000 per window; the caption then says "N of M molecules
+drawn").
 
 ### Molecule clusters
 
@@ -317,8 +318,8 @@ the colours are computed; the segmentation does not depend on it.
   `NCV colours (fast): T=…`. The gene vectors are fitted on k_g = k
   neighbours (the NCV neighbourhood itself) on a constant budget of about 10
   million anchor × neighbour pairs; the anchors are drawn by the same
-  hash-keyed per-bin sample in a monolith and in every chunking (order-free
-  and streamed over the confidence ladder). The log reports k_g, the anchors
+  hash-keyed per-bin sample in every run (order-free and streamed over the
+  confidence ladder). The log reports k_g, the anchors
   and the pairs. The averaged coordinates are then mapped rigidly to Lab: the origin
   is the middle of the cloud (the midpoint of the 2 % and 98 % quantiles on
   each principal axis), the a–b plane is rotated in 15° steps to fit sRGB,
@@ -337,9 +338,8 @@ the colours are computed; the segmentation does not depend on it.
   [NCV manifold](#ncv-manifold) in the report.
 - `no`: no colours and no `ncv_color` column (`--skip-ncv-color` is the same).
 
-A [chunked section](#chunked-runs) gets the colours of `--ncv-method`, the same
-method a monolith run uses. One colour model is fitted per section and every
-chunk applies it:
+Every section gets the colours of `--ncv-method`. One colour model is fitted
+per section and every chunk applies it:
 
 - `fast` (the default): the gene vectors and the 3-D gene coordinates are
   fitted once per section from the shared NCV basis; T is calibrated once per
@@ -362,8 +362,8 @@ The averaging's reach grows with T, so a molecule near a seam sees its chunk's
 halo instead of the whole section; the halo is `6 x scale`, wide enough that the
 measured colour profile across a chunk border shows no step. The report's
 [NCV manifold](#ncv-manifold) needs the
-anchor UMAP of `full` and is not drawn for `fast`, as in a monolith run; the
-chunked report builds the same manifold only from a `full` colour model.
+anchor UMAP of `full` and is not drawn for `fast`, as in an unsampled report;
+the report builds the same manifold only from a `full` colour model.
 
 The two methods show the same tissue structure with different palettes: a
 colour does not mean the same gene composition in `fast` and `full`. On
