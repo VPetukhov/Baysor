@@ -42,10 +42,10 @@ Chunk plan (dry run, written nowhere): 1 chunk for 129,786 molecules in 1 tissue
 Prior cells: 579; geometric seams cross 0; snapped whole 579; left with the geometric rule: 0 too large (0 box, 0 molecules), 0 crossing sections, 0 no stored molecules, 0 no chunk; 61,181 unassigned molecules keep the geometric rule.
 chunk  section  core molecules  halo molecules  initial cells  predicted peak  binding stage
  1  1  129,786  0  3,748  165 MiB  finalisation (2D)
-Section-wide stages (chunk peak aside): store 101 MiB; stitch 92.3 MiB; cell stats 117 MiB; count matrices 122 MiB; molecule table 109 MiB; polygons 117 MiB; quantiles 140 MiB; noise fit 118 MiB; confidence 107 MiB; MRF fit 125 MiB; NCV fit 200 MiB; NCV calibration 111 MiB; NCV colours 113 MiB (binding: NCV fit).
+Section-wide stages (chunk peak aside): store 101 MiB; stitch 92.3 MiB; cell stats 117 MiB; count matrices 121 MiB; molecule table 108 MiB; polygons 117 MiB; quantiles 140 MiB; noise fit 118 MiB; confidence 107 MiB; MRF fit 125 MiB; NCV fit 201 MiB; NCV calibration 111 MiB; NCV colours 112 MiB (binding: NCV fit).
 Chunk scratch: about 36.3 MiB for 1 chunk file(s): ...
-Predicted peak RSS   200 MiB   (binding stage: NCV fit)
-Chunk verdict        fits: the run is predicted to peak at 200 MiB, within the available memory (46.8 GiB).
+Predicted peak RSS   201 MiB   (binding stage: NCV fit)
+Chunk verdict        fits: the run is predicted to peak at 201 MiB, within the available memory (46.8 GiB).
 ```
 
 (Elided: the EM-residency lines between the chunk table and the section-wide
@@ -147,7 +147,7 @@ and the section's halo rows are used where the stage streams the chunks):
 | initial cells | 108.0 MiB | – | 46.3 B | – | – | – | >1 chunk |
 | MRF profile fit (one-chunk piece) | 98.3 MiB | – | 202 B | – | – | 18.4 B x min(genes, 3000)² (dense only) | MRF |
 | MRF profile fit (cut piece; EM residency) | 98.3 MiB | – | 88 B streamed (44 B all resident) | – | 50 B/row resident | 18.4 B x min(genes, 3000)² (dense only) | MRF |
-| NCV colour fit | 140.0 MiB + 34.0 MiB with a prior | 3.0 B | 184 B (capped at 10.1 M rows) | 72.6 B (capped at 668 k rows) | 293 B (capped at 197,742 cells) | 20.4 B x min(genes, 2500)² | colours on |
+| NCV colour fit | 140.0 MiB + 34.0 MiB with a prior | 3.0 B | 184 B (capped at 10.1 M rows) | 72.6 B (capped at 668 k rows) | 293 B (capped at 197,742 cells) | 20.4 B x min(genes, 2500)² | colours on (+1.25 MiB per chunk of the section) |
 | NCV calibration | 110.1 MiB | – | 10.4 B | – | – | – | fast colours |
 | NCV colours | 97.2 MiB | – | 32.7 B | – | – | 90.8 B x min(rows, 2,000,000) bounded Lab sample | fast colours |
 | graph clustering | – | 3.75 kB | – | – | – | – | Louvain/Leiden |
@@ -220,7 +220,7 @@ samples and the streamed EM residency (where the retained caches and the
 chunk streams must fit the limit); a streamed fit's working set is never
 charged on the whole section's rows. With the default fast colours on the
 130 k Xenium crop the smallest workable limit is still about **200 MiB** (the
-section-wide NCV fit stage: 209,929,627 B with the identity prior command; the
+section-wide NCV fit stage: 211,240,347 B with the identity prior command; the
 one-row `.seg` write floor alone is 113.6 MiB). On the whole 37 M-molecule
 CosMx lung section the minimum is set by the stitch output's per-cell state
 (about 0.8 GiB), far below the one-chunk phase-1 prediction (10.27 GiB); the

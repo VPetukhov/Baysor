@@ -142,8 +142,9 @@ struct ChunkStageModel {
     /// The section-wide stage's cost of one halo row the store writes (the
     /// tracked fits walk the core and halo rows of every chunk).
     double bytes_per_halo_row = 0.0;
-    /// A section-wide output stage's fixed cost per chunk stream (the molecule
-    /// table opens every chunk's row, seg and fin streams at once).
+    /// A section-wide stage's fixed cost per chunk of the section (the molecule
+    /// table opens every chunk's row, seg and fin streams at once; the NCV fit
+    /// of a cut section holds about 1-2 MiB more per chunk than one chunk).
     double bytes_per_chunk = 0.0;
     /// A bounded sample held for the whole section: `bounded_row_bytes` per
     /// row of at most `bounded_rows` rows (0: no bounded term). The NCV colour
@@ -238,7 +239,7 @@ inline constexpr std::array<ChunkStageModel, 18> kSectionWideStageModels = {{
     {"confidence", 95.8800 * kChunkModelMiB, 0.000, 0.0000, 0.0000, 0, ChunkStageGate::Always, 0, false, 88.820, 0.0 * kChunkModelMiB, 0.000, 0.0, 0.0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, ChunkStageRole::SectionFit, false, false},
     {"initial cells", 108.0300 * kChunkModelMiB, 0.000, 0.0000, 0.0000, 0, ChunkStageGate::MultiChunk, 0, false, 46.270, 0.0 * kChunkModelMiB, 0.000, 0.0, 0.0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, ChunkStageRole::SectionFit, false, false},
     {"MRF fit", 98.3300 * kChunkModelMiB, 0.000, 0.0000, 18.4400, 0, ChunkStageGate::MrfClustering, 3000, true, 202.000, 0.0 * kChunkModelMiB, 0.000, 0.0, 0.0, 0, 0, 0, 0, 0, 0.0, 50.0, 0.0, 88.0, 44.0, 20.0, ChunkStageRole::EmFit, false, false},
-    {"NCV fit", 140.0230 * kChunkModelMiB, 2.952, 292.5527, 20.3665, 0, ChunkStageGate::NcvAny, 2500, false, 183.990, 34.0210 * kChunkModelMiB, 72.594, 0.000, 0.0000 * kChunkModelMiB, 0, 4406076, 197742, 10087419, 668445, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, ChunkStageRole::SectionFit, false, false},
+    {"NCV fit", 140.0230 * kChunkModelMiB, 2.952, 292.5527, 20.3665, 0, ChunkStageGate::NcvAny, 2500, false, 183.990, 34.0210 * kChunkModelMiB, 72.594, 1.2500 * kChunkModelMiB, 0.0000 * kChunkModelMiB, 0, 4406076, 197742, 10087419, 668445, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, ChunkStageRole::SectionFit, false, false},
     {"NCV calibration", 110.1490 * kChunkModelMiB, 0.000, 0.0000, 0.0000, 0, ChunkStageGate::NcvFast, 0, false, 10.363, 0.0 * kChunkModelMiB, 0.000, 0.0, 0.0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, ChunkStageRole::SectionFit, false, false},
     {"NCV colours", 97.1900 * kChunkModelMiB, 0.000, 0.0000, 0.0000, 0, ChunkStageGate::NcvFast, 0, false, 32.680, 0.0 * kChunkModelMiB, 0.000, 0.000, 90.840, 2000000, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, ChunkStageRole::SectionFit, false, false},
     {"graph clustering", 0.0000 * kChunkModelMiB, 3750.000, 0.0000, 0.0000, 0, ChunkStageGate::GraphClustering, 0, false, 0.000, 0.0 * kChunkModelMiB, 0.000, 0.0, 0.0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, ChunkStageRole::SectionFit, false, false},
