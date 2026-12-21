@@ -15,10 +15,10 @@ Every run writes one `report.html` for the whole run. It has the three tabs
 and sections below, plus a *Split run* section (sections, chunks and shared
 parameters) when the run has more than one section or a section has more than one
 chunk; a single one-chunk section has no *Split run* section or nav link. There
-are no per-section reports or `sections/<id>/` directories. A multi-section or
-multi-chunk run may keep a sample of the molecules in the report when the run
-exceeds the report memory cap; the dataset insets then read the run's one
-merged molecule table to draw every molecule in their windows.
+are no per-section reports or `sections/<id>/` directories. Any run whose
+report memory model requires sampling keeps a sample of the molecules in the
+report; the dataset insets then read the run's one merged molecule table to
+draw every molecule in their windows.
 
 ### Layout
 
@@ -61,18 +61,17 @@ manifold) and the outlines of the cells it keeps (as a compact sidecar, not
 GeoJSON). The report stage merges the summaries and reads the cells of every
 section from the finalisation's `.cells` fragments — the exact doubles, never the
 6-significant-digit CSV (so a multi-chunk report's cell-level charts may differ
-from an older Baysor's in the last digits only). A multi-section or
-multi-chunk run keeps at most about 6 million molecules in the report sample
-(one in `ceil(molecules / cap)`, where `cap` is 6 M or the smaller value
-derived from `--memory-limit`, never below 500,000), and the maps and
-displayed molecule counts are weighted to the full run. A run with one section
-and one chunk is not capped at 6 million: its report is sampled only when the
-report model's memory budget (its fixed block, per-cell cost and per-sample-row
-cost against `--memory-limit`) requires it, with the same 500,000 floor;
-on a default 6 GiB limit a one-chunk 2D report is therefore written in full
-up to the model's allowance. When the whole run fits the cap every molecule is
-kept, and a single one-chunk section's report equals the full one apart from the
-recorded command line. The dataset
+from an older Baysor's in the last digits only). The report keeps every
+molecule unless its own memory model requires sampling (its fixed block,
+per-cell cost and per-sample-row cost against `--memory-limit`), for every run
+— one section or several, one chunk or many. When sampling is required it keeps
+one in `ceil(molecules / cap)` core rows, where `cap` is the model's sample-row
+budget, never below 500,000, and the maps and displayed molecule counts are
+weighted to the full run. On a default 6 GiB limit a 2D report is therefore
+written in full up to the model's allowance (several million molecules on
+ordinary data). When the run fits the model's budget every molecule is kept,
+and an unsampled report equals the full one apart from the recorded command
+line. The dataset
 insets are the exception: once the windows are chosen from the sample, the
 report reads the windows' rows from the run's molecule table (Parquet row
 groups whose x/y statistics meet a window; with CSV output, the chunk store)

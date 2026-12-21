@@ -1016,12 +1016,11 @@ struct ChunkedRun {
         write_chunk_fits_json(scratch_dir, fits);
     }
 
-    /// The report sample: a chunked run keeps one in K core rows, bounded by the
-    /// report's model (its fixed block, the measured per-sample-row cost and the
-    /// per-cell cost of the streamed cell table and outlines; see
-    /// kSectionWideStageModels). The cell count is the plan's predicted initial
-    /// cells, which bounds the kept cells. A one-chunk section writes every
-    /// molecule through its finalisation, so its report covers the whole section.
+    /// The report sample: every run keeps one in K core rows only when the
+    /// report's model requires it (its fixed block, the measured per-sample-row
+    /// cost and the per-cell cost of the streamed cell table and outlines; see
+    /// kSectionWideStageModels), with a 500,000-row floor. The cell count is the
+    /// plan's predicted initial cells, which bounds the kept cells.
     void plan_report_sample() {
         for (const auto& chunk : store.chunks) {
             if (runs[static_cast<std::size_t>(chunk.section - 1)].failure.empty())
@@ -1032,11 +1031,9 @@ struct ChunkedRun {
             if (runs[static_cast<std::size_t>(chunk.section - 1)].failure.empty())
                 planned_cells += chunk.predicted_cells_init;
         }
-        const bool one_section_one_chunk =
-            runs.size() == 1 && chunk_work.plan.chunks.size() == 1;
         report_sample_stride = report_sample_stride_for(
             static_cast<double>(opts.chunks.memory_limit), total_core_molecules, planned_cells,
-            tissue.n_genes, one_section_one_chunk);
+            tissue.n_genes);
         if (report_sample_stride > 1) {
             spdlog::info("Report sample: one in {} core rows ({} initial cells predicted, report model "
                          "{}, limit {}).", report_sample_stride, format_count(planned_cells),

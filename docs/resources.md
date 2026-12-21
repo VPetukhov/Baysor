@@ -812,9 +812,9 @@ are computed per section and cannot be compared across sections.
   per-section `section.json` or `report.html`, or per-section `run_info.json`;
   the top-level files are the only outputs.
 - **One report, from a sample.** With `-p`, `report.html` covers the whole run:
-  its *Split run* section shows the sections, chunks and shared parameters. A
-  multi-section run can sample the report molecules (one in K when the run
-  exceeds the report memory cap).
+  its *Split run* section shows the sections, chunks and shared parameters. Any
+  run samples the report molecules (one in K) only when the report memory model
+  requires it; one section or many, one chunk or many follow the same rule.
 - **Scratch space of about the input size.** Every multi-section run writes the
   chunk store plus the fits, stitch and finalisation scratch under
   `<output>/chunks` (or `--chunk-scratch`), about as large as the input rows,
