@@ -348,8 +348,9 @@ per section and every chunk applies it:
   its own core + halo graph for those T rounds (a halo row may start from the
   core of another chunk, so a seam does not truncate the averaging); and one
   section-wide Lab map is fitted over the averaged coordinates of all core rows
-  (on an even sample of up to 2 million of them) and written into the chunks'
-  `.seg` colours. The colours therefore share one scale across the section. The
+  (on an even sample of up to 2 million of them, taken in processing order: the
+  chunks in order, each chunk's core rows in its spatial order) and written into
+  the chunks' `.seg` colours. The colours therefore share one scale across the section. The
   log reports k_g, T, the calibration spread and the Lab map
   (`Chunk NCV: section P: fast gene coordinates ...`, `T=… averaging rounds`,
   `Section P: fast NCV Lab map from … core molecules`).

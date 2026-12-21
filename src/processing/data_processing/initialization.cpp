@@ -159,6 +159,7 @@ InitialParams<N> cell_centers_uniformly(
         throw std::invalid_argument("cell_centers_uniformly: the cell scale must be positive");
     }
     const std::int64_t n_mols = static_cast<std::int64_t>(pos_data.cols());
+    const int requested_clusters = n_clusters;
     n_clusters = static_cast<int>(std::min<std::int64_t>(n_clusters, n_mols));
 
     // Select n_clusters initial centers evenly-spaced in coordinate-sum order,
@@ -169,6 +170,11 @@ InitialParams<N> cell_centers_uniformly(
         : select_ids_uniformly(pos_data, n_clusters, confidences);
     n_clusters = static_cast<int>(center_ids.size());
     if (n_clusters == 0) {
+        if (requested_clusters > 0 && n_mols > 0) {
+            throw std::runtime_error(
+                "no molecule has a confidence of at least 0.25; lower the noise model's "
+                "threshold or provide a valid prior segmentation");
+        }
         // Degenerate: return empty
         InitialParams<N> result; // GCOVR_EXCL_LINE: dead GCC block; statement counted on the following line
         result.centers = Eigen::MatrixXd::Zero(0, N);

@@ -873,6 +873,7 @@ struct SectionRun {
     SegmentationSummary summary;
     std::int64_t cell_offset = 0;
     int exit_code = 0;
+    bool skipped = false;  ///< no molecule reached confidence 0.25
     std::string failure;
     QcFlagSummary qc;
 };
@@ -1132,7 +1133,9 @@ struct ChunkedRun {
         section_opts.segmentation.scale = section_scale;
         section_opts.segmentation.scale_std = section_scale_std;
         if (fit && fit->n_cells_init > 0) section_opts.segmentation.n_cells_init = fit->n_cells_init;
-        if (fit) check_chunked_scale(*fit, section, chunk_work.plan, store, opts);
+        run.skipped = fit && fit->skipped_no_confident;
+        if (fit && !fit->skipped_no_confident)
+            check_chunked_scale(*fit, section, chunk_work.plan, store, opts);
         if (!split) save_params_toml(section_opts, cli_cmd, out_paths.params_dump);
         // Phase 2: the segmentation of every chunk of this section.
         ChunkStitchResult stitch;
@@ -1162,7 +1165,7 @@ struct ChunkedRun {
                 const MemoryStage stitch_stage("stitch", c, 0, section.n_molecules);
                 stitch = stitch_chunks(scratch_dir, c, stitch_opts);
             }
-            if (stitch.n_cells <= 0) {
+            if (stitch.n_cells <= 0 && !run.skipped) {
                 throw InputValidationError(
                     "segmentation finished with 0 cells. This usually means --scale does not "
                     "match the coordinate units (for example a scale in pixels for coordinates "
@@ -1355,7 +1358,8 @@ struct ChunkedRun {
             item["cell_offset"] = run.cell_offset;
             item["status"] = !run.failure.empty()
                 ? "failed: " + run.failure
-                : (run.exit_code == 0 ? "complete" : "completed with errors");
+                : (run.skipped ? "skipped: no molecule has a confidence of at least 0.25"
+                               : (run.exit_code == 0 ? "complete" : "completed with errors"));
             list.push_back(std::move(item));
         }
         if (n_failed > 0) {
@@ -1511,6 +1515,14 @@ struct ChunkedRun {
         }
 
         fit_sections();
+        if (!fits.empty() &&
+            std::all_of(fits.begin(), fits.end(),
+                        [](const ChunkSectionFit& fit) { return fit.skipped_no_confident; })) {
+            throw InputValidationError(
+                "Every tissue section has no molecule with a confidence of at least 0.25; "
+                "there is nothing to segment. Check --scale and the noise model, or provide a "
+                "valid prior segmentation.");
+        }
         plan_report_sample();
 
         // Every section: segment its chunks, fit its fast colours and stitch it.

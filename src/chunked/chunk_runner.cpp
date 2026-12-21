@@ -132,6 +132,7 @@ void check_expected_entries(const std::string& path, const ChunkSegMeta& h,
 /// `n_cells_init` is its count.
 struct ChunkFitsFields {
     int n_cells_init = 0;
+    bool skipped = false;
     std::uint64_t nbr_digest = 0;
     std::uint64_t confidence_digest = 0;
     std::uint64_t labels_digest = 0;
@@ -157,9 +158,11 @@ std::map<int, ChunkFitsFields> read_chunk_fits_fields(const std::string& dir) {
     }
     for (const auto& section : j["sections"]) {
         if (!section.contains("chunks") || !section["chunks"].is_array()) continue;
+        const bool skipped = section.value("skipped", false);
         for (const auto& chunk : section["chunks"]) {
             ChunkFitsFields fields;
             fields.n_cells_init = chunk.value("n_cells_init", 0);
+            fields.skipped = skipped;
             fields.nbr_digest = chunk.value("nbr_digest", std::uint64_t{0});
             fields.confidence_digest = chunk.value("confidence_digest", std::uint64_t{0});
             fields.labels_digest = chunk.value("labels_digest", std::uint64_t{0});
@@ -283,6 +286,7 @@ std::uint64_t chunk_seg_fingerprint(const std::string& dir, const ChunkStoreMeta
     h.update(&fits_fields.nbr_digest, sizeof(fits_fields.nbr_digest));
     h.update(&fits_fields.confidence_digest, sizeof(fits_fields.confidence_digest));
     h.update(&fits_fields.labels_digest, sizeof(fits_fields.labels_digest));
+    h.update(&fits_fields.skipped, sizeof(fits_fields.skipped));
     // The section's files, digested once when the section's inputs were loaded.
     h.update(&section_files_digest, sizeof(section_files_digest));
 
@@ -908,6 +912,57 @@ ChunkSegFile read_chunk_seg(const std::string& path) {
     return out;
 }
 
+/// A skipped section (no molecule reaches confidence 0.25): write the chunk's
+/// `.seg` with every row marked noise and no cells, without loading the graph
+/// or running the segmentation loop.
+void write_noise_chunk_seg(const std::string& dir, const ChunkStore& store,
+                           const ChunkStoreChunk& chunk, int n_genes,
+                           const ChunkSegOptions& options, std::uint64_t fingerprint,
+                           ChunkSegResult* result) {
+    const std::int64_t n = chunk.core_rows + chunk.halo_rows;
+    const std::vector<double> confidence = read_chunk_confidence(dir, chunk.id, n);
+    ChunkSegMeta meta;
+    meta.chunk_id = chunk.id;
+    meta.section = chunk.section;
+    meta.local_id = chunk.local_id;
+    meta.fingerprint = fingerprint;
+    meta.n_rows = n;
+    meta.n_cells = 0;
+    meta.n_genes = n_genes;
+    meta.n_expected = 0;
+    meta.n_core = chunk.core_rows;
+    meta.flags = options.expected_counts ? kSegHasExpectedCounts : 0;
+    ScratchWriter writer(chunk_seg_path(dir, chunk.id), std::size_t{1} << 16);
+    writer.header(ScratchKind::ChunkSeg, meta);
+    writer.set_expected_bytes(seg_file_bytes(meta));
+    ChunkRowStream rows(store, chunk.id);
+    std::int64_t i = 0;
+    while (rows.next()) {
+        ChunkSegMolecule mol;
+        mol.local_cell = 0;
+        mol.cluster = 0;
+        mol.confidence = confidence[static_cast<std::size_t>(i)];
+        mol.core = rows.row().core ? 1 : 0;
+        writer.put(mol);
+        ++i;
+    }
+    if (i != n) {
+        throw std::runtime_error("chunk runner: chunk " + std::to_string(chunk.id) +
+                                 " has " + std::to_string(i) + " rows, expected " +
+                                 std::to_string(n));
+    }
+    writer.commit();
+    result->chunk_id = chunk.id;
+    result->section = chunk.section;
+    result->local_id = chunk.local_id;
+    result->fingerprint = fingerprint;
+    result->rows = n;
+    result->core_rows = chunk.core_rows;
+    result->n_cells = 0;
+    result->n_expected = 0;
+    result->seg_bytes = seg_file_bytes(meta);
+}
+
 std::vector<ChunkSegResult> segment_chunks(const std::string& dir,
                                            const ChunkSegOptions& options) {
     ChunkStore store(dir);
@@ -1027,6 +1082,24 @@ std::vector<ChunkSegResult> segment_chunks(const std::string& dir,
             }
         }
 
+        if (fields->second.skipped) {
+            ChunkSegResult result;
+            const auto t0 = clock_type::now();
+            int n_genes = 0;
+            for (const auto& s : meta.sections) {
+                if (s.id == chunk.section) n_genes = static_cast<int>(s.gene_names.size());
+            }
+            write_noise_chunk_seg(dir, store, chunk, n_genes, options, fingerprint, &result);
+            result.seconds = seconds_since(t0);
+            result.write_seconds = result.seconds;
+            if (options.log) {
+                spdlog::info("Chunk {}/{} (section {}): skipped (no confident molecules), {} "
+                             "rows written as noise.", chunk.local_id, n_section_chunks,
+                             chunk.section, static_cast<std::int64_t>(result.rows));
+            }
+            results.push_back(result);
+            continue;
+        }
         if (options.log) {
             spdlog::info("Chunk {}/{} (section {}, {} rows: {} core + {} halo): segmenting with "
                          "the section's parameters ({} initial cells, {}).",
