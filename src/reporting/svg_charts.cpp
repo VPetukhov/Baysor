@@ -27,7 +27,7 @@ std::string esc(const std::string& s) {
     return out;
 }
 
-std::string format_number(double v) {
+std::string format_axis_number(double v) {
     if (!std::isfinite(v)) return "NA";
     char buf[32];
     const double a = std::abs(v);
@@ -89,7 +89,7 @@ void draw_axes(std::ostringstream& s, const Frame& f, const ChartOptions& o,
     s << "<g class=\"cl\" fill=\"#333\">";
     for (double v : xt) {
         s << "<text x=\"" << fmt(f.sx(v)) << "\" y=\"" << fmt(by + 14) << "\" text-anchor=\"middle\">"
-          << format_number(v) << "</text>";
+          << format_axis_number(v) << "</text>";
     }
     for (double v : yt) {
         s << "<text x=\"" << fmt(bx - 4) << "\" y=\"" << fmt(f.sy(v) + 4) << "\" text-anchor=\"end\">" << ylab(v)
@@ -266,15 +266,15 @@ std::string svg_histogram(const HistogramBins& bins, const ChartOptions& o,
     std::ostringstream s;
     open_svg(s, f, o);
     draw_axes(s, f, o, nice_ticks(f.x0, f.x1), yt, [&](double v) {
-        return format_number(o.log_y ? std::round(std::pow(10.0, v) - 1.0) : v);
+        return format_axis_number(o.log_y ? std::round(std::pow(10.0, v) - 1.0) : v);
     });
     s << "<g fill=\"#4e79a7\" fill-opacity=\"0.85\">";
     for (size_t i = 0; i < bins.counts.size(); ++i) {
         const double xa = f.sx(bins.edges[i]), xb = f.sx(bins.edges[i + 1]);
         const double ya = f.sy(ty(bins.counts[i]));
         s << "<rect x=\"" << fmt(xa) << "\" y=\"" << fmt(ya) << "\" width=\"" << fmt(std::max(0.5, xb - xa - 0.5))
-          << "\" height=\"" << fmt(f.sy(0) - ya) << "\"><title>" << format_number(bins.edges[i]) << "–"
-          << format_number(bins.edges[i + 1]) << ": " << format_number(bins.counts[i]) << "</title></rect>";
+          << "\" height=\"" << fmt(f.sy(0) - ya) << "\"><title>" << format_axis_number(bins.edges[i]) << "–"
+          << format_axis_number(bins.edges[i + 1]) << ": " << format_axis_number(bins.counts[i]) << "</title></rect>";
     }
     s << "</g>";
     for (const auto& l : lines) {
@@ -356,9 +356,9 @@ std::string svg_line_chart(const std::vector<ChartLine>& lines, const ChartOptio
     open_svg(s, f, o);
     if (o.log10_y) {
         draw_axes(s, f, o, nice_ticks(f.x0, f.x1), y_ticks,
-                  [](double v) { return format_number(std::pow(10.0, v)); });
+                  [](double v) { return format_axis_number(std::pow(10.0, v)); });
     } else {
-        draw_axes(s, f, o, nice_ticks(f.x0, f.x1), y_ticks, [](double v) { return format_number(v); });
+        draw_axes(s, f, o, nice_ticks(f.x0, f.x1), y_ticks, [](double v) { return format_axis_number(v); });
     }
     if (std::isfinite(o.x_band0) && std::isfinite(o.x_band1) && o.x_band1 > o.x_band0) {
         const double xa = f.sx(std::max(f.x0, std::min(f.x1, o.x_band0)));
@@ -406,7 +406,7 @@ std::string svg_stacked_bars(const std::vector<std::string>& categories, const s
     f.y0 = 0; f.y1 = std::max(1.0, *std::max_element(totals.begin(), totals.end()) * 1.05);
     std::ostringstream s;
     open_svg(s, f, o);
-    draw_axes(s, f, o, {}, nice_ticks(f.y0, f.y1), [](double v) { return format_number(v); });
+    draw_axes(s, f, o, {}, nice_ticks(f.y0, f.y1), [](double v) { return format_axis_number(v); });
     const double bw = f.pw() / n;
     for (size_t i = 0; i < n; ++i) {
         double acc = 0;
@@ -415,7 +415,7 @@ std::string svg_stacked_bars(const std::vector<std::string>& categories, const s
             const double ya = f.sy(acc + v), yb = f.sy(acc);
             s << "<rect x=\"" << fmt(f.sx(i) + 0.5) << "\" y=\"" << fmt(ya) << "\" width=\"" << fmt(std::max(0.5, bw - 1))
               << "\" height=\"" << fmt(yb - ya) << "\" fill=\"" << st.color << "\"><title>" << esc(categories[i])
-              << " · " << esc(st.name) << ": " << format_number(v) << "</title></rect>";
+              << " · " << esc(st.name) << ": " << format_axis_number(v) << "</title></rect>";
             acc += v;
         }
         if (bw >= 6) {
@@ -480,7 +480,7 @@ std::string svg_colorbar(double vmin, double vmax, bool reverse, int width) {
     for (int k = 0; k <= 2; ++k) {
         const double v = vmin + (vmax - vmin) * k / 2.0;
         s << "<text x=\"" << fmt(pad + width * k / 2.0) << "\" y=\"" << bar_h + 14 << "\" text-anchor=\"middle\">"
-          << format_number(v) << "</text>";
+          << format_axis_number(v) << "</text>";
     }
     s << "</svg>";
     return s.str();

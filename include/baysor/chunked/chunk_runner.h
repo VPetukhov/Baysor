@@ -4,8 +4,8 @@
 // section's fitted parameters: the rows of the chunk, its confidence and graph,
 // the BMM loop, and `chunk-<id>.seg` for the stitch (next).
 //
-// A chunk run is the monolith's segmentation stage on the chunk's rows, with
-// nothing estimated that the section already fitted:
+// A chunk run is a one-chunk section's segmentation stage on the chunk's rows,
+// with nothing estimated that the section already fitted:
 //
 // - the molecules come from the store (`chunk-<id>.mol`) in the chunk's
 //   processing (Morton) order, i.e. exactly the order phase 1 used;
@@ -19,8 +19,8 @@
 //   cell when it holds none), or, for a section of one chunk, the section's
 //   `n_cells_init` (`fits.json`).
 //
-// Then run_bmm_stage() runs the same segmentation and result stage as the
-// monolith (initialize_bmm_data, bmm(), make_segmentation_result(),
+// Then run_bmm_stage() runs the same segmentation and result stage as a
+// one-chunk section (initialize_bmm_data, bmm(), make_segmentation_result(),
 // expected_count_matrix()), and the result is written to `chunk-<id>.seg`.
 //
 // ## `chunk-<id>.seg`, format version 1

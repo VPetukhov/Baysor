@@ -2,7 +2,6 @@
 
 #include <Eigen/Sparse>
 
-#include <algorithm>
 #include <cstdint>
 #include <limits>
 #include <variant>
@@ -96,25 +95,6 @@ inline bool count_matrix_index_fits_int32(std::int64_t nnz) {
 /// Non-zeros of either matrix type.
 inline std::int64_t count_matrix_nnz(const AnyCountMatrix& m) {
     return std::visit([](const auto& x) { return static_cast<std::int64_t>(x.nonZeros()); }, m);
-}
-
-/// The same matrix with the sparse index width SI (a copy; entries, their
-/// order and the values are unchanged). Writers that save several matrices
-/// together need one width for all of them.
-template<class SI>
-Eigen::SparseMatrix<float, Eigen::RowMajor, SI> as_count_matrix(const AnyCountMatrix& m) {
-    const auto copy_from = [](const auto& src) {
-        Eigen::SparseMatrix<float, Eigen::RowMajor, SI> dst(src.rows(), src.cols());
-        dst.resizeNonZeros(static_cast<SI>(src.nonZeros()));
-        std::copy(src.outerIndexPtr(), src.outerIndexPtr() + src.outerSize() + 1,
-                  dst.outerIndexPtr());
-        std::copy(src.innerIndexPtr(), src.innerIndexPtr() + src.nonZeros(),
-                  dst.innerIndexPtr());
-        std::copy(src.valuePtr(), src.valuePtr() + src.nonZeros(), dst.valuePtr());
-        dst.makeCompressed();
-        return dst;
-    };
-    return std::visit(copy_from, m);
 }
 
 /// Expected cell x gene matrix (n_cells x n_genes, row-major): the sum of the

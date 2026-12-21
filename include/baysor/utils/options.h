@@ -118,19 +118,19 @@ struct PlottingOptions {
     double image_origin_y = 0.0;    ///< y of the image corner, micrometres
 };
 
-/// Detection of disconnected tissue pieces before loading (`[components]` in
-/// the config; see data_loading/components.h).
+/// Detection of disconnected tissue sections before loading (`[sections]` in
+/// the config; see data_loading/sections.h).
 struct SectionOptions {
-    bool independent = true;    ///< `--no-components` / `detect = false` turns it off
-    double gap = 150.0;    ///< `[components] gap` (config only): pieces closer than this are one component
+    bool independent = true;    ///< `--no-independent-sections` / `[sections] independent = false` turns it off
+    double gap = 150.0;    ///< `[sections] gap` (config only): tissue bins closer than this are one section
 };
 
-/// True when every `[components]` option is still at its default value (the
+/// True when every `[sections]` option is still at its default value (the
 /// params dump writes the section only otherwise).
 bool section_options_are_default(const SectionOptions& opts);
 
-/// Chunks of a tissue piece that is larger than the molecule budget
-/// (`[chunks]` in the config; see data_loading/chunks.h).
+/// Chunks of a tissue section that is larger than the molecule budget
+/// (`[chunks]` in the config; see chunked/chunks.h).
 struct ChunkOptions {
     /// The primary control: the memory limit of one chunk in bytes
     /// (`--memory-limit`, `[chunks] memory_limit`). The chunk row cap and the

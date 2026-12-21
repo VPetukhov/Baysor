@@ -63,6 +63,39 @@ FastNcvGeneCoordinates manual_coords(const std::vector<Eigen::Vector3f>& coords)
     return gc;
 }
 
+// Test oracle: the largest shared scale for rotated directions w (3 x n) with
+// at most `max_outside_share` columns outside sRGB; same arithmetic as the
+// production fit's gamut bisection.
+double reference_fit_scale(const Eigen::MatrixXd& w, double l0,
+                           double max_outside_share, int iterations = 80) {
+    const std::int64_t n = w.cols();
+    if (n == 0) return 0.0;
+    auto within = [&](double s) {
+        std::int64_t outside = 0;
+        for (std::int64_t i = 0; i < n; ++i) {
+            double r = 0.0, g = 0.0, bl = 0.0;
+            baysor::lab_to_linear_rgb(l0 + s * w(0, i), s * w(1, i), s * w(2, i), r, g, bl);
+            if (!(r >= 0.0 && r <= 1.0 && g >= 0.0 && g <= 1.0 && bl >= 0.0 && bl <= 1.0)) ++outside;
+        }
+        return static_cast<double>(outside) / static_cast<double>(n) <= max_outside_share;
+    };
+    double lo = 0.0;
+    double hi = 1.0;
+    bool hi_within = within(hi);
+    for (int e = 0; e < 60 && hi_within; ++e) {
+        hi *= 2.0;
+        hi_within = within(hi);
+    }
+    if (hi_within) return hi;
+    for (int it = 0; it < std::max(iterations, 0); ++it) {
+        const double mid = 0.5 * (lo + hi);
+        if (mid == lo || mid == hi) break;
+        if (within(mid)) lo = mid;
+        else hi = mid;
+    }
+    return lo;
+}
+
 /// Brute-force mean spread of the averaging after t rounds (all molecules of
 /// the sample), from the plain adjacency list, in double.
 std::vector<double> brute_force_spreads(const Graph& graph, const Eigen::MatrixXd& pos, int max_t) {
@@ -244,7 +277,8 @@ TEST(NcvFast, RotationSearchIsDeterministicAndNotWorseThanUnrotated) {
         unrotated(1, i) = u(0);
         unrotated(2, i) = u(1);
     }
-    const double unrotated_scale = baysor::fast_ncv_fit_scale(unrotated);
+    const double unrotated_scale = reference_fit_scale(
+        unrotated, baysor::kFastNcvLabL0, baysor::kFastNcvGamutOutsideShare);
     EXPECT_GE(a.scale, unrotated_scale - 1e-9);
 }
 

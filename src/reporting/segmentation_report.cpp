@@ -143,7 +143,7 @@ double build_qc_layers(const Context& c, std::vector<MapLayer>& qc_layers,
                     std::move(density), nullptr, false, {NAN, NAN}, true);
             }
             std::string area_cap = "Kernel-weighted mean convex-hull area of the cells, µm².";
-            if (c.in.scale > 0) area_cap += " Expected from the scale: π·scale² = " + fmt("%.0f", M_PI * c.in.scale * c.in.scale) + " µm².";
+            if (c.in.scale > 0) area_cap += " Expected from the scale: π·scale² = " + fmt("%.0f", kPi * c.in.scale * c.in.scale) + " µm².";
             cell_map("area", "Cell area", area_cap, ct.area, false, {NAN, NAN});
         }
         if (maps.ch_agree >= 0) {
@@ -193,7 +193,7 @@ SegStats segmentation_stats(const Context& c) {
     const CellTable& ct = c.cells;
     const double min_n = std::max(1, c.in.min_molecules_per_cell);
     SegStats st;
-    st.expected_area = c.in.scale > 0 ? M_PI * c.in.scale * c.in.scale : NAN;
+    st.expected_area = c.in.scale > 0 ? kPi * c.in.scale * c.in.scale : NAN;
     std::int64_t n_noise = 0;
     for (int v : a) n_noise += v == 0;
     st.noise_frac = static_cast<double>(n_noise) / std::max<std::int64_t>(1, n);

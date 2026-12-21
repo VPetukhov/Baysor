@@ -1,8 +1,8 @@
 #pragma once
 
 // The `baysor run` driver: the types a run passes between its stages
-// (RunArgs, SegmentationSummary, TissueComponents), the thread-pool, log and
-// provenance helpers, the tissue-piece detection and automatic crop that `run`,
+// (RunArgs, SegmentationSummary, TissueSections), the thread-pool, log and
+// provenance helpers, the tissue-section detection and automatic crop that `run`,
 // the dry run and `preview` share, and the option checks of the CLI.
 
 #include "baysor/chunked/chunks.h"
@@ -40,7 +40,7 @@ struct RunArgs {
     std::vector<std::string> notes;
 };
 
-/// What one segmentation or tissue piece produced: the numbers of
+/// What one segmentation or tissue section produced: the numbers of
 /// run_info.json and the reports.
 struct SegmentationSummary {
     std::int64_t n_molecules = 0;
@@ -55,7 +55,7 @@ struct SegmentationSummary {
     double seconds = 0;
 };
 
-/// The tissue pieces of a run and the predicted peak memory of each.
+/// The tissue sections of a run and the predicted peak memory of each.
 struct TissueSections {
     SectionDetection det;
     SectionPeaks peaks;
@@ -66,22 +66,22 @@ struct TissueSections {
     int n_genes = 0;
 };
 
-/// The tissue pieces of an input and the dataset summary, from one streaming
-/// pass: the numbers `--dry-run` prints and the run's own detection and pieces.
+/// The tissue sections of an input and the dataset summary, from one streaming
+/// pass: the numbers `--dry-run` prints and the run's own detection and sections.
 struct TissueDetection {
     DatasetSummary summary;
-    std::optional<SectionDetection> det;  ///< empty with --no-components
+    std::optional<SectionDetection> det;  ///< empty with --no-independent-sections
     ChunkGrid plan_grid;                    ///< empty when chunking is off
 
-    /// The pieces as the chunk planner sees them (its peaks are filled from
+    /// The sections as the chunk planner sees them (its peaks are filled from
     /// the chunk plan after planning).
     TissueSections tissue() const {
         return {*det, SectionPeaks{}, plan_grid, summary.has_z ? 3 : 2, summary.n_genes};
     }
 };
 
-/// Find the tissue pieces of the input without logging or writing anything:
-/// `--dry-run` and report_tissue_components share this pass.
+/// Find the tissue sections of the input without logging or writing anything:
+/// `--dry-run` and report_tissue_sections share this pass.
 TissueDetection detect_tissue(const std::string& coordinates, const RunOptions& opts);
 
 /// Thread-pool size: --threads (or config `threads`), else OMP_NUM_THREADS
@@ -114,10 +114,10 @@ void start_thread_pool(int n_threads, int requested_threads);
 /// default info. `debug` restores the per-iteration lines for development.
 spdlog::level::level_enum resolve_log_level();
 
-/// `baysor run`: find the disconnected tissue pieces with one streaming pass
-/// over the input, log the table and write components.png / components.json
-/// into the output directory. With two or more pieces the run goes through
-/// the chunk store. A failure stops the run (`--no-components` runs without
+/// `baysor run`: find the disconnected tissue sections with one streaming pass
+/// over the input, log the table and write sections.png / sections.json
+/// into the output directory. With two or more sections the run goes through
+/// the chunk store. A failure stops the run (`--no-independent-sections` runs without
 /// the detection): going on as one run would ignore --memory-limit.
 TissueSections report_tissue_sections(
     const std::string& coordinates,
@@ -158,10 +158,10 @@ std::function<std::string(const std::string&)> checked_value(Parse parse) {
 /// Throws std::invalid_argument with the message of the failed check.
 void fill_and_check_chunk_options(const RunOptions& opts);
 
-/// The component options: `[components] gap` must be a positive number.
+/// The section options: `[sections] gap` must be a positive number.
 void fill_and_check_section_options(const RunOptions& opts);
 
-/// `baysor run`: the automatic crop, the tissue-piece detection, the chunk plan
+/// `baysor run`: the automatic crop, the tissue-section detection, the chunk plan
 /// and the chunked run.
 int cmd_run(
     const std::string& coordinates,

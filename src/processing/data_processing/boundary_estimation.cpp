@@ -542,7 +542,7 @@ Envelopes build_envelopes(const Eigen::MatrixXd& pos2d, const std::vector<int>& 
         const int k = static_cast<int>(hull.size());
         auto& out = polys[c];
         auto arc = [&](const Eigen::Vector2d& h, double a0, double a1) {
-            const int steps = std::max(1, static_cast<int>(std::ceil((a1 - a0) / (M_PI / 6.0))));
+            const int steps = std::max(1, static_cast<int>(std::ceil((a1 - a0) / (kPi / 6.0))));
             for (int s = 0; s <= steps; ++s) {
                 const double a = a0 + (a1 - a0) * s / steps;
                 out.push_back(h + margin * Eigen::Vector2d(std::cos(a), std::sin(a)));
@@ -550,7 +550,7 @@ Envelopes build_envelopes(const Eigen::MatrixXd& pos2d, const std::vector<int>& 
         };
         if (k == 1) {
             const Eigen::Vector2d h(hull[0].x(), hull[0].y());
-            arc(h, 0.0, 2.0 * M_PI * 11.0 / 12.0);
+            arc(h, 0.0, 2.0 * kPi * 11.0 / 12.0);
             return;
         }
         for (int i = 0; i < k; ++i) {
@@ -560,7 +560,7 @@ Envelopes build_envelopes(const Eigen::MatrixXd& pos2d, const std::vector<int>& 
             const Eigen::Vector2d d_in = h - hp, d_out = hn - h;
             const double a0 = std::atan2(-d_in.x(), d_in.y());
             double a1 = std::atan2(-d_out.x(), d_out.y());
-            while (a1 < a0) a1 += 2.0 * M_PI;
+            while (a1 < a0) a1 += 2.0 * kPi;
             arc(h, a0, a1);
         }
     });
@@ -1100,7 +1100,7 @@ struct ChainView {
     // by more than `min_cut_turn`.
     void cut_corners() {
         std::vector<V> out;
-        const double min_cut_sin2 = std::pow(std::sin(prm.min_cut_turn * M_PI / 180.0), 2);
+        const double min_cut_sin2 = std::pow(std::sin(prm.min_cut_turn * kPi / 180.0), 2);
         for (int round = 0; round < prm.chaikin_rounds; ++round) {
             out.clear();
             out.push_back(poly[0]);
@@ -1170,7 +1170,7 @@ Chains build_chains(const Partition& p, const Params& prm, double tol) {
 // cell's region.
 void trim_tips(std::vector<Eigen::Vector2d>& ring, const std::vector<Eigen::Vector2d>& own,
                double max_turn, int passes) {
-    const double cos_max = std::cos(max_turn * M_PI / 180.0);
+    const double cos_max = std::cos(max_turn * kPi / 180.0);
     auto pt = [](const Eigen::Vector2d& v) { return CgalPoint(v.x(), v.y()); };
     for (int pass = 0; pass < passes; ++pass) {
         bool changed = false;

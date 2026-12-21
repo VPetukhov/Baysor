@@ -9,6 +9,7 @@
 #include "baysor/reporting/reports.h"
 #include "baysor/reporting/svg_charts.h"
 #include "baysor/reporting/stain_image.h"
+#include "baysor/utils/general.h"
 
 #include <cmath>
 #include <cstdio>
@@ -210,7 +211,7 @@ std::string section_start(const std::string& id, const std::string& title, bool 
 std::string share_images(const std::string& html);
 
 /// Integer with thousands separators ("17,648"), for the cell counts of the
-/// summaries (format_number() is too compact for a count that must be checked
+/// summaries (format_axis_number() is too compact for a count that must be checked
 /// against a CSV).
 std::string count_text(long long v);
 

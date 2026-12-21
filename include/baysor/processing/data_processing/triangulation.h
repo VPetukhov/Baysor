@@ -27,7 +27,7 @@ struct AdjacencyResult {
     /// the draws were taken in); empty when the cloud has none.
     std::vector<std::int64_t> duplicates;
 
-    /// Divisor normalize_points_inplace() applied to the coordinates. The
+    /// Divisor normalize_points_only() applied to the coordinates. The
     /// graph thresholds are stored in these normalised units.
     double normalization_factor = 1.0;
 };

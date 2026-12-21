@@ -36,7 +36,7 @@ struct NoiseParams {
 };
 
 /// Graph thresholds in the normalised coordinates of `normalization_factor`
-/// (the divisor normalize_points_inplace() applied). A chunk scales them by
+/// (the divisor normalize_points_only() applied). A chunk scales them by
 /// (source factor / its own factor), so the same section reproduces its own
 /// values exactly (ratio 1) and a chunk gets the same length in micrometres.
 struct GraphParams {
@@ -44,7 +44,7 @@ struct GraphParams {
     double long_edge_threshold_log = 0.0;
     /// The 30 % quantile of the kept edge lengths, normalised.
     double min_edge_length = 0.0;
-    /// Divisor normalize_points_inplace() applied to the coordinates.
+    /// Divisor normalize_points_only() applied to the coordinates.
     double normalization_factor = 1.0;
 };
 

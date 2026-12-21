@@ -163,7 +163,7 @@ std::string noise_model_chart(const Context& c) {
     for (double v : c.d.confidence) n1 += v;
     const double w1 = n1 / std::max<size_t>(1, c.d.confidence.size()), w2 = 1.0 - w1;
     auto pdf = [](double x, double mu, double s) {
-        return s > 0 ? std::exp(-0.5 * (x - mu) * (x - mu) / (s * s)) / (s * std::sqrt(2 * M_PI)) : 0.0;
+        return s > 0 ? std::exp(-0.5 * (x - mu) * (x - mu) / (s * s)) / (s * std::sqrt(2 * kPi)) : 0.0;
     };
     ChartLine sig{"Intracellular", "#59a14f", {}, {}}, noi{"Background", "#e15759", {}, {}};
     for (int i = 0; i <= 200; ++i) {
@@ -352,9 +352,9 @@ void dataset_summary_rows(const Context& c, const DatasetStats& st,
     const double expected_noise = st.expected_noise;
     const std::int64_t n_min_noise = st.n_min_noise;
     if (!c.in.input_path.empty()) rows.push_back({"Input", esc(c.in.input_path)});
-    rows.push_back({"Molecules", format_number(total_n) + " (" + std::to_string(total_n) + ")"});
+    rows.push_back({"Molecules", format_axis_number(total_n) + " (" + std::to_string(total_n) + ")"});
     if (weight != 1.0) {
-        rows.push_back({"Report sample", format_number(static_cast<double>(n)) + " molecules, weighted to the full run ("
+        rows.push_back({"Report sample", format_axis_number(static_cast<double>(n)) + " molecules, weighted to the full run ("
                                               + fmt("%.2f", weight) + " real molecules per row); the "
                                               "spatial views below show this sample"});
     }
@@ -550,7 +550,7 @@ std::string artifacts_section(const Context& c, const DatasetStats& st) {
         if (!many) {
             std::vector<std::string> cats;
             BarStack bs{"molecules", "#4e79a7", {}};
-            for (const auto& [z, k] : zs) { cats.push_back(format_number(z)); bs.values.push_back(k); }
+            for (const auto& [z, k] : zs) { cats.push_back(format_axis_number(z)); bs.values.push_back(k); }
             o.title = "Molecules per z plane";
             zfig = "<div class=\"card\">" + svg_stacked_bars(cats, {bs}, o) + "</div>";
         } else {
@@ -729,7 +729,7 @@ std::pair<std::string, GeneMapRaster> gene_maps_figure(const Context& c) {
             MapLayer& L = glayers[static_cast<size_t>(qi)];
             L.key = "g" + std::to_string(qi);
             L.title = d.gene_names[gi];
-            L.caption = format_number(gene_cnt[gi] * weight) + " molecules (" +
+            L.caption = format_axis_number(gene_cnt[gi] * weight) + " molecules (" +
                         fmt("%.1f", 100.0 * gene_cnt[gi] / static_cast<double>(n)) +
                         "% of all); colour 0 to the 99.5th percentile in tissue.";
             L.index = map_index_image(density, st, gw.width, gw.height, 0.0, hi);

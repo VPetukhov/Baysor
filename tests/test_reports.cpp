@@ -1158,11 +1158,11 @@ TEST(SvgCharts, HistogramBinsAndCharts) {
     EXPECT_NE(baysor::svg_stacked_bars({}, {}, o).find("no data"), std::string::npos);
     EXPECT_NE(baysor::svg_labeled_scatter({0, 1}, {0, 1}, {1, 2}, {"x<y", "z"}, o).find("x&lt;y"), std::string::npos);
     EXPECT_NE(baysor::svg_colorbar(0, 1, true).find("<rect"), std::string::npos);
-    EXPECT_EQ(baysor::format_number(12345), "12.3k");
-    EXPECT_EQ(baysor::format_number(2.5e6), "2.5M");
-    EXPECT_EQ(baysor::format_number(0.123456), "0.123");
-    EXPECT_EQ(baysor::format_number(42), "42");
-    EXPECT_EQ(baysor::format_number(NAN), "NA");
+    EXPECT_EQ(baysor::format_axis_number(12345), "12.3k");
+    EXPECT_EQ(baysor::format_axis_number(2.5e6), "2.5M");
+    EXPECT_EQ(baysor::format_axis_number(0.123456), "0.123");
+    EXPECT_EQ(baysor::format_axis_number(42), "42");
+    EXPECT_EQ(baysor::format_axis_number(NAN), "NA");
     EXPECT_EQ(baysor::esc("<'&'>"), "&lt;&#39;&amp;&#39;&gt;");
 }
 

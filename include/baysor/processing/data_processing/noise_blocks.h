@@ -30,6 +30,7 @@
 
 #include "baysor/processing/global_params.h"
 #include "baysor/processing/models/molecule_graph.h"
+#include "baysor/utils/general.h"
 
 #include <Eigen/Dense>
 
@@ -211,7 +212,7 @@ std::int64_t noise_probability_bytes(const std::vector<std::int64_t>& block_size
 inline double noise_normal_pdf(double x, double mu, double sigma) {
     if (sigma <= 0.0) return 0.0;
     const double z = (x - mu) / sigma;
-    return std::exp(-0.5 * z * z) / (sigma * std::sqrt(2.0 * 3.14159265358979323846));
+    return std::exp(-0.5 * z * z) / (sigma * std::sqrt(2.0 * kPi));
 }
 
 } // namespace baysor

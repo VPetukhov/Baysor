@@ -108,7 +108,7 @@ Context::Context(const ReportInputs& inputs) : in(inputs), d(*inputs.data), st(i
     inset_side = side;
     const double px_area = static_cast<double>(st.inset_px) * st.inset_px;
     const double n_inset = std::max(1.0, tissue_density * side * side);
-    inset_radius = std::clamp(static_cast<int>(std::lround(std::sqrt(0.3 * px_area / (M_PI * n_inset)))), 1, 4);
+    inset_radius = std::clamp(static_cast<int>(std::lround(std::sqrt(0.3 * px_area / (kPi * n_inset)))), 1, 4);
 
     double p = st.overview_min_um_per_px;
     p = std::max(p, std::sqrt(area / (st.overview_max_mpx * 1e6)));
@@ -468,7 +468,7 @@ MapRaster build_map_raster(Context& c) {
         m.h_mol_source = "the cell scale (radius) of the run";
     } else {
         const double mm = std::max(3, c.in.min_molecules_per_cell > 0 ? c.in.min_molecules_per_cell : 30);
-        h = std::sqrt(mm / (M_PI * std::max(1e-9, c.tissue_density)));
+        h = std::sqrt(mm / (kPi * std::max(1e-9, c.tissue_density)));
         m.h_mol_source = "the radius of a disc holding min_molecules_per_cell molecules at the median tissue density";
     }
     h = std::clamp(h, 0.5, 100.0);
@@ -486,7 +486,7 @@ MapRaster build_map_raster(Context& c) {
         // Without cells (preview): one cell diameter.
         if (m.n_cells == 0 || !(tissue_area > 0)) return 2.0 * h;
         const double lambda = m.n_cells / tissue_area;
-        return std::max(h, std::sqrt(kTargetCellNeff / (4.0 * M_PI * lambda)));
+        return std::max(h, std::sqrt(kTargetCellNeff / (4.0 * kPi * lambda)));
     };
 
     // Raster: the bounding box plus 3 bandwidths, so that no kernel mass

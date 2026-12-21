@@ -84,8 +84,8 @@ double core_signal_sum(const NoisePosteriors& posteriors,
     return sum;
 }
 
-/// Weighted mean and standard deviation from three sums, the arithmetic of
-/// `wmean_std()` (which the one-block fit must reproduce bitwise).
+/// Weighted mean and standard deviation from three sums, the arithmetic the
+/// one-block fit's M-step uses (bitwise, from sums accumulated in row order).
 std::pair<double, double> mean_std_from_sums(double w, double wx, double wxx) {
     if (w <= 0.0) return {0.0, 0.0};
     double m = wx / w;
@@ -228,7 +228,7 @@ BlockNoiseFitResult fit_noise_probabilities_blocks(
                         block.min_confidence(), n1, static_cast<double>(n_core) - n1);
 
             // The M-step sums over the core molecules, ascending: the order of
-            // `wmean_std()` over one block. The class size of the next E-step
+            // the one-block fit's weighted mean. The class size of the next E-step
             // is accumulated in the same pass, with a fresh sum per block.
             const std::vector<std::uint8_t>* core = block.core();
             double block_n1 = 0.0;

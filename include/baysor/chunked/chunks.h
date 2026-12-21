@@ -19,7 +19,7 @@
 // straight line at the target quantile, refined by one jog of a run of rows.
 //
 // Ownership is by 16-unit bin of the chunk label grid (`chunk_of`), like
-// `SectionMap::component_of`. Bins of a section without molecules get the
+// `SectionMap::section_of`. Bins of a section without molecules get the
 // label of the nearest occupied bin of the same section (the chunk
 // "territory"), so every molecule of the section belongs to exactly one
 // chunk. A molecule is in the halo of another chunk only when its Euclidean
@@ -46,7 +46,7 @@
 // core and per halo molecule of every chunk: coordinates, the global gene id of
 // the section, the prior label, the input row number, the core/halo flag and the
 // columns the outputs keep (transcript id, confidence, ...). Loading a chunk
-// gives a MoleculeData equal to the monolith loader's data restricted to its
+// gives a MoleculeData equal to the one-chunk section's data restricted to its
 // rows: the same gene ids (the whole section's gene list), prior labels, row
 // filters and coordinates.
 
@@ -479,7 +479,7 @@ struct ChunkParams {
     /// below the budget becomes one chunk. A run that chunked a dataset uses
     /// this so that its small sections are written by the same path.
     bool chunk_every_section = false;
-    /// Components kept as one chunk even when the soft target would ask for
+    /// Sections kept as one chunk even when the soft target would ask for
     /// several: sections at or below the core cap and cut sections that run whole
     /// for graph clustering. Empty leaves every section to the budget.
     std::vector<int> single_chunk_sections;
@@ -511,12 +511,6 @@ struct ChunkGrid {
     std::vector<std::int32_t> section;  ///< section of the bin; 0 outside
 
     std::int64_t n_bins() const { return nx * ny; }
-    std::int64_t mass_at(std::int64_t i, std::int64_t j) const {
-        return mass[static_cast<std::size_t>(j * nx + i)];
-    }
-    std::int64_t signal_at(std::int64_t i, std::int64_t j) const {
-        return signal[static_cast<std::size_t>(j * nx + i)];
-    }
     std::int32_t section_at(std::int64_t i, std::int64_t j) const {
         return section[static_cast<std::size_t>(j * nx + i)];
     }
@@ -744,8 +738,8 @@ struct ChunkPriorGeometry {
     std::vector<std::uint8_t> bin_overflow;
 };
 
-/// The gene and prior tables of one chunked section, exactly as the
-/// monolith loader would build them from the section's rows.
+/// The gene and prior tables of one chunked section, exactly as a
+/// one-chunk section would build them from the section's rows.
 struct ChunkSectionTable {
     int section = 0;
     std::vector<std::string> gene_names;   ///< sorted; gene id = index + 1
@@ -929,7 +923,7 @@ public:
     explicit ChunkStore(const std::string& dir);
     const ChunkStoreMeta& meta() const { return meta_; }
     const std::string& dir() const { return dir_; }
-    /// The chunk's rows as a MoleculeData equal to the monolith loader's data
+    /// The chunk's rows as a MoleculeData equal to the one-chunk section's data
     /// restricted to them; with `core`, also every row's core flag (1 = core).
     MoleculeData load_chunk(int chunk_id, std::vector<std::uint8_t>* core = nullptr) const;
     /// A streaming reader of the chunk's stored rows (created by the store:

@@ -23,7 +23,6 @@ namespace baysor {
 
 namespace {
 
-constexpr double kPi = 3.14159265358979323846;
 constexpr int kFastNcvRotationSearchIterations = 40;
 constexpr std::int64_t kFastNcvRotationSearchSample = 200000;
 constexpr double kFastNcvRotationTieTolerance = 1e-9;
@@ -472,16 +471,6 @@ double fit_scale(std::int64_t n, const W& w, double l0, double max_outside_share
 }
 
 } // namespace
-
-double fast_ncv_fit_scale(
-    const Eigen::MatrixXd& w,
-    double l0,
-    double max_outside_share,
-    int iterations
-) {
-    return fit_scale(static_cast<std::int64_t>(w.cols()), w, l0, max_outside_share,
-                     iterations);
-}
 
 FastNcvColorMap fit_fast_ncv_color_map(
     const Eigen::MatrixXf& coords,

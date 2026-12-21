@@ -2866,7 +2866,7 @@ ScanColumns prior_scan_columns(const ChunkScanSpec& spec) {
     return cols;
 }
 
-/// The gene tables of the sections: the monolith loader's gene filter over the
+/// The gene tables of the sections: the one-chunk section's gene filter over the
 /// section's own counts (excluded genes were never counted).
 void finish_gene_tables(const ChunkScanSpec& spec, const MoleculeTable& input,
                         const std::vector<SectionAcc>& acc, int max_section,
@@ -2991,8 +2991,8 @@ void finish_prior_tables(const ChunkScanSpec& spec, const std::vector<SectionAcc
             }
             continue;
         }
-        // The monolith's estimate: the centroid of the label's stored rows, for
-        // the labels with enough of them.
+        // The one-chunk section's estimate: the centroid of the label's stored rows,
+        // for the labels with enough of them.
         std::vector<std::size_t> centres;
         for (std::size_t rank = 0; rank < n; ++rank) {
             if (table.prior_ids[rank] <= 0) continue;

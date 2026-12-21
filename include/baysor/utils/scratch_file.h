@@ -91,7 +91,7 @@ struct ScratchKindInfo {
 const ScratchKindInfo& scratch_kind_info(ScratchKind kind);
 const char* scratch_kind_name(ScratchKind kind);
 
-/// The path of a scratch file in `dir`; `id` is the chunk or piece id (0 for
+/// The path of a scratch file in `dir`; `id` is the chunk or section id (0 for
 /// the whole-run files).
 std::string scratch_path(const std::string& dir, ScratchKind kind, int id = 0);
 /// The file name inside `dir` (or `dir/final` for the finalisation files).

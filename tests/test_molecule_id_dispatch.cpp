@@ -28,6 +28,7 @@
 #include <Eigen/Dense>
 #include <hdf5.h>
 
+#include <algorithm>
 #include <cstdlib>
 #include <type_traits>
 #include <limits>
@@ -39,6 +40,25 @@ namespace {
 using baysor::NarrowMoleculeIndex;
 using baysor::TypeTag;
 using baysor::WideMoleculeIndex;
+
+/// The same count matrix with sparse index width SI (copies entries, order and
+/// values) — test oracle for the narrow/wide writers.
+template<class SI>
+Eigen::SparseMatrix<float, Eigen::RowMajor, SI> as_count_matrix(
+    const baysor::AnyCountMatrix& m) {
+    const auto copy_from = [](const auto& src) {
+        Eigen::SparseMatrix<float, Eigen::RowMajor, SI> dst(src.rows(), src.cols());
+        dst.resizeNonZeros(static_cast<SI>(src.nonZeros()));
+        std::copy(src.outerIndexPtr(), src.outerIndexPtr() + src.outerSize() + 1,
+                  dst.outerIndexPtr());
+        std::copy(src.innerIndexPtr(), src.innerIndexPtr() + src.nonZeros(),
+                  dst.innerIndexPtr());
+        std::copy(src.valuePtr(), src.valuePtr() + src.nonZeros(), dst.valuePtr());
+        dst.makeCompressed();
+        return dst;
+    };
+    return std::visit(copy_from, m);
+}
 
 // A 20x20 jittered grid: enough points for a non-trivial Delaunay graph.
 Eigen::MatrixXd grid_points(int side) {
@@ -240,7 +260,7 @@ TEST(MoleculeIdDispatch, Int64CountMatrixWritersMatchInt32) {
 
     // as_count_matrix: promoting the narrow matrix keeps every entry.
     baysor::AnyCountMatrix any = m32;
-    const auto promoted = baysor::as_count_matrix<std::int64_t>(any);
+    const auto promoted = as_count_matrix<std::int64_t>(any);
     ASSERT_EQ(promoted.nonZeros(), m32.nonZeros());
     for (int r = 0; r < m32.rows(); ++r) {
         for (int c = 0; c < m32.cols(); ++c) {

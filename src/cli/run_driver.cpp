@@ -111,15 +111,14 @@ spdlog::level::level_enum resolve_log_level() {
     const char* env = std::getenv("BAYSOR_LOG_LEVEL");
     if (env == nullptr || *env == '\0') return spdlog::level::info;
     const std::string name = to_lower(env);
-    if (name == "trace")    return spdlog::level::trace;
-    if (name == "debug")    return spdlog::level::debug;
-    if (name == "info")     return spdlog::level::info;
-    if (name == "warn" || name == "warning") return spdlog::level::warn;
-    if (name == "error")    return spdlog::level::err;
-    if (name == "critical") return spdlog::level::critical;
-    if (name == "off")      return spdlog::level::off;
-    spdlog::warn("Unknown BAYSOR_LOG_LEVEL '{}', using info", name);
-    return spdlog::level::info;
+    const auto level = spdlog::level::from_str(name);
+    // from_str maps unknown names (and spdlog's short "err") to off; the
+    // accepted names stay exactly the documented ones.
+    if ((level == spdlog::level::off && name != "off") || name == "err") {
+        spdlog::warn("Unknown BAYSOR_LOG_LEVEL '{}', using info", name);
+        return spdlog::level::info;
+    }
+    return level;
 }
 
 // Stain images of the reports, checked before the (possibly long) run so that
@@ -366,7 +365,7 @@ int cmd_run(
     const bool composition_k_auto = opts.plotting.gene_composition_neighborhood <= 0;
     // Resolve the plotting options and their checks before the chunk plan and
     // the store (the params dump records the resolved values), with the
-    // monolith's error wording for an invalid value.
+    // one-chunk section's error wording for an invalid value.
     set_stage("loading data");
     fill_and_check_plotting_options(opts.plotting, opts.molecules.min_molecules_per_cell,
                                     sections.n_genes);
