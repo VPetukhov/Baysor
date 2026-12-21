@@ -150,15 +150,10 @@ TEST(ChunkMemoryModel, MemorySizeGrammarAndCoreCapOverride) {
         "cfg.toml",
         "[chunks]\nmemory_limit = \"2G\"\n"));
     EXPECT_EQ(cfg.chunks.memory_limit, 2 * kGiB);
-
-    // The core cap of the plan: [chunks] molecules when given, else the limit's cap.
-    ChunkOptions opts;
-    const auto core_cap = [](const ChunkOptions& c) {
-        return c.molecules > 0 ? c.molecules : chunk_core_cap(static_cast<double>(c.memory_limit));
-    };
-    EXPECT_EQ(core_cap(opts), chunk_core_cap(static_cast<double>(opts.memory_limit)));
-    opts.molecules = 123'456;
-    EXPECT_EQ(core_cap(opts), 123'456);
+    // The [chunks] molecules override of the derived core cap is exercised
+    // end to end by every ChunkCli test whose config sets molecules and
+    // asserts n_chunks >= 2 (TESTA3-7: the lambda restated the production
+    // ternary and never reached it).
 }
 
 // A limit below a stage's fixed part (floor, gene block and base) plus one row
@@ -506,17 +501,15 @@ TEST(ChunkMemoryModel, ReportModelReproducesTheTraces) {
         EXPECT_LE(ratio, 1.05) << t.run;
     }
     // The model grows with the sample rows and the piece's cells; the report
-    // sample stride uses the budget it leaves.
-    const auto stride = [](double limit, std::int64_t core, std::int64_t cells) {
-        constexpr std::int64_t cap = 6'000'000;   // kReportSampleCap
-        constexpr std::int64_t floor_rows = 500'000;
-        const std::int64_t budget = report_sample_row_budget(limit, cells);
-        const std::int64_t rows = std::max<std::int64_t>(
-            floor_rows, std::min<std::int64_t>(cap, budget > 0 ? budget : 0));
-        return core <= rows ? 1 : (core + rows - 1) / rows;
-    };
-    EXPECT_EQ(stride(6.0 * 1024.0 * 1024.0 * 1024.0, 5'000'000, 50'000), 1);
-    EXPECT_GT(stride(1.0 * 1024.0 * 1024.0 * 1024.0, 120'455'555, 1'559'421), 1);
+    // sample stride uses the budget it leaves (the production rule, TESTA3-7:
+    // no test-side copy of it).
+    EXPECT_EQ(report_sample_stride_for(6.0 * 1024.0 * 1024.0 * 1024.0, 5'000'000,
+                                       50'000, /*n_genes=*/0, /*one_section_one_chunk=*/false),
+              1);
+    EXPECT_GT(report_sample_stride_for(1.0 * 1024.0 * 1024.0 * 1024.0, 120'455'555,
+                                       1'559'421, /*n_genes=*/0,
+                                       /*one_section_one_chunk=*/false),
+              1);
 }
 
 // The report's own budget: the sample-row allowance shrinks with the piece's
