@@ -522,11 +522,14 @@ their values cannot be compared across sections.
 
 `max_cell_label` is the largest cell number of the section (the next
 section's cells start after it); `status` is `complete`, `completed with
-errors` (an optional step failed, as for exit code 3) or `failed: <message>`
-(a check of the section's input failed, for example the prior covers less than
-1 % of its molecules or its segmentation finished with 0 cells; the section is
-absent from the written files, the other sections are written and the run exits
-with code 3; `--resume` tries this section again). There is no `directory`
+errors` (an optional step failed, as for exit code 3), `skipped: no molecule
+has a confidence of at least 0.25` (the section is kept in the molecule table
+with every molecule as noise and `cells` 0, and the other sections are
+segmented normally) or `failed: <message>` (a check of the section's input
+failed, for example the prior covers less than 1 % of its molecules or its
+segmentation finished with 0 cells; the section is absent from the written
+files, the other sections are written and the run exits with code 3;
+`--resume` tries this section again). There is no `directory`
 field; the sections share the run's top-level files.
 
 ## Parquet bundle

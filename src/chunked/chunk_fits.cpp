@@ -51,6 +51,11 @@ namespace baysor {
 
 namespace {
 
+/// The confidence a molecule needs to be a candidate centre: the threshold of
+/// cell_centers_uniformly()'s selection (select_ids_uniformly) and of the
+/// section skip rule (OD-8).
+constexpr double kCentreConfidence = 0.25;
+
 namespace fs = std::filesystem;
 using clock_type = std::chrono::steady_clock;
 
@@ -1200,14 +1205,17 @@ private:
 
 std::uint64_t write_chunk_confidence(const std::string& dir, int chunk_id,
                                      const NoiseParams& params, bool has_prior,
-                                     double prior_confidence) {
+                                     double prior_confidence,
+                                     std::int64_t* confident_core = nullptr) {
     NbrFile file(chunk_nbr_path(dir, chunk_id));
     const NbrHeader& h = file.header();
     std::vector<double> distances;
     file.read(h.distance_offset, 0, h.n_rows, &distances);
     std::vector<std::int32_t> prior, store_row;
+    std::vector<std::uint8_t> core;
     file.read(h.prior_offset, 0, h.n_rows, &prior);
     file.read(h.row_offset, 0, h.n_rows, &store_row);
+    if (confident_core != nullptr) file.read(h.core_offset, 0, h.n_rows, &core);
     std::vector<double> min_confidence;
     const std::vector<double>* floor = nullptr;
     if (has_prior) {
@@ -1227,6 +1235,10 @@ std::uint64_t write_chunk_confidence(const std::string& dir, int chunk_id,
             throw std::runtime_error("chunk fits: '" + file.path() + "' has a bad store row");
         }
         confidence[static_cast<std::size_t>(row)] = probs[static_cast<std::size_t>(i)];
+        if (confident_core != nullptr && core[static_cast<std::size_t>(i)] != 0 &&
+            probs[static_cast<std::size_t>(i)] >= kCentreConfidence) {
+            ++*confident_core;
+        }
     }
     const std::string path = chunk_confidence_path(dir, chunk_id);
     ScratchWriter out(path, std::size_t{1} << 20);
@@ -2501,10 +2513,6 @@ std::int64_t exact_far_distances(const std::string& dir, const std::vector<Chunk
 // ============================================================================
 // The section's initial cell centres (several chunks, shared parameters)
 // ============================================================================
-
-/// The confidence a molecule needs to be a candidate centre: the threshold of
-/// cell_centers_uniformly()'s selection (select_ids_uniformly).
-constexpr double kCentreConfidence = 0.25;
 
 /// The sort key of the one-chunk section's selection: the coordinate sum, then the
 /// position in the one-chunk section's processing order (the section's Morton key, then
@@ -3800,12 +3808,16 @@ void fit_section_noise(const std::string& dir, int section, const SectionInputs&
     out->chunks = std::move(chunks);
     const auto tc = clock_type::now();
     stage.emplace("confidence", section, 0, largest_rows);
+    std::int64_t confident_core = 0;
     for (auto& chunk : out->chunks) {
         chunk.confidence_digest = write_chunk_confidence(
-            dir, chunk.chunk_id, fit.params, inputs.has_prior, opts.prior_confidence);
-        if (opts.cluster_method == ClusterMethod::Mrf && opts.n_clusters > 1) {
-            write_mrf_input(dir, chunk.chunk_id);
-        }
+            dir, chunk.chunk_id, fit.params, inputs.has_prior, opts.prior_confidence,
+            &confident_core);
+    }
+    out->skipped_no_confident = confident_core == 0;
+    if (!out->skipped_no_confident && opts.cluster_method == ClusterMethod::Mrf &&
+        opts.n_clusters > 1) {
+        for (const auto& chunk : out->chunks) write_mrf_input(dir, chunk.chunk_id);
     }
     out->fit_seconds += seconds_since(tc);
     stage.reset();
@@ -4080,12 +4092,20 @@ ChunkSectionFit fit_chunk_section(const std::string& dir, int section,
 
     fit_section_noise(dir, section, inputs, phase1, opts, n_core, section_cells,
                       section_factor, p1mem_ok, &p1mem, one_chunk_log, largest_rows, &out);
-    select_section_centres(dir, section, section_cells, phase1, opts.log, largest_rows, &out);
-    const std::shared_ptr<NcvProjectedModel> clustering_projected =
-        cluster_section(dir, store, section, inputs, phase1, opts, one_chunk_log, largest_rows,
+    if (out.skipped_no_confident) {
+        spdlog::warn("Section {}: skipped; no molecule has a confidence of at least {} "
+                     "(all its molecules are written as noise).", section, kCentreConfidence);
+        remove_if_exists(chunk_section_centres_path(dir, section));
+        out.centres = 0;
+        out.centre_candidates = 0;
+    } else {
+        select_section_centres(dir, section, section_cells, phase1, opts.log, largest_rows, &out);
+        const std::shared_ptr<NcvProjectedModel> clustering_projected =
+            cluster_section(dir, store, section, inputs, phase1, opts, one_chunk_log,
+                            largest_rows, &out);
+        fit_section_ncv(dir, section, inputs, phase1, opts, clustering_projected, largest_rows,
                         &out);
-    fit_section_ncv(dir, section, inputs, phase1, opts, clustering_projected, largest_rows,
-                    &out);
+    }
     out.params_path = chunk_section_params_path(dir, section);
     write_global_params(out.params_path, out.params);
     if (opts.log) {
@@ -4126,6 +4146,7 @@ void write_chunk_fits_json(const std::string& dir, const std::vector<ChunkSectio
         if (fit.params.graph) graph = graph_params_json(*fit.params.graph);
         sections.push_back({
             {"section", fit.section},
+            {"skipped", fit.skipped_no_confident},
             {"probabilities_in_memory", fit.noise_residency.probabilities_in_memory},
             {"noise_graphs_in_memory", fit.noise_residency.resident_chunks == static_cast<int>(fit.chunks.size())},
             {"noise_em_budget_bytes", fit.noise_residency.budget_bytes},
