@@ -389,11 +389,15 @@ TEST(PolygonPartition, StyleNamesParseAndValidate) {
     EXPECT_EQ(opts.polygon_style, "compact");  // the chunk line keeps its polygons by default
     opts.polygon_style = "hull";
     EXPECT_THROW_MSG(baysor::fill_and_check_plotting_options(opts, 10, 10), std::runtime_error,
-                     "polygon_style");
-    opts.polygon_style = "legacy";
-    EXPECT_THROW_MSG(baysor::fill_and_check_plotting_options(opts, 10, 10), std::runtime_error,
                      "compact");
-    opts.polygon_style = "smooth";
     EXPECT_THROW_MSG(baysor::fill_and_check_plotting_options(opts, 10, 10), std::runtime_error,
                      "strict");
+    // Values no released key accepted are ordinary unknown values: the
+    // generic error refuses them.
+    opts.polygon_style = "legacy";
+    EXPECT_THROW_MSG(baysor::fill_and_check_plotting_options(opts, 10, 10), std::runtime_error,
+                     "polygon_style");
+    opts.polygon_style = "smooth";
+    EXPECT_THROW_MSG(baysor::fill_and_check_plotting_options(opts, 10, 10), std::runtime_error,
+                     "polygon_style");
 }
