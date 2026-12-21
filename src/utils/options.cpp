@@ -741,11 +741,6 @@ RunOptions load_config(const std::string& path, const RunOptions& base) {
 
 namespace {
 
-/// Coordinate bounds are written with enough digits to reproduce the exact
-/// double (an automatic crop records its window here; a resumed run reads it
-/// back from the scratch): at least 10 significant digits, more when 10 do
-/// not round-trip. Infinite bounds keep the plain `inf` / `-inf` text of
-/// earlier versions.
 /// True when every `[chunks]` option is still at its default value: the
 /// params dump writes the section only otherwise.
 bool chunk_options_are_default(const ChunkOptions& opts) {
@@ -756,6 +751,11 @@ bool chunk_options_are_default(const ChunkOptions& opts) {
            opts.halo == def.halo;
 }
 
+/// Coordinate bounds are written with enough digits to reproduce the exact
+/// double (an automatic crop records its window here; a resumed run reads it
+/// back from the scratch): at least 10 significant digits, more when 10 do
+/// not round-trip. Infinite bounds keep the plain `inf` / `-inf` text of
+/// earlier versions.
 std::string format_bound(double value) {
     if (!std::isfinite(value)) return value > 0 ? "inf" : "-inf";
     std::string text;

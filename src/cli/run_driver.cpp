@@ -136,7 +136,8 @@ std::vector<StainImageSpec> checked_stain_specs(const PlottingOptions& opts, boo
     return specs;
 }
 
-// Write an HTML report atomically; a failed write throws (see optional_stage in cmd_run).
+// Write an HTML report atomically; a failed write throws, and the run reports
+// it as a failed optional report stage.
 void write_report_file(const std::string& path, const std::string& html, const std::string& what) {
     write_text_file_atomically(path, html);
     spdlog::info("Wrote {} '{}' ({:.1f} MB)", what, path, html.size() / 1e6);

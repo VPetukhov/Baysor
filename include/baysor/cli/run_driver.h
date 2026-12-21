@@ -1,9 +1,9 @@
 #pragma once
 
 // The `baysor run` driver: the types a run passes between its stages
-// (RunArgs, SegmentationSummary, TissueSections), the thread-pool, log and
-// provenance helpers, the tissue-section detection and automatic crop that `run`,
-// the dry run and `preview` share, and the option checks of the CLI.
+// (RunArgs, TissueSections), the thread-pool, log and provenance helpers, the
+// tissue-section detection and automatic crop of `run` and its dry run, and the
+// option checks of the CLI.
 
 #include "baysor/chunked/chunks.h"
 #include "baysor/data_loading/sections.h"
@@ -52,20 +52,20 @@ struct TissueSections {
 };
 
 /// Find the tissue sections of the input and the dataset summary from one
-/// streaming pass, without logging or writing anything: `baysor run`, its dry
-/// run and `preview` share this pass.
+/// streaming pass, without logging or writing anything: `baysor run` and its
+/// dry run share this pass.
 TissueSections detect_tissue(const std::string& coordinates, const RunOptions& opts);
 
 /// Thread-pool size: --threads (or config `threads`), else OMP_NUM_THREADS
-/// (kept for existing scripts), else the physical cores.
+/// (kept for existing scripts), else the physical cores the process may run on.
 int resolve_thread_count(int requested);
 
 /// Stain images of the reports, checked before the (possibly long) run so that
 /// a wrong path or a missing pixel size fails early.
 std::vector<StainImageSpec> checked_stain_specs(const PlottingOptions& opts, bool used);
 
-/// Write an HTML report atomically; a failed write throws (see optional_stage
-/// in cmd_run).
+/// Write an HTML report atomically; a failed write throws, and the run reports
+/// it as a failed optional report stage.
 void write_report_file(const std::string& path, const std::string& html, const std::string& what);
 
 /// Provenance record of a run, next to the results: version, git commit, the
@@ -82,8 +82,8 @@ std::string julia_flag_hint(int argc, char* argv[]);
 /// Start the global thread pool and log how many workers it has.
 void start_thread_pool(int n_threads, int requested_threads);
 
-/// Log level: BAYSOR_LOG_LEVEL (trace/debug/info/warn/error/critical/off),
-/// default info. `debug` restores the per-iteration lines for development.
+/// Log level: BAYSOR_LOG_LEVEL (trace/debug/info/warn/warning/error/critical/off;
+/// any case), default info. `debug` restores the per-iteration lines for development.
 spdlog::level::level_enum resolve_log_level();
 
 /// Apply `--crop auto[:N]` to the molecule input options.

@@ -72,14 +72,11 @@ std::map<std::string, std::string> parse_params(const std::string& text) {
     return out;
 }
 
-// Keys that only the outputs read, never the segmentation. A change in one of
-// them resumes instead of refusing (docs/resume.md#output-only-changes lists
-// them): `[plotting]` holds `max_z_slices`, which shapes the polygon outputs;
-// `ncv_method`, which picks the NCV colours; `polygon_style`; and
-// `gene_composition_neigborhood`, which shapes the NCV colours and the
-// molecule clustering. The colours, the polygons and the HTML reports are
-// written after the chunk results, so none of them can change the cell
-// assignment.
+// Keys that only the outputs read, never the cell assignment. A change in one
+// of them resumes instead of refusing (docs/resume.md#output-only-changes
+// lists them): `[plotting]` keys are output-only for the cell assignment,
+// except that a changed `ncv_method` or neighbourhood size re-segments the
+// chunks (it is part of a chunk's result and feeds louvain/leiden).
 bool output_only_param(const std::string& key) {
     return key.rfind("plotting.", 0) == 0;
 }

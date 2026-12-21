@@ -88,7 +88,7 @@ int cmd_preview(
     auto preview_with_ids = [&](auto idx_tag) {
         using IdxT = typename decltype(idx_tag)::type;
 
-        // D-4: the molecules are processed in the spatial order `run` uses.
+        // The molecules are processed in the spatial order `run` uses.
         // Every per-molecule output goes back to the input row order after
         // its last reader; the report writes it in that order (preview draws
         // no polygons, so nothing else is built before the restore).
@@ -104,7 +104,7 @@ int cmd_preview(
                          "at one point).");
         }
 
-        // MAIN-27: the run's confidence estimation (one noise-fit setting,
+        // The run's confidence estimation (one noise-fit setting,
         // run's 10,000 EM iterations); its edges build the graph the colours
         // and the gene structure read, so the triangulation runs once.
         auto details = estimate_confidence_details<IdxT>(data, nn_id);
@@ -143,7 +143,7 @@ int cmd_preview(
                          "the scatter can label.", data.n_genes(), kGeneStructureScatterMaxGenes);
         }
 
-        // D-4: restore the input row order of everything the report reads per
+        // Restore the input row order of everything the report reads per
         // molecule (data columns, colours, neighbour distances).
         if (!order.empty()) {
             restore_molecule_order(data, order);
@@ -266,7 +266,7 @@ int cmd_segfree(
     // Neighborhood count matrix: n_genes × n_mols sparse
     spdlog::info("Estimating neighborhoods...");
 
-    // D-4: the molecules are processed in the spatial order `run` uses; the
+    // The molecules are processed in the spatial order `run` uses; the
     // loom rows and every per-molecule column go back to the input row order
     // before the write (segfree draws no polygons).
     MoleculeOrderGrid order_grid;
