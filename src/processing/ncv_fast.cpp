@@ -440,16 +440,34 @@ Eigen::MatrixXd rotated_columns(const Eigen::MatrixXd& u, const Rotation& rot,
 }
 
 /// Largest shared s with at most `max_outside_share` of the n columns of w
-/// inside sRGB. W is a 3 x n matrix of rotated directions; the gamut test is
-/// the whole cost, so the count is a plain sequential loop over it (the pool
-/// cost more per element than the test).
+/// inside sRGB. W is a 3 x n matrix of rotated directions. `stop_below` (a
+/// rotation search's current best) lets a candidate that cannot win stop early.
 template<class W>
-double fit_scale(std::int64_t n, const W& w, double l0, double max_outside_share, int iterations) {
+double fit_scale(std::int64_t n, const W& w, double l0, double max_outside_share, int iterations,
+                 double stop_below = -1.0) {
     if (n == 0) return 0.0;
+    if (!(max_outside_share >= 0.0)) return 0.0;
+    const int threads = thread_pool_size();
     auto within = [&](double s) {
+        if (threads > 1 && n >= 32768) {
+            const std::int64_t outside = parallel_reduce<std::int64_t>(
+                0, n, 4096, std::int64_t{0},
+                [&](std::int64_t begin, std::int64_t end, std::int64_t& acc) {
+                    for (std::int64_t i = begin; i < end; ++i) {
+                        if (!lab_in_srgb_gamut(l0 + s * w(0, i), s * w(1, i), s * w(2, i))) ++acc;
+                    }
+                },
+                [](std::int64_t a, std::int64_t b) { return a + b; });
+            return static_cast<double>(outside) / static_cast<double>(n) <= max_outside_share;
+        }
         std::int64_t outside = 0;
         for (std::int64_t i = 0; i < n; ++i) {
-            if (!lab_in_srgb_gamut(l0 + s * w(0, i), s * w(1, i), s * w(2, i))) ++outside;
+            if (!lab_in_srgb_gamut(l0 + s * w(0, i), s * w(1, i), s * w(2, i))) {
+                ++outside;
+                if (static_cast<double>(outside) / static_cast<double>(n) > max_outside_share) {
+                    return false;
+                }
+            }
         }
         return static_cast<double>(outside) / static_cast<double>(n) <= max_outside_share;
     };
@@ -462,11 +480,18 @@ double fit_scale(std::int64_t n, const W& w, double l0, double max_outside_share
         hi_within = within(hi);
     }
     if (hi_within) return hi;
+    // A rotation candidate that ends below the current best cannot win the
+    // tie rule: the bisection's infeasible bound `hi` is already enough.
+    if (stop_below >= 0.0 && hi <= stop_below) return hi;
     for (int it = 0; it < std::max(iterations, 0); ++it) {
         const double mid = 0.5 * (lo + hi);
         if (mid == lo || mid == hi) break;
-        if (within(mid)) lo = mid;
-        else hi = mid;
+        if (within(mid)) {
+            lo = mid;
+        } else {
+            hi = mid;
+            if (stop_below >= 0.0 && hi <= stop_below) return hi;
+        }
     }
     return lo;
 }
@@ -546,7 +571,8 @@ FastNcvColorMap fit_fast_ncv_color_map(
             const Rotation rot(degrees, light_sign);
             const Eigen::MatrixXd w = rotated_columns(u, rot, &sample);
             const double scale = fit_scale(
-                n_sample, w, l0, max_outside_share, kFastNcvRotationSearchIterations);
+                n_sample, w, l0, max_outside_share, kFastNcvRotationSearchIterations,
+                best_scale);
             if (best_scale < 0.0 ||
                 scale > best_scale + kFastNcvRotationTieTolerance * scale) {
                 best_scale = scale;
