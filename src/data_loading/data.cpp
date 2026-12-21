@@ -1370,7 +1370,11 @@ void MoleculeTable::for_each_row(const ScanColumns& columns,
 
 void configure_arrow_memory_pool() {
     if (std::getenv("ARROW_DEFAULT_MEMORY_POOL") == nullptr) {
+#ifdef _WIN32
+        _putenv_s("ARROW_DEFAULT_MEMORY_POOL", "system");
+#else
         setenv("ARROW_DEFAULT_MEMORY_POOL", "system", 0);
+#endif
     }
 }
 
