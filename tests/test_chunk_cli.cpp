@@ -229,6 +229,57 @@ TEST(ChunkCli, APlanPredictedAboveTheLimitIsNeverAccepted) {
     EXPECT_NE(text.find("below the smallest workable limit"), std::string::npos) << text;
 }
 
+// TESTA3-3: a real run cut into chunks by --memory-limit: the limit reaches
+// the row cap, the plan's predicted peaks and the fits' EM budgets, not only
+// the refusal at the minimum above.
+TEST(ChunkCli, AMemoryLimitAboveTheMinimumCutsTheSectionAndRuns) {
+    TempDir tmp("chunk_limit_cuts");
+    const std::string f = write_field(tmp, "field.csv", 20, 15, 14, 400);
+    ChunkModelInputs inputs;
+    inputs.n_genes = 4;
+    inputs.dims = 2;
+    inputs.ncv_colors = false;
+    const ChunkMinMemoryLimit need =
+        chunk_min_memory_limit_for_section(12400, 0.4, 2, 4, 0, inputs);
+    ASSERT_NE(need.stage, nullptr);
+    // The binding stage's row cap lands below the 12,400 rows, so the plan
+    // cuts the section while every chunk's peak still fits the limit.
+    const std::int64_t limit = need.bytes +
+        static_cast<std::int64_t>(3 * 4000 * need.row_bytes);
+    const std::string out = tmp.file("out");
+    const auto r = run_cli(tmp, "run '" + f + "' -m 5 -s 6 --iters 5 -t 1 --skip-ncv-color"
+                                   " --memory-limit " + std::to_string(limit) + "B"
+                                   " --keep-scratch -o '" + out + "'");
+    ASSERT_EQ(r.exit_code, 0) << limit << "\n" << r.out << r.err;
+    const fs::path o(out);
+    const auto info = nlohmann::json::parse(read_text_file(o / "run_info.json"));
+    ASSERT_TRUE(info.contains("chunks"));
+    EXPECT_GE(info["chunks"]["n_chunks"].get<int>(), 2) << info["chunks"].dump();
+    for (const auto& section : info["chunks"]["sections"]) {
+        for (const auto& chunk : section["chunks"]) {
+            EXPECT_LE(chunk["predicted_peak_bytes"].get<std::int64_t>(), limit)
+                << chunk.dump();
+        }
+    }
+    // The limit reached the fits: their EM budgets are the limit minus the
+    // residency reserve, not the default 6 GiB's far larger ones.
+    const auto fits = nlohmann::json::parse(read_text_file(o / "chunks" / "fits.json"));
+    ASSERT_TRUE(fits.is_array()) << fits.dump();
+    ASSERT_FALSE(fits.empty());
+    for (const auto& fit : fits) {
+        EXPECT_LE(fit["noise_em_budget_bytes"].get<std::int64_t>(),
+                  limit - kChunkEmResidencyReserve) << fit.dump();
+        EXPECT_LE(fit["profile_em_budget_bytes"].get<std::int64_t>(),
+                  limit - kChunkEmResidencyReserve) << fit.dump();
+    }
+    // The fill rule logged its budget line.
+    const std::string log = r.out + r.err;
+    EXPECT_NE(log.find("read per iteration; budget"), std::string::npos) << log;
+    // Every molecule of the input is in the table.
+    EXPECT_EQ(lines_of(read_text_file(o / "segmentation.csv")).size(),
+              lines_of(read_text_file(f)).size());
+}
+
 // FITSB-2: the scratch of an earlier run (`--keep-scratch`, or an interrupted
 // one) holds `chunk-<id>.labels` and the centres of its MRF fit. A later run
 // into the same scratch that fits without MRF clustering must not segment with
