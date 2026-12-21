@@ -44,6 +44,10 @@
 #include <utility>
 #include <vector>
 
+#if defined(__GLIBC__)
+#include <malloc.h>
+#endif
+
 namespace baysor {
 
 namespace {
@@ -1185,6 +1189,16 @@ ChunkFinalizeRunResult finalize_chunk_run(const std::string& dir,
                                           const std::vector<int>& section_ids,
                                           const ChunkFinalizeOptions& options) {
     const auto t0 = std::chrono::steady_clock::now();
+#if defined(__GLIBC__)
+    // The 3D polygons of a chunk are traced by the worker threads. By now
+    // glibc's dynamic thresholds have grown (mmap to 32 MiB, trim to 64 MiB):
+    // the polygons' large blocks stay in the worker arenas, whose freed tops
+    // malloc_trim does not shrink, and each later chunk of a 3D section
+    // started 60-85 MiB higher. The default mmap threshold and a fixed trim
+    // threshold return them as they are freed.
+    mallopt(M_MMAP_THRESHOLD, 128 << 10);
+    mallopt(M_TRIM_THRESHOLD, 4 << 20);
+#endif
     ChunkStore store(dir);
     const ChunkStoreMeta& meta = store.meta();
     fs::create_directories(chunk_final_dir(dir));
