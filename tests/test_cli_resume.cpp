@@ -84,21 +84,6 @@ TEST(CliResume, RunKeepsNumberedDirectoriesUnderSections) {
     EXPECT_TRUE(fs::exists(out / "sections" / "1" / "keep.txt"));
 }
 
-TEST(CliResume, RemovedCheckpointOptionsAreRejected) {
-    TempDir tmp("cli_resume_removed_options");
-    const auto csv = write_cells_csv(tmp, "mols.csv", 3, 3);
-    for (const char* extra : {" --no-checkpoints", " --checkpoint-interval 30m",
-                              " --checkpoint-dir ckpt", " --keep-checkpoints"}) {
-        SCOPED_TRACE(extra);
-        const auto r = run_cli(tmp, resume_run_args(csv, tmp.path / "out", extra, 2));
-        EXPECT_NE(r.exit_code, 0) << r.all();
-        const std::string text = extra;
-        const std::string name = text.substr(1, text.find(' ', 1) - 1);
-        EXPECT_NE(r.all().find(name), std::string::npos) << r.all();
-        EXPECT_FALSE(fs::exists(tmp.path / "out"));
-    }
-}
-
 TEST(CliResume, ResumeWithoutScratchWarnsAndRuns) {
     TempDir tmp("cli_resume_no_scratch");
     const auto csv = write_cells_csv(tmp, "mols.csv", 3, 3);

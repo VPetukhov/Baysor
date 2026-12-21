@@ -400,8 +400,7 @@ if(BAYSOR_WITH_TESTS)
     # different name.
     string(CONCAT BAYSOR_CLI_TESTS
         "CliResume.*:CliDryRun.*:CliCrop.*:ItersAutoCli.*:Cov5Cli*:NcvColorCli.*:Bug1_Cli.*:ChunkCli.*:ChunkReportCli.*:SectionsCli.*:DetCli.*:MoleculeOrderCli.*:NcvFastCli.*:PolygonFilesCli.*:PlatformCli.*:Bug2IcaFallback.Cli*:Bug117PriorConsistency.*:Atera.PresetResolvesManifestLogsAndCliCanRunIt:"
-        "ConfigValues.ChunkSizeIsAConfigKeyNotACliFlag:ConfigValues.ChunkHaloIsAConfigKeyNotACliFlag:"
-        "ConfigValues.NoChunksFlagAndKeyAreRemoved:ConfigValues.ChunkTargetFlagIsRemoved:ConfigValues.NoChunkPriorCellsFlagIsRemoved")
+        "ConfigValues.RemovedCliFlagsAreRejected")
     add_test(NAME baysor_tests COMMAND baysor_tests --gtest_filter=-${BAYSOR_CLI_TESTS})
     set_tests_properties(baysor_tests PROPERTIES TIMEOUT 900
         ENVIRONMENT "TMPDIR=${CMAKE_BINARY_DIR}/test-tmp")

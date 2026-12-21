@@ -1146,16 +1146,6 @@ TEST(SectionsCli, RunWritesMapAndTableIndependentOfThreads) {
     EXPECT_EQ(m.n_sections, 4);
 }
 
-TEST(SectionsCli, NoSectionMaskOptionIsRemoved) {
-    // The mask is always on; the flag is gone (the config key too, see
-    // ConfigValues.RemovedChunkAndComponentKeysAreRejected).
-    TempDir tmp("sections_mask_cli");
-    const Points pts = four_sections(20);
-    const std::string f = write_csv(tmp, "m.csv", pts, false);
-    const auto r = run_cli(tmp, "run '" + f + "' -m 5 -s 5 --no-component-mask");
-    EXPECT_NE(r.exit_code, 0);
-    EXPECT_NE(r.all().find("--no-component-mask"), std::string::npos) << r.all();
-}
 
 TEST(SectionsCli, ResumeReproducesTheMap) {
     // The mask is a function of the kept molecules and the parameters, so a
