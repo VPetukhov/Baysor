@@ -754,8 +754,9 @@ chunks.
   run of that section.
 - **Measuring.** `BAYSOR_CHUNK_MEM_TRACE=1` makes a chunked run log the peak
   RSS of every stage (`Memory stage '<stage>' ...`) and its own true run peak
-  in `run_info.json`; each stage resets the process's high-water mark, so
-  without the trace `/usr/bin/time` is exact.
+  in `run_info.json`; each stage resets the kernel's high-water mark (`VmHWM`,
+  `/proc/self/clear_refs`), so `/usr/bin/time` peaks of traced runs are wrong
+  (too low). Measure `/usr/bin/time` peaks without the trace.
 
 `--dry-run` prints the plan of the run that will execute: per chunk the
 predicted initial cells, the predicted peak and the stage that binds it, the

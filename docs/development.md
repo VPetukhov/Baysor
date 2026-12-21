@@ -90,7 +90,9 @@ benchmarks. They are not a supported interface; they can change at any time:
 - `BAYSOR_FORCE_WIDE_INDICES=1` runs with 64-bit molecule IDs below the size
   that switches to them (see [Resources](resources.md#molecule-and-edge-limits)).
 - `BAYSOR_CHUNK_MEM_TRACE=1` prints the per-stage memory trace of a chunked
-  run (see [Resources](resources.md#chunks)).
+  run (see [Resources](resources.md#chunks)). Each stage resets the kernel's
+  high-water mark (`VmHWM`, `/proc/self/clear_refs`), so `/usr/bin/time` peaks
+  of traced runs are wrong: measure peaks without the trace.
 - `BAYSOR_POOL_SPIN_US` is the spin time of an idle thread-pool worker in
   microseconds (the profiling suite of `baysor-benchmarks` sets 0).
 
