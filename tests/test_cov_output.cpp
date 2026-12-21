@@ -34,6 +34,7 @@
 #include "baysor/reporting/output.h"
 
 #include "test_cov_helpers.h"
+#include "test_arrow_helpers.h"
 #include "test_h5_helpers.h"
 
 namespace {
@@ -86,15 +87,6 @@ template <typename T>
 T unwrap_arrow(arrow::Result<T>&& result) {
     EXPECT_TRUE(result.ok()) << result.status().ToString();
     return std::move(*result);
-}
-
-std::shared_ptr<arrow::Table> read_parquet(const std::string& path) {
-    auto infile = unwrap_arrow(arrow::io::ReadableFile::Open(path));
-    auto reader = unwrap_arrow(parquet::arrow::OpenFile(infile, arrow::default_memory_pool()));
-    std::shared_ptr<arrow::Table> table;
-    auto status = reader->ReadTable(&table);
-    EXPECT_TRUE(status.ok()) << status.ToString();
-    return table;
 }
 
 // Values of column `name` (first chunk).
@@ -319,7 +311,7 @@ TEST_F(Cov4OutputFiles, SaveSegmentedDfParquetWritesAllColumnsIn3D) {
     baysor_test::write_molecule_table(data, assignment, data.gene_names, baysor::OutputStyle::Parquet, out,
                                       &ncv_color, &assign_conf, &cluster);
 
-    auto table = read_parquet(out);
+    auto table = baysor_test::arrow_test::read_parquet_table(out);
     ASSERT_NE(table, nullptr);
     EXPECT_EQ(table->num_rows(), 2);
     EXPECT_EQ(field_names(*table),
@@ -356,7 +348,7 @@ TEST_F(Cov4OutputFiles, SaveSegmentedDfParquetMinimal2D) {
     const std::string out = path("molecules_min.parquet");
     baysor_test::write_molecule_table(data, assignment, data.gene_names, baysor::OutputStyle::Parquet, out);
 
-    auto table = read_parquet(out);
+    auto table = baysor_test::arrow_test::read_parquet_table(out);
     ASSERT_NE(table, nullptr);
     EXPECT_EQ(table->num_rows(), 2);
     // No z/confidence/cluster/ncv_color/assignment_confidence columns.
@@ -386,7 +378,7 @@ TEST_F(Cov4OutputFiles, SaveSegmentedDfParquetWritesPriorSegmentation) {
     baysor_test::write_molecule_table(data, assignment, data.gene_names, baysor::OutputStyle::Parquet, out,
                                       &ncv_color, &assign_conf, &cluster);
 
-    auto table = read_parquet(out);
+    auto table = baysor_test::arrow_test::read_parquet_table(out);
     ASSERT_NE(table, nullptr);
     EXPECT_EQ(field_names(*table),
               (std::vector<std::string>{"cell", "gene", "x", "y", "cluster",
@@ -437,7 +429,7 @@ TEST_F(Cov4OutputFiles, SaveCellStatDfParquetWritesColumns) {
     baysor_test::MatrixCellStatsRows rows(stats, cells);
     baysor::save_cell_stats_rows(rows, cols, baysor::OutputStyle::Parquet, out);
 
-    auto table = read_parquet(out);
+    auto table = baysor_test::arrow_test::read_parquet_table(out);
     ASSERT_NE(table, nullptr);
     EXPECT_EQ(table->num_rows(), 2);
     EXPECT_EQ(field_names(*table),
@@ -584,7 +576,7 @@ TEST_F(Cov4OutputFiles, SavePolygonsGeoParquetSkipsDegenerate) {
     const std::string out = path("boundaries.parquet");
     baysor::save_polygons_geoparquet(coll, out, "geom");
 
-    auto table = read_parquet(out);
+    auto table = baysor_test::arrow_test::read_parquet_table(out);
     ASSERT_NE(table, nullptr);
     EXPECT_EQ(table->num_rows(), 1);
     EXPECT_EQ(field_names(*table), (std::vector<std::string>{"cell", "n_vertices", "geom"}));
@@ -620,7 +612,7 @@ TEST_F(Cov4OutputFiles, SavePolygonsGeoParquetSkipsDegenerate) {
     // The default call writes the same layout with its own column name.
     const std::string default_out = path("boundaries_default.parquet");
     baysor::save_polygons_geoparquet(coll, default_out);
-    auto default_table = read_parquet(default_out);
+    auto default_table = baysor_test::arrow_test::read_parquet_table(default_out);
     ASSERT_NE(default_table, nullptr);
     EXPECT_EQ(field_names(*default_table),
               (std::vector<std::string>{"cell", "n_vertices", "geometry"}));
@@ -646,7 +638,7 @@ TEST_F(Cov4OutputFiles, SavePolygonsGeoParquetStreamsRecordBatches) {
 
     const std::string out = path("batched.parquet");
     baysor::save_polygons_geoparquet(coll, out, "geom");
-    auto table = read_parquet(out);
+    auto table = baysor_test::arrow_test::read_parquet_table(out);
     ASSERT_NE(table, nullptr);
     EXPECT_EQ(table->num_rows(), static_cast<int64_t>(k_cells));
     EXPECT_EQ(field_names(*table), (std::vector<std::string>{"cell", "n_vertices", "geom"}));
@@ -672,11 +664,11 @@ TEST_F(Cov4OutputFiles, SavePolygonsGeoParquetStreamsRecordBatches) {
     paths.polygons_3d = path("batched_3d.parquet");
     baysor::PolygonStack stack = {{"2d", baysor_test::triangle_polygon(2)}, {"z0", coll}, {"z1", coll}};
     baysor::save_polygon_stack_geoparquet(stack, paths, "geom");
-    auto t3d = read_parquet(paths.polygons_3d);
+    auto t3d = baysor_test::arrow_test::read_parquet_table(paths.polygons_3d);
     ASSERT_NE(t3d, nullptr);
     EXPECT_EQ(t3d->num_rows(), 2 * static_cast<int64_t>(k_cells));
     EXPECT_EQ(field_names(*t3d), (std::vector<std::string>{"cell", "layer", "n_vertices", "geom"}));
-    auto t2d = read_parquet(paths.polygons_2d);
+    auto t2d = baysor_test::arrow_test::read_parquet_table(paths.polygons_2d);
     ASSERT_NE(t2d, nullptr);
     EXPECT_EQ(t2d->num_rows(), 1);
 }
@@ -757,7 +749,7 @@ TEST_F(Cov4OutputFiles, SavePolygonStackGeoParquetSplitsLayers) {
     baysor::PolygonStack stack = {{"2d", coll2d}, {"z0", coll_z}};
     baysor::save_polygon_stack_geoparquet(stack, paths, "geom");
 
-    auto t2d = read_parquet(paths.polygons_2d);
+    auto t2d = baysor_test::arrow_test::read_parquet_table(paths.polygons_2d);
     ASSERT_NE(t2d, nullptr);
     EXPECT_EQ(t2d->num_rows(), 1);
     EXPECT_EQ(string_column(*t2d, "cell"), (std::vector<std::string>{"cell_2"}));
@@ -765,7 +757,7 @@ TEST_F(Cov4OutputFiles, SavePolygonStackGeoParquetSplitsLayers) {
                   .find("\"primary_column\":\"geom\""),
               std::string::npos);
 
-    auto t3d = read_parquet(paths.polygons_3d);
+    auto t3d = baysor_test::arrow_test::read_parquet_table(paths.polygons_3d);
     ASSERT_NE(t3d, nullptr);
     EXPECT_EQ(t3d->num_rows(), 1);  // degenerate cell dropped
     EXPECT_EQ(field_names(*t3d),

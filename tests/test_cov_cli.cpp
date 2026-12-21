@@ -730,24 +730,18 @@ struct H5Sum { long long rows = -1, cols = -1; double sum = 0.0; double min = 0.
 
 H5Sum h5_sum_2d(const fs::path& file, const char* name) {
     H5Sum out;
-    hid_t f = H5Fopen(file.string().c_str(), H5F_ACC_RDONLY, H5P_DEFAULT);
-    if (f < 0) return out;
+    const auto f = baysor_test::h5_open(file.string());
+    if (f.id < 0) return out;
     const bool exists = H5Lexists(f, "layers", H5P_DEFAULT) > 0 || std::string(name) == "/matrix";
-    hid_t ds = exists ? H5Dopen2(f, name, H5P_DEFAULT) : -1;
-    if (ds >= 0) {
-        hid_t space = H5Dget_space(ds);
-        hsize_t dims[2] = {0, 0};
-        H5Sget_simple_extent_dims(space, dims, nullptr);
-        std::vector<float> v(dims[0] * dims[1]);
-        H5Dread(ds, H5T_NATIVE_FLOAT, H5S_ALL, H5S_ALL, H5P_DEFAULT, v.data());
+    if (!exists) return out;
+    const auto dims = baysor_test::h5_dims(f, name);
+    if (dims.size() >= 2) {
+        const auto v = baysor_test::h5_numbers<float>(f, name);
         out.rows = static_cast<long long>(dims[0]);
         out.cols = static_cast<long long>(dims[1]);
         for (float x : v) out.sum += x;
         out.min = v.empty() ? 0.0 : *std::min_element(v.begin(), v.end());
-        H5Sclose(space);
-        H5Dclose(ds);
     }
-    H5Fclose(f);
     return out;
 }
 
@@ -792,14 +786,9 @@ TEST(Cov5CliRun, ExpectedCountsParquetAndTsvFiles) {
     ASSERT_TRUE(cli_success(r));
     expect_files(pq, {"feature_matrix.h5", "feature_matrix_expected.h5"});
     {
-        hid_t f = H5Fopen((pq / "feature_matrix_expected.h5").string().c_str(), H5F_ACC_RDONLY, H5P_DEFAULT);
-        ASSERT_GE(f, 0);
-        hid_t ds = H5Dopen2(f, "/matrix/data", H5P_DEFAULT);
-        hid_t type = H5Dget_type(ds);
-        EXPECT_EQ(H5Tget_class(type), H5T_FLOAT);
-        H5Tclose(type);
-        H5Dclose(ds);
-        H5Fclose(f);
+        const auto f = baysor_test::h5_open((pq / "feature_matrix_expected.h5").string());
+        ASSERT_GE(f.id, 0);
+        EXPECT_EQ(baysor_test::h5_type_class(f, "/matrix/data"), H5T_FLOAT);
     }
     const fs::path tsv = tmp.path / "tsv";
     r = run_cli(tmp, "run '" + csv.string() + "' ':cell_id' -m 10 --iters 12 --count-matrix-format tsv"

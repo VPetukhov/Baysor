@@ -274,13 +274,15 @@ private:
     baysor::CountMatrixRow row_;
 };
 
-/// Value of "key = value" in a TOML dump ("" when absent).
+/// Value of a line-start "key = value" in a TOML dump ("" when absent; a
+/// line-start match never finds the key inside a longer one).
 inline std::string toml_value(const std::string& toml, const std::string& key) {
-    const std::string prefix = key + " = ";
-    size_t pos = toml.find(prefix);
-    if (pos == std::string::npos) return "";
-    pos += prefix.size();
-    return toml.substr(pos, toml.find('\n', pos) - pos);
+    std::istringstream in(toml);
+    std::string line;
+    while (std::getline(in, line)) {
+        if (line.rfind(key + " = ", 0) == 0) return line.substr(key.size() + 3);
+    }
+    return "";
 }
 
 /// The lines of `text`, without line ends.

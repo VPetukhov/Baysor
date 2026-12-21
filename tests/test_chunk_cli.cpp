@@ -34,6 +34,7 @@
 #include "test_cov_helpers.h"
 #include "test_chunk_helpers.h"
 #include "test_image_helpers.h"
+#include "test_arrow_helpers.h"
 #include "test_h5_helpers.h"
 
 namespace {
@@ -44,6 +45,7 @@ using baysor_test::lines_of;
 using baysor_test::csv_column;
 using baysor_test::read_text_file;
 using baysor_test::write_field;
+using baysor_test::write_two_blobs;
 using baysor_test::cli::run_cli;
 using baysor_test::h5_strings;
 namespace fs = std::filesystem;
@@ -51,26 +53,6 @@ namespace fs = std::filesystem;
 
 /// Two tissue blobs far enough apart for two pieces (`[sections] gap = 50`), 4,000
 /// molecules each.
-std::string write_two_blobs(const TempDir& tmp, const std::string& name) {
-    std::mt19937 rng(7);
-    std::normal_distribution<double> jitter(0.0, 2.5);
-    std::ofstream f(tmp.path / name);
-    f.precision(10);
-    f << "x,y,gene\n";
-    for (int blob = 0; blob < 2; ++blob) {
-        for (int cj = 0; cj < 10; ++cj) {
-            for (int ci = 0; ci < 10; ++ci) {
-                const int g0 = (ci + cj) % 2 == 0 ? 1 : 3;
-                for (int m = 0; m < 40; ++m) {
-                    f << 240.0 * blob + ci * 12.0 + 6.0 + jitter(rng) << ','
-                      << cj * 12.0 + 6.0 + jitter(rng) << ",G" << g0 << "\n";
-                }
-            }
-        }
-    }
-    return tmp.file(name);
-}
-
 /// The same field with a numeric transcript id column.
 std::string with_transcript_ids(const TempDir& tmp, const std::string& from,
                                 const std::string& name) {
@@ -79,16 +61,6 @@ std::string with_transcript_ids(const TempDir& tmp, const std::string& from,
     f << "transcript_id," << lines.front() << "\n";
     for (std::size_t i = 1; i < lines.size(); ++i) f << 1000000 + i << ',' << lines[i] << '\n';
     return tmp.file(name);
-}
-
-std::shared_ptr<arrow::Table> read_parquet_table(const std::string& path) {
-    auto infile = arrow::io::ReadableFile::Open(path);
-    EXPECT_TRUE(infile.ok()) << path;
-    auto reader = parquet::arrow::OpenFile(*infile, arrow::default_memory_pool());
-    EXPECT_TRUE(reader.ok()) << path;
-    std::shared_ptr<arrow::Table> table;
-    EXPECT_TRUE((*reader)->ReadTable(&table).ok()) << path;
-    return table;
 }
 
 // WRITE-3 / D-15: the molecule table has one schema in every run: the
@@ -114,12 +86,12 @@ TEST(ChunkCli, OneChunkSectionWritesTheOutputSchemas) {
             continue;
         }
         for (const char* file : {"molecules.parquet", "cells.parquet", "cell_boundaries.parquet"}) {
-            const auto table = read_parquet_table((fs::path(out) / file).string());
+            const auto table = baysor_test::arrow_test::read_parquet_table((fs::path(out) / file).string());
             ASSERT_NE(table, nullptr) << file;
             EXPECT_GT(table->num_rows(), 0) << file;
         }
         // D-15: the transcript id is the first column, uint64.
-        const auto molecules = read_parquet_table((fs::path(out) / "molecules.parquet").string());
+        const auto molecules = baysor_test::arrow_test::read_parquet_table((fs::path(out) / "molecules.parquet").string());
         ASSERT_NE(molecules, nullptr);
         ASSERT_GT(molecules->num_columns(), 0);
         EXPECT_EQ(molecules->field(0)->name(), "transcript_id");
@@ -401,79 +373,44 @@ TEST(ChunkCli, SeveralChunksWriteOneSetOfOutputsAndResume) {
     ASSERT_GT(mol.size(), 1u);
     EXPECT_EQ(mol.size() - 1, lines_of(read_text_file(f)).size() - 1);
     std::map<std::string, int> cell_rows;
-    for (std::size_t k = 1; k < mol.size(); ++k) {
-        std::vector<std::string> fields;
-        std::istringstream row(mol[k]);
-        std::string field;
-        while (std::getline(row, field, ',')) fields.push_back(field);
-        ASSERT_GE(fields.size(), 7u) << mol[k];
-        if (fields[0] != "0") ++cell_rows[fields[0]];
+    const auto mol_cells = csv_column(o / "segmentation.csv", "cell");
+    ASSERT_EQ(mol_cells.size(), mol.size() - 1);
+    for (const auto& cell : mol_cells) {
+        if (cell != "0") ++cell_rows[cell];
     }
     // The cell stats: one row per cell, each with the molecules of the table.
-    const auto cells = lines_of(read_text_file(o / "segmentation_cell_stats.csv"));
-    ASSERT_GT(cells.size(), 1u);
-    std::vector<std::string> cell_cols;
-    {
-        std::istringstream head(cells[0]);
-        std::string field;
-        while (std::getline(head, field, ',')) cell_cols.push_back(field);
-    }
-    const auto n_at = static_cast<std::size_t>(
-        std::find(cell_cols.begin(), cell_cols.end(), "n_transcripts") - cell_cols.begin());
-    ASSERT_LT(n_at, cell_cols.size());
+    const auto stat_cells = csv_column(o / "segmentation_cell_stats.csv", "cell");
+    const auto stat_n = csv_column(o / "segmentation_cell_stats.csv", "n_transcripts");
+    ASSERT_GT(stat_cells.size(), 1u);
+    ASSERT_EQ(stat_cells.size(), stat_n.size());
     std::set<std::string> names;
     std::int64_t counted = 0;
-    for (std::size_t k = 1; k < cells.size(); ++k) {
-        std::vector<std::string> fields;
-        std::istringstream row(cells[k]);
-        std::string field;
-        while (std::getline(row, field, ',')) fields.push_back(field);
-        if (!cells[k].empty() && cells[k].back() == ',') fields.emplace_back();
-        ASSERT_EQ(fields.size(), cell_cols.size()) << cells[k];
-        EXPECT_TRUE(names.insert(fields[0]).second) << fields[0];
-        const auto n = static_cast<std::int64_t>(std::stod(fields[n_at]));
+    for (std::size_t k = 0; k < stat_cells.size(); ++k) {
+        EXPECT_TRUE(names.insert(stat_cells[k]).second) << stat_cells[k];
+        const auto n = static_cast<std::int64_t>(std::stod(stat_n[k]));
         counted += n;
-        EXPECT_GT(n, 0) << fields[0] << " has no molecule";  // CHUNKOUT-2
-        const auto it = cell_rows.find(fields[0]);
-        EXPECT_TRUE(it != cell_rows.end()) << fields[0] << " has " << n << " molecules in the stats";
-        if (it != cell_rows.end()) EXPECT_EQ(it->second, n) << fields[0];
+        EXPECT_GT(n, 0) << stat_cells[k] << " has no molecule";  // CHUNKOUT-2
+        const auto it = cell_rows.find(stat_cells[k]);
+        EXPECT_TRUE(it != cell_rows.end())
+            << stat_cells[k] << " has " << n << " molecules in the stats";
+        if (it != cell_rows.end()) EXPECT_EQ(it->second, n) << stat_cells[k];
     }
     std::int64_t assigned = 0;
     for (const auto& kv : cell_rows) assigned += kv.second;
     // The Loom matrix holds exactly those molecules: the fragment merge
     // writes the sparse matrix through its own API.
     {
-        hid_t f = H5Fopen((o / "segmentation_counts.loom").c_str(), H5F_ACC_RDONLY, H5P_DEFAULT);
-        ASSERT_GE(f, 0);
-        hid_t ds = H5Dopen2(f, "matrix", H5P_DEFAULT);
-        hid_t space = H5Dget_space(ds);
-        std::vector<hsize_t> dims(H5Sget_simple_extent_ndims(space));
-        H5Sget_simple_extent_dims(space, dims.data(), nullptr);
-        const auto n = static_cast<std::size_t>(H5Sget_simple_extent_npoints(space));
-        std::vector<float> values(n);
-        H5Dread(ds, H5T_NATIVE_FLOAT, H5S_ALL, H5S_ALL, H5P_DEFAULT, values.data());
+        const auto f = baysor_test::h5_open((o / "segmentation_counts.loom").string());
+        ASSERT_GE(f.id, 0);
+        const auto dims = baysor_test::h5_dims(f, "matrix");
         double sum = 0;
-        for (float v : values) sum += v;
+        for (float v : baysor_test::h5_numbers<float>(f, "matrix")) sum += v;
         EXPECT_DOUBLE_EQ(sum, static_cast<double>(assigned));
-        H5Sclose(space);
-        H5Dclose(ds);
         // The expected layer is streamed by the same block-wise merge.
-        hid_t layer = H5Dopen2(f, "layers/expected", H5P_DEFAULT);
-        ASSERT_GE(layer, 0);
-        hid_t layer_space = H5Dget_space(layer);
-        std::vector<hsize_t> layer_dims(H5Sget_simple_extent_ndims(layer_space));
-        H5Sget_simple_extent_dims(layer_space, layer_dims.data(), nullptr);
-        EXPECT_EQ(layer_dims, dims);
-        const auto layer_n =
-            static_cast<std::size_t>(H5Sget_simple_extent_npoints(layer_space));
-        std::vector<float> layer_values(layer_n);
-        H5Dread(layer, H5T_NATIVE_FLOAT, H5S_ALL, H5S_ALL, H5P_DEFAULT, layer_values.data());
+        EXPECT_EQ(baysor_test::h5_dims(f, "layers/expected"), dims);
         double layer_sum = 0;
-        for (float v : layer_values) layer_sum += v;
+        for (float v : baysor_test::h5_numbers<float>(f, "layers/expected")) layer_sum += v;
         EXPECT_GT(layer_sum, 0.0);
-        H5Sclose(layer_space);
-        H5Dclose(layer);
-        H5Fclose(f);
     }
     // The cell stats count the cells' molecules; a molecule whose kept cell is
     // in another chunk (the design's halo assumption) is not in the stats.
@@ -530,17 +467,13 @@ TEST(ChunkCli, SeveralChunksCarryTheSharedNcvColours) {
     EXPECT_EQ(mol[0], "cell,gene,x,y,confidence,cluster,ncv_color,assignment_confidence,is_noise");
     EXPECT_EQ(mol.size() - 1, lines_of(read_text_file(f)).size() - 1);
     std::set<std::string> colours;
-    for (std::size_t k = 1; k < mol.size(); ++k) {
-        std::vector<std::string> fields;
-        std::istringstream row(mol[k]);
-        std::string field;
-        while (std::getline(row, field, ',')) fields.push_back(field);
-        ASSERT_EQ(fields.size(), 9u) << mol[k];
-        const std::string& colour = fields[6];
-        ASSERT_EQ(colour.size(), 7u) << mol[k];
-        EXPECT_EQ(colour[0], '#') << mol[k];
+    const auto colour_col = csv_column(o / "segmentation.csv", "ncv_color");
+    ASSERT_EQ(colour_col.size(), mol.size() - 1);
+    for (const auto& colour : colour_col) {
+        ASSERT_EQ(colour.size(), 7u) << colour;
+        EXPECT_EQ(colour[0], '#') << colour;
         EXPECT_EQ(colour.find_first_not_of("0123456789ABCDEFabcdef", 1), std::string::npos)
-            << mol[k];
+            << colour;
         colours.insert(colour);
     }
     // The halo's placeholder never reaches the table, and the colours vary.
@@ -587,16 +520,12 @@ TEST(ChunkCli, SeveralChunksWriteTsvAndParquetCountMatrices) {
     ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
     const fs::path p(pq);
     for (const char* file : {"feature_matrix.h5", "feature_matrix_expected.h5"}) {
-        hid_t h = H5Fopen((p / file).c_str(), H5F_ACC_RDONLY, H5P_DEFAULT);
-        ASSERT_GE(h, 0) << file;
-        hid_t shape_ds = H5Dopen2(h, "matrix/shape", H5P_DEFAULT);
-        ASSERT_GE(shape_ds, 0) << file;
-        std::int64_t shape[2] = {0, 0};
-        H5Dread(shape_ds, H5T_NATIVE_INT64, H5S_ALL, H5S_ALL, H5P_DEFAULT, shape);
+        const auto h = baysor_test::h5_open((p / file).string());
+        ASSERT_GE(h.id, 0) << file;
+        const auto shape = baysor_test::h5_numbers<std::int64_t>(h, "matrix/shape");
+        ASSERT_EQ(shape.size(), 2u) << file;
         EXPECT_EQ(shape[0], 4);
         EXPECT_EQ(shape[1], n_cells);
-        H5Dclose(shape_ds);
-        H5Fclose(h);
     }
 }
 
@@ -632,25 +561,20 @@ TEST(ChunkCli, CountMatricesAreSizedByTheFinalisationMarkers) {
     // cells.parquet, so the count is the markers').
     const auto n_cells = n_kept;
     EXPECT_GT(n_cells, 0);
-    auto dataset_length = [](hid_t f, const char* name) {
-        hid_t ds = H5Dopen2(f, name, H5P_DEFAULT);
-        EXPECT_GE(ds, 0) << name;
-        hid_t space = H5Dget_space(ds);
-        const auto n = static_cast<std::int64_t>(H5Sget_simple_extent_npoints(space));
-        H5Sclose(space);
-        H5Dclose(ds);
+    auto dataset_length = [](const std::string& path, const char* name) {
+        const auto f = baysor_test::h5_open(path);
+        EXPECT_GE(f.id, 0) << name;
+        std::int64_t n = 1;
+        for (hsize_t d : baysor_test::h5_dims(f, name)) n *= static_cast<std::int64_t>(d);
         return n;
     };
-    hid_t h = H5Fopen((fs::path(out) / "feature_matrix.h5").c_str(), H5F_ACC_RDONLY, H5P_DEFAULT);
-    ASSERT_GE(h, 0);
-    EXPECT_EQ(dataset_length(h, "matrix/data"), counts);
-    EXPECT_EQ(dataset_length(h, "matrix/indptr"), static_cast<std::int64_t>(n_cells) + 1);
-    H5Fclose(h);
-    hid_t e = H5Fopen((fs::path(out) / "feature_matrix_expected.h5").c_str(), H5F_ACC_RDONLY,
-                      H5P_DEFAULT);
-    ASSERT_GE(e, 0);
-    EXPECT_EQ(dataset_length(e, "matrix/data"), expected);
-    H5Fclose(e);
+    EXPECT_EQ(dataset_length((fs::path(out) / "feature_matrix.h5").string(), "matrix/data"),
+              counts);
+    EXPECT_EQ(dataset_length((fs::path(out) / "feature_matrix.h5").string(), "matrix/indptr"),
+              static_cast<std::int64_t>(n_cells) + 1);
+    EXPECT_EQ(dataset_length((fs::path(out) / "feature_matrix_expected.h5").string(),
+                             "matrix/data"),
+              expected);
 }
 
 TEST(ChunkCli, SplitChunkedParquetMergesThePolygons) {
@@ -666,7 +590,7 @@ TEST(ChunkCli, SplitChunkedParquetMergesThePolygons) {
                                 "--output-style parquet -o '" + out + "'");
     ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
     const fs::path o(out);
-    const auto top = read_parquet_table((o / "cell_boundaries.parquet").string());
+    const auto top = baysor_test::arrow_test::read_parquet_table((o / "cell_boundaries.parquet").string());
     ASSERT_TRUE(top);
     std::set<std::int32_t> sections;
     const auto section = top->GetColumnByName("section");
@@ -678,7 +602,7 @@ TEST(ChunkCli, SplitChunkedParquetMergesThePolygons) {
     EXPECT_EQ(sections, (std::set<std::int32_t>{1, 2}));
     // The cells and polygons of the two pieces are written straight into the
     // run's files: no per-piece directories, one polygon per cell.
-    const auto cells = read_parquet_table((o / "cells.parquet").string());
+    const auto cells = baysor_test::arrow_test::read_parquet_table((o / "cells.parquet").string());
     ASSERT_TRUE(cells);
     const auto cell_section = cells->GetColumnByName("section");
     ASSERT_TRUE(cell_section);
@@ -708,7 +632,7 @@ TEST(ChunkCli, SplitChunkedParquetMergesThePolygons) {
             << "missing merged cell_" << (i + 1);
     }
     // The merged molecule table has both pieces and only existing cells.
-    const auto molecules = read_parquet_table((o / "molecules.parquet").string());
+    const auto molecules = baysor_test::arrow_test::read_parquet_table((o / "molecules.parquet").string());
     ASSERT_TRUE(molecules);
     ASSERT_GE(molecules->schema()->GetFieldIndex("section"), 0);
     ASSERT_GE(molecules->schema()->GetFieldIndex("is_noise"), 0);
@@ -861,15 +785,6 @@ std::string write_two_prior_blobs(const TempDir& tmp, const std::string& name) {
         }
     }
     return tmp.file(name);
-}
-
-std::string toml_value(const std::string& text, const std::string& key) {
-    std::istringstream in(text);
-    std::string line;
-    while (std::getline(in, line)) {
-        if (line.rfind(key + " = ", 0) == 0) return line.substr(key.size() + 3);
-    }
-    return "";
 }
 
 TEST(ChunkCli, EveryChunkedSectionHasItsOwnScaleFromItsPriorCells) {
@@ -1133,29 +1048,6 @@ TEST(ChunkCli, DryRunPrintsTheThreeDChunkPlanForEveryMemoryLimit) {
 
 /// Two 3D tissue blobs far enough apart for two pieces, with 25 distinct z
 /// values so the 3D polygons use the layer breaks.
-std::string write_two_blobs_3d(const TempDir& tmp, const std::string& name) {
-    std::mt19937 rng(13);
-    std::normal_distribution<double> jitter(0.0, 2.5);
-    std::uniform_int_distribution<int> z_index(0, 24);
-    std::ofstream f(tmp.path / name);
-    f.precision(10);
-    f << "x,y,z,gene\n";
-    for (int blob = 0; blob < 2; ++blob) {
-        const double x0 = 240.0 * blob;
-        for (int cj = 0; cj < 5; ++cj) {
-            for (int ci = 0; ci < 5; ++ci) {
-                const int g0 = (ci + cj) % 2 == 0 ? 1 : 3;
-                for (int m = 0; m < 40; ++m) {
-                    f << x0 + ci * 12.0 + 6.0 + jitter(rng) << ','
-                      << cj * 12.0 + 6.0 + jitter(rng) << ','
-                      << 0.5 * static_cast<double>(z_index(rng)) << ",G" << g0 << "\n";
-                }
-            }
-        }
-    }
-    return tmp.file(name);
-}
-
 // D3 (PIECES-OD-1): an interrupted multi-section chunked run resumes at every
 // named point (the store pass, a piece's fit, the stitch, the finalisation of
 // the second piece) and writes the bytes of an uninterrupted run. The shared
@@ -1183,7 +1075,7 @@ TEST(ChunkCli, ResumeOfInterruptedMultiSectionChunkedRunsGivesTheUninterruptedBy
         {"base", write_two_blobs(tmp, "two.csv"), ""},
         {"prior", write_two_prior_blobs(tmp, "prior.csv"),
          " :prior --unassigned-prior-label 0"},
-        {"3d", write_two_blobs_3d(tmp, "two3d.csv"), " -z z"},
+        {"3d", write_two_blobs(tmp, "two3d.csv", 5, true), " -z z"},
     };
     for (const auto& v : variants) {
         SCOPED_TRACE(v.name);
@@ -1242,7 +1134,7 @@ TEST(ChunkCli, ResumeOfInterruptedMultiSectionChunkedRunsGivesTheUninterruptedBy
 // with contiguous cell numbering and the pieces' component values.
 TEST(ChunkCli, ThreeDimensionalMultiSectionChunkedRunReadsBackMergedCells) {
     TempDir tmp("chunk_3d_sections");
-    const std::string f = write_two_blobs_3d(tmp, "two3d.csv");
+    const std::string f = write_two_blobs(tmp, "two3d.csv", 5, true);
     const std::string out = tmp.file("out");
     const std::string cfg = tmp.write("cfg800.toml", "[sections]\ngap = 50\n[chunks]\nmolecules = 800\n");
     const auto r = run_cli(tmp, "run '" + f + "' -z z -m 5 -s 4 --iters 10 -t 1 "
@@ -1255,21 +1147,15 @@ TEST(ChunkCli, ThreeDimensionalMultiSectionChunkedRunReadsBackMergedCells) {
     EXPECT_NE(mol[0].find(",z,"), std::string::npos) << mol[0];
     EXPECT_NE(mol[0].find(",section,is_noise"), std::string::npos) << mol[0];
     EXPECT_EQ(mol.size() - 1, lines_of(read_text_file(f)).size() - 1);
-    const auto cells = lines_of(read_text_file(o / "segmentation_cell_stats.csv"));
-    ASSERT_GT(cells.size(), 1u);
-    std::vector<std::string> cell_names;
+    const auto cell_names = csv_column(o / "segmentation_cell_stats.csv", "cell");
+    const auto cell_sections = csv_column(o / "segmentation_cell_stats.csv", "section");
+    ASSERT_GT(cell_names.size(), 1u);
+    ASSERT_EQ(cell_names.size(), cell_sections.size());
     std::set<int> sections;
-    for (std::size_t k = 1; k < cells.size(); ++k) {
-        std::vector<std::string> fields;
-        std::istringstream row(cells[k]);
-        std::string field;
-        while (std::getline(row, field, ',')) fields.push_back(field);
-        if (!cells[k].empty() && cells[k].back() == ',') fields.emplace_back();
-        ASSERT_FALSE(fields.empty());
-        cell_names.push_back(fields.front());
-        EXPECT_EQ(fields.front(), "cell_" + std::to_string(k)) << cells[k];
-        ASSERT_FALSE(fields.back().empty());
-        sections.insert(std::stoi(fields.back()));
+    for (std::size_t k = 0; k < cell_names.size(); ++k) {
+        EXPECT_EQ(cell_names[k], "cell_" + std::to_string(k + 1)) << cell_names[k];
+        ASSERT_FALSE(cell_sections[k].empty());
+        sections.insert(std::stoi(cell_sections[k]));
     }
     EXPECT_EQ(sections, (std::set<int>{1, 2}));
     const std::set<std::string> names(cell_names.begin(), cell_names.end());
@@ -1461,11 +1347,10 @@ TEST(ChunkCli, MultiSectionRunsGoThroughTheChunkStoreAndMergeDirectly) {
     EXPECT_GT(cells2, 0);
     // The union gene list of both pieces (piece 1 has G0..G5, piece 2 G2..G7).
     {
-        hid_t h = H5Fopen((o / "segmentation_counts.loom").c_str(), H5F_ACC_RDONLY, H5P_DEFAULT);
-        ASSERT_GE(h, 0);
+        const auto h = baysor_test::h5_open((o / "segmentation_counts.loom").string());
+        ASSERT_GE(h.id, 0);
         EXPECT_EQ(h5_strings(h, "row_attrs/Name"),
                   (std::vector<std::string>{"G0", "G1", "G2", "G3", "G4", "G5", "G6", "G7"}));
-        H5Fclose(h);
     }
     const auto info = nlohmann::json::parse(read_text_file(o / "run_info.json"));
     ASSERT_EQ(info["sections"]["count"], 2);

@@ -26,6 +26,7 @@ using namespace baysor;
 using baysor_test::TempDir;
 using baysor_test::read_text_file;
 using baysor_test::write_field;
+using baysor_test::write_two_blobs;
 using baysor_test::cli::run_cli;
 namespace fs = std::filesystem;
 
@@ -44,29 +45,6 @@ nlohmann::json manifold_payload(const std::string& html) {
 /// Two tissue blobs far enough apart for two pieces (`[sections] gap = 50`). `extra_gene`: a
 /// gene "A0" (sorting before G1) that only the second piece has. 5 x 5 cells
 /// of 40 molecules per blob: 1,000 rows each (TCHUNK-2).
-std::string write_two_blobs(const TempDir& tmp, const std::string& name, bool extra_gene = false) {
-    std::mt19937 rng(7);
-    std::normal_distribution<double> jitter(0.0, 2.5);
-    std::ofstream f(tmp.path / name);
-    f.precision(10);
-    f << "x,y,gene\n";
-    for (int blob = 0; blob < 2; ++blob) {
-        const double x0 = 240.0 * blob;
-        for (int cj = 0; cj < 5; ++cj) {
-            for (int ci = 0; ci < 5; ++ci) {
-                const int g0 = (ci + cj) % 2 == 0 ? 1 : 3;
-                for (int m = 0; m < 40; ++m) {
-                    f << x0 + ci * 12.0 + 6.0 + jitter(rng) << ','
-                      << cj * 12.0 + 6.0 + jitter(rng) << ",";
-                    if (extra_gene && blob == 1 && m % 8 == 0) f << "A0\n";
-                    else f << "G" << g0 << "\n";
-                }
-            }
-        }
-    }
-    return tmp.file(name);
-}
-
 TEST(ChunkReport, SummaryRoundTrip) {
     TempDir tmp("chunk_report_summary");
     ChunkReportSummary s;
@@ -374,7 +352,7 @@ TEST(ChunkReportCli, SeveralChunksWriteOneReportWithTheSchematic) {
 
 TEST(ChunkReportCli, TwoSectionsWriteOneReportForTheWholeRun) {
     TempDir tmp("chunk_report_two_sections");
-    const std::string f = write_two_blobs(tmp, "two.csv");
+    const std::string f = write_two_blobs(tmp, "two.csv", 5);
     const std::string cfg = tmp.write("cfg600.toml", "[sections]\ngap = 50\n[chunks]\nmolecules = 600\n");
     const std::string opts =
         " -m 5 -s 4 --iters 8 -t 1 --n-clusters 2 -c '" + cfg + "' -p"
@@ -441,7 +419,7 @@ TEST(ChunkReportCli, TwoSectionsWriteOneReportForTheWholeRun) {
     // later gene by one (TESTA3-5: moved here from
     // TheGeneManifoldColoursAreInTheReportsGeneOrder, whose plain run was this
     // run; the extra run differs only in a gene only piece 2 has).
-    const std::string extra_csv = write_two_blobs(tmp, "extra.csv", true);
+    const std::string extra_csv = write_two_blobs(tmp, "extra.csv", 5, false, true);
     const auto extra_run =
         run_cli(tmp, "run '" + extra_csv + "'" + opts + " -o '" + tmp.file("extra") + "'");
     ASSERT_EQ(extra_run.exit_code, 0) << extra_run.out << extra_run.err;
@@ -529,7 +507,7 @@ TEST(ChunkReportCli, ResumeKeepsTheChunksOfTheFinishedSections) {
     // RUNNER-1: starting piece 2 deleted the .seg files of piece 1, so a resumed run
     // segmented the finished piece again.
     TempDir tmp("chunk_two_sections_resume");
-    const std::string f = write_two_blobs(tmp, "two.csv");
+    const std::string f = write_two_blobs(tmp, "two.csv", 5);
     const std::string cfg = tmp.write("cfg600.toml", "[sections]\ngap = 50\n[chunks]\nmolecules = 600\n");
     const std::string opts =
         " -m 5 -s 4 --iters 12 -t 1 --n-clusters 2 -c '" + cfg + "'"
@@ -565,7 +543,7 @@ TEST(ChunkReportCli, AFailedReportKeepsTheScratchAndResumeWritesIt) {
     // MAIN-3: a chunked run that ended with exit code 3 deleted its scratch, so the failed step
     // could only be redone by running everything again.
     TempDir tmp("chunk_failed_report");
-    const std::string f = write_two_blobs(tmp, "two.csv");
+    const std::string f = write_two_blobs(tmp, "two.csv", 5);
     const std::string out = tmp.file("out");
     const std::string cfg = tmp.write("molecules600.toml", "[chunks]\nmolecules = 600\n");
     const std::string run = "run '" + f + "' -m 5 -s 4 --iters 12 -t 1 --n-clusters 2 "
@@ -589,7 +567,7 @@ TEST(ChunkReportCli, AnInterruptionDuringTheLastChunkStopsTheRun) {
     // RUNCTL-4: a signal that arrived while the last chunk was being segmented was never
     // checked, and the run went on to the stitch and the outputs and exited 0.
     TempDir tmp("chunk_last_interrupt");
-    const std::string f = write_two_blobs(tmp, "two.csv");
+    const std::string f = write_two_blobs(tmp, "two.csv", 5);
     const std::string out = tmp.file("out");
     const std::string cfg = tmp.write("cfg600.toml", "[sections]\ngap = 50\n[chunks]\nmolecules = 600\n");
     const std::string run = "run '" + f + "' -m 5 -s 4 --iters 12 -t 1 --n-clusters 2 "
@@ -606,7 +584,7 @@ TEST(ChunkReportCli, AnInterruptionDuringTheLastChunkStopsTheRun) {
 // chunk (the condition is >1 piece or >1 chunk).
 TEST(ChunkReportCli, TwoSectionsOneChunkEachHasTheSplitSection) {
     TempDir tmp("chunk_report_two_sections_one_chunk");
-    const std::string f = write_two_blobs(tmp, "two.csv");
+    const std::string f = write_two_blobs(tmp, "two.csv", 5);
     const std::string out = tmp.file("out");
     const std::string cfg = tmp.write("gap50.toml", "[sections]\ngap = 50\n");
     auto r = run_cli(tmp, "run '" + f + "' -m 5 -s 4 --iters 8 -t 1 --n-clusters 2"

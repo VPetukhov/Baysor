@@ -64,6 +64,8 @@ using baysor_test::chunk_ids;
 using baysor_test::fixture_molecule_options;
 using baysor_test::fixture_prior_options;
 using baysor_test::PoolSizeGuard;
+using baysor_test::fit_options;
+using baysor_test::mrf_fit_options;
 using baysor_test::read_binary;
 using baysor_test::StoreFixture;
 using baysor_test::TempDir;
@@ -169,18 +171,6 @@ MonolithRun run_monolith(MoleculeData data, int nn_id, double prior_confidence) 
     return out;
 }
 
-ChunkFitOptions fit_options(int nn_id) {
-    ChunkFitOptions opts;
-    opts.nn_id = nn_id;
-    opts.prior_confidence = 0.2;
-    opts.min_molecules_per_cell = 20;
-    opts.min_molecules_per_gene = 1;
-    opts.scale = 6.0;
-    opts.scale_std = "25%";
-    opts.log = false;
-    return opts;
-}
-
 std::vector<double> read_conf(const std::string& path, std::size_t n) {
     ScratchReader in(path);
     in.prefix(ScratchKind::ChunkConfidence);
@@ -253,14 +243,6 @@ void expect_labels_match(const std::string& dir, int chunk_id, const MoleculeDat
 
 constexpr int fixture_gene_names = 7;  // build_store's default n_gene_names
 
-ChunkFitOptions mrf_fit_options(bool keep = true) {
-    ChunkFitOptions opts = fit_options(10);
-    opts.keep_probabilities = keep;
-    opts.n_clusters = 4;
-    opts.cluster_method = ClusterMethod::Mrf;
-    return opts;
-}
-
 /// What the EM fits give: the MRF trajectory (recorded through the test
 /// hook), the labels and confidence files of every chunk (concatenated in the
 /// caller's id order) and the parameters file, for the byte-identity checks
@@ -272,17 +254,28 @@ struct FitOutputs {
     std::string profiles;
 };
 
+/// The labels of every chunk of `ids`, in store row order (the loop the
+/// storage-mode tests and collect_outputs share, TESTA3-9).
+std::vector<std::int32_t> collect_labels(const std::string& dir, const ChunkStore& store,
+                                         const std::vector<int>& ids) {
+    std::vector<std::int32_t> labels;
+    for (int id : ids) {
+        const MoleculeData data = store.load_chunk(id);
+        const std::vector<std::int32_t> part = read_labels(
+            chunk_labels_path(dir, id), static_cast<std::size_t>(data.n_molecules()));
+        labels.insert(labels.end(), part.begin(), part.end());
+    }
+    return labels;
+}
+
 FitOutputs collect_outputs(const std::string& dir, const ChunkStore& store,
                            const std::vector<int>& ids,
                            std::vector<Eigen::MatrixXd> trajectory) {
     FitOutputs out;
     out.trajectory = std::move(trajectory);
     out.profiles = baysor_test::read_text_file(chunk_section_params_path(dir, 1));
+    out.labels = collect_labels(dir, store, ids);
     for (int id : ids) {
-        const MoleculeData data = store.load_chunk(id);
-        const std::vector<std::int32_t> part = read_labels(
-            chunk_labels_path(dir, id), static_cast<std::size_t>(data.n_molecules()));
-        out.labels.insert(out.labels.end(), part.begin(), part.end());
         out.confidences += baysor_test::read_text_file(chunk_confidence_path(dir, id));
     }
     return out;
@@ -905,15 +898,7 @@ TEST(MrfChunks, SeveralChunksDoNotDependOnThreadsOrProbabilityStorage) {
         std::vector<Eigen::MatrixXd> trajectory;
         opts.recorded_trajectory = &trajectory;
         const ChunkSectionFit fit = fit_chunk_section(fixture.store, 1, opts);
-        std::vector<std::int32_t> labels;
-        for (int id : ids) {
-            const MoleculeData data = store.load_chunk(id);
-            const std::vector<std::int32_t> part = read_labels(
-                chunk_labels_path(fixture.store, id),
-                static_cast<std::size_t>(data.n_molecules()));
-            labels.insert(labels.end(), part.begin(), part.end());
-        }
-        return std::make_pair(trajectory, labels);
+        return std::make_pair(trajectory, collect_labels(fixture.store, store, ids));
     };
 
     const auto first = run(1, 1);
@@ -942,15 +927,7 @@ TEST(MrfChunks, GraphStorageModesMatchAndReportTheirIo) {
         std::vector<Eigen::MatrixXd> trajectory;
         opts.recorded_trajectory = &trajectory;
         const ChunkSectionFit fit = fit_chunk_section(fixture.store, 1, opts);
-        std::vector<std::int32_t> labels;
-        for (int id : ids) {
-            const MoleculeData data = store.load_chunk(id);
-            const std::vector<std::int32_t> part = read_labels(
-                chunk_labels_path(fixture.store, id),
-                static_cast<std::size_t>(data.n_molecules()));
-            labels.insert(labels.end(), part.begin(), part.end());
-        }
-        return std::make_tuple(trajectory, labels, fit);
+        return std::make_tuple(trajectory, collect_labels(fixture.store, store, ids), fit);
     };
 
     const auto [resident_trajectory, resident_labels, resident_fit] = run(1, 1);

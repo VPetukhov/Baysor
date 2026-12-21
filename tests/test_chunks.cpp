@@ -29,6 +29,7 @@
 #include <arrow/io/api.h>
 #include <parquet/arrow/writer.h>
 #include "test_chunk_grid_fixtures.h"
+#include "test_arrow_helpers.h"
 #include "test_cov_helpers.h"
 #include "test_prior_helpers.h"
 
@@ -533,49 +534,19 @@ std::string write_table(const TempDir& dir, const std::string& name, const Table
         }
         return path;
     }
-    std::vector<std::shared_ptr<arrow::Field>> fields;
-    std::vector<std::shared_ptr<arrow::Array>> arrays;
-    auto add_f64 = [&](const char* col, const std::vector<double>& v) {
-        arrow::DoubleBuilder b;
-        for (double x : v) EXPECT_TRUE(b.Append(x).ok());
-        std::shared_ptr<arrow::Array> a;
-        EXPECT_TRUE(b.Finish(&a).ok());
-        fields.push_back(arrow::field(col, arrow::float64()));
-        arrays.push_back(a);
-    };
-    auto add_str = [&](const char* col, const std::vector<std::string>& v) {
-        arrow::StringBuilder b;
-        for (const auto& x : v) EXPECT_TRUE(b.Append(x).ok());
-        std::shared_ptr<arrow::Array> a;
-        EXPECT_TRUE(b.Finish(&a).ok());
-        fields.push_back(arrow::field(col, arrow::utf8()));
-        arrays.push_back(a);
-    };
-    add_f64("x", t.x);
-    add_f64("y", t.y);
-    if (t.with_z) add_f64("z", t.z);
-    add_str("gene", t.gene);
-    add_str("prior", t.prior);
-    arrow::Int64Builder ib;
-    for (auto v : t.tid) EXPECT_TRUE(ib.Append(v).ok());
-    std::shared_ptr<arrow::Array> ia;
-    EXPECT_TRUE(ib.Finish(&ia).ok());
-    fields.push_back(arrow::field("transcript_id", arrow::int64()));
-    arrays.push_back(ia);
+    using namespace baysor_test::arrow_test;
+    Columns cols;
+    cols.emplace_back("x", arr_f64(t.x));
+    cols.emplace_back("y", arr_f64(t.y));
+    if (t.with_z) cols.emplace_back("z", arr_f64(t.z));
+    cols.emplace_back("gene", arr_str(t.gene));
+    cols.emplace_back("prior", arr_str(t.prior));
+    cols.emplace_back("transcript_id", arr_i64(t.tid));
     if (t.with_extra) {
-        add_f64("confidence", t.confidence);
-        arrow::Int32Builder cb;
-        for (auto v : t.cluster) EXPECT_TRUE(cb.Append(v).ok());
-        std::shared_ptr<arrow::Array> ca;
-        EXPECT_TRUE(cb.Finish(&ca).ok());
-        fields.push_back(arrow::field("cluster", arrow::int32()));
-        arrays.push_back(ca);
+        cols.emplace_back("confidence", arr_f64(t.confidence));
+        cols.emplace_back("cluster", arr_i32(t.cluster));
     }
-    auto table = arrow::Table::Make(arrow::schema(fields), arrays);
-    auto sink = arrow::io::FileOutputStream::Open(path).ValueOrDie();
-    EXPECT_TRUE(parquet::arrow::WriteTable(*table, arrow::default_memory_pool(), sink,
-                                           /*row_group_size=*/2048).ok());
-    EXPECT_TRUE(sink->Close().ok());
+    write_parquet(path, cols, /*store_schema=*/false, /*row_group_size=*/2048);
     return path;
 }
 
