@@ -10,11 +10,9 @@ Inputs (kept outside the repository, in the owner's workspace):
     notes/limited-memory/components/confidence/work2/<slide>_grid.npz
     notes/limited-memory/chunks/scripts/common_chunks.py::build_inputs
 
-Run it with the bench Python from the notes folder, pointing the output at
-this checkout:
+Run it from this directory with the chunk-study scripts on the path:
 
-  Baysor/.deps/bench/bin/python <notes>/chunks/scripts/... (see README.md)
-  PARITY_FIXTURE_DIR=<this repo>/tests/data/chunks python3 make_fixtures.py
+  BAYSOR_NOTES_DIR=<scripts> PARITY_FIXTURE_DIR=tests/data/chunks python3 make_fixtures.py
 
 Slides of the chunk-geometry study, written 2026-11-27.
 """
@@ -25,10 +23,12 @@ import sys
 import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-# The owner's scripts: <workspace>/notes/limited-memory/chunks/scripts
-NOTES = os.environ.get(
-    "BAYSOR_NOTES_DIR",
-    "/home/vpetukhov/Projects/baysor-workspace/notes/limited-memory/chunks/scripts")
+# The chunk-study scripts (<workspace>/notes/limited-memory/chunks/scripts):
+# kept outside the repository, so the caller names them (TESTB3-9: no personal
+# path ships with the fixtures).
+NOTES = os.environ.get("BAYSOR_NOTES_DIR")
+if not NOTES:
+    sys.exit("set BAYSOR_NOTES_DIR to the chunk-study scripts")
 sys.path.insert(0, NOTES)
 import common_chunks as C   # noqa: E402
 
