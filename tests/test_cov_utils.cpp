@@ -19,6 +19,7 @@
 
 #include <cstdint>
 #include <cstdlib>
+#include <filesystem>
 #include <limits>
 #include <random>
 #include <stdexcept>
@@ -544,6 +545,38 @@ TEST(Cov1Utils_Options, SaveParamsTomlRoundtripAndError) {
     // Error path: unwritable destination.
     EXPECT_THROW_MSG(baysor::save_params_toml(opts, "cmd", dir.file("no_such_dir/params.toml")),
                      std::runtime_error, "cannot open");
+}
+
+TEST(Cov1Utils_Options, ShippedConfigsLoadValidateAndMatchDefaults) {
+    const std::filesystem::path dir =
+        std::filesystem::path(BAYSOR_SOURCE_DIR) / "configs";
+    int n_configs = 0;
+    for (const auto& entry : std::filesystem::directory_iterator(dir)) {
+        if (entry.path().extension() != ".toml") continue;
+        ++n_configs;
+        const std::string path = entry.path().string();
+        baysor::RunOptions opts;
+        ASSERT_NO_THROW(opts = baysor::load_config(path)) << path;
+        // The value checks a run applies reject unknown values in a shipped
+        // config (for example a bad polygon_style, ncv_method, chunks limit or
+        // scale_std). The template's min_molecules_per_cell = 0 means "required
+        // on the command line", so validate a copy with a positive value.
+        baysor::RunOptions checked = opts;
+        if (checked.molecules.min_molecules_per_cell <= 0)
+            checked.molecules.min_molecules_per_cell = 1;
+        EXPECT_NO_THROW(baysor::fill_and_check_molecule_input_options(checked.molecules)) << path;
+        EXPECT_NO_THROW(baysor::fill_and_check_prior_input_options(
+            checked.prior, checked.molecules.min_molecules_per_cell)) << path;
+        EXPECT_NO_THROW(baysor::fill_and_check_plotting_options(
+            checked.plotting, checked.molecules.min_molecules_per_cell, 1000)) << path;
+        EXPECT_NO_THROW(baysor::parse_scale_std(checked.segmentation.scale_std, 1.0)) << path;
+        EXPECT_NO_THROW(baysor::check_run_options(checked)) << path;
+    }
+    EXPECT_EQ(n_configs, 5);
+
+    const auto example = baysor::load_config((dir / "example_config.toml").string());
+    EXPECT_EQ(baysor::params_toml_string(example, ""),
+              baysor::params_toml_string(baysor::RunOptions{}, ""));
 }
 
 // ============================================================================

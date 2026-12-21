@@ -385,6 +385,7 @@ if(BAYSOR_WITH_TESTS)
     target_compile_definitions(baysor_tests PRIVATE
         BAYSOR_CLI_PATH="$<TARGET_FILE:baysor>"
         BAYSOR_VERSION="${PROJECT_VERSION}"
+        BAYSOR_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}"
         BAYSOR_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/data"
     )
     if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
