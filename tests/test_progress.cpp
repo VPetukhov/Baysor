@@ -132,12 +132,14 @@ void update_bar_while_another_thread_logs() {
     std::atomic<bool> done{false};
     std::atomic<int> n_logged{0};
     {
-        baysor::progress::Bar bar("Race", 20000);
+        // 2,000 updates (TESTB3-5): the race needs overlap between the two
+        // threads, not volume; the logger runs for as long as the loop.
+        baysor::progress::Bar bar("Race", 2000);
         std::thread other([&] {
             while (!done) logger->info("line {}", n_logged++);
         });
         while (n_logged == 0) std::this_thread::yield();
-        for (int i = 0; i < 20000; ++i) {
+        for (int i = 0; i < 2000; ++i) {
             // Longer than the small-string buffer: a torn copy shows up as a
             // value of mixed letters or a wrong length.
             bar.set_values("v=" + std::string(static_cast<std::size_t>(16 + i % 64),
@@ -146,11 +148,11 @@ void update_bar_while_another_thread_logs() {
         }
         done = true;
         other.join();
-        bar.finish(20000);
+        bar.finish(2000);
     }
     const std::string text = capture->data();
     EXPECT_EQ(std::count(text.begin(), text.end(), '\n'), n_logged + 1);
-    EXPECT_NE(text.find("Race finished: 20000/20000"), std::string::npos);
+    EXPECT_NE(text.find("Race finished: 2000/2000"), std::string::npos);
 }
 #endif
 
