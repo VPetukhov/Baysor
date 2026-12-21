@@ -37,6 +37,12 @@ using WideMoleculeIndex = std::int64_t;
 inline constexpr std::int64_t kMaxNarrowMolecules =
     static_cast<std::int64_t>(std::numeric_limits<NarrowMoleculeIndex>::max());
 
+/// Largest molecule count of one polygon partition call with 32-bit ids: up
+/// to two triangles per molecule and six adjacency entries per subdivided
+/// triangle must fit an int32 (see detail::partition_ids_are_wide).
+inline constexpr std::int64_t kMaxNarrowPartitionMolecules =
+    static_cast<std::int64_t>(std::numeric_limits<std::int32_t>::max()) / 12;
+
 /// True when BAYSOR_FORCE_WIDE_INDICES asks for the 64-bit instantiation.
 /// Defined in src/processing/models/molecule_index.cpp.
 bool force_wide_indices();

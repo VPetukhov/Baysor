@@ -360,21 +360,72 @@ TEST(PolygonPartition, StrictKeepsCompactCellsMoleculesInside) {
     }
 }
 
-// The partition mesh keeps vertex and triangle ids and its adjacency offsets
-// in 32-bit integers: the guard refuses a call that would wrap them (about
-// 179 M molecules, where the triangulation has 6 offsets per triangle).
-TEST(PolygonPartition, SizeGuardRejectsWhatThe32BitIdsCannotHold) {
+// The partition mesh keeps its vertex, triangle and edge ids and their
+// offsets at 32 bits while a call fits them (about 179 M molecules: two
+// triangles per molecule and up to six adjacency entries per subdivided
+// triangle) and at 64 bits above: the width follows the call's size alone,
+// known before the triangulation, and no size is refused.
+TEST(PolygonPartition, IdWidthFollowsTheCallSize) {
+    using baysor::detail::partition_ids_are_wide;
     constexpr std::int64_t k_max = std::numeric_limits<int>::max();
-    EXPECT_NO_THROW(baysor::detail::check_partition_polygon_size(1000000, 2000000));
-    EXPECT_NO_THROW(baysor::detail::check_partition_polygon_size(k_max / 12, k_max / 6));
-    // One molecule more than the 2-triangle-per-molecule bound holds, checked
-    // before the triangulation runs (even before any face exists).
-    EXPECT_THROW(baysor::detail::check_partition_polygon_size(k_max / 12 + 1, 0),
-                 std::length_error);
-    EXPECT_THROW(baysor::detail::check_partition_polygon_size(k_max / 12 + 1, 2 * (k_max / 12 + 1)),
-                 std::length_error);
-    // One triangle more than the adjacency offsets can hold.
-    EXPECT_THROW(baysor::detail::check_partition_polygon_size(1000000, k_max / 6 + 1), std::length_error);
+    baysor_test::ScopedEnv width("BAYSOR_FORCE_WIDE_INDICES", nullptr);
+    EXPECT_EQ(baysor::kMaxNarrowPartitionMolecules, k_max / 12);
+    EXPECT_FALSE(partition_ids_are_wide(0));
+    EXPECT_FALSE(partition_ids_are_wide(1000000));
+    EXPECT_FALSE(partition_ids_are_wide(k_max / 12 - 1));
+    EXPECT_FALSE(partition_ids_are_wide(k_max / 12));
+    EXPECT_TRUE(partition_ids_are_wide(k_max / 12 + 1));
+    EXPECT_TRUE(partition_ids_are_wide(k_max));
+    EXPECT_TRUE(partition_ids_are_wide(std::int64_t{3'000'000'000}));
+    {
+        baysor_test::ScopedEnv forced("BAYSOR_FORCE_WIDE_INDICES", "1");
+        EXPECT_TRUE(partition_ids_are_wide(10));
+    }
+}
+
+// The 64-bit partition draws exactly the 32-bit one's polygons (2D calls and
+// the per-layer calls of a 3D stack), in both styles.
+TEST(PolygonPartition, WideIdsDrawTheSamePolygons) {
+    auto both = [](const auto& draw) {
+        baysor_test::ScopedEnv width("BAYSOR_FORCE_WIDE_INDICES", nullptr);
+        const auto narrow = draw();
+        baysor_test::ScopedEnv forced("BAYSOR_FORCE_WIDE_INDICES", "1");
+        return std::make_pair(narrow, draw());
+    };
+    std::vector<Layout> layouts = {interleaved_blobs(1), degenerate_lattice(7),
+                                   ring_around_cell()};
+    for (std::size_t k = 0; k < layouts.size(); ++k) {
+        const Layout& d = layouts[k];
+        for (PolygonStyle style : {PolygonStyle::Compact, PolygonStyle::Strict}) {
+            SCOPED_TRACE("layout " + std::to_string(k) + " style " +
+                         std::to_string(static_cast<int>(style)));
+            const auto [narrow, wide] = both(
+                [&]() { return baysor::boundary_polygons(d.pos, d.labels, 0.01, style); });
+            ASSERT_FALSE(narrow.empty());
+            EXPECT_TRUE(same_polygons(narrow, wide));
+        }
+    }
+    const Layout d2 = interleaved_blobs(5);
+    Layout d;
+    const int n = static_cast<int>(d2.pos.cols());
+    d.pos.resize(3, 2 * n);
+    for (int z = 0; z < 2; ++z) {
+        for (int i = 0; i < n; ++i) {
+            d.pos(0, z * n + i) = d2.pos(0, i) + 0.3 * z;
+            d.pos(1, z * n + i) = d2.pos(1, i);
+            d.pos(2, z * n + i) = double(z);
+            d.labels.push_back(d2.labels[i]);
+        }
+    }
+    const auto [narrow, wide] = both(
+        [&]() { return baysor::boundary_polygons_auto(d.pos, d.labels, true,
+                                                      PolygonStyle::Compact, {}); });
+    ASSERT_EQ(narrow.size(), 3u);
+    ASSERT_EQ(wide.size(), narrow.size());
+    for (std::size_t l = 0; l < narrow.size(); ++l) {
+        EXPECT_EQ(narrow[l].first, wide[l].first);
+        EXPECT_TRUE(same_polygons(narrow[l].second, wide[l].second)) << narrow[l].first;
+    }
 }
 
 TEST(PolygonPartition, StyleNamesParseAndValidate) {

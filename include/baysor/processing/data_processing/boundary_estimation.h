@@ -39,14 +39,14 @@ PolygonStyle parse_polygon_style(const std::string& name);
 
 namespace detail {
 
-/// Refuses a partition polygon run whose molecule or triangle ids, or whose
-/// vertex-adjacency offsets, would not fit the 32-bit `int` the mesh uses. A
-/// Delaunay triangulation of n molecules has at most 2n triangles and the
-/// adjacency holds three offsets per triangle (six after the subdivision of a
-/// long triangle), so the limit is k_max / 12 (about 179 M) molecules per call.
-/// Throws std::length_error with the numbers and the way out. Call it once
-/// before triangulating with `n_faces = 2 * n`.
-void check_partition_polygon_size(std::int64_t n_molecules, std::int64_t n_faces);
+/// True when a partition polygon call of `n_molecules` keeps its vertex,
+/// triangle and edge ids and their offsets in 64-bit integers. A Delaunay
+/// triangulation of n molecules has at most 2n triangles, and a subdivided
+/// triangle up to six, so 32-bit ids hold a call of up to
+/// kMaxNarrowPartitionMolecules (k_max / 12, about 179 M) molecules; a larger
+/// call (or BAYSOR_FORCE_WIDE_INDICES) runs at 64 bits. The polygon entry
+/// points decide it once per call, before the triangulation.
+bool partition_ids_are_wide(std::int64_t n_molecules);
 
 }  // namespace detail
 
