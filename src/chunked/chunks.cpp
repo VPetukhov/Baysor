@@ -26,6 +26,7 @@
 
 #include "baysor/data_loading/atera.h"
 #include "baysor/data_loading/prior_segmentation.h"
+#include "baysor/processing/models/molecule_index.h"
 #include "baysor/processing/utils/utils.h"
 #include "baysor/utils/file_io.h"
 #include "baysor/utils/resource_estimate.h"
@@ -1971,6 +1972,11 @@ bool stage_applies(const ChunkStageModel& stage, int dims) {
 
 }  // namespace
 
+double chunk_stage_wide_row_bytes(const ChunkStageModel& stage, std::int64_t chunk_rows) {
+    return (chunk_rows > kMaxNarrowMolecules ? stage.wide_id_bytes_per_row : 0.0) +
+           (chunk_rows > kMaxNarrowPartitionMolecules ? stage.wide_partition_bytes_per_row : 0.0);
+}
+
 std::int64_t chunk_stage_peak_bytes(const ChunkStageModel& stage, std::int64_t rows,
                                     std::int64_t cells, int dims, std::int64_t n_genes,
                                     std::int64_t chunk_rows, bool has_prior,
@@ -2004,8 +2010,11 @@ std::int64_t chunk_stage_peak_bytes(const ChunkStageModel& stage, std::int64_t r
         has_prior ? stage.bytes_per_prior_label * static_cast<double>(
                         std::max<std::int64_t>(prior_labels, 0))
                   : 0.0;
+    // The molecule-ID width of the chunk the stage holds: a per-chunk stage's
+    // rows, a section-wide stage's largest chunk.
+    const double wide = chunk_stage_wide_row_bytes(stage, cr_raw) * static_cast<double>(cr_raw);
     const double own = stage.bytes_per_row * static_cast<double>(rows_capped) +
-                       stage.bytes_per_chunk_row * cr +
+                       stage.bytes_per_chunk_row * cr + wide +
                        stage.bytes_per_halo_row * static_cast<double>(halo_capped) +
                        stage.bytes_per_chunk * static_cast<double>(chunks) +
                        stage.bytes_per_cell * static_cast<double>(cells_capped) +
@@ -2357,11 +2366,28 @@ std::int64_t chunk_row_cap(double memory_limit_bytes, double cells_per_row, int 
         if (!chunk_stage_gate_open(stage, mi, false, false)) continue;
         const double fixed =
             chunk_stage_fixed_bytes(stage, n_genes, mi.prior, mi.prior_labels);
-        const double per_row = stage.bytes_per_row +
-                               stage.bytes_per_cell * stage.charged_cells_per_row(cells_per_row);
+        double per_row = stage.bytes_per_row +
+                         stage.bytes_per_cell * stage.charged_cells_per_row(cells_per_row);
         // The fixed part and one row do not fit: no chunk does.
         if (!(memory_limit_bytes >= fixed + per_row)) return 0;
-        rows = std::min(rows, (memory_limit_bytes - fixed) / per_row);
+        double stage_rows = (memory_limit_bytes - fixed) / per_row;
+        // Above a width limit every row of the chunk costs the wide bytes too:
+        // the cap is the larger of the limit itself and the rows the wide cost
+        // leaves (no cap at either limit: a limit that holds more wide rows
+        // plans them).
+        for (const std::int64_t width_limit :
+             {kMaxNarrowPartitionMolecules, kMaxNarrowMolecules}) {
+            if (!(stage_rows > static_cast<double>(width_limit))) break;
+            const double wide_per_row =
+                stage.bytes_per_row +
+                stage.bytes_per_cell * stage.charged_cells_per_row(cells_per_row) +
+                chunk_stage_wide_row_bytes(stage, width_limit + 1);
+            if (!(wide_per_row > per_row)) continue;
+            per_row = wide_per_row;
+            stage_rows = std::max(static_cast<double>(width_limit),
+                                  (memory_limit_bytes - fixed) / per_row);
+        }
+        rows = std::min(rows, stage_rows);
     }
     if (!std::isfinite(rows)) return 0;
     std::int64_t cap = std::max<std::int64_t>(1, static_cast<std::int64_t>(std::floor(rows)));
@@ -2412,9 +2438,10 @@ ChunkMinMemoryLimit chunk_min_memory_limit(std::int64_t min_rows, double cells_p
         const double fixed =
             chunk_stage_fixed_bytes(stage, n_genes, mi.prior, mi.prior_labels);
         const double charged = stage.charged_cells_per_row(cells_per_row);
-        const double row_bytes = stage.bytes_per_row + stage.bytes_per_cell * charged;
+        const double wide = chunk_stage_wide_row_bytes(stage, min_rows);
+        const double row_bytes = stage.bytes_per_row + wide + stage.bytes_per_cell * charged;
         const std::int64_t need = static_cast<std::int64_t>(std::ceil(
-            fixed + stage.bytes_per_row * static_cast<double>(min_rows) +
+            fixed + (stage.bytes_per_row + wide) * static_cast<double>(min_rows) +
             stage.bytes_per_cell * std::ceil(charged * static_cast<double>(min_rows))));
         if (out.stage == nullptr || need > out.bytes) {
             out.bytes = need;
@@ -2494,8 +2521,10 @@ std::int64_t em_fit_peak_bytes(const ChunkStageModel& stage, const PeakScope& sc
     const bool all_resident =
         residency.resident_chunks == static_cast<int>(scope.chunk_rows.size()) &&
         residency.probabilities_in_memory;
+    // A largest chunk above a width limit holds its ID arrays wide.
     const double working_per_row =
-        all_resident ? stage.em_all_resident_working : stage.em_working_bytes;
+        (all_resident ? stage.em_all_resident_working : stage.em_working_bytes) +
+        chunk_stage_wide_row_bytes(stage, scope.largest_chunk_rows);
     const double working = working_per_row * static_cast<double>(scope.largest_chunk_rows);
     const std::int64_t retained = all_resident ? 0 : retained_probe;
     const std::int64_t floor = static_cast<std::int64_t>(std::llround(
@@ -3590,6 +3619,14 @@ std::int64_t estimated_scratch_bytes(const ChunkPlan& plan, std::int64_t record_
     // the caches and are released before the segmentation.
     std::int64_t bytes = rows * record_bytes;
     bytes += (rows + edges) * 17;                     // .nbr: 17 B per row and per edge
+    // A chunk above 2^31 - 1 rows writes its .nbr ids (store rows, edge ends)
+    // at 8 B (molecule_index.h).
+    for (const auto& c : plan.chunks) {
+        const std::int64_t chunk_rows = c.core_molecules + c.halo_molecules;
+        if (chunk_rows <= kMaxNarrowMolecules) continue;
+        bytes += 4 * chunk_rows + 8 * static_cast<std::int64_t>(
+                                          static_cast<double>(chunk_rows) * edges_per_row + 0.5);
+    }
     // The half lists of the two caches (.nzg, .mrfg): a 4 B id per half-edge,
     // one unit-weight bit per 64 of them and a double for the quarter of the
     // edges that do not weigh exactly 1.0 (the measured whole-slide Atera

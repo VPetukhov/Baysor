@@ -101,6 +101,7 @@ floor + gene[linear] + gene_squared(g) + prior + base + raster
       + bytes per largest-chunk row x the largest chunk's (core + halo) rows
       + bytes per halo row          x the section's halo rows
       + bytes per cell               x initial cells
+      + wide bytes per row          x a chunk's rows above a width limit
 ```
 
 with non-negative terms per stage. There is one model, not a one-chunk branch:
@@ -289,19 +290,51 @@ Remedies, in the order that usually helps most:
 ## Molecule and edge limits
 
 There is no fixed molecule limit: a run accepts as many molecules as the
-machine's memory allows. Every counter, size, offset and loop index that
-addresses molecules is 64-bit. Arrays whose *elements* are molecule IDs (the
-adjacency lists, the Delaunay edge list, the per-cell molecule groupings)
-use one type for the whole run: 32-bit up to 2^31 - 1 molecules and 64-bit
-above. The narrow layout is byte-for-byte the one earlier versions produced,
-so data below 2^31 molecules keeps its results, memory and speed. The wide
-path costs 30-75 extra bytes per molecule (twice the size of the molecule-ID
-arrays: ~32 B on a 2D Xenium slide with 3 Delaunay edges per molecule, ~62-74 B
-on a 3D Atera slide with 6 kNN neighbours); the
-[resource estimate](#the-model) charges 36 B/molecule for 2D and 68 B for 3D.
-The prediction does not include the per-molecule NCV colour strings of
-`--plot`/report runs (about 32 B/molecule), which are not part of the ladder
-measurements.
+machine's memory allows, and one chunk - up to a whole tissue section when
+`--memory-limit` allows it - may hold more than 2^31 - 1 molecules. Every
+counter, size, offset and loop index that addresses molecules is 64-bit.
+Arrays whose *elements* are molecule IDs (a chunk's edge list, processing
+order and per-cell molecule groupings, the IDs of its phase-1 scratch file)
+take their type per chunk, from the chunk's core + halo rows: 32-bit up to
+2^31 - 1 rows and 64-bit above. Every chunk below that size keeps the narrow
+layout, so its results, memory and speed do not change; a larger chunk runs
+the same code at 64 bits. The cell polygons of a chunk follow the same rule at
+their own limit: the polygon partition keeps its vertex, triangle and edge ids
+in 32 bits up to 178,956,970 molecules per call (two triangles per molecule and
+up to six adjacency entries per subdivided triangle must fit an int32) and in
+64 bits above; the width is chosen from the call's size before the
+triangulation, and no size is refused.
+
+The [memory model](#the-model) charges the wide arrays only to the chunks above
+a limit, on all of the chunk's rows (a per-chunk stage's own chunk, a
+section-wide stage's largest chunk; the row cap therefore plans a chunk at
+exactly the limit when the limit holds a few narrow rows more but not the wide
+ones):
+
+| stage | wide IDs (above 2^31 - 1 rows) | wide partition (above 178,956,970 rows) |
+|---|---:|---:|
+| phase 1 (2D / 3D) | 46 / 95 B per row | – |
+| segmentation | 67 B | – |
+| NCV averaging / NCV projection | 38 B / 8 B | – |
+| `.seg` write | 64 B | – |
+| finalisation (2D / 3D) | – | 198 / 205 B |
+| quantiles, noise fit, confidence | 42, 42, 44 B | – |
+| MRF profile fit | 52 B | – |
+| NCV colour fit / calibration / colours | 58 / 24 / 26 B | – |
+| far distances, graph clustering | 8, 16 B | – |
+
+They are the stage peaks of runs forced to 64-bit IDs minus the narrow runs'
+peaks, per row (2 M-molecule 2D Xenium crop in one chunk and in six chunks,
+with fast and full NCV colours; 820 k-molecule 3D MERFISH crop), rounded up to
+the largest run; the finalisation's peak is the polygon partition, whose
+arrays then hold the whole extra. Forcing the width also switches the molecule
+graph to its wide-count records, so the graph stages are charged up to about
+10 B per row more than a real wide chunk needs. Far distances, the NCV
+projection and calibration and the graph clustering were within the traces'
+noise (or need more than the default limit), so they are charged their
+molecule-ID arrays as counted in the code. A 3 x 10^9-molecule section is one
+chunk under a 2 TiB limit: its largest per-chunk peak, the 2D finalisation
+with 0.02 initial cells per molecule, is predicted at about 1.5 TiB.
 
 The molecule graph is stored with 64-bit offsets, so whole slides with more
 than 2^31 Delaunay edges (several billion directed edges) are supported.
@@ -312,13 +345,15 @@ the count matrix index width. Hard cell x gene counts and the `expected` layer
 use 32-bit sparse indices while they have at most 2^31 - 1 non-zeros and
 64-bit indices above that (4 more bytes per non-zero), so a 3 x 10^9-molecule
 slide's count matrix is supported and a smaller run pays nothing. `baysor
-preview` and `baysor segfree` build a full neighbourhood-composition matrix per
-molecule and stop with a clear message above 2^31 non-zeros; use their default
+preview` chooses the molecule-ID width once for its data; `baysor preview` and
+`baysor segfree` build a full neighbourhood-composition matrix per molecule
+and stop with a clear message above 2^31 non-zeros; use their default
 automatic crop.
 
-Wide mode can be forced on small data with the hidden environment variable
-`BAYSOR_FORCE_WIDE_INDICES=1` (tests and benchmarking; it does not change
-results).
+The wide path can be forced on small data with the hidden environment variable
+`BAYSOR_FORCE_WIDE_INDICES=1` (tests and benchmarking): every chunk and every
+polygon partition then runs at 64 bits. It changes no plan, no memory
+prediction and no result; the log names the forced width.
 
 ## Choosing a crop automatically: `--crop auto`
 

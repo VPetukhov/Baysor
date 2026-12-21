@@ -6,12 +6,14 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <string>
 #include <vector>
 
 #include "baysor/chunked/chunks.h"
+#include "baysor/processing/models/molecule_index.h"
 #include "baysor/pipeline/chunk_run.h"
 #include "baysor/utils/options.h"
 #include "baysor/utils/resource_estimate.h"
@@ -77,6 +79,179 @@ TEST(ChunkMemoryModel, DefaultMemoryLimitOnTheStudySlides) {
         }
         EXPECT_EQ(sum, mass) << name;
     }
+}
+
+// OD-1/OD-9: a chunk's molecule-ID width follows its rows. Up to 2^31 - 1 rows
+// its ID arrays are 32-bit; one row more and every row of the chunk holds them
+// at 64 bits, so the prediction jumps by exactly the stage's wide bytes on all
+// its rows. The polygon partition does the same at its own limit
+// (kMaxNarrowPartitionMolecules). The size rule alone charges the wide rows:
+// forcing the width (BAYSOR_FORCE_WIDE_INDICES) changes no prediction.
+TEST(ChunkMemoryModel, WideChunksChargeTheirIdArraysAtTheWidthLimits) {
+    constexpr std::int64_t kNarrow = kMaxNarrowMolecules;
+    constexpr std::int64_t kPartition = kMaxNarrowPartitionMolecules;
+    ASSERT_EQ(kNarrow, std::int64_t{2147483647});
+    ASSERT_EQ(kPartition, std::int64_t{2147483647} / 12);
+    // The difference of two predictions, at most one byte off for the rounding
+    // of each.
+    auto expect_step = [](std::int64_t lo, std::int64_t hi, double expected,
+                          const std::string& what) {
+        EXPECT_NEAR(static_cast<double>(hi - lo), expected, 1.0) << what;
+    };
+    int wide_id_stages = 0, wide_partition_stages = 0;
+    for (const auto& stage : kChunkStageModels) {
+        const int dims = stage.dims;
+        auto peak = [&](std::int64_t rows) {
+            return chunk_stage_peak_bytes(stage, rows, 0, dims, 300);
+        };
+        const double row = stage.bytes_per_row;
+        const double id = stage.wide_id_bytes_per_row;
+        const double part = stage.wide_partition_bytes_per_row;
+        wide_id_stages += id > 0.0;
+        wide_partition_stages += part > 0.0;
+        const std::string name = stage.stage;
+        // 2^31 - 2 -> 2^31 - 1: one narrow row (the partition is wide already).
+        expect_step(peak(kNarrow - 1), peak(kNarrow), row + part, name + " narrow row");
+        // 2^31 - 1 -> 2^31: one row more and every row of the chunk wide.
+        expect_step(peak(kNarrow), peak(kNarrow + 1),
+                    row + part + id * static_cast<double>(kNarrow + 1), name + " wide jump");
+        // The partition limit - 1 -> limit -> limit + 1.
+        expect_step(peak(kPartition - 1), peak(kPartition), row, name + " partition row");
+        expect_step(peak(kPartition), peak(kPartition + 1),
+                    row + part * static_cast<double>(kPartition + 1), name + " partition jump");
+        EXPECT_EQ(chunk_stage_wide_row_bytes(stage, kNarrow), part) << name;
+        EXPECT_EQ(chunk_stage_wide_row_bytes(stage, kNarrow + 1), part + id) << name;
+        // Forcing the width changes no prediction.
+        const std::int64_t small = peak(1000), at_limit = peak(kNarrow);
+        baysor_test::ScopedEnv forced("BAYSOR_FORCE_WIDE_INDICES", "1");
+        EXPECT_EQ(peak(1000), small) << name;
+        EXPECT_EQ(peak(kNarrow), at_limit) << name;
+    }
+    // Every per-chunk stage holds molecule-ID arrays at its peak, except the
+    // finalisation, whose peak is the polygon partition (the cells' molecule
+    // lists are released before it).
+    EXPECT_EQ(wide_id_stages, static_cast<int>(kChunkStageModels.size()) - 2);
+    EXPECT_EQ(wide_partition_stages, 2);
+    EXPECT_GT(chunk_stage_model("finalisation (2D)").wide_partition_bytes_per_row, 0.0);
+    EXPECT_GT(chunk_stage_model("finalisation (3D)").wide_partition_bytes_per_row, 0.0);
+    // A section-wide stage charges its largest chunk's width.
+    const ChunkStageModel& mrf = chunk_stage_model("MRF fit");
+    ASSERT_GT(mrf.wide_id_bytes_per_row, 0.0);
+    const std::int64_t section_rows = std::int64_t{5'000'000'000};
+    const std::int64_t narrow = chunk_stage_peak_bytes(mrf, section_rows, 0, 2, 300, kNarrow);
+    const std::int64_t wide = chunk_stage_peak_bytes(mrf, section_rows, 0, 2, 300, kNarrow + 1);
+    expect_step(narrow, wide,
+                mrf.bytes_per_chunk_row +
+                    mrf.wide_id_bytes_per_row * static_cast<double>(kNarrow + 1),
+                "MRF fit");
+}
+
+// The row cap stops at neither width limit; it is the largest chunk whose
+// predicted peak (wide rows included) fits. Just above the partition limit's
+// narrow peak the finalisation's jump binds and the cap is exactly that limit;
+// at 2^31 - 1 rows the binding 2D finalisation has no ID jump (its wide cost is
+// the partition's, paid above its own limit), so the cap goes past 2^31 - 1.
+TEST(ChunkMemoryModel, RowCapCrossesTheWidthLimitsOnlyWhenTheWideRowsFit) {
+    constexpr std::int64_t kNarrow = kMaxNarrowMolecules;
+    constexpr std::int64_t kPartition = kMaxNarrowPartitionMolecules;
+    ChunkModelInputs inputs;
+    inputs.n_genes = 300;
+    inputs.dims = 2;
+    auto largest_peak = [&](std::int64_t rows) {
+        std::int64_t best = 0;
+        for (const auto& stage : kChunkStageModels) {
+            if (stage.dims != 0 && stage.dims != 2) continue;
+            if (!chunk_stage_gate_open(stage, inputs, false, false)) continue;
+            best = std::max(best, chunk_stage_peak_bytes(stage, rows, 0, 2, 300));
+        }
+        return best;
+    };
+    for (const std::int64_t width_limit : {kPartition, kNarrow}) {
+        SCOPED_TRACE(width_limit);
+        // Room for a few more narrow rows than the limit.
+        const double just_above = static_cast<double>(largest_peak(width_limit)) + 4000.0;
+        const std::int64_t cap = chunk_row_cap(just_above, 0.0, 2, 300, &inputs);
+        EXPECT_LE(static_cast<double>(largest_peak(cap)), just_above);
+        EXPECT_GT(static_cast<double>(largest_peak(cap + 1)), just_above);
+        if (width_limit == kPartition) {
+            EXPECT_GT(static_cast<double>(largest_peak(width_limit + 1)), just_above);
+            EXPECT_EQ(cap, width_limit);
+        } else {
+            EXPECT_GT(cap, width_limit);
+        }
+        // Room for many wide rows: the cap is above the limit and its peak fits.
+        const double roomy = static_cast<double>(largest_peak(width_limit + 1000));
+        const std::int64_t roomy_cap = chunk_row_cap(roomy, 0.0, 2, 300, &inputs);
+        EXPECT_GE(roomy_cap, width_limit + 1000);
+        EXPECT_LE(static_cast<double>(largest_peak(roomy_cap)), roomy);
+    }
+}
+
+// A 2 TB server segments a whole slide of 3 x 10^9 molecules as one chunk:
+// no rule caps a chunk at 2^31 - 1 rows or at the polygon partition limit, and
+// the plan's prediction (which charges the chunk's 64-bit IDs) is within the
+// limit.
+TEST(ChunkMemoryModel, TwoTerabytesHoldThreeBillionMoleculesInOneChunk) {
+    const double limit = 2.0 * 1024.0 * 1024.0 * 1024.0 * 1024.0;
+    constexpr std::int64_t nx = 1000, ny = 1000, per_bin = 3000;
+    ChunkGrid g;
+    g.bin_um = 16;
+    g.nx = nx;
+    g.ny = ny;
+    g.mass.assign(static_cast<std::size_t>(nx * ny), per_bin);
+    g.signal.assign(static_cast<std::size_t>(nx * ny), per_bin / 2);
+    g.section.assign(static_cast<std::size_t>(nx * ny), 1);
+    const std::int64_t molecules = nx * ny * per_bin;
+    ASSERT_EQ(molecules, std::int64_t{3'000'000'000});
+    ChunkModelInputs inputs;
+    inputs.n_genes = 300;
+    inputs.dims = 2;
+    const double cells_per_row = 0.02;
+    const std::int64_t row_cap = chunk_row_cap(limit, cells_per_row, 2, 300, &inputs);
+    const std::int64_t core_cap = chunk_core_cap(limit, cells_per_row, 2, 300, &inputs);
+    EXPECT_GT(row_cap, molecules);
+    EXPECT_GE(core_cap, molecules);
+    ChunkParams params;
+    params.molecule_budget = core_cap;
+    params.target_molecules = core_cap;
+    params.row_budget = row_cap;
+    params.halo_um = 21.0;
+    params.chunk_every_section = true;
+    ChunkPlan plan = plan_chunks(g, params, -1.0);
+    ASSERT_EQ(plan.chunks.size(), 1u);
+    const ChunkInfo& chunk = plan.chunks.front();
+    EXPECT_EQ(chunk.core_molecules, molecules);
+    const ChunkPlanPrediction pred =
+        predict_chunk_peaks(plan, inputs, cells_per_row, static_cast<std::int64_t>(limit));
+    EXPECT_LE(static_cast<double>(pred.whole.bytes), limit);
+    // The chunk is charged at its 64-bit width: its peak exceeds the same
+    // stage's narrow terms by the stage's wide bytes on every row.
+    const ChunkStageModel& binding = chunk_stage_model(plan.chunks.front().predicted_binding_stage);
+    const std::int64_t rows = chunk.core_molecules + chunk.halo_molecules;
+    ChunkStageModel narrow = binding;
+    narrow.wide_id_bytes_per_row = 0.0;
+    narrow.wide_partition_bytes_per_row = 0.0;
+    EXPECT_NEAR(static_cast<double>(plan.chunks.front().predicted_peak_bytes -
+                                    chunk_stage_peak_bytes(narrow, rows,
+                                                           plan.chunks.front().predicted_cells_init,
+                                                           2, 300)),
+                (binding.wide_id_bytes_per_row + binding.wide_partition_bytes_per_row) *
+                    static_cast<double>(rows),
+                1.0);
+    // The scratch estimate holds a wide chunk's 64-bit .nbr ids: one chunk of
+    // 2^31 rows against two narrow chunks of the same rows differs by 4 B per
+    // row and 8 B per edge, less the second chunk's cell and header allowance.
+    const std::int64_t r = kMaxNarrowMolecules + 1;
+    ChunkPlan one, two;
+    one.chunks.resize(1);
+    one.chunks[0].core_molecules = r;
+    two.chunks.resize(2);
+    two.chunks[0].core_molecules = r / 2;
+    two.chunks[1].core_molecules = r / 2;
+    const std::int64_t edges =
+        static_cast<std::int64_t>(static_cast<double>(r) * kScratchEdgesPerRow + 0.5);
+    EXPECT_EQ(estimated_scratch_bytes(one, 32, true) - estimated_scratch_bytes(two, 32, true),
+              4 * r + 8 * edges - (4 + 2304) - 4096);
 }
 
 // E3 boundary: a one-chunk section's prediction is one model's peak (its
