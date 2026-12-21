@@ -361,6 +361,9 @@ struct ChunkSectionFit {
     int ncv_anchors = 0;
     std::int64_t ncv_candidates = 0;
     bool ncv_fitted = false;
+    /// The section has no molecule with confidence >= 0.25: it was skipped, its
+    /// molecules are noise and the expensive fits and segmentation are not run.
+    bool skipped_no_confident = false;
     /// The optional NCV stage failed (logged as the one-chunk section's optional stage);
     /// the section is segmented without colours and the run exits with code 3.
     bool ncv_failed = false;

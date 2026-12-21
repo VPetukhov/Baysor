@@ -92,20 +92,22 @@ Eigen::MatrixXf read_chunk_ncv_average(const std::string& dir, int chunk_id,
 void write_chunk_ncv_average(const std::string& dir, int chunk_id,
                              const Eigen::MatrixXf& averaged);
 
-/// Columns of a one-chunk section's averaged coordinates (`chunk-<id>.ncvavg`,
-/// store row order) that make the fast Lab-map sample, in the one-chunk section's
-/// processing (spatial) order. `core` and `store_row` are the chunk's `.nbr`
-/// row maps in processing order, at the chunk's molecule-ID width.
+/// Columns of a chunk's averaged coordinates (`chunk-<id>.ncvavg`, store row
+/// order) at the `count` section-wide `positions`, shifted by `offset`
+/// (zero-based positions among this chunk's core rows in processing order).
+/// `core` and `store_row` are the chunk's `.nbr` row maps in processing order,
+/// at the chunk's molecule-ID width.
 template <class IdxT>
-std::vector<std::int64_t> one_chunk_lab_sample_columns(
-    std::int64_t core_rows, std::int64_t sample_rows,
-    const std::vector<std::uint8_t>& core, const std::vector<IdxT>& store_row);
+std::vector<std::int64_t> chunk_lab_sample_columns(
+    std::int64_t core_rows, const std::int64_t* positions, std::size_t count,
+    std::int64_t offset, const std::vector<std::uint8_t>& core,
+    const std::vector<IdxT>& store_row);
 
 /// What the section-wide colour stage of one section measured. The Lab map is
 /// fitted on a deterministic sample of the section's core rows (at most
-/// kFastNcvLabSample of them); a one-chunk single-section section samples in the
-/// one-chunk section's processing order, a cut section in the chunks' store order.
-/// `sample_rows` is that sample's size.
+/// kFastNcvLabSample of them) in processing order: the chunks in order, each
+/// chunk's core rows in its processing (spatial) order. `sample_rows` is that
+/// sample's size.
 struct ChunkNcvColorsResult {
     bool skipped = false;      ///< every `.seg` of the section already had its colours (--resume)
     std::int64_t core_rows = 0;

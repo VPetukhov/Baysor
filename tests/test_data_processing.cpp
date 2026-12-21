@@ -551,21 +551,17 @@ TEST(Initialization, CellCentersUniformlyWithOneClusterReturnsOneCenter) {
     for (int a : init.assignment) EXPECT_EQ(a, 1);
 }
 
-TEST(Initialization, CellCentersDegenerateWhenAllConfidencesAreLow) {
-    // No molecule clears the 0.25 confidence threshold, so the center
-    // selection degenerates to an empty set and every molecule is assigned
-    // to cluster 1 (today's behaviour kept for owner decision OD-8).
+TEST(Initialization, CellCentersThrowWhenAllConfidencesAreLow) {
+    // OD-8: no molecule clears the 0.25 confidence threshold; the section is
+    // skipped in a run and a direct call gets a clear error instead of a
+    // centre-less state.
     Eigen::MatrixXd pos(2, 4);
     pos << 0.0, 1.0, 0.0, 1.0,
            0.0, 0.0, 1.0, 1.0;
     std::vector<double> low_conf(4, 0.1);
 
-    auto init = baysor::cell_centers_uniformly<2>(pos, /*n_clusters=*/2, &low_conf, 1.0);
-
-    EXPECT_EQ(init.centers.rows(), 0);
-    EXPECT_EQ(init.centers.cols(), 2);
-    ASSERT_EQ(init.assignment.size(), 4u);
-    for (int a : init.assignment) EXPECT_EQ(a, 1);
+    EXPECT_THROW_MSG(baysor::cell_centers_uniformly<2>(pos, /*n_clusters=*/2, &low_conf, 1.0),
+                     std::runtime_error, "confidence of at least 0.25");
 }
 
 TEST(Initialization, InitializeBmmData2DWithoutPriorAndDefaultConfidence) {
