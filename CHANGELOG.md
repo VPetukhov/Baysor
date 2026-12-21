@@ -6,6 +6,11 @@ All notable changes to the C++ line of Baysor are documented here.
 
 ### Fixed
 
+- **The memory plan charges the cell polygons of every chunk.** The
+  finalisation's prediction was fitted on the removed legacy polygons, so a
+  one-chunk run could peak at twice its prediction (2.0 GiB instead of 951 MiB
+  on a 4.4 M-molecule 3D section); it is now fitted on the current polygons,
+  separately for 2D and 3D.
 - **The memory plan never runs above `--memory-limit`.** A plan whose predicted
   peak is above the limit is cut finer (the planner lowers the row/core budget
   while the prediction falls) or refused with the smallest workable limit; it

@@ -1975,7 +1975,7 @@ std::int64_t chunk_stage_peak_bytes(const ChunkStageModel& stage, std::int64_t r
                                     std::int64_t cells, int dims, std::int64_t n_genes,
                                     std::int64_t chunk_rows, bool has_prior,
                                     std::int64_t halo_rows, std::int64_t chunks,
-                                    std::int64_t prior_labels, bool large_section) {
+                                    std::int64_t prior_labels) {
     if (!stage_applies(stage, dims)) return -1;
     const double g = static_cast<double>(std::max<std::int64_t>(n_genes, 0));
     double g2_base = g;
@@ -1985,8 +1985,11 @@ std::int64_t chunk_stage_peak_bytes(const ChunkStageModel& stage, std::int64_t r
     }
     const std::int64_t rows_capped =
         stage.cap_section_rows > 0 ? std::min(rows, stage.cap_section_rows) : rows;
-    const std::int64_t cells_capped =
-        stage.cap_cells > 0 ? std::min(cells, stage.cap_cells) : cells;
+    std::int64_t cells_capped = stage.cap_cells > 0 ? std::min(cells, stage.cap_cells) : cells;
+    if (stage.cap_cells_per_row > 0.0) {
+        cells_capped = std::min(cells_capped, static_cast<std::int64_t>(std::ceil(
+                                                  stage.cap_cells_per_row * static_cast<double>(rows))));
+    }
     const std::int64_t halo_capped =
         stage.cap_halo_rows > 0 ? std::min(halo_rows, stage.cap_halo_rows) : halo_rows;
     const std::int64_t cr_raw = chunk_rows >= 0 ? chunk_rows : rows;
@@ -2001,19 +2004,12 @@ std::int64_t chunk_stage_peak_bytes(const ChunkStageModel& stage, std::int64_t r
         has_prior ? stage.bytes_per_prior_label * static_cast<double>(
                         std::max<std::int64_t>(prior_labels, 0))
                   : 0.0;
-    const double slide_extra =
-        large_section
-            ? stage.slide_bytes_per_row * static_cast<double>(rows) +
-                  (!has_prior
-                       ? stage.slide_bytes_per_cell_no_prior * static_cast<double>(cells)
-                       : 0.0)
-            : 0.0;
     const double own = stage.bytes_per_row * static_cast<double>(rows_capped) +
                        stage.bytes_per_chunk_row * cr +
                        stage.bytes_per_halo_row * static_cast<double>(halo_capped) +
                        stage.bytes_per_chunk * static_cast<double>(chunks) +
                        stage.bytes_per_cell * static_cast<double>(cells_capped) +
-                       stage.bounded_row_bytes * bounded + prior_tables + slide_extra;
+                       stage.bounded_row_bytes * bounded + prior_tables;
     // The fixed blocks are paid on top of the stage's own work: what the stage
     // allocates whatever its rows (the fits' gene matrices) and what the
     // process still holds from the section before it.
@@ -2323,7 +2319,7 @@ const ChunkStageModel& chunk_peak_stage_for(std::int64_t rows, std::int64_t cell
         if (!chunk_stage_gate_open(stage, inputs, false, false)) continue;
         const std::int64_t peak = chunk_stage_peak_bytes(
             stage, rows, cells, inputs.dims, n_genes, -1, inputs.prior, 0, 0,
-            inputs.prior_labels, inputs.large_section);
+            inputs.prior_labels);
         if (top == nullptr || peak > top_peak) {
             top = &stage;
             top_peak = peak;
@@ -2356,13 +2352,10 @@ std::int64_t chunk_row_cap(double memory_limit_bytes, double cells_per_row, int 
         if (!chunk_stage_gate_open(stage, mi, false, false)) continue;
         const double fixed =
             chunk_stage_fixed_bytes(stage, n_genes, mi.prior, mi.prior_labels);
-        const double per_row = stage.bytes_per_row + stage.bytes_per_cell * cells_per_row +
-                               (mi.large_section ? stage.slide_bytes_per_row : 0.0) +
-                               (mi.large_section && !mi.prior
-                                    ? stage.slide_bytes_per_cell_no_prior * cells_per_row
-                                    : 0.0);
+        const double per_row = stage.bytes_per_row +
+                               stage.bytes_per_cell * stage.charged_cells_per_row(cells_per_row);
         // The fixed part and one row do not fit: no chunk does.
-        if (!(memory_limit_bytes > fixed + per_row)) return 0;
+        if (!(memory_limit_bytes >= fixed + per_row)) return 0;
         rows = std::min(rows, (memory_limit_bytes - fixed) / per_row);
     }
     if (!std::isfinite(rows)) return 0;
@@ -2379,13 +2372,15 @@ std::int64_t chunk_row_cap(double memory_limit_bytes, double cells_per_row, int 
             peak = std::max(peak, static_cast<double>(chunk_stage_peak_bytes(
                                      stage, r, static_cast<std::int64_t>(cells),
                                      dims, n_genes, -1, mi.prior, 0, 0,
-                                     mi.prior_labels, mi.large_section)));
+                                     mi.prior_labels)));
         }
         return peak;
     };
     for (int step = 0; step < 1024 && cap >= 1 && peak_at(cap) > memory_limit_bytes; ++step) {
         --cap;
     }
+    // A limit exactly at a stage's peak can floor one row low (rounding).
+    if (cap >= 1 && peak_at(cap + 1) <= memory_limit_bytes) ++cap;
     return cap >= 1 && peak_at(cap) <= memory_limit_bytes ? cap : 0;
 }
 
@@ -2406,21 +2401,16 @@ ChunkMinMemoryLimit chunk_min_memory_limit(std::int64_t min_rows, double cells_p
     out.cells_per_row = cells_per_row;
     const ChunkModelInputs defaults;
     const ChunkModelInputs& mi = inputs != nullptr ? *inputs : defaults;
-    const std::int64_t cells = static_cast<std::int64_t>(
-        std::ceil(cells_per_row * static_cast<double>(min_rows)));
     for (const auto& stage : kChunkStageModels) {
         if (!stage_applies(stage, dims)) continue;
         if (!chunk_stage_gate_open(stage, mi, false, false)) continue;
         const double fixed =
             chunk_stage_fixed_bytes(stage, n_genes, mi.prior, mi.prior_labels);
-        const double slide_row = mi.large_section ? stage.slide_bytes_per_row : 0.0;
-        const double cell_bytes =
-            stage.bytes_per_cell +
-            (mi.large_section && !mi.prior ? stage.slide_bytes_per_cell_no_prior : 0.0);
-        const double row_bytes = stage.bytes_per_row + cell_bytes * cells_per_row + slide_row;
+        const double charged = stage.charged_cells_per_row(cells_per_row);
+        const double row_bytes = stage.bytes_per_row + stage.bytes_per_cell * charged;
         const std::int64_t need = static_cast<std::int64_t>(std::ceil(
-            fixed + (stage.bytes_per_row + slide_row) * static_cast<double>(min_rows) +
-            cell_bytes * static_cast<double>(cells)));
+            fixed + stage.bytes_per_row * static_cast<double>(min_rows) +
+            stage.bytes_per_cell * std::ceil(charged * static_cast<double>(min_rows))));
         if (out.stage == nullptr || need > out.bytes) {
             out.bytes = need;
             out.fixed_bytes = fixed;
@@ -2546,8 +2536,7 @@ ChunkPeakInfo section_wide_peak(const ChunkModelInputs& inputs, const PeakScope&
         } else {
             bytes = chunk_stage_peak_bytes(
                 stage, rows, cells, inputs.dims, inputs.n_genes, scope.largest_chunk_rows,
-                inputs.prior, scope.halo_rows, scope.chunks, inputs.prior_labels,
-                inputs.large_section);
+                inputs.prior, scope.halo_rows, scope.chunks, inputs.prior_labels);
         }
         record_stage(stages, stage, bytes);
         if (bytes > best.bytes) {
@@ -2584,7 +2573,7 @@ ChunkPlanPrediction predict_chunk_peaks(ChunkPlan& plan, const ChunkModelInputs&
             if (!chunk_stage_gate_open(stage, inputs, false, false)) continue;
             const std::int64_t bytes = chunk_stage_peak_bytes(
                 stage, rows, chunk.predicted_cells_init, inputs.dims, inputs.n_genes, -1,
-                inputs.prior, 0, 0, inputs.prior_labels, inputs.large_section);
+                inputs.prior, 0, 0, inputs.prior_labels);
             if (binding == nullptr || bytes > peak) {
                 binding = &stage;
                 peak = bytes;
@@ -2699,7 +2688,7 @@ ChunkPlanPrediction predict_chunk_peaks(ChunkPlan& plan, const ChunkModelInputs&
                                                                     : total.cells;
         const std::int64_t bytes = chunk_stage_peak_bytes(
             stage, rows, cells, inputs.dims, inputs.n_genes, total.largest_chunk_rows,
-            inputs.prior, 0, total.chunks, inputs.prior_labels, inputs.large_section);
+            inputs.prior, 0, total.chunks, inputs.prior_labels);
         record_stage(&prediction.stages, stage, bytes);
         if (bytes > global_outputs.bytes) {
             global_outputs.bytes = bytes;
@@ -2755,7 +2744,7 @@ ChunkMinMemoryLimit chunk_min_memory_limit_for_section(
                 stage.cells_are_prior_labels ? labels : section_cells;
             const std::int64_t bytes = chunk_stage_peak_bytes(
                 stage, stage_rows, stage_cells, dims, n_genes, chunk_rows, inputs.prior, 0, 1,
-                labels, inputs.large_section);
+                labels);
             if (best.stage == nullptr || bytes > best.bytes) {
                 best.bytes = bytes;
                 best.stage = &stage;

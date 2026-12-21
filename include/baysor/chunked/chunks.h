@@ -163,11 +163,6 @@ struct ChunkStageModel {
     /// A run-wide resident term per prior label (the retained prior tables of
     /// a column or image prior; charged when the run has a prior).
     double bytes_per_prior_label = 0.0;
-    /// Extra finalisation cost of the compact partition polygons on whole
-    /// slides (multi-section or sections above the fitted ladder): per chunk row
-    /// and (without a prior) per initial cell.
-    double slide_bytes_per_row = 0.0;
-    double slide_bytes_per_cell_no_prior = 0.0;
     /// The EM fit residency model (multi-chunk sections): the bytes one row of
     /// a chunk's cache/graph takes when resident (`em_resident_bytes` plus
     /// `em_resident_prior_extra` with a prior), the streamed working set per
@@ -185,6 +180,15 @@ struct ChunkStageModel {
     bool cells_are_prior_labels = false;
     /// True when the stage's `rows` are the report's sample rows.
     bool rows_are_report_sample = false;
+    /// The most cells per row the per-cell term charges (0: no cap). The 3D
+    /// finalisation's polygons grow with the cells a chunk ends with, and a
+    /// small --min-molecules-per-cell plans more initial cells than that.
+    double cap_cells_per_row = 0.0;
+    /// The cells per row the per-cell term charges.
+    constexpr double charged_cells_per_row(double cells_per_row) const {
+        return cap_cells_per_row > 0.0 && cells_per_row > cap_cells_per_row ? cap_cells_per_row
+                                                                            : cells_per_row;
+    }
 };
 inline constexpr double kChunkModelMiB = 1024.0 * 1024.0;
 inline constexpr double kChunkModelGiB = 1024.0 * kChunkModelMiB;
@@ -200,45 +204,44 @@ struct ChunkModelInputs {
     bool mrf_clustering = true;     ///< mrf with clusters
     bool prior = false;             ///< a column, image or boundary prior
     /// The plan's prior labels across the run (charged by the prior-table
-    /// rows), the cluster count of the MRF fit, and whether the run is a
-    /// whole-slide section (multi-section or a section above the fitted ladder).
+    /// rows) and the cluster count of the MRF fit.
     std::int64_t prior_labels = 0;
     int n_clusters = 0;
-    bool large_section = false;
 };
-inline constexpr std::array<ChunkStageModel, 7> kChunkStageModels = {{
+inline constexpr std::array<ChunkStageModel, 8> kChunkStageModels = {{
     // stage, floor, row, cell, gene^2, dims, gate, gene2_cap, gene2_dense,
     // chunk_row, with_prior, halo_row, per_chunk, bounded_row, bounded_rows,
-    // caps(4), prior_label, slide_row, slide_cell_no_prior, em_resident,
+    // caps(4), prior_label, em_resident,
     // em_resident_prior, em_working, em_all, em_floor, role, prior_cells,
     // report_rows
-    {"phase 1 (3D)", 104.6620 * kChunkModelMiB, 199.288, 0.0000, 0.0000, 3, ChunkStageGate::Always, 0, false, 0.000, 0.0 * kChunkModelMiB, 0.000, 0.0, 0.0, 0, 0, 0, 0, 0, 1000.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, ChunkStageRole::PerChunk, false, false},
-    {"phase 1 (2D)", 91.3150 * kChunkModelMiB, 276.971, 0.0000, 0.0000, 2, ChunkStageGate::Always, 0, false, 0.000, 0.0 * kChunkModelMiB, 0.000, 0.0, 0.0, 0, 0, 0, 0, 0, 1000.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, ChunkStageRole::PerChunk, false, false},
-    {"segmentation", 102.1478 * kChunkModelMiB, 169.228, 0.0000, 0.0000, 0, ChunkStageGate::Always, 0, false, 0.000, 0.0 * kChunkModelMiB, 0.000, 0.0, 0.0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, ChunkStageRole::PerChunk, false, false},
-    {"ncv average", 102.1594 * kChunkModelMiB, 174.279, 785.3381, 0.0000, 0, ChunkStageGate::NcvFast, 0, false, 0.000, 0.0 * kChunkModelMiB, 0.000, 0.0, 0.0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, ChunkStageRole::PerChunk, false, false},
-    {"NCV projection", 157.3256 * kChunkModelMiB, 166.277, 0.0000, 0.0000, 0, ChunkStageGate::NcvFull, 0, false, 0.000, 0.0 * kChunkModelMiB, 0.000, 0.0, 0.0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, ChunkStageRole::PerChunk, false, false},
-    {"seg write", 113.5647 * kChunkModelMiB, 138.720, 66.2960, 0.0000, 0, ChunkStageGate::Always, 0, false, 0.000, 0.0 * kChunkModelMiB, 0.000, 0.0, 0.0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, ChunkStageRole::PerChunk, false, false},
-    {"finalisation", 100.6818 * kChunkModelMiB, 169.912, 139.4368, 0.0000, 0, ChunkStageGate::Always, 0, false, 0.000, 0.0 * kChunkModelMiB, 0.000, 0.0, 0.0, 0, 0, 0, 0, 0, 0.0, 140.0, 2661.0, 0.0, 0.0, 0.0, 0.0, 0.0, ChunkStageRole::PerChunk, false, false},
+    {"phase 1 (3D)", 104.6620 * kChunkModelMiB, 199.288, 0.0000, 0.0000, 3, ChunkStageGate::Always, 0, false, 0.000, 0.0 * kChunkModelMiB, 0.000, 0.0, 0.0, 0, 0, 0, 0, 0, 1000.0, 0.0, 0.0, 0.0, 0.0, 0.0, ChunkStageRole::PerChunk, false, false},
+    {"phase 1 (2D)", 91.3150 * kChunkModelMiB, 276.971, 0.0000, 0.0000, 2, ChunkStageGate::Always, 0, false, 0.000, 0.0 * kChunkModelMiB, 0.000, 0.0, 0.0, 0, 0, 0, 0, 0, 1000.0, 0.0, 0.0, 0.0, 0.0, 0.0, ChunkStageRole::PerChunk, false, false},
+    {"segmentation", 102.1478 * kChunkModelMiB, 169.228, 0.0000, 0.0000, 0, ChunkStageGate::Always, 0, false, 0.000, 0.0 * kChunkModelMiB, 0.000, 0.0, 0.0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, ChunkStageRole::PerChunk, false, false},
+    {"ncv average", 102.1594 * kChunkModelMiB, 174.279, 785.3381, 0.0000, 0, ChunkStageGate::NcvFast, 0, false, 0.000, 0.0 * kChunkModelMiB, 0.000, 0.0, 0.0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, ChunkStageRole::PerChunk, false, false},
+    {"NCV projection", 157.3256 * kChunkModelMiB, 166.277, 0.0000, 0.0000, 0, ChunkStageGate::NcvFull, 0, false, 0.000, 0.0 * kChunkModelMiB, 0.000, 0.0, 0.0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, ChunkStageRole::PerChunk, false, false},
+    {"seg write", 113.5647 * kChunkModelMiB, 138.720, 66.2960, 0.0000, 0, ChunkStageGate::Always, 0, false, 0.000, 0.0 * kChunkModelMiB, 0.000, 0.0, 0.0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, ChunkStageRole::PerChunk, false, false},
+    {"finalisation (2D)", 120.0000 * kChunkModelMiB, 370.000, 0.0000, 0.0000, 2, ChunkStageGate::Always, 0, false, 0.000, 0.0 * kChunkModelMiB, 0.000, 0.0, 0.0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, ChunkStageRole::PerChunk, false, false},
+    {"finalisation (3D)", 120.0000 * kChunkModelMiB, 375.000, 8000.0000, 0.0000, 3, ChunkStageGate::Always, 0, false, 0.000, 0.0 * kChunkModelMiB, 0.000, 0.0, 0.0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, ChunkStageRole::PerChunk, false, false, 0.075},
 }};
 inline constexpr std::array<ChunkStageModel, 18> kSectionWideStageModels = {{
-    {"store", 0.0971 * kChunkModelGiB, 2.420, 2242.0000, 0.0000, 0, ChunkStageGate::Always, 0, false, 0.000, 0.0 * kChunkModelMiB, 0.000, 0.0, 0.0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, ChunkStageRole::GlobalOutput, true, false},
-    {"report", 153.3056 * kChunkModelMiB, 237.592, 101.0000, 0.0000, 0, ChunkStageGate::Plot, 0, false, 0.000, 0.0 * kChunkModelMiB, 0.000, 0.0, 0.0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, ChunkStageRole::GlobalOutput, false, true},
-    {"stitch", 91.0481 * kChunkModelMiB, 0.000, 337.0000, 0.0000, 0, ChunkStageGate::Always, 0, false, 0.000, 0.0 * kChunkModelMiB, 0.000, 0.0, 0.0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, ChunkStageRole::GlobalOutput, false, false},
-    {"cell stats", 114.2300 * kChunkModelMiB, 0.000, 127.5500, 0.0000, 0, ChunkStageGate::Always, 0, false, 15.690, 0.0 * kChunkModelMiB, 0.000, 0.0, 0.0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, ChunkStageRole::GlobalOutput, false, false},
-    {"count matrices", 120.5855 * kChunkModelMiB, 0.000, 80.0000, 0.0000, 0, ChunkStageGate::Always, 0, false, 0.000, 0.0 * kChunkModelMiB, 0.000, 0.0, 0.0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, ChunkStageRole::GlobalOutput, false, false},
-    {"molecule table", 101.5700 * kChunkModelMiB, 0.000, 0.0000, 0.0000, 0, ChunkStageGate::Always, 0, false, 21.730, 0.0 * kChunkModelMiB, 0.000, 3.4000 * kChunkModelMiB, 0.0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, ChunkStageRole::GlobalOutput, false, false},
-    {"polygons", 114.2400 * kChunkModelMiB, 0.000, 127.5800, 0.0000, 0, ChunkStageGate::Always, 0, false, 15.690, 0.0 * kChunkModelMiB, 0.000, 0.0, 0.0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, ChunkStageRole::GlobalOutput, false, false},
-    {"merge: sections", 120.0000 * kChunkModelMiB, 0.000, 390.0000, 0.0000, 0, ChunkStageGate::MultiSection, 0, false, 0.000, 0.0 * kChunkModelMiB, 0.000, 0.0, 0.0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, ChunkStageRole::GlobalOutput, false, false},
-    {"far distances", 107.1700 * kChunkModelMiB, 0.000, 0.0000, 0.0000, 0, ChunkStageGate::MultiChunk, 0, false, 26.530, 0.0 * kChunkModelMiB, 0.000, 0.0, 0.0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, ChunkStageRole::SectionFit, false, false},
-    {"quantiles", 130.0419 * kChunkModelMiB, 0.000, 0.0000, 0.0000, 0, ChunkStageGate::Always, 0, false, 80.842, 0.0 * kChunkModelMiB, 0.000, 0.0, 0.0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, ChunkStageRole::SectionFit, false, false},
-    {"noise fit", 96.2518 * kChunkModelMiB, 2.000, 0.0000, 0.0000, 0, ChunkStageGate::Always, 0, false, 173.000, 0.0 * kChunkModelMiB, 0.000, 0.0, 0.0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 48.0, 8.0, 80.0, 17.5, 20.0, ChunkStageRole::EmFit, false, false},
-    {"confidence", 95.8800 * kChunkModelMiB, 0.000, 0.0000, 0.0000, 0, ChunkStageGate::Always, 0, false, 88.820, 0.0 * kChunkModelMiB, 0.000, 0.0, 0.0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, ChunkStageRole::SectionFit, false, false},
-    {"initial cells", 108.0300 * kChunkModelMiB, 0.000, 0.0000, 0.0000, 0, ChunkStageGate::MultiChunk, 0, false, 46.270, 0.0 * kChunkModelMiB, 0.000, 0.0, 0.0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, ChunkStageRole::SectionFit, false, false},
-    {"MRF fit", 98.3300 * kChunkModelMiB, 0.000, 0.0000, 18.4400, 0, ChunkStageGate::MrfClustering, 3000, true, 202.000, 0.0 * kChunkModelMiB, 0.000, 0.0, 0.0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 50.0, 0.0, 88.0, 44.0, 20.0, ChunkStageRole::EmFit, false, false},
-    {"NCV fit", 140.0230 * kChunkModelMiB, 2.952, 292.5527, 20.3665, 0, ChunkStageGate::NcvAny, 2500, false, 183.990, 34.0210 * kChunkModelMiB, 72.594, 0.000, 0.0000 * kChunkModelMiB, 0, 4406076, 197742, 10087419, 668445, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, ChunkStageRole::SectionFit, false, false},
-    {"NCV calibration", 110.1490 * kChunkModelMiB, 0.000, 0.0000, 0.0000, 0, ChunkStageGate::NcvFast, 0, false, 10.363, 0.0 * kChunkModelMiB, 0.000, 0.0, 0.0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, ChunkStageRole::SectionFit, false, false},
-    {"NCV colours", 97.1900 * kChunkModelMiB, 0.000, 0.0000, 0.0000, 0, ChunkStageGate::NcvFast, 0, false, 32.680, 0.0 * kChunkModelMiB, 0.000, 0.000, 90.840, 2000000, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, ChunkStageRole::SectionFit, false, false},
-    {"graph clustering", 0.0000 * kChunkModelMiB, 3990.835, 0.0000, 336.6745, 0, ChunkStageGate::GraphClustering, 3000, true, 0.000, 0.0 * kChunkModelMiB, 0.000, 0.0, 0.0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, ChunkStageRole::SectionFit, false, false},
+    {"store", 0.0971 * kChunkModelGiB, 2.420, 2242.0000, 0.0000, 0, ChunkStageGate::Always, 0, false, 0.000, 0.0 * kChunkModelMiB, 0.000, 0.0, 0.0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, ChunkStageRole::GlobalOutput, true, false},
+    {"report", 153.3056 * kChunkModelMiB, 237.592, 101.0000, 0.0000, 0, ChunkStageGate::Plot, 0, false, 0.000, 0.0 * kChunkModelMiB, 0.000, 0.0, 0.0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, ChunkStageRole::GlobalOutput, false, true},
+    {"stitch", 91.0481 * kChunkModelMiB, 0.000, 337.0000, 0.0000, 0, ChunkStageGate::Always, 0, false, 0.000, 0.0 * kChunkModelMiB, 0.000, 0.0, 0.0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, ChunkStageRole::GlobalOutput, false, false},
+    {"cell stats", 114.2300 * kChunkModelMiB, 0.000, 127.5500, 0.0000, 0, ChunkStageGate::Always, 0, false, 15.690, 0.0 * kChunkModelMiB, 0.000, 0.0, 0.0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, ChunkStageRole::GlobalOutput, false, false},
+    {"count matrices", 120.5855 * kChunkModelMiB, 0.000, 80.0000, 0.0000, 0, ChunkStageGate::Always, 0, false, 0.000, 0.0 * kChunkModelMiB, 0.000, 0.0, 0.0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, ChunkStageRole::GlobalOutput, false, false},
+    {"molecule table", 101.5700 * kChunkModelMiB, 0.000, 0.0000, 0.0000, 0, ChunkStageGate::Always, 0, false, 21.730, 0.0 * kChunkModelMiB, 0.000, 3.4000 * kChunkModelMiB, 0.0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, ChunkStageRole::GlobalOutput, false, false},
+    {"polygons", 114.2400 * kChunkModelMiB, 0.000, 127.5800, 0.0000, 0, ChunkStageGate::Always, 0, false, 15.690, 0.0 * kChunkModelMiB, 0.000, 0.0, 0.0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, ChunkStageRole::GlobalOutput, false, false},
+    {"merge: sections", 120.0000 * kChunkModelMiB, 0.000, 390.0000, 0.0000, 0, ChunkStageGate::MultiSection, 0, false, 0.000, 0.0 * kChunkModelMiB, 0.000, 0.0, 0.0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, ChunkStageRole::GlobalOutput, false, false},
+    {"far distances", 107.1700 * kChunkModelMiB, 0.000, 0.0000, 0.0000, 0, ChunkStageGate::MultiChunk, 0, false, 26.530, 0.0 * kChunkModelMiB, 0.000, 0.0, 0.0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, ChunkStageRole::SectionFit, false, false},
+    {"quantiles", 130.0419 * kChunkModelMiB, 0.000, 0.0000, 0.0000, 0, ChunkStageGate::Always, 0, false, 80.842, 0.0 * kChunkModelMiB, 0.000, 0.0, 0.0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, ChunkStageRole::SectionFit, false, false},
+    {"noise fit", 96.2518 * kChunkModelMiB, 2.000, 0.0000, 0.0000, 0, ChunkStageGate::Always, 0, false, 173.000, 0.0 * kChunkModelMiB, 0.000, 0.0, 0.0, 0, 0, 0, 0, 0, 0.0, 48.0, 8.0, 80.0, 17.5, 20.0, ChunkStageRole::EmFit, false, false},
+    {"confidence", 95.8800 * kChunkModelMiB, 0.000, 0.0000, 0.0000, 0, ChunkStageGate::Always, 0, false, 88.820, 0.0 * kChunkModelMiB, 0.000, 0.0, 0.0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, ChunkStageRole::SectionFit, false, false},
+    {"initial cells", 108.0300 * kChunkModelMiB, 0.000, 0.0000, 0.0000, 0, ChunkStageGate::MultiChunk, 0, false, 46.270, 0.0 * kChunkModelMiB, 0.000, 0.0, 0.0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, ChunkStageRole::SectionFit, false, false},
+    {"MRF fit", 98.3300 * kChunkModelMiB, 0.000, 0.0000, 18.4400, 0, ChunkStageGate::MrfClustering, 3000, true, 202.000, 0.0 * kChunkModelMiB, 0.000, 0.0, 0.0, 0, 0, 0, 0, 0, 0.0, 50.0, 0.0, 88.0, 44.0, 20.0, ChunkStageRole::EmFit, false, false},
+    {"NCV fit", 140.0230 * kChunkModelMiB, 2.952, 292.5527, 20.3665, 0, ChunkStageGate::NcvAny, 2500, false, 183.990, 34.0210 * kChunkModelMiB, 72.594, 0.000, 0.0000 * kChunkModelMiB, 0, 4406076, 197742, 10087419, 668445, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, ChunkStageRole::SectionFit, false, false},
+    {"NCV calibration", 110.1490 * kChunkModelMiB, 0.000, 0.0000, 0.0000, 0, ChunkStageGate::NcvFast, 0, false, 10.363, 0.0 * kChunkModelMiB, 0.000, 0.0, 0.0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, ChunkStageRole::SectionFit, false, false},
+    {"NCV colours", 97.1900 * kChunkModelMiB, 0.000, 0.0000, 0.0000, 0, ChunkStageGate::NcvFast, 0, false, 32.680, 0.0 * kChunkModelMiB, 0.000, 0.000, 90.840, 2000000, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, ChunkStageRole::SectionFit, false, false},
+    {"graph clustering", 0.0000 * kChunkModelMiB, 3990.835, 0.0000, 336.6745, 0, ChunkStageGate::GraphClustering, 3000, true, 0.000, 0.0 * kChunkModelMiB, 0.000, 0.0, 0.0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, ChunkStageRole::SectionFit, false, false},
 }};
 
 /// The prediction of one chunk, section or the whole plan: its peak and the
@@ -270,8 +273,7 @@ std::int64_t chunk_stage_peak_bytes(const ChunkStageModel& stage, std::int64_t r
                                     bool has_prior = false,
                                     std::int64_t halo_rows = 0,
                                     std::int64_t chunks = 0,
-                                    std::int64_t prior_labels = 0,
-                                    bool large_section = false);
+                                    std::int64_t prior_labels = 0);
 /// The fixed part of one stage's peak: its floor, the gene panel block, its
 /// base and its raster block (what it holds before the first row).
 double chunk_stage_fixed_bytes(const ChunkStageModel& stage, std::int64_t n_genes = 0,

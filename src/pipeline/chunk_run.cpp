@@ -442,7 +442,6 @@ ChunkPreparation prepare_chunks(
     bool plot
 ) {
     ChunkPreparation out;
-    const bool multi_section = tissue.det.sections.size() >= 2;
     const bool graph_clustering = opts.segmentation.cluster_method == ClusterMethod::Louvain ||
                                   opts.segmentation.cluster_method == ClusterMethod::Leiden;
 
@@ -498,17 +497,11 @@ ChunkPreparation prepare_chunks(
     const double cells_per_row = chunk_cells_per_row(masses, active, out.tables, opts,
                                                      &section_prior_labels);
     std::int64_t total_prior_labels = 0;
-    std::int64_t largest_section_mass = 0;
     for (int c : active) {
         if (static_cast<std::size_t>(c) < section_prior_labels.size())
             total_prior_labels += std::max<std::int64_t>(0, section_prior_labels[c]);
-        largest_section_mass = std::max(largest_section_mass, masses[static_cast<std::size_t>(c)]);
     }
     model_inputs.prior_labels = total_prior_labels;
-    // The compact polygon term is charged on whole-slide sections: a
-    // multi-section run or a section above the fitted 130 k-4.4 M ladder.
-    constexpr std::int64_t kSlideFinalisationMinRows = 4'500'000;
-    model_inputs.large_section = multi_section || largest_section_mass > kSlideFinalisationMinRows;
     // The prior cells of the chunked sections: the snapping reads them from the
     // table geometry of the same pass.
     ChunkPriorInput prior_input;
@@ -591,10 +584,7 @@ ChunkPreparation prepare_chunks(
             min.fixed_bytes = chunk_stage_fixed_bytes(
                 *model, tissue.n_genes, model_inputs.prior, model_inputs.prior_labels);
             min.row_bytes = model->bytes_per_row +
-                            model->bytes_per_cell * cells_per_row +
-                            (model_inputs.large_section ? model->slide_bytes_per_row : 0.0) +
-                            (model_inputs.large_section && !model_inputs.prior
-                                 ? model->slide_bytes_per_cell_no_prior * cells_per_row : 0.0);
+                            model->bytes_per_cell * model->charged_cells_per_row(cells_per_row);
         } else {
             min.fixed_bytes = quick_need.fixed_bytes;
             min.row_bytes = quick_need.row_bytes;

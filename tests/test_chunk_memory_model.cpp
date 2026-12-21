@@ -336,10 +336,15 @@ TEST(ChunkMemoryModel, TheCellTermShrinksTheRowCap) {
             << limit;
         EXPECT_LE(core, default_rows) << limit;
         const std::int64_t no_cells = chunk_row_cap(limit, 0.0, 3);
-        const std::int64_t some_cells = chunk_row_cap(limit, 0.08, 3);
-        const std::int64_t many_cells = chunk_row_cap(limit, 0.25, 3);
+        const std::int64_t some_cells = chunk_row_cap(limit, 0.02, 3);
+        const std::int64_t many_cells = chunk_row_cap(limit, 0.06, 3);
         EXPECT_LT(some_cells, no_cells) << limit;
         EXPECT_LT(many_cells, some_cells) << limit;
+        // The 3D finalisation charges at most its cap of cells per row.
+        const double cap = chunk_stage_model("finalisation (3D)").cap_cells_per_row;
+        ASSERT_GT(cap, 0.06);
+        EXPECT_LT(chunk_row_cap(limit, cap, 3), many_cells) << limit;
+        EXPECT_EQ(chunk_row_cap(limit, 0.25, 3), chunk_row_cap(limit, cap, 3)) << limit;
         for (double cpr : {0.0, 0.004, 0.01, 0.04, 0.25}) {
             const std::int64_t rows = chunk_row_cap(limit, cpr, 3);
             const std::int64_t cells = static_cast<std::int64_t>(
@@ -389,7 +394,7 @@ TEST(ChunkMemoryModel, ThreeDPhaseOneIsTheRowsOnlyFit) {
     EXPECT_GT(p2.bytes_per_row, 0.0);
     // The cell-bearing per-chunk stages charge cells.
     EXPECT_GT(chunk_stage_model("ncv average").bytes_per_cell, 0.0);
-    EXPECT_GT(chunk_stage_model("finalisation").bytes_per_cell, 0.0);
+    EXPECT_GT(chunk_stage_model("seg write").bytes_per_cell, 0.0);
 }
 
 // mem3d boundary: the row cap of a 3D section is the exact largest chunk whose
@@ -465,7 +470,7 @@ TEST(ChunkMemoryModel, PredictChunkPeaksScalesTheCellsWithTheRows) {
         EXPECT_GE(predicted.chunks[i].predicted_peak_bytes,
                   no_cells.chunks[i].predicted_peak_bytes) << "chunk " << i;
     }
-    const ChunkStageModel& seg = chunk_stage_model("finalisation");
+    const ChunkStageModel& seg = chunk_stage_model("seg write");
     ASSERT_GT(seg.bytes_per_cell, 0.0);
     const std::int64_t rows = 100'000;
     EXPECT_GT(chunk_stage_peak_bytes(seg, rows, 3'000, 3),
@@ -539,25 +544,15 @@ TEST(ChunkMemoryModel, ReportSampleBudgetUsesTheCellTerm) {
     EXPECT_EQ(report_sample_row_budget(6.0 * kGiB, too_many), -1);
 }
 
-// Whole-slide terms: phase 1's retained prior tables (1 kB per prior label),
-// the cut-section EM residency fields and the compact polygon finalisation
-// (row term on whole-slide sections, larger cell term without a prior).
-TEST(ChunkMemoryModel, WholeSlideTermsChargePriorTablesCompactPolygonsAndEmResidency) {
+// Whole-slide terms: phase 1's retained prior tables (1 kB per prior label)
+// and the cut-section EM residency fields.
+TEST(ChunkMemoryModel, WholeSlideTermsChargePriorTablesAndEmResidency) {
     const ChunkStageModel& phase1 = chunk_stage_model("phase 1 (2D)");
     const std::int64_t no_prior =
-        chunk_stage_peak_bytes(phase1, 1'000'000, 0, 2, 300, -1, false, 0, 0, 0, false);
+        chunk_stage_peak_bytes(phase1, 1'000'000, 0, 2, 300, -1, false, 0, 0, 0);
     const std::int64_t with_prior =
-        chunk_stage_peak_bytes(phase1, 1'000'000, 0, 2, 300, -1, true, 0, 0, 50'000, false);
+        chunk_stage_peak_bytes(phase1, 1'000'000, 0, 2, 300, -1, true, 0, 0, 50'000);
     EXPECT_GE(with_prior - no_prior, 50'000'000);
-    const ChunkStageModel& fin = chunk_stage_model("finalisation");
-    const std::int64_t ladder =
-        chunk_stage_peak_bytes(fin, 1'000'000, 20'000, 2, 300, -1, false, 0, 1, 0, false);
-    const std::int64_t slide =
-        chunk_stage_peak_bytes(fin, 1'000'000, 20'000, 2, 300, -1, false, 0, 1, 0, true);
-    EXPECT_GT(slide, ladder);
-    const std::int64_t slide_prior =
-        chunk_stage_peak_bytes(fin, 1'000'000, 20'000, 2, 300, -1, true, 0, 1, 0, true);
-    EXPECT_GT(slide, slide_prior);   // the compact cell term is for no-prior sections
     const ChunkStageModel& noise = chunk_stage_model("noise fit");
     const ChunkStageModel& mrf = chunk_stage_model("MRF fit");
     EXPECT_GT(noise.em_resident_bytes, 0.0);
@@ -592,6 +587,53 @@ TEST(ChunkMemoryModel, WholeSlideTermsChargePriorTablesCompactPolygonsAndEmResid
         predict_chunk_peaks(plan, inputs, 0.03, std::int64_t{6} << 30);
     EXPECT_GT(roomy.whole.bytes, 0);
     EXPECT_FALSE(roomy.whole.stage.empty());
+}
+
+// M2: the finalisation of a one-chunk section traces the compact partition
+// polygons (the default style since 805c3838), which the old finalisation row
+// (fitted on the legacy per-cell hulls) under-predicted by up to 2x. The three
+// one-chunk rows of the memory ladder that peak in the finalisation, with
+// their dry-run inputs and the peak RSS /usr/bin/time measured
+// (notes/code-review/dev-2026-12-20/waveF/report-M2.md), are predicted within
+// the ladder's band, and the finalisation binds.
+TEST(ChunkMemoryModel, OneChunkFinalisationOfTheCompactPolygonsIsPredictedWithinTheLadderBand) {
+    struct Row {
+        const char* name;
+        int dims;
+        int genes;
+        std::int64_t molecules;
+        double cells_per_row;
+        std::int64_t prior_labels;  // 0: no prior
+        std::int64_t measured_kb;
+        const char* binding;
+    };
+    const Row rows[] = {
+        {"sf-4.4M", 3, 351, 4'396'076, 87'920.0 / 4'396'076.0, 0, 1'957'516, "finalisation (3D)"},
+        {"breast2m", 2, 312, 1'990'535, 61'112.0 / 1'990'535.0, 9'783, 714'068,
+         "finalisation (2D)"},
+        {"prime5k2m", 2, 4'840, 1'998'370, 71'157.0 / 1'998'370.0, 11'009, 843'016,
+         "finalisation (2D)"},
+    };
+    for (const Row& r : rows) {
+        ChunkPlan plan;
+        ChunkInfo c;
+        c.id = 1;
+        c.section = 1;
+        c.core_molecules = r.molecules;
+        plan.chunks.push_back(c);
+        ChunkModelInputs inputs;
+        inputs.n_genes = r.genes;
+        inputs.dims = r.dims;
+        inputs.prior = r.prior_labels > 0;
+        inputs.prior_labels = r.prior_labels;
+        inputs.n_clusters = 4;
+        const ChunkPlanPrediction p = predict_chunk_peaks(plan, inputs, r.cells_per_row);
+        const double ratio =
+            static_cast<double>(p.whole.bytes) / (1024.0 * static_cast<double>(r.measured_kb));
+        EXPECT_GE(ratio, 0.90) << r.name << ": " << p.whole.bytes << " B, " << p.whole.stage;
+        EXPECT_LE(ratio, 1.25) << r.name << ": " << p.whole.bytes << " B, " << p.whole.stage;
+        EXPECT_EQ(p.whole.stage, r.binding) << r.name;
+    }
 }
 
 // R7: a run with one section and one chunk is not capped at 6 million report

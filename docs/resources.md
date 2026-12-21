@@ -123,7 +123,8 @@ predicted initial cells):
 | NCV averaging (`--ncv-method fast`) | 102.2 MiB | 174 B | 785 B | fast colours |
 | NCV projection (`--ncv-method full`) | 157.3 MiB | 166 B | – | full colours |
 | `.seg` write | 113.6 MiB | 139 B | 66 B | always |
-| finalisation (cell stats, counts, polygons of one chunk) | 100.7 MiB | 170 B (310 B whole-slide) | 139 B (2.8 kB without a prior on whole slides) | always |
+| finalisation (2D: cell stats, counts, polygons of one chunk) | 120 MiB | 370 B | – | always |
+| finalisation (3D, with the per-z-layer polygons) | 120 MiB | 375 B | 8 kB, at most 0.075 cells per row | 3D |
 
 **Once-per-section stages** (evaluated once per section; the largest chunk's rows
 and the section's halo rows are used where the stage streams the chunks):
@@ -185,14 +186,17 @@ by the one-chunk row: the 37 M CosMx lung section at twice its minimum peaked
 in the noise fit at 2.25 GiB and at 6 GiB in the MRF fit at 2.97 GiB, while the
 residency model predicts both within 5 %.
 
-A whole-slide finalisation also charges the compact partition polygons, whose
-memory grows with the chunk rows and the cells kept (the partition triangulation
-and cell envelopes): on a whole-slide piece (multi-section or more than 4.5 M
-rows) the finalisation row rises to 310 B and, without a prior, the cell term
-to 2.8 kB; the fitted 100.7 MiB + 170 B/row + 139 B/cell row remains the one
-for the 130 k-4.4 M ladder pieces. The whole-slide traces at 33 sections
-(whole_cosmx_colon_r1000) and at 4.4-120 M molecules (whole_xenium_ovarian_prime5k,
-whole_cosmx_lung_nsclc) set these coefficients.
+The finalisation peaks in the cell polygons of the chunk (the partition
+triangulation, its subdivision and the cell envelopes); in 3D the per-z-layer polygons are built in parallel after
+the joined ones, and the worker threads' allocator arenas keep about a quarter
+of that peak. The rows are fitted on the traced finalisation of the memory
+ladder (130 k-4.4 M rows, 2D and 3D, with and without a prior) and of the
+whole-slide runs (whole_cosmx_colon_r1000, whole_cosmx_lung_nsclc,
+whole_xenium_ovarian_prime5k). In 3D the polygons grow with the cells, but a
+small `-m` plans more initial cells than the run ends with, so at most 0.075
+cells per row are charged. Small, densely packed cells cost more per row than
+the 2D row: the whole HybISS lung (about 22 molecules per final cell) peaked
+in the finalisation at about 1.3 times its prediction.
 
 The row cap for `--memory-limit` uses the per-chunk stage rows:
 the row-cap helper in `include/baysor/chunked/chunks.h` finds the largest
@@ -206,7 +210,7 @@ is the smallest limit at which a plan exists and its predicted peak fits: the
 planner searches it from the model's per-chunk one-row floor upward when a run
 is below it. It accounts for the per-chunk floors, the run-wide sections'
 fixed blocks and gene panels, the **store**'s per-prior-label tables, the
-output stages' per-cell state, the whole-slide polygon terms, the bounded
+output stages' per-cell state, the finalisation's polygons, the bounded
 samples and the streamed EM residency (where the retained caches and the
 chunk streams must fit the limit); a streamed fit's working set is never
 charged on the whole section's rows. With the default fast colours on the
