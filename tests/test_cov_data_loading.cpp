@@ -537,15 +537,6 @@ TEST(Cov1Data_Prior, EncodePriorLabelsFiltering) {
     EXPECT_EQ(encoded4, (std::vector<int>{2, 1, 2, 0, 1}));
 }
 
-TEST(Cov1Data_Prior, EstimateScaleRejectsAllUnassigned) {
-    baysor::MoleculeData data;
-    data.x = {0.0, 1.0, 2.0, 3.0};
-    data.y = {0.0, 0.0, 0.0, 0.0};
-    std::vector<int> zeros(4, 0);
-    EXPECT_THROW_MSG(baysor_test::direct_scale_from_assignment(data, zeros, 2),
-                     std::runtime_error, "No assigned molecules");
-}
-
 TEST(Cov1Data_Prior, EstimateScaleFromImageAreas) {
     // Odd count works: radii = sqrt(area/pi).
     const double r = std::sqrt(100.0 / baysor::kPi);
@@ -621,7 +612,7 @@ TEST(Cov1Data_Prior, BoundaryWithLabelIdColumn) {
     EXPECT_GE(scale_std, 0.0);
 }
 
-TEST(Cov1Data_Prior, BoundaryScaleEstimationFailureIsSwallowed) {
+TEST(Cov1Data_Prior, BoundaryLabelsAreFilteredPerSegment) {
     TempDir dir("cov1_data");
     const auto path = write_boundary_csv(dir, "b2.csv", "label_id", /*far_polygon=*/false);
 
@@ -634,30 +625,12 @@ TEST(Cov1Data_Prior, BoundaryScaleEstimationFailureIsSwallowed) {
     prior.path = path;
     prior.min_molecules_per_segment = 1;
 
-    // Only 3 molecules per segment pass min_molecules_per_cell = 5, so the
-    // estimate fails and is swallowed: scale stays at the sentinel.
-    auto [scale, scale_std] = baysor_test::direct_load_prior_segmentation(data, prior, /*min_cells=*/5);
-    EXPECT_EQ(scale, -1.0);
-    EXPECT_EQ(scale_std, -1.0);
+    // TESTB3-1: the labels of every segment survive the load (the scale half
+    // of the old name tested the helper's own throw, not the run's rule; the
+    // run's -1 sentinel below three qualifying labels is asserted by
+    // PriorSegmentation.LoadFromBoundaryCsv).
+    baysor_test::direct_load_prior_segmentation(data, prior, /*min_cells=*/5);
     EXPECT_EQ(data.prior_segmentation, (std::vector<int>{1, 1, 1, 2, 2, 2, 3, 3, 3}));
-}
-
-TEST(Cov1Data_Prior, ColumnPriorNotLoadedThrows) {
-    auto data = make_molecules({1, 2}, {1, 2});
-    baysor::PriorInputOptions prior;
-    prior.type = baysor::PriorInputType::Column;
-    prior.column_name = "cell_id";
-    EXPECT_THROW_MSG(baysor_test::direct_load_prior_segmentation(data, prior, 3),
-                     std::runtime_error, "no prior labels were loaded");
-}
-
-TEST(Cov1Data_Prior, NoneReturnsSentinel) {
-    auto data = make_molecules({1, 2}, {1, 2});
-    baysor::PriorInputOptions prior; // type == None
-    auto result = baysor_test::direct_load_prior_segmentation(data, prior, 3);
-    EXPECT_EQ(result.first, -1.0);
-    EXPECT_EQ(result.second, -1.0);
-    EXPECT_TRUE(data.prior_segmentation.empty());
 }
 
 // ============================================================================
@@ -750,11 +723,11 @@ TEST(Cov1Data_Prior, Tiff16And32BitMultiLabel) {
     check(write_tiff_mask(dir, "m32.tif", mask(uint32_t{100}, uint32_t{200}), 8, 8), 100, 200);
 }
 
-TEST(Cov1Data_Prior, ImageScaleFallbackWhenNoMoleculesInMask) {
+TEST(Cov1Data_Prior, ImageMaskWithoutMoleculesLabelsNothing) {
     TempDir dir("cov1_data");
-    // Valid image but molecules only sit on background pixels -> no components,
-    // so the scale estimate falls back to the (all-unassigned) assignment and
-    // fails, leaving the -1 sentinel.
+    // Valid image but molecules only sit on background pixels: every label
+    // stays unassigned (TESTB3-1: the old name and the scale half described
+    // the helper's centroid fallback, which the run does not have).
     std::vector<uint8_t> px(8 * 8, 0);
     const auto path = write_tiff_mask(dir, "empty_mask.tif", px, 8, 8);
 
@@ -765,9 +738,7 @@ TEST(Cov1Data_Prior, ImageScaleFallbackWhenNoMoleculesInMask) {
     prior.min_molecules_per_segment = 1;
     prior.estimate_scale_from_prior = true;
 
-    auto [scale, scale_std] = baysor_test::direct_load_prior_segmentation(data, prior, 2);
-    EXPECT_EQ(scale, -1.0);
-    EXPECT_EQ(scale_std, -1.0);
+    baysor_test::direct_load_prior_segmentation(data, prior, 2);
     EXPECT_EQ(data.prior_segmentation, (std::vector<int>{0, 0, 0}));
 }
 

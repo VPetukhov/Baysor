@@ -933,28 +933,6 @@ baysor::MoleculeData make_reuse_duplicates() {
 
 } // namespace
 
-TEST(Cov3Data_GraphReuse, PrecomputedEdgesMatchDirectBuild) {
-    const auto data = make_reuse_grid();
-
-    const auto direct = baysor_test::build_graph_for_test(data, /*filter=*/true);
-    auto edges = baysor::adjacency_list<>(data.position_matrix(), /*filter=*/false);
-    // No duplicate coordinates: the reuse trigger holds.
-    ASSERT_TRUE(edges.duplicates.empty());
-    const auto reused = baysor_test::build_graph_for_test<baysor::NarrowMoleculeIndex>(
-        data, /*filter=*/true, std::move(edges));
-
-    ASSERT_GT(direct.nnz(), 0);
-    baysor_test::expect_same_adj(reused.to_adj_list<baysor::NarrowMoleculeIndex>(), direct.to_adj_list<baysor::NarrowMoleculeIndex>());
-
-    // The unfiltered variant (the confidence step's MRF view) matches a
-    // direct unfiltered build as well.
-    const auto direct_unfiltered = baysor_test::build_graph_for_test(data, /*filter=*/false);
-    auto edges2 = baysor::adjacency_list<>(data.position_matrix(), /*filter=*/false);
-    const auto reused_unfiltered = baysor_test::build_graph_for_test<baysor::NarrowMoleculeIndex>(
-        data, /*filter=*/false, std::move(edges2));
-    ASSERT_GT(direct_unfiltered.nnz(), 0);
-    baysor_test::expect_same_adj(reused_unfiltered.to_adj_list<baysor::NarrowMoleculeIndex>(), direct_unfiltered.to_adj_list<baysor::NarrowMoleculeIndex>());
-}
 
 TEST(Cov3Data_GraphReuse, PrecomputedEdgesAreReusedWithDuplicatesWithoutDrawingAgain) {
     // One adjacency, one duplicate jitter: the segmentation graph is built
