@@ -312,7 +312,7 @@ void run_parallel_chunks(std::int64_t begin, std::int64_t end, std::int64_t chun
     const std::int64_t n_chunks = (end - begin + chunk - 1) / chunk;
     std::atomic<std::int64_t> next{0};
     FirstError error;
-    p.run(static_cast<int>(std::min<std::int64_t>(p.n_workers() - 1, n_chunks)), [&](int worker) {
+    p.run(static_cast<int>(std::min<std::int64_t>(p.n_workers() - 1, n_chunks - 1)), [&](int worker) {
         for (std::int64_t c; !error.failed.load(std::memory_order_acquire) &&
                              (c = next.fetch_add(1, std::memory_order_relaxed)) < n_chunks;) {
             const std::int64_t b = begin + c * chunk;
