@@ -72,22 +72,22 @@ the outputs and reports; `--ncv-method no` removes the colour stages,
 `--ncv-method full` swaps the fast colour calibration for the full projection,
 `-p`/`--plot` adds the report stage, `louvain`/`leiden` adds the whole-section
 graph clustering stage and a prior adds its resident tables. The older
-CPU-time and wall-time estimates were removed with the monolith model; use the
-[profiling numbers](performance/profiling.md) for sizing CPU time.
+CPU time and wall time are not predicted; use the
+[profiling numbers](performance/profiling.md) for sizing them.
 
 The dry run is a prediction, not a promise: it uses the model below. On the
-E3 ladder of the current code (2D and 3D, 130 k to 4.4 M molecules, chunked
-and one-chunk runs, NCV `fast`/`full`/`no`, `--plot`, `-m 2000` and graph
-clustering) the predicted/measured peak ratio is 0.90-1.22 for every run and
-none is below 0.90.
+fitted ladder (2D and 3D, 130 k to 4.4 M molecules, chunked and one-chunk
+runs, NCV `fast`/`full`/`no`, `--plot`, `-m 2000` and graph clustering) the
+predicted/measured peak ratio is 0.90-1.22 for every run and none is below
+0.90.
 
 ## The model
 
 One memory model predicts every peak: the chunk plan's chunk peaks, the
 section-wide stages, `--dry-run` and its chunk verdict, the early warnings, the
-A9 whole-section graph-clustering warning, and the `predicted_peak_bytes` fields
+whole-section graph-clustering warning, and the `predicted_peak_bytes` fields
 of `sections.json` and `run_info.json`. The stage rows are in
-`include/baysor/chunked/chunks.h` and were refitted (wave E, E3) to
+`include/baysor/chunked/chunks.h` and were refitted to
 `BAYSOR_CHUNK_MEM_TRACE` runs of the current code: the 2D ladder (130 k, 150 k,
 550 k and 2 M crops, 262-17,533 genes, priors including a 5 k-gene panel, NCV
 `fast`/`full`/`no`, `--plot`, `-m 2000`, Louvain), the 3D ladder (130 k to
@@ -151,7 +151,7 @@ and the section's halo rows are used where the stage streams the chunks):
 | NCV colours | 97.2 MiB | – | 32.7 B | – | – | 90.8 B x min(rows, 2,000,000) bounded Lab sample | fast colours |
 | graph clustering | – | 3.99 kB | – | – | – | 337 B x genes² (dense only, <= 3000 genes) | Louvain/Leiden |
 
-`store` stores its tables per prior label (STORE-15); `--dry-run` charges it
+`store` stores its tables per prior label; `--dry-run` charges it
 with the plan's prior-label count. Phase 1 also charges a run-wide 1 kB per
 prior label: the retained prior tables of a column or image prior stay resident
 when the first chunks are fitted (the whole-slide traces show 0.4-1.5 kB per
@@ -175,7 +175,7 @@ baseline is 3 B per planned core+halo row of the cut piece: on the 120 M
 Xenium ovarian slide it is 0.41-0.43 GiB at the 55- and 67-chunk plans
 (0.38-0.42 GiB measured in the traces: phase 1's per-chunk prior counts and the
 allocator arenas the phase-1 chunks, quantiles and cache writes leave mapped),
-while a small E3 piece carries only a few MiB. The fill rule keeps that
+while a small section carries only a few MiB. The fill rule keeps that
 baseline free, so the resident caches shrink by it and a streamed fit's peak
 does not exceed the limit by the retained heap; a fully resident fit adds no
 peak term. The old single `bytes per largest-chunk row` rows remain the
@@ -219,12 +219,11 @@ default 6 GiB limit therefore plans 3 chunks instead of refusing the section.
 On the 120 M-molecule Xenium ovarian slide with its 400,102 prior labels the
 minimum is **1,292,894,208 B (1,233 MiB)**, set by the store's per-prior-label
 tables; one MiB below it is refused and at it the dry run plans 67 chunks with a
-predicted peak at or below the minimum. The old monolith/row-only floor was
-about 241 MiB.
+predicted peak at or below the minimum.
 
 ### How accurate is it?
 
-On the E3 ladder of the current binary, predicted/measured peak RSS
+On the fitted ladder of the current binary, predicted/measured peak RSS
 (`/usr/bin/time -v`, untraced) is:
 
 | group | points | predicted / measured |
@@ -234,8 +233,8 @@ On the E3 ladder of the current binary, predicted/measured peak RSS
 | chunked 2D and 3D (2-25 chunks, 2 G limit, explicit chunk sizes) | 15 | 0.92-1.18 |
 | held out from the stage trace fits (`xq-t1`, `sc-600M-m100`, `mf-one-m2000-410M`) | 3 | 1.05-1.18 |
 
-Every ladder row is inside 0.90-1.25 and none is below 0.90 (re-checked
-with the whole-slide model: 0.90-1.22); the largest under-prediction is 0.90.
+Every ladder row is inside 0.90-1.22 and none is below 0.90; the largest
+under-prediction is 0.90.
 Peak memory
 does not depend on the host load or the thread count (measured within ±5 %
 from 1 to 24 threads).
@@ -534,12 +533,10 @@ The section of a molecule is a function of its x and y only: it does not
 depend on the row order of the input or on the number of threads.
 
 Warnings name two sections closer than twice the gap threshold (borderline:
-check the map, and join or separate them with the `[sections] gap` key), the debris
-and background molecules that were attached (a warning when they are at least
-1 % of the molecules), and a largest section whose predicted peak exceeds the
-available memory (then processing the sections one at a time would not be enough
-either). A section that holds several sections of denser tissue is reported on
-an info line.
+check the map, and join or separate them with the `[sections] gap` key) and the
+debris and background molecules that were attached (a warning when they are at
+least 1 % of the molecules). A section that holds several sections of denser
+tissue is reported on an info line.
 
 Two files go into the output directory:
 
@@ -608,8 +605,8 @@ warns when the machine has less memory available than the limit.
 
 The per-chunk rows, the section-wide stages and their gene, cell, halo, chunk
 stream and prior terms are the one model described above ([The model](#the-model)); the
-constants are in `include/baysor/chunked/chunks.h` and were refitted in wave E
-(E3) to the traced ladder of the current code. The per-chunk stages set the
+constants are in `include/baysor/chunked/chunks.h` and were refitted to the
+traced ladder of the current code. The per-chunk stages set the
 row cap; the smallest workable limit is the larger of the per-chunk minimum
 and the section-wide stages' peaks of the section (the section-wide NCV fit is the
 binding stage on the 130 k crop, about 200 MiB with the default fast colours;
@@ -633,21 +630,20 @@ output stages, stitch and merge rows are in the table above. `--dry-run`
 prints their predicted peak next to the chunk's and the run's single predicted
 peak with its binding stage.
 
-**What a chunked run does.** One pass over the input writes the store: per
+**What the chunk line does.** One pass over the input writes the store: per
 chunk its core rows and the halo, and per section its gene and prior tables built
-exactly as the monolith loader builds them. Column, image-mask and
+exactly as the loader builds them. Column, image-mask and
 boundary-table prior labels are all assigned once in the tables/store passes,
 so they travel through the chunk line alike. The section's shared parameters are
-then fitted from all chunks with the monolith's rules and exact values: the
-k-th neighbour distances and the graph thresholds, one noise model, one set of
-MRF cluster profiles and labels (with MRF clustering) and one NCV colour model.
-On a section that fits one chunk, Leiden or Louvain clustering runs the
-monolith's graph clustering on the loaded chunk and shares its NCV basis with
-the colours.
+then fitted from all chunks with the one-chunk section's rules and exact values:
+the k-th neighbour distances and the graph thresholds, one noise model, one set
+of MRF cluster profiles and labels (with MRF clustering) and one NCV colour
+model. On a section that fits one chunk, Leiden or Louvain clustering runs the
+graph clustering on the loaded chunk and shares its NCV basis with the colours.
 Each chunk is segmented in memory with those parameters and with the section's
-initial cells — the monolith's selection, merged from the chunks' candidates —
-and its local cells, confidences, clusters, cell statistics and expected counts are
-written to the chunk scratch. The cells of neighbouring chunks are then
+initial cells — the one-chunk section's selection, merged from the chunks'
+candidates — and its local cells, confidences, clusters, cell statistics and
+expected counts are written to the chunk scratch. The cells of neighbouring chunks are then
 stitched across the seams, and the section's outputs are assembled from the
 chunks.
 
@@ -699,7 +695,7 @@ chunks.
   why. The snapping is always on.
 - **Scale.** `h` needs the scale before the molecules are loaded. An explicit
   `--scale` is used as is; otherwise the scale is estimated from the prior with
-  the monolith's rule: a column prior or a boundary table from the median half
+  the one-chunk section's rule: a column prior or a boundary table from the median half
   distance to the nearest segment centroid, an image mask from the
   `sqrt(area/pi)` radii of its cell areas. An image mask is read in its
   molecule window (not the whole slide), and a section's labels keep the mask's
@@ -713,7 +709,7 @@ chunks.
 - **Approximation at the seams.** A molecule near a seam sees its chunk's
   halo, not the whole section, so its NCV neighbourhood is truncated at `h`; the
   measured colour profile across a chunk border shows no step, and a section of
-  one chunk reproduces the monolith's colours, labels, cell statistics,
+  one chunk reproduces a one-chunk run's colours, labels, cell statistics,
   polygons and expected counts bit for bit, including inputs with
   near-duplicate coordinates. A cell cut by a seam is joined back: two
   versions of neighbouring chunks match when each is the other's best partner
@@ -721,7 +717,7 @@ chunks.
   close transitively, and the version from the home chunk of the group's mean
   centroid is kept, so a cell that crosses a seam is one cell with its
   statistics computed from all of its molecules. The cells along a seam are
-  the remaining difference from a monolith run.
+  the remaining difference from a one-chunk run.
 - **Scratch space and `--resume`.** The store and the fits go to
   `--chunk-scratch` (default `<output>/chunks`); the run estimates the peak of
   the whole scratch (about 0.3–0.4 kB per stored row, core and halo included)
@@ -799,17 +795,15 @@ errors`, or `failed: <message>`). The parameters are the run's; there are no
 per-section dumps. Molecule clusters (`cluster`) and NCV colours (`ncv_color`)
 are computed per section and cannot be compared across sections.
 
-**What changes for a user of a multi-section run.**
+**Multi-section runs.**
 
-- **No per-section output directories or logs.** There is no `sections/<id>/`
-  directory, per-section `section.json` or `report.html`, or per-section
-  `run_info.json`; the top-level files are the only outputs. A fresh run into
-  a directory that still holds an older build's numeric `sections/<id>/`
-  directories removes them (other files there are left alone).
+- **One set of output files.** There is no `sections/<id>/` directory,
+  per-section `section.json` or `report.html`, or per-section `run_info.json`;
+  the top-level files are the only outputs.
 - **One report, from a sample.** With `-p`, `report.html` covers the whole run:
   its *Split run* section shows the sections, chunks and shared parameters. A
   multi-section run can sample the report molecules (one in K when the run
-  exceeds the report memory cap) instead of writing one report per section.
+  exceeds the report memory cap).
 - **Scratch space of about the input size.** Every multi-section run writes the
   chunk store plus the fits, stitch and finalisation scratch under
   `<output>/chunks` (or `--chunk-scratch`), about as large as the input rows,
@@ -817,8 +811,7 @@ are computed per section and cannot be compared across sections.
   resume point inside a chunk's segmentation loop: the resume unit is a chunk
   (see [Resume and scratch](resume.md)).
 - **One input pass.** The detection, tables and store passes read the input a
-  fixed number of times whatever the number of sections, instead of once more
-  per section.
+  fixed number of times whatever the number of sections.
 - **Failed section.** A section that fails a dataset-level check (for example a
   prior that covers less than 1 % of its molecules, or a segmentation with 0
   cells) is recorded as `failed: <message>`, left out of the written files,
@@ -838,11 +831,10 @@ are computed per section and cannot be compared across sections.
   polygon stage or a failed section ends with exit code 3 and keeps the scratch
   so `--resume` can redo the failed step. With `louvain`/`leiden`, a cut section
   runs as one chunk with a warning stating its estimated peak and stops only
-  if that estimate exceeds available memory, for a single section and a
-  multi-section run alike.
-- **`--dry-run`** of a multi-section dataset prints the chunk plan of the run
-  that will execute (one chunk per small section, cuts of large sections, predicted
-  peaks and scratch estimate), not a separate split plan.
+  if that estimate exceeds available memory.
+- **`--dry-run`** prints the chunk plan of the run that will execute (one chunk
+  per small section, cuts of large sections, predicted peaks and scratch
+  estimate).
 
 **Memory and time.** The chunk plan bounds every chunk, and the sections are
 fitted and segmented one at a time; `--dry-run` prints the plan and its
@@ -859,10 +851,10 @@ both output styles, every polygon and count-matrix format and resume.
 For the `memory` a pipeline step needs, run `baysor run --dry-run` with the
 intended arguments and use the predicted peak RSS, adding headroom for the
 cluster's memory accounting; the ladder's predicted/measured range is
-0.92-1.18, so round up and keep at least 20 % headroom. For example, the whole
+0.90-1.22, so round up and keep at least 20 % headroom. For example, the whole
 Xenium lung slide (10.6 M molecules, 377 genes, 8 threads) measured 5.3 GiB on
 a host at load 19; the model predicts its peak from the same chunk plan.
-CPU and wall-time predictions were removed with the monolith model; use the
+CPU and wall-time are not predicted; use the
 [profiling tables](performance/profiling.md) for approximate CPU and wall
 times. A 10^9-transcript slide does not fit this model's extrapolation well and
 should be tiled.

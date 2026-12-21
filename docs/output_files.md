@@ -390,9 +390,8 @@ of bin `i = (floor(x / base_bin) >> level) - origin[0]`,
 `predicted_peak_bytes_whole` is the chunk plan's predicted peak of the whole run
 (the largest enabled chunk stage and once-per-section stage at the run's rows and
 cells), and each section's `predicted_peak_bytes` is the same one model's
-prediction for that section alone (the plan's per-section peak); both replace the
-old monolith estimate. With a prior, the whole-run peak includes the prior's
-resident cost.
+prediction for that section alone (the plan's per-section peak). With a prior,
+the whole-run peak includes the prior's resident cost.
 
 When a section is cut into more than one [chunk](resources.md#chunks), the run's
 output files are written once for all sections (see

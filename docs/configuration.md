@@ -131,7 +131,7 @@ the compatibility forms above; explicit CLI flags override both.
 | `gene_composition_neigborhood` | int | — | Julia-era misspelling, still accepted; the correctly spelled key takes precedence. |
 | `max_z_slices` | int | `10` | Maximum z-layers for 3D polygons; larger stacks are binned. Must be ≥ 1. |
 | `polygon_style` | string | `compact` | How [cell polygons](output_files.md#how-the-polygons-are-drawn) are drawn: `compact` (non-overlapping, each cell stays within its convex hull grown by half a molecule spacing) or `strict` (non-overlapping, every molecule on its own cell's side of the boundaries). Also used for the outlines in the HTML reports. |
-| `ncv_method` | string | `fast` | [NCV colours](reports.md#ncv-colours): `fast`, `full` or `no`, as `--ncv-method` (the CLI option wins); a chunked section uses the same method, applied chunk by chunk. The Julia values `ri`, `dense` and `sparse` are an error. |
+| `ncv_method` | string | `fast` | [NCV colours](reports.md#ncv-colours): `fast`, `full` or `no`, as `--ncv-method` (the CLI option wins); every section uses the same method, applied chunk by chunk. The Julia values `ri`, `dense` and `sparse` are an error. |
 | `image_pixel_size` | float | `0` | Pixel size of the [stain images](reports.md#stain-images), µm; required with images. |
 | `image_origin_x`, `image_origin_y` | float | `0` | Molecule coordinates of the stain-image corner (pixel 0,0). |
 
@@ -164,10 +164,10 @@ default. The ambient-RNA mask and the dense-tissue check are always on; use
 
 ## `[chunks]`
 
-[Chunks of a tissue section](resources.md#chunks) that is larger than the chunk
-cap. A run above the cap plans the chunks, writes the store, fits the
-parameters the chunks share, segments every chunk, stitches the cells that
-cross a seam and writes the section's merged outputs.
+[Chunks of a tissue section](resources.md#chunks): every run plans a section as
+one chunk when it fits `--memory-limit` and cuts it into chunks otherwise. It
+writes the store, fits the parameters the chunks share, segments every chunk,
+stitches the cells that cross a seam and writes the section's merged outputs.
 
 | Key | Type | Default | Meaning |
 | --- | --- | --- | --- |

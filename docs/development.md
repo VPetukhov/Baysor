@@ -102,10 +102,10 @@ The test suite's own paths come from compile definitions
 The chunk size is the config key `[chunks] molecules`, not a CLI flag. A test
 or benchmark that needs small chunks writes it in a config file and passes it
 with `-c`: the test suite uses a helper on `TempDir::config` (merging the key
-into an existing config when the run has one), the wave E identity harness
-merges `[chunks] molecules = N` into each case's `-c` file, and the benchmark
-gate wrapper merges it into the run's config (or adds a small config of its
-own). `--memory-limit` stays the CLI control of the chunk budget; the config
+into an existing config when the run has one), the identity harness (outside
+this repository) merges `[chunks] molecules = N` into each case's `-c` file,
+and the benchmark gate wrapper merges it into the run's config (or adds a
+small config of its own). `--memory-limit` stays the CLI control of the chunk budget; the config
 key sets the core cap directly when a test needs many chunks.
 
 ## Coverage
