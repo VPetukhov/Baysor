@@ -41,7 +41,7 @@ Tissue mask: 3x3 local count >= 6 (0.167 molecules/um^2, equivalent distance 6.5
 Chunk plan (dry run, written nowhere): 1 chunk for 129,786 molecules in 1 tissue section (core 129,786-129,786 molecules, halo 0%, largest chunk 129,786 molecules)
 Prior cells: 579; geometric seams cross 0; snapped whole 579; left with the geometric rule: 0 too large (0 box, 0 molecules), 0 crossing sections, 0 no stored molecules, 0 no chunk; 61,181 unassigned molecules keep the geometric rule.
 chunk  section  core molecules  halo molecules  initial cells  predicted peak  binding stage
- 1  1  129,786  0  3,748  131 MiB  seg write
+ 1  1  129,786  0  3,748  165 MiB  finalisation (2D)
 Section-wide stages (chunk peak aside): store 101 MiB; stitch 92.3 MiB; cell stats 117 MiB; count matrices 122 MiB; molecule table 109 MiB; polygons 117 MiB; quantiles 140 MiB; noise fit 118 MiB; confidence 107 MiB; MRF fit 125 MiB; NCV fit 200 MiB; NCV calibration 111 MiB; NCV colours 113 MiB (binding: NCV fit).
 Chunk scratch: about 36.3 MiB for 1 chunk file(s): ...
 Predicted peak RSS   200 MiB   (binding stage: NCV fit)
@@ -123,7 +123,7 @@ predicted initial cells):
 | NCV averaging (`--ncv-method fast`) | 102.2 MiB | 174 B | 785 B | fast colours |
 | NCV projection (`--ncv-method full`) | 157.3 MiB | 166 B | – | full colours |
 | `.seg` write | 113.6 MiB | 139 B | 66 B | always |
-| finalisation (2D: cell stats, counts, polygons of one chunk) | 120 MiB | 370 B | – | always |
+| finalisation (2D: cell stats, counts, polygons of one chunk) | 120 MiB | 320 B | 1.6 kB, at most 0.1 cells per row | always |
 | finalisation (3D, with the per-z-layer polygons) | 120 MiB | 375 B | 8 kB, at most 0.075 cells per row | 3D |
 
 **Once-per-section stages** (evaluated once per section; the largest chunk's rows
@@ -194,11 +194,14 @@ the joined ones, and the worker threads' allocator arenas keep about a quarter
 of that peak. The rows are fitted on the traced finalisation of the memory
 ladder (130 k-4.4 M rows, 2D and 3D, with and without a prior) and of the
 whole-slide runs (whole_cosmx_colon_r1000, whole_cosmx_lung_nsclc,
-whole_xenium_ovarian_prime5k). In 3D the polygons grow with the cells, but a
-small `-m` plans more initial cells than the run ends with, so at most 0.075
-cells per row are charged. Small, densely packed cells cost more per row than
-the 2D row: the whole HybISS lung (about 22 molecules per final cell) peaked
-in the finalisation at about 1.3 times its prediction.
+whole_xenium_ovarian_prime5k, whole_hybiss_lung). The polygons grow with the
+cells, but a small `-m` plans more initial cells than the run ends with, so at
+most 0.1 (2D) and 0.075 (3D) cells per row are charged. The per-row cost
+depends on the data more than the rows and cells tell: small, densely packed
+cells (the HybISS lung, about 22 molecules per final cell) cost about 465 B
+per row, large ones (the CosMx lung, about 176) about 300 B, with the same
+initial cells per row. The 2D row is fitted so that the dense case is not
+under-predicted, and over-predicts the sparse one by up to about 1.5 times.
 
 The row cap for `--memory-limit` uses the per-chunk stage rows:
 the row-cap helper in `include/baysor/chunked/chunks.h` finds the largest

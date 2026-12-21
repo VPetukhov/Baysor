@@ -220,9 +220,11 @@ TEST(ChunkCli, AMemoryLimitAboveTheMinimumCutsTheSectionAndRuns) {
         chunk_min_memory_limit_for_section(kRows, 0.4, 2, 4, 0, inputs);
     ASSERT_NE(need.stage, nullptr);
     // The binding stage's row cap lands below the 400,400 rows, so the plan
-    // cuts the section while every chunk's peak still fits the limit.
+    // cuts the section while every chunk's peak still fits the limit. The
+    // margin (32,000 rows) also covers the halo of the smallest chunk the
+    // planner may make, which the exact minimum of the run includes.
     const std::int64_t limit = need.bytes +
-        static_cast<std::int64_t>(3 * 4000 * need.row_bytes);
+        static_cast<std::int64_t>(8 * 4000 * need.row_bytes);
     const std::string out = tmp.file("out");
     const auto r = run_cli(tmp, "run '" + f + "' -m 5 -s 6 --iters 5 -t 1 --skip-ncv-color"
                                    " --memory-limit " + std::to_string(limit) + "B"

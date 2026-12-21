@@ -591,9 +591,10 @@ TEST(ChunkMemoryModel, WholeSlideTermsChargePriorTablesAndEmResidency) {
 
 // M2: the finalisation of a one-chunk section traces the compact partition
 // polygons (the default style since 805c3838), which the old finalisation row
-// (fitted on the legacy per-cell hulls) under-predicted by up to 2x. The three
-// one-chunk rows of the memory ladder that peak in the finalisation, with
-// their dry-run inputs and the peak RSS /usr/bin/time measured
+// (fitted on the legacy per-cell hulls) under-predicted by up to 2x. Three
+// one-chunk rows of the memory ladder and the HybISS slide's largest section,
+// which peak in the finalisation, with their dry-run inputs and the peak RSS
+// /usr/bin/time measured
 // (notes/code-review/dev-2026-12-20/waveF/report-M2.md), are predicted within
 // the ladder's band, and the finalisation binds.
 TEST(ChunkMemoryModel, OneChunkFinalisationOfTheCompactPolygonsIsPredictedWithinTheLadderBand) {
@@ -613,6 +614,9 @@ TEST(ChunkMemoryModel, OneChunkFinalisationOfTheCompactPolygonsIsPredictedWithin
          "finalisation (2D)"},
         {"prime5k2m", 2, 4'840, 1'998'370, 71'157.0 / 1'998'370.0, 11'009, 843'016,
          "finalisation (2D)"},
+        // The largest section of the whole HybISS lung: small, densely packed
+        // cells without a prior, the costliest polygons per row of the ladder.
+        {"hybiss section 1", 2, 161, 832'679, 0.1, 0, 556'604, "finalisation (2D)"},
     };
     for (const Row& r : rows) {
         ChunkPlan plan;

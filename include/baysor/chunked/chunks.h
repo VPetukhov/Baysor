@@ -180,7 +180,7 @@ struct ChunkStageModel {
     bool cells_are_prior_labels = false;
     /// True when the stage's `rows` are the report's sample rows.
     bool rows_are_report_sample = false;
-    /// The most cells per row the per-cell term charges (0: no cap). The 3D
+    /// The most cells per row the per-cell term charges (0: no cap). The
     /// finalisation's polygons grow with the cells a chunk ends with, and a
     /// small --min-molecules-per-cell plans more initial cells than that.
     double cap_cells_per_row = 0.0;
@@ -220,7 +220,7 @@ inline constexpr std::array<ChunkStageModel, 8> kChunkStageModels = {{
     {"ncv average", 102.1594 * kChunkModelMiB, 174.279, 785.3381, 0.0000, 0, ChunkStageGate::NcvFast, 0, false, 0.000, 0.0 * kChunkModelMiB, 0.000, 0.0, 0.0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, ChunkStageRole::PerChunk, false, false},
     {"NCV projection", 157.3256 * kChunkModelMiB, 166.277, 0.0000, 0.0000, 0, ChunkStageGate::NcvFull, 0, false, 0.000, 0.0 * kChunkModelMiB, 0.000, 0.0, 0.0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, ChunkStageRole::PerChunk, false, false},
     {"seg write", 113.5647 * kChunkModelMiB, 138.720, 66.2960, 0.0000, 0, ChunkStageGate::Always, 0, false, 0.000, 0.0 * kChunkModelMiB, 0.000, 0.0, 0.0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, ChunkStageRole::PerChunk, false, false},
-    {"finalisation (2D)", 120.0000 * kChunkModelMiB, 370.000, 0.0000, 0.0000, 2, ChunkStageGate::Always, 0, false, 0.000, 0.0 * kChunkModelMiB, 0.000, 0.0, 0.0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, ChunkStageRole::PerChunk, false, false},
+    {"finalisation (2D)", 120.0000 * kChunkModelMiB, 320.000, 1600.0000, 0.0000, 2, ChunkStageGate::Always, 0, false, 0.000, 0.0 * kChunkModelMiB, 0.000, 0.0, 0.0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, ChunkStageRole::PerChunk, false, false, 0.1},
     {"finalisation (3D)", 120.0000 * kChunkModelMiB, 375.000, 8000.0000, 0.0000, 3, ChunkStageGate::Always, 0, false, 0.000, 0.0 * kChunkModelMiB, 0.000, 0.0, 0.0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, ChunkStageRole::PerChunk, false, false, 0.075},
 }};
 inline constexpr std::array<ChunkStageModel, 18> kSectionWideStageModels = {{
