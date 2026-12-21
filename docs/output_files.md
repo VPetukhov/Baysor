@@ -405,7 +405,7 @@ holds one chunk) has no `chunks` block and no plan notes.
   "bin_um":16.0, "halo_um":20.3,
   "halo_bins":3, "margin_bins":6, "n_chunks":78,
   "largest_chunk_molecules":15200000,
-  "map":{"base_bin":16.0,"bin":16.0,"origin":[416,2],"shape":[442,754],
+  "map":{"base_bin":16.0,"origin":[416,2],"shape":[442,754],
          "n_chunks":78,"labels_rle":[1,123,"..."]},
   "sections":[{"id":1,"chunks":[{"id":1,"local_id":1,"core_molecules":13900000,
     "core_bins":380,"halo_molecules":900000,"halo_bins":60,

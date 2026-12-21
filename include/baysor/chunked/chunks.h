@@ -627,7 +627,6 @@ public:
     int n_chunks = 0;
     std::vector<std::int32_t> labels;  ///< row-major, x fastest
 
-    double bin_size() const { return base_bin; }
     /// Chunk of a molecule at (x, y): 1..n_chunks, 0 when the map is empty.
     int chunk_of(double x, double y) const;
     std::string to_json() const;

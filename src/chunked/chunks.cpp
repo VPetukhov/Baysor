@@ -157,7 +157,6 @@ nlohmann::ordered_json labels_rle(const std::vector<std::int32_t>& labels) {
 nlohmann::ordered_json chunk_map_json(const ChunkMap& m) {
     return nlohmann::ordered_json{
         {"base_bin", m.base_bin},
-        {"bin", m.bin_size()},
         {"origin", {m.origin_x, m.origin_y}},
         {"shape", {m.nx, m.ny}},
         {"n_chunks", m.n_chunks},
