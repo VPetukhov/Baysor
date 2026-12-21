@@ -882,13 +882,7 @@ bool section_options_are_default(const SectionOptions& opts) {
 
 void save_params_toml(const RunOptions& opts, const std::string& cli_cmd,
                       const std::string& path) {
-    const std::string text = params_toml_string(opts, cli_cmd);
-    write_file_atomically(path, [&](const std::string& tmp) {
-        std::ofstream f(tmp);
-        if (!f) throw std::runtime_error("save_params_toml: cannot open " + tmp);
-        f << text;
-        close_checked(f, tmp);
-    });
+    write_text_file_atomically(path, params_toml_string(opts, cli_cmd));
 }
 
 } // namespace baysor

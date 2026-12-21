@@ -290,15 +290,12 @@ std::string shell_quote(const std::string& arg) {
     return out + "'";
 }
 
-void fill_and_check_section_options(const RunOptions& opts) {
+void check_run_options(const RunOptions& opts) {
     if (opts.sections.independent &&
         (!std::isfinite(opts.sections.gap) || opts.sections.gap <= 0)) {
         throw std::invalid_argument(
             "[sections] gap must be a positive number.");
     }
-}
-
-void fill_and_check_chunk_options(const RunOptions& opts) {
     const ChunkModelInputs model_inputs = chunk_model_inputs(opts, 0, 0, false);
     const ChunkMinMemoryLimit minimum = chunk_min_memory_limit(1, 0.0, 0, 0, &model_inputs);
     if (minimum.stage != nullptr && opts.chunks.memory_limit < minimum.bytes) {

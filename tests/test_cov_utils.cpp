@@ -560,7 +560,7 @@ TEST(Cov1Utils_Options, SaveParamsTomlRoundtripAndError) {
 
     // Error path: unwritable destination.
     EXPECT_THROW_MSG(baysor::save_params_toml(opts, "cmd", dir.file("no_such_dir/params.toml")),
-                     std::runtime_error, "save_params_toml: cannot open");
+                     std::runtime_error, "cannot open");
 }
 
 // ============================================================================

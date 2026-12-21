@@ -131,13 +131,11 @@ std::function<std::string(const std::string&)> checked_value(Parse parse) {
     };
 }
 
-/// The chunk options after the CLI's own overrides: --memory-limit against the
-/// smallest workable limit, [chunks] molecules and [chunks] halo.
-/// Throws std::invalid_argument with the message of the failed check.
-void fill_and_check_chunk_options(const RunOptions& opts);
-
-/// The section options: `[sections] gap` must be a positive number.
-void fill_and_check_section_options(const RunOptions& opts);
+/// Check the run options after the CLI's own overrides: `[sections] gap` must
+/// be a positive number, and --memory-limit against the smallest workable
+/// limit, `[chunks] molecules` and `[chunks] halo`. Throws
+/// std::invalid_argument with the message of the failed check.
+void check_run_options(const RunOptions& opts);
 
 /// `baysor run`: the automatic crop, the tissue-section detection, the chunk plan
 /// and the chunked run.

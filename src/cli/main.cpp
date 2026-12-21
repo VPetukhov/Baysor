@@ -491,14 +491,7 @@ CLI::Option* add_ncv_method_option(CLI::App* sub, RunOptions& opts) {
     return sub->add_option("--ncv-method", opts.plotting.ncv_method,
         "NCV colours: fast (gene colours averaged over the molecule graph), full "
         "(per-molecule NCVs and a molecule UMAP) or no (no colours) (default: fast)")
-        ->check([](const std::string& value) {
-            try {
-                check_ncv_method(value);
-                return std::string();
-            } catch (const std::exception& e) {
-                return std::string(e.what());
-            }
-        });
+        ->check(checked_value(check_ncv_method));
 }
 
 // The molecule-input options of run, preview and segfree: one block with the
@@ -644,15 +637,10 @@ void register_subcommands(CLI::App& app, CliArgs& args, RunOptions& opts, bool h
         "'auto:N' sets cap N; a number N runs exactly N iterations "
         "(--iters 500 reproduces the previous default)")
         ->type_name("N|auto[:N]")
-        ->check([](const std::string& v) {
-            try {
-                SegmentationOptions probe;
-                parse_iters_spec(v, probe);
-                return std::string();
-            } catch (const std::exception& e) {
-                return std::string(e.what());
-            }
-        });
+        ->check(checked_value([](const std::string& v) {
+            SegmentationOptions probe;
+            parse_iters_spec(v, probe);
+        }));
     opts_run->add_option("--n-cells-init", opts.segmentation.n_cells_init,
         "Initial number of cells (default: auto)");
     args.unassigned_label_opt = opts_run->add_option("--unassigned-prior-label", opts.prior.unassigned_label,
@@ -817,11 +805,10 @@ int dispatch_run(CliArgs& args, RunOptions& opts, const PlatformPreset& preset, 
     if (!apply_image_cli(args, opts)) return 1;
     std::vector<std::string> platform_notes;
     if (has_platform) platform_notes = platform_notes_for(preset, opts, args.image_origin, true, args.run_plot);
-    fill_and_check_section_options(opts);
     if (!args.run_memory_limit.empty()) {
         opts.chunks.memory_limit = parse_memory_size(args.run_memory_limit, "--memory-limit");
     }
-    fill_and_check_chunk_options(opts);
+    check_run_options(opts);
     if (!args.run_prior_seg.empty()) apply_prior_input_spec(opts.prior, args.run_prior_seg);
     if (opts.segmentation.scale > 0) opts.prior.estimate_scale_from_prior = false;
     if (opts.prior.type == PriorInputType::None && opts.segmentation.scale <= 0) {

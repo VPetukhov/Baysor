@@ -452,7 +452,7 @@ TEST(CliDryRun, RejectsAMemoryLimitBelowAChunkStageBase) {
     // The smallest workable limit comes from the chunk stage model, not a
     // restated number (TRUN-18): one byte below the model's minimum is refused.
     // The check in `run` uses the model's one-row minimum without the data's
-    // gene count (`fill_and_check_chunk_options`).
+    // gene count (`check_run_options`).
     const std::int64_t minimum = baysor::chunk_min_memory_limit().bytes;
     ASSERT_GT(minimum, 4096);
     const std::string limit = std::to_string(minimum - 1) + "B";
