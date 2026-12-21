@@ -706,6 +706,20 @@ std::string write_field_3d(const TempDir& tmp, const std::string& name, unsigned
     return tmp.file(name);
 }
 
+// DATA3-3 / OD-6: a 3D run reads the section's z extent from the store and
+// logs the documented scale/density check (before, the chunked caller never
+// set dz and the check silently returned).
+TEST(ChunkCli, ThreeDRunLogsTheScaleDensityCheck) {
+    TempDir tmp("chunk_3d_density");
+    const std::string f = write_two_blobs(tmp, "two3d.csv", 5, true);
+    const std::string out = tmp.file("out");
+    const auto r = run_cli(tmp, "run '" + f + "' -z z -m 20 -s 4 --iters 8 -t 1 "
+                                "--skip-ncv-color -o '" + out + "'");
+    ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
+    const std::string log = read_text_file(fs::path(out) / "segmentation_log.log");
+    EXPECT_NE(log.find("Scale/parameter check"), std::string::npos) << log;
+}
+
 TEST(ChunkCli, ThreeDChunksShareTheZLayersOfTheInMemory) {
     // CHUNKOUT-3: every chunk binned its own rows by its own z quantiles, so the 3D polygon file
     // of a chunked run had one set of layers per chunk (50 for 5 chunks, a monolith has 10).
