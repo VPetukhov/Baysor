@@ -150,18 +150,20 @@ and the section's halo rows are used where the stage streams the chunks):
 | NCV colour fit | 140.0 MiB + 34.0 MiB with a prior | 3.0 B | 184 B (capped at 10.1 M rows) | 72.6 B (capped at 668 k rows) | 293 B (capped at 197,742 cells) | 20.4 B x min(genes, 2500)² | colours on |
 | NCV calibration | 110.1 MiB | – | 10.4 B | – | – | – | fast colours |
 | NCV colours | 97.2 MiB | – | 32.7 B | – | – | 90.8 B x min(rows, 2,000,000) bounded Lab sample | fast colours |
-| graph clustering | – | 3.99 kB | – | – | – | 337 B x genes² (dense only, <= 3000 genes) | Louvain/Leiden |
+| graph clustering | – | 3.75 kB | – | – | – | – | Louvain/Leiden |
 
 `store` stores its tables per prior label; `--dry-run` charges it
 with the plan's prior-label count. Phase 1 also charges a run-wide 1 kB per
 prior label: the retained prior tables of a column or image prior stay resident
 when the first chunks are fitted (the whole-slide traces show 0.4-1.5 kB per
 label at the phase-1 floor). The large gene-panel terms apply only on the
-dense path (`genes <= 3000` for the MRF fit and graph clustering, and capped
+dense path (`genes <= 3000` for the MRF fit, and capped
 at 2,500 genes for the NCV fit), so a 17,533-gene panel does not grow
 quadratically; `-m 2000` is handled by the cell term and the same model. The
-graph-clustering stage is fitted to the two measured whole-section Louvain runs
-(130 k and 150 k molecules); it is the least constrained extrapolation above
+graph-clustering stage is fitted to four measured whole-section Louvain runs
+(125 k-150 k molecules, 262-17,533 genes: its peak does not grow with the
+panel since the Louvain graph borrows the level-0 adjacency); it is the least
+constrained extrapolation above
 that size, and `louvain`/`leiden` on a very large one-chunk section should be
 measured before relying on the number.
 
