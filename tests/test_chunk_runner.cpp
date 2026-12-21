@@ -575,11 +575,10 @@ TEST(ChunkRunner, ResumeRewritesReportSummariesWhenTheSampleStrideChanges) {
     EXPECT_LT(resumed.molecules.size(), first.molecules.size());
 }
 
-// The .seg format version at its boundary: this build reads its own file back
-// and refuses a file of the previous version (the cell table and the record
-// layout changed once, in wave B) instead of reading its bytes as the new
-// layout.
-TEST(ChunkRunner, TheSegFormatVersionIsChecked) {
+// The .seg header's truncation check: a file one byte short of its header's
+// size is refused as truncated instead of being read as a short record. The
+// format version itself is checked once, in ScratchFile.
+TEST(ChunkRunner, ASegFileOneByteShortIsTruncated) {
     PoolSizeGuard guard(1);
     TempDir dir("chunk_seg_version");
     const StoreFixture fixture = build_store(dir, 3, 60.0, /*single_chunk=*/true,
@@ -605,17 +604,4 @@ TEST(ChunkRunner, TheSegFormatVersionIsChecked) {
     }
     EXPECT_THROW_MSG(read_chunk_seg_meta(path), std::runtime_error,
                      "is truncated or has a size that does not match its header");
-
-    // A file of another build: refused with the one message.
-    {
-        std::string old = bytes;
-        const std::int32_t version = kScratchVersion + 1;
-        std::memcpy(old.data() + 12, &version, sizeof(version));
-        std::ofstream out(path, std::ios::binary | std::ios::trunc);
-        out.write(old.data(), static_cast<std::streamsize>(old.size()));
-    }
-    EXPECT_THROW_MSG(read_chunk_seg_meta(path), std::runtime_error,
-                     "was written by another build; run without --resume");
-    EXPECT_THROW_MSG(read_chunk_seg(path), std::runtime_error,
-                     "was written by another build; run without --resume");
 }
