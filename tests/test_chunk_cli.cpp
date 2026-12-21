@@ -706,6 +706,20 @@ std::string write_field_3d(const TempDir& tmp, const std::string& name, unsigned
     return tmp.file(name);
 }
 
+// DATA3-3 / OD-6: a 3D run reads the section's z extent from the store and
+// logs the documented scale/density check (before, the chunked caller never
+// set dz and the check silently returned).
+TEST(ChunkCli, ThreeDRunLogsTheScaleDensityCheck) {
+    TempDir tmp("chunk_3d_density");
+    const std::string f = write_two_blobs(tmp, "two3d.csv", 5, true);
+    const std::string out = tmp.file("out");
+    const auto r = run_cli(tmp, "run '" + f + "' -z z -m 20 -s 4 --iters 8 -t 1 "
+                                "--skip-ncv-color -o '" + out + "'");
+    ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
+    const std::string log = read_text_file(fs::path(out) / "segmentation_log.log");
+    EXPECT_NE(log.find("Scale/parameter check"), std::string::npos) << log;
+}
+
 TEST(ChunkCli, ThreeDChunksShareTheZLayersOfTheInMemory) {
     // CHUNKOUT-3: every chunk binned its own rows by its own z quantiles, so the 3D polygon file
     // of a chunked run had one set of layers per chunk (50 for 5 chunks, a monolith has 10).
@@ -1742,6 +1756,182 @@ TEST(ChunkCli, OneChunkSectionsHaveNoChunkLayer) {
     EXPECT_NE(log.find(" s, section "), std::string::npos) << log;
     EXPECT_EQ(log.find("matched group(s) hold two cells"), std::string::npos) << log;
     EXPECT_NE(log.find("Output files of 1 section(s) written in"), std::string::npos) << log;
+}
+
+
+/// OD-8 fixture: a normal tissue blob at x=0 and, optionally, a noisy section
+/// at x=240 whose positions hold 20 exact copies each, so every molecule's 10th
+/// neighbour distance is 0 and confidence is below 0.25 everywhere.
+std::string write_normal_and_noisy_sections(const TempDir& tmp, const std::string& name,
+                                            bool with_normal, bool with_noisy) {
+    std::ofstream f(tmp.path / name);
+    f.precision(10);
+    f << "x,y,gene\n";
+    if (with_normal) {
+        std::mt19937 rng(7);
+        std::normal_distribution<double> jitter(0.0, 2.5);
+        for (int cj = 0; cj < 10; ++cj) {
+            for (int ci = 0; ci < 10; ++ci) {
+                const int g0 = (ci + cj) % 2 == 0 ? 1 : 3;
+                for (int m = 0; m < 40; ++m) {
+                    f << ci * 12.0 + 6.0 + jitter(rng) << ','
+                      << cj * 12.0 + 6.0 + jitter(rng) << ",G" << g0 << "\n";
+                }
+            }
+        }
+    }
+    if (with_noisy) {
+        for (int cj = 0; cj < 10; ++cj) {
+            for (int ci = 0; ci < 10; ++ci) {
+                const int g0 = (ci + cj) % 2 == 0 ? 1 : 3;
+                for (int m = 0; m < 20; ++m) {
+                    f << 240.0 + ci * 12.0 + 6.0 << ',' << cj * 12.0 + 6.0
+                      << ",G" << g0 << "\n";
+                }
+            }
+        }
+    }
+    return tmp.file(name);
+}
+
+std::vector<std::vector<std::string>> parse_csv_rows(const std::string& path) {
+    std::vector<std::vector<std::string>> rows;
+    for (const std::string& line : lines_of(read_text_file(path))) {
+        if (line.empty()) continue;
+        std::vector<std::string> fields;
+        std::size_t begin = 0;
+        for (;;) {
+            const std::size_t comma = line.find(',', begin);
+            if (comma == std::string::npos) {
+                fields.push_back(line.substr(begin));
+                break;
+            }
+            fields.push_back(line.substr(begin, comma - begin));
+            begin = comma + 1;
+        }
+        rows.push_back(std::move(fields));
+    }
+    return rows;
+}
+
+// OD-8: one section with no molecule at confidence >= 0.25 is skipped with a
+// warning naming it, and its molecules stay noise in every output; the normal
+// section's molecules and cells are those of a run without the noisy section.
+// Both a one-chunk section and a cut section are covered.
+TEST(ChunkCli, OD8SkippedSectionAmongNormalSectionsOneChunkAndCut) {
+    TempDir tmp("od8_skip_section");
+    const std::string normal = write_normal_and_noisy_sections(tmp, "normal.csv", true, false);
+    const std::string both = write_normal_and_noisy_sections(tmp, "both.csv", true, true);
+    const std::string one_chunk = tmp.write("one_chunk.toml", "[sections]\ngap = 50\n");
+    const std::string cut = tmp.write("cut.toml",
+                                      "[sections]\ngap = 50\n[chunks]\nmolecules = 1500\n");
+    const std::string base_opts =
+        " -m 5 -s 6 --iters 8 -t 1 --skip-ncv-color --n-clusters 2 -c '";
+    for (const std::string& cfg : {one_chunk, cut}) {
+        SCOPED_TRACE(cfg);
+        const std::string out_both = tmp.file("out_both_" + std::to_string(cfg.size()));
+        const auto r = run_cli(tmp, "run '" + both + "'" + base_opts + cfg + "' -o '" + out_both + "'");
+        ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
+        const std::string log = r.out + r.err;
+        EXPECT_NE(log.find("Section 2: skipped; no molecule has a confidence of at least 0.25"),
+                  std::string::npos) << log;
+        const fs::path o(out_both);
+        const auto info = nlohmann::json::parse(read_text_file(o / "run_info.json"));
+        ASSERT_TRUE(info.contains("sections")) << info.dump();
+        const auto& list = info["sections"]["list"];
+        ASSERT_EQ(list.size(), 2u);
+        EXPECT_EQ(list[0]["status"], "complete") << list[0].dump();
+        EXPECT_GT(list[0]["cells"].get<int>(), 0) << list[0].dump();
+        EXPECT_EQ(list[1]["status"].get<std::string>().rfind("skipped:", 0), 0u) << list[1].dump();
+        EXPECT_EQ(list[1]["cells"].get<int>(), 0) << list[1].dump();
+        EXPECT_EQ(list[1]["molecules"].get<std::int64_t>(), 2000) << list[1].dump();
+
+        const auto rows = parse_csv_rows((o / "segmentation.csv").string());
+        ASSERT_FALSE(rows.empty());
+        const auto header = rows.front();
+        auto col = [&](const std::string& name) -> std::size_t {
+            for (std::size_t k = 0; k < header.size(); ++k) if (header[k] == name) return k;
+            ADD_FAILURE() << "missing column " << name;
+            return 0;
+        };
+        const std::size_t cell_col = col("cell"), sec_col = col("section"),
+                          noise_col = col("is_noise");
+        std::int64_t n_normal = 0, n_noisy = 0, normal_assigned = 0, noisy_not_noise = 0;
+        for (std::size_t i = 1; i < rows.size(); ++i) {
+            const auto& row = rows[i];
+            ASSERT_GT(row.size(), noise_col);
+            if (row[sec_col] == "1") {
+                ++n_normal;
+                if (row[cell_col] != "0") ++normal_assigned;
+            } else if (row[sec_col] == "2") {
+                ++n_noisy;
+                if (row[cell_col] != "0" || row[noise_col] != "true") ++noisy_not_noise;
+            }
+        }
+        EXPECT_EQ(n_normal, 4000);
+        EXPECT_EQ(n_noisy, 2000);
+        EXPECT_GT(normal_assigned, 0);
+        EXPECT_EQ(noisy_not_noise, 0);
+
+        if (cfg == one_chunk) {
+            // The normal section equals a run of the normal input alone.
+            const std::string out_normal = tmp.file("out_normal_one");
+            const auto rn = run_cli(tmp, "run '" + normal + "'" + base_opts + cfg +
+                                         "' -o '" + out_normal + "'");
+            ASSERT_EQ(rn.exit_code, 0) << rn.out << rn.err;
+            const auto single = parse_csv_rows((fs::path(out_normal) / "segmentation.csv").string());
+            ASSERT_FALSE(single.empty());
+            const auto sh = single.front();
+            auto scol = [&](const std::string& name) -> std::size_t {
+                for (std::size_t k = 0; k < sh.size(); ++k) if (sh[k] == name) return k;
+                ADD_FAILURE() << "missing single column " << name;
+                return 0;
+            };
+            ASSERT_EQ(single.size() - 1, 4000u);
+            for (const char* name : {"cell", "gene", "x", "y", "confidence", "cluster",
+                                     "is_noise"}) {
+                const std::size_t a = scol(name), b = col(name);
+                for (std::size_t i = 1; i < single.size(); ++i) {
+                    ASSERT_EQ(single[i][a], rows[i][b])
+                        << name << " row " << i - 1 << " differs";
+                }
+            }
+            const auto stats = parse_csv_rows((o / "segmentation_cell_stats.csv").string());
+            const auto single_stats =
+                parse_csv_rows((fs::path(out_normal) / "segmentation_cell_stats.csv").string());
+            ASSERT_EQ(stats.front().size(), single_stats.front().size() + 1);
+            EXPECT_EQ(stats.front().back(), "section");
+            for (std::size_t i = 0; i < single_stats.size(); ++i) {
+                for (std::size_t k = 0; k < single_stats.front().size(); ++k) {
+                    ASSERT_EQ(stats[i][k], single_stats[i][k])
+                        << "cell stats row " << i << " column " << single_stats.front()[k];
+                }
+            }
+        }
+    }
+}
+
+// OD-8: an input where every section has no molecule at confidence >= 0.25
+// stops with a clear input error (exit 1) and writes no outputs, for the
+// one-chunk and the cut-section paths.
+TEST(ChunkCli, OD8AllNoiseInputStopsWithInputError) {
+    TempDir tmp("od8_all_noise");
+    const std::string noisy = write_normal_and_noisy_sections(tmp, "noisy.csv", false, true);
+    const std::string one_chunk = tmp.write("one_chunk.toml", "[sections]\ngap = 50\n");
+    const std::string cut = tmp.write("cut.toml",
+                                      "[sections]\ngap = 50\n[chunks]\nmolecules = 500\n");
+    for (const std::string& cfg : {one_chunk, cut}) {
+        SCOPED_TRACE(cfg);
+        const std::string out = tmp.file("out_" + std::to_string(cfg.size()));
+        const auto r = run_cli(tmp, "run '" + noisy + "' -m 5 -s 6 --iters 5 -t 1 "
+                                     "--skip-ncv-color -c '" + cfg + "' -o '" + out + "'");
+        EXPECT_EQ(r.exit_code, 1) << r.out << r.err;
+        const std::string text = r.all();
+        EXPECT_NE(text.find("Every tissue section has no molecule with a confidence of at "
+                            "least 0.25"), std::string::npos) << text;
+        EXPECT_NE(text.find("nothing to segment"), std::string::npos) << text;
+        EXPECT_FALSE(fs::exists(fs::path(out) / "segmentation.csv"));
+    }
 }
 
 }

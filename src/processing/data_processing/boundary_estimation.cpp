@@ -22,7 +22,6 @@
 #include <mutex>
 #include <limits>
 #include <memory>
-#include <numeric>
 #include <spdlog/spdlog.h>
 #include <sstream>
 #include <stdexcept>
@@ -109,14 +108,6 @@ Eigen::MatrixXd padded_bbox_polygon(Eigen::Vector2d lo, Eigen::Vector2d hi, doub
     poly << lo.x(), hi.x(), hi.x(), lo.x(),
             lo.y(), lo.y(), hi.y(), hi.y();
     return poly;
-}
-
-/// `offset_rel` times the mean nearest-neighbour distance of the rows: the
-/// padding of a cell's fallback polygon. Computed only when a cell needs it.
-double mean_nn_offset(const Eigen::MatrixXd& pos2d, double offset_rel) {
-    const std::vector<double> nn_dists = knn_kth_distances<NarrowMoleculeIndex>(pos2d, 2, 1);
-    return std::accumulate(nn_dists.begin(), nn_dists.end(), 0.0) /
-           static_cast<double>(pos2d.cols()) * offset_rel;
 }
 
 std::string format_double(double x) {
@@ -1615,15 +1606,16 @@ PolygonCollection build_partition_polygons(
     });
 
     // Cells whose molecules all share positions with other cells' molecules
-    // keep the padded bounding box, so every cell still gets a polygon.
-    double offset = -1.0;
+    // keep the padded bounding box, so every cell still gets a polygon. The
+    // padding is `offset_rel` times the median same-cell edge length the
+    // triangulation's gap limit is built from.
+    const double offset = offset_rel * edge_len;
     PolygonCollection polygons;
     polygons.reserve(max_label);
     for (int cid = 1; cid <= max_label; ++cid) {
         if (mids_per_cell[cid - 1].empty()) continue;
         Eigen::MatrixXd poly = std::move(polygons_by_cell[cid - 1]);
         if (poly.cols() < 3) {
-            if (offset < 0.0) offset = mean_nn_offset(pos2d, offset_rel);
             const Eigen::MatrixXd pts = subset_columns(pos2d, mids_per_cell[cid - 1]);
             poly = padded_bbox_polygon(pts.rowwise().minCoeff(), pts.rowwise().maxCoeff(),
                                        offset);

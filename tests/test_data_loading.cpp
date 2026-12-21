@@ -10,6 +10,7 @@
 #include <zlib.h>
 
 #include "baysor/data_loading/data.h"
+#include "baysor/data_loading/dataset_checks.h"
 #include "baysor/utils/general.h"
 #include "baysor/data_loading/prior_segmentation.h"
 #include "baysor/utils/options.h"
@@ -1658,6 +1659,35 @@ TEST(PriorInput, BoundaryLabelIdsAreExactAndNumberedDensely) {
     auto bad_prior = baysor::parse_prior_input_spec(bad);
     EXPECT_THROW_MSG(baysor_test::direct_load_prior_segmentation(data, bad_prior, 1), std::runtime_error,
                      "label_id value 'abc' is not an integer id");
+}
+
+
+// DATA3-3: the density half of warn_about_scale reads the z extent of 3D data.
+TEST(DatasetChecks, ScaleDensityCheckUsesTheZExtent) {
+    auto sink = std::make_shared<baysor_test::CapturingSink>();
+    baysor_test::LoggerGuard guard(sink);
+    baysor::MoleculeExtent extent;
+    extent.is_3d = true;
+    extent.dx = 100.0;
+    extent.dy = 100.0;
+    extent.dz = 100.0;
+    // 1000 molecules in 10^6 units^3 with scale 10: about 4.2 molecules per cell,
+    // below half of -m 50.
+    baysor::warn_about_scale(/*scale=*/10.0, /*median_signal_nn=*/10.0, /*n_molecules=*/1000,
+                             extent, /*min_molecules_per_cell=*/50);
+    EXPECT_NE(sink->data().find("Scale/parameter check"), std::string::npos) << sink->data();
+    EXPECT_NE(sink->data().find("molecules per cell"), std::string::npos) << sink->data();
+    sink->clear();
+    // Without a z extent the 3D density is unknown and the check stays silent.
+    extent.dz = 0.0;
+    baysor::warn_about_scale(10.0, 10.0, 1000, extent, 50);
+    EXPECT_EQ(sink->data().find("Scale/parameter check"), std::string::npos) << sink->data();
+    // 2D uses the area.
+    extent.is_3d = false;
+    extent.dx = 20.0;
+    extent.dy = 20.0;
+    baysor::warn_about_scale(20.0, 20.0, 1000, extent, 50);
+    EXPECT_NE(sink->data().find("Scale/parameter check"), std::string::npos) << sink->data();
 }
 
 }  // namespace

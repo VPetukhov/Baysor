@@ -78,11 +78,11 @@ KNOWN_IDENTIFIERS = {
     "avg_confidence", "avg_assignment_confidence", "n_transcripts",
     "n_vertices",
     # fields of sections.json (output_files.md)
-    "tissue_bbox", "molecule_bbox", "close_pairs", "dense_sections", "dense_threshold",
+    "tissue_bbox", "molecule_bbox", "close_pairs", "dense_regions", "dense_threshold",
     "reference_count", "tissue_threshold", "label_position",
     # the mask block of sections.json
     "local_count_cut", "rho_cut", "signal_mean_um", "dropped_fraction",
-    "demoted_sections", "demoted_molecules",
+    "demoted_regions", "demoted_molecules",
     # fields of the sections block of run_info.json
     "cell_offset", "max_cell_label",
     # fields of the global-params JSON (output_files.md)

@@ -306,12 +306,12 @@ std::int64_t report_sample_row_budget(double memory_limit_bytes, std::int64_t ce
 /// The report sample stride for a plan whose sections hold `cells` initial cells:
 /// the report stage's model (its fixed block, its measured per-sample-row cost
 /// and its per-cell cost) against the memory limit. The stride is the number of
-/// rows one sample row stands for. Multi-section and multi-chunk plans cap the
-/// sample at kReportSampleCap; with `one_section_one_chunk` that cap does not
-/// apply and only the report model's budget decides.
+/// rows one sample row stands for. Every plan, one chunk or many, one section or
+/// many, follows the same rule: the report keeps every molecule unless the
+/// report model's budget against the limit requires sampling, with a 500,000
+/// sample-row floor.
 std::int64_t report_sample_stride_for(double memory_limit, std::int64_t core_molecules,
-                                      std::int64_t cells, std::int64_t n_genes = 0,
-                                      bool one_section_one_chunk = false);
+                                      std::int64_t cells, std::int64_t n_genes = 0);
 // ============================================================================
 // The EM loops' residency: the fill rule
 // ============================================================================
@@ -627,7 +627,6 @@ public:
     int n_chunks = 0;
     std::vector<std::int32_t> labels;  ///< row-major, x fastest
 
-    double bin_size() const { return base_bin; }
     /// Chunk of a molecule at (x, y): 1..n_chunks, 0 when the map is empty.
     int chunk_of(double x, double y) const;
     std::string to_json() const;

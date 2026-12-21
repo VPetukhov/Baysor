@@ -20,7 +20,10 @@ baysor run -m 50 -s 4.3 --dry-run molecules.parquet :prior
 
 The output starts with the post-filter counts and options and the memory the
 machine has available, then the tissue sections, the chunk plan and the predicted
-peak RSS from the one memory model:
+peak RSS from the one memory model. For the legacy Loom count matrix it also
+prints the predicted dense float32 size (`Loom output`, matrix plus the expected
+layer when it is on) and warns above about 50 GiB, naming `--output-style
+parquet` (the sparse 10x HDF5 matrix) as the alternative:
 
 ```
 Dry run: estimating resources, no segmentation is performed.
@@ -754,8 +757,9 @@ chunks.
   run of that section.
 - **Measuring.** `BAYSOR_CHUNK_MEM_TRACE=1` makes a chunked run log the peak
   RSS of every stage (`Memory stage '<stage>' ...`) and its own true run peak
-  in `run_info.json`; each stage resets the process's high-water mark, so
-  without the trace `/usr/bin/time` is exact.
+  in `run_info.json`; each stage resets the kernel's high-water mark (`VmHWM`,
+  `/proc/self/clear_refs`), so `/usr/bin/time` peaks of traced runs are wrong
+  (too low). Measure `/usr/bin/time` peaks without the trace.
 
 `--dry-run` prints the plan of the run that will execute: per chunk the
 predicted initial cells, the predicted peak and the stage that binds it, the
@@ -811,9 +815,9 @@ are computed per section and cannot be compared across sections.
   per-section `section.json` or `report.html`, or per-section `run_info.json`;
   the top-level files are the only outputs.
 - **One report, from a sample.** With `-p`, `report.html` covers the whole run:
-  its *Split run* section shows the sections, chunks and shared parameters. A
-  multi-section run can sample the report molecules (one in K when the run
-  exceeds the report memory cap).
+  its *Split run* section shows the sections, chunks and shared parameters. Any
+  run samples the report molecules (one in K) only when the report memory model
+  requires it; one section or many, one chunk or many follow the same rule.
 - **Scratch space of about the input size.** Every multi-section run writes the
   chunk store plus the fits, stitch and finalisation scratch under
   `<output>/chunks` (or `--chunk-scratch`), about as large as the input rows,

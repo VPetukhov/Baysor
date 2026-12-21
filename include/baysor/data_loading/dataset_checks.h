@@ -57,14 +57,12 @@ void log_prior_diagnostics(PriorInputType type, const PriorFigures& figures,
 bool check_prior_coverage(const PriorFigures& figures, double scale, bool ignore_input_errors);
 
 /// The extent of a run's molecules, the box the scale/parameter check reads.
-/// `known == false` (or an empty dimension) skips that check: the chunked path
-/// has the plan's 2D territory boxes and nothing for z.
+/// An empty dimension skips that check.
 struct MoleculeExtent {
     double dx = 0;
     double dy = 0;
     double dz = 0;  ///< 0 for 2D data and for a 3D run without an extent
     bool is_3d = false;
-    bool known = true;
 };
 
 /// The scale/unit and scale/parameter warnings of docs/run.md: the scale

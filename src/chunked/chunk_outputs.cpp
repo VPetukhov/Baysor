@@ -412,11 +412,7 @@ FinalChunkStats finalize_one_chunk(const std::string& dir, const ChunkStoreChunk
     }
     const int m = static_cast<int>(kept_local.size());
     out->n_kept = m;
-    if (m == 0) {
-        throw std::runtime_error("chunk finalize: chunk " + std::to_string(chunk.id) +
-                                 " keeps no cell");
-    }
-    const std::int32_t g_last = g_first + m - 1;
+    const std::int32_t g_last = m > 0 ? g_first + m - 1 : 0;
 
     std::vector<std::vector<NarrowMoleculeIndex>> ids_by_cell(static_cast<std::size_t>(m));
     std::vector<double> ac(fin.size(), 0.0);
@@ -426,7 +422,7 @@ FinalChunkStats finalize_one_chunk(const std::string& dir, const ChunkStoreChunk
         ac[i] = seg.molecules[i].assignment_confidence;
         mol_cluster[i] = has_mol_cluster ? seg.molecules[i].cluster : 0;
         const std::int32_t g = fin[i];
-        if (g >= g_first && g <= g_last) {
+        if (m > 0 && g >= g_first && g <= g_last) {
             ids_by_cell[static_cast<std::size_t>(g - g_first)].push_back(
                 static_cast<NarrowMoleculeIndex>(i));
         }
@@ -451,10 +447,13 @@ FinalChunkStats finalize_one_chunk(const std::string& dir, const ChunkStoreChunk
             has_lifespan ? static_cast<int>(std::llround(cell.lifespan)) : 0;
     }
     t_rows = timer.step();
-    std::vector<CellStatsRow> rows = compute_cell_stats_rows(
-        data, ids_by_cell, &ac, mol_cluster,
-        has_cell_cluster ? cluster_per_cell : std::vector<int>(),
-        has_lifespan ? lifespan : std::vector<int>());
+    std::vector<CellStatsRow> rows;
+    if (m > 0) {
+        rows = compute_cell_stats_rows(
+            data, ids_by_cell, &ac, mol_cluster,
+            has_cell_cluster ? cluster_per_cell : std::vector<int>(),
+            has_lifespan ? lifespan : std::vector<int>());
+    }
 
     // The cell fragment.
     std::vector<FinalCell> cells(static_cast<std::size_t>(m));
@@ -592,7 +591,10 @@ FinalChunkStats finalize_one_chunk(const std::string& dir, const ChunkStoreChunk
         if (g < g_first || g > g_last) g = 0;
     }
     const bool parquet = options.output_style == OutputStyle::Parquet;
-    if (parquet || options.polygon_format != PolygonFormat::None || options.plot) {
+    if (m == 0 && options.plot) {
+        write_chunk_outlines(chunk_outline_path(dir, chunk.id), PolygonCollection{});
+    }
+    if (m > 0 && (parquet || options.polygon_format != PolygonFormat::None || options.plot)) {
         if (n_chunks == 1 && !z_breaks.empty()) {
             spdlog::warn("Too many z values (more than {}). Binning z-stack into {} layers "
                          "for polygon estimation. Increase the [plotting] max_z_slices "

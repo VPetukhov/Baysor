@@ -116,6 +116,35 @@ MemoryBudget query_memory_budget() {
 // Formatting
 // ============================================================================
 
+std::int64_t loom_dense_bytes(std::int64_t n_genes, std::int64_t n_cells,
+                              bool expected_counts) {
+    const std::int64_t genes = std::max<std::int64_t>(n_genes, 0);
+    const std::int64_t cells = std::max<std::int64_t>(n_cells, 0);
+    const std::int64_t layers = expected_counts ? 2 : 1;
+    return genes * cells * 4 * layers;
+}
+
+std::string format_loom_dry_run(std::int64_t n_genes, std::int64_t n_cells,
+                                bool expected_counts) {
+    constexpr double kLoomWarningBytes = 50.0 * 1024.0 * 1024.0 * 1024.0;
+    const std::int64_t dense = loom_dense_bytes(n_genes, n_cells, expected_counts);
+    const int layers = expected_counts ? 2 : 1;
+    std::ostringstream out;
+    out << "Loom output          " << format_bytes(static_cast<double>(dense))
+        << " predicted dense float32 (" << format_count(std::max<std::int64_t>(n_cells, 0))
+        << " predicted cells x " << format_count(std::max<std::int64_t>(n_genes, 0))
+        << " genes x " << layers << (layers == 1 ? " layer" : " layers") << ")";
+    if (static_cast<double>(dense) > kLoomWarningBytes) {
+        out << ".\n";
+        out << "Warning: the predicted dense Loom output is above 50 GiB (float32, matrix"
+            << (expected_counts ? " + expected" : "") << "); the dense layout deflates both"
+            << " layers. Use --output-style parquet for the sparse 10x HDF5 matrix instead.\n";
+    } else {
+        out << ".\n";
+    }
+    return out.str();
+}
+
 std::string format_chunk_verdict(double peak_bytes, double limit_bytes,
                                  const MemoryBudget& budget) {
     const std::string label = "Chunk verdict        ";

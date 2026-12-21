@@ -157,7 +157,6 @@ nlohmann::ordered_json labels_rle(const std::vector<std::int32_t>& labels) {
 nlohmann::ordered_json chunk_map_json(const ChunkMap& m) {
     return nlohmann::ordered_json{
         {"base_bin", m.base_bin},
-        {"bin", m.bin_size()},
         {"origin", {m.origin_x, m.origin_y}},
         {"shape", {m.nx, m.ny}},
         {"n_chunks", m.n_chunks},
@@ -2426,21 +2425,16 @@ ChunkMinMemoryLimit chunk_min_memory_limit(std::int64_t min_rows, double cells_p
     return out;
 }
 
-/// The most sample rows the report keeps, whatever the limit.
-constexpr std::int64_t kReportSampleCap = 6'000'000;
-/// The least, so that a tight limit still reports the data (the cell and
-/// polygon parts are streamed and do not grow with the sample).
+/// The least report sample rows, so that a tight limit still reports the data
+/// (the cell and polygon parts are streamed and do not grow with the sample).
 constexpr std::int64_t kReportSampleFloor = 500'000;
 
 std::int64_t report_sample_stride_for(double memory_limit, std::int64_t core_molecules,
-                                      std::int64_t cells, std::int64_t n_genes,
-                                      bool one_section_one_chunk) {
+                                      std::int64_t cells, std::int64_t n_genes) {
     const std::int64_t budget = memory_limit > 0
-        ? report_sample_row_budget(memory_limit, cells, n_genes) : kReportSampleCap;
-    const std::int64_t model_rows = budget > 0 ? budget : 0;
-    const std::int64_t cap = std::max<std::int64_t>(
-        kReportSampleFloor,
-        one_section_one_chunk ? model_rows : std::min(kReportSampleCap, model_rows));
+        ? report_sample_row_budget(memory_limit, cells, n_genes)
+        : std::numeric_limits<std::int64_t>::max();
+    const std::int64_t cap = std::max<std::int64_t>(kReportSampleFloor, budget);
     return core_molecules <= cap ? 1 : (core_molecules + cap - 1) / cap;
 }
 
@@ -2449,10 +2443,9 @@ namespace {
 /// The report sample rows for a scope with `core` rows, `cells` cells and the
 /// run's memory limit: ceil(core / stride), with the run's one stride rule.
 std::int64_t report_sample_rows_for(double memory_limit_bytes, std::int64_t core,
-                                    std::int64_t cells, std::int64_t n_genes,
-                                    bool one_section_one_chunk) {
+                                    std::int64_t cells, std::int64_t n_genes) {
     const std::int64_t stride = report_sample_stride_for(
-        memory_limit_bytes, core, cells, n_genes, one_section_one_chunk);
+        memory_limit_bytes, core, cells, n_genes);
     return (core + stride - 1) / stride;
 }
 
@@ -2464,7 +2457,6 @@ struct PeakScope {
     std::int64_t chunks = 1;
     std::int64_t sample_rows = 0;
     std::int64_t prior_labels = -1;
-    bool one_section_one_chunk = true;
     /// The section's chunk row counts (core + halo), in the plan's order, for
     /// the EM fits' residency fill (empty for the global output scope).
     std::vector<std::int64_t> chunk_rows;
@@ -2630,9 +2622,8 @@ ChunkPlanPrediction predict_chunk_peaks(ChunkPlan& plan, const ChunkModelInputs&
         scope.halo_rows = section_halo;
         scope.chunks = section_chunks;
         scope.sample_rows = report_sample_rows_for(memory_limit_bytes, section_core, section_cells,
-                                                   inputs.n_genes, !multi_chunk);
+                                                   inputs.n_genes);
         scope.prior_labels = prior_labels;
-        scope.one_section_one_chunk = !multi_chunk && !multi_section;
         scope.chunk_rows = std::move(chunk_rows);
         scopes.push_back(std::move(scope));
     }
@@ -2675,10 +2666,8 @@ ChunkPlanPrediction predict_chunk_peaks(ChunkPlan& plan, const ChunkModelInputs&
     for (const auto& chunk : plan.chunks) total.halo_rows += chunk.halo_molecules;
     total.chunks = static_cast<std::int64_t>(plan.chunks.size());
     total.sample_rows = report_sample_rows_for(
-        memory_limit_bytes, total_core, total_cells, inputs.n_genes,
-        sections.size() == 1 && plan.chunks.size() == 1);
+        memory_limit_bytes, total_core, total_cells, inputs.n_genes);
     total.prior_labels = prior_labels;
-    total.one_section_one_chunk = sections.size() == 1 && plan.chunks.size() == 1;
     // Compute the global output stages only; the fit stages per section were
     // already evaluated above.
     ChunkPeakInfo global_outputs;
@@ -2743,7 +2732,7 @@ ChunkMinMemoryLimit chunk_min_memory_limit_for_section(
             std::int64_t stage_rows = rows;
             if (stage.rows_are_report_sample) {
                 stage_rows = report_sample_rows_for(static_cast<double>(limit), rows,
-                                                    section_cells, n_genes, !multi_chunk);
+                                                    section_cells, n_genes);
             }
             const std::int64_t stage_cells =
                 stage.cells_are_prior_labels ? labels : section_cells;
