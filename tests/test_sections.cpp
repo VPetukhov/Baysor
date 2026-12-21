@@ -1,4 +1,4 @@
-// Tests of the tissue-piece detection (data_loading/components.h): the
+// Tests of the section detection (data_loading/sections.h): the
 // density grid, the partition, its JSON form, the streaming pass over the
 // input, the options and the CLI diagnostics of `baysor run`.
 
@@ -34,7 +34,7 @@ using baysor_test::TempDir;
 
 constexpr double kPi = 3.14159265358979323846;
 
-/// Molecules with a piece id (0 = background noise).
+/// Molecules with a section id (0 = background noise).
 struct Points {
     std::vector<double> x, y, z;
     std::vector<int> section;
@@ -69,7 +69,7 @@ SectionDetection detect(const Points& pts, const SectionParams& params = Section
     return detect_sections(density_grid_from_points(pts.x, pts.y, params), nullptr, params);
 }
 
-/// Component of every point; checks that every piece maps to one component.
+/// Component of every point; checks that every section maps to one component.
 std::map<int, int> sections_of_points(const SectionDetection& det, const Points& pts) {
     std::map<int, int> comp_of_section;
     for (std::size_t k = 0; k < pts.x.size(); ++k) {
@@ -118,7 +118,7 @@ TEST(Sections, OneBlobIsOneSection) {
 }
 
 TEST(Sections, TwoBlobsAroundTheGapThreshold) {
-    // The threshold is applied to bin centres: pieces closer than
+    // The threshold is applied to bin centres: sections closer than
     // gap - sqrt(2) bins are always joined, farther than gap + sqrt(2) bins
     // always separated (16 µm bins, gap 150: 127 and 173).
     for (const auto& [gap, joined] : std::vector<std::pair<double, bool>>{
@@ -182,7 +182,7 @@ TEST(Sections, BackgroundNoiseDoesNotConnectSections) {
     Points pts;
     add_rect(pts, rng, 0, 0, 400, 400, kDensity, 1);
     add_rect(pts, rng, 700, 0, 1100, 400, kDensity, 2);
-    // Glass between and around the pieces: 1 % of the tissue density (2.6
+    // Glass between and around the sections: 1 % of the tissue density (2.6
     // molecules per 16 µm bin), over a field much larger than the tissue.
     add_rect(pts, rng, -500, -500, 1600, 900, 0.01 * kDensity, 0);
     const auto det = detect(pts);
@@ -195,7 +195,7 @@ TEST(Sections, BackgroundNoiseDoesNotConnectSections) {
     std::int64_t total = 0;
     for (const auto& c : det.sections) total += c.n_molecules;
     EXPECT_EQ(total, static_cast<std::int64_t>(pts.x.size()));
-    // Background molecules go to the nearest piece.
+    // Background molecules go to the nearest section.
     EXPECT_EQ(det.map.section_of(-400, 200), comps.at(1));
     EXPECT_EQ(det.map.section_of(1500, 200), comps.at(2));
     EXPECT_EQ(det.map.section_of(500, 200), comps.at(1));
@@ -206,7 +206,7 @@ TEST(Sections, DenseGlassNoiseStaysBackground) {
     // Glass at half the tissue threshold (1.25 % of the tissue density, the
     // threshold is 2.5 %; 1.6 molecules per bin against 4): single glass bins
     // reach the threshold by chance, but not with their neighbours, so the
-    // pieces stay apart.
+    // sections stay apart.
     std::mt19937 rng(5);
     Points pts;
     add_rect(pts, rng, 0, 0, 400, 400, kDensity, 1);
@@ -218,8 +218,8 @@ TEST(Sections, DenseGlassNoiseStaysBackground) {
 }
 
 TEST(Sections, DenseSectionsJoinedBySparseTissueAreNotSplit) {
-    // Two dense pieces 300 µm apart, with sparse tissue (5 % of their
-    // density) between them: one component, reported as two dense pieces.
+    // Two dense sections 300 µm apart, with sparse tissue (5 % of their
+    // density) between them: one component, reported as two dense sections.
     // The same gap filled with glass-level density (1 %) separates them.
     for (const auto& [between, joined] : std::vector<std::pair<double, bool>>{{0.05, true}, {0.01, false}}) {
         std::mt19937 rng(22);
@@ -248,7 +248,7 @@ TEST(Sections, DebrisIsAttachedToTheNearestSection) {
     Points pts;
     add_rect(pts, rng, 0, 0, 400, 400, kDensity, 1);
     add_rect(pts, rng, 1000, 0, 1400, 400, kDensity, 2);
-    // A dense speck of 20 x 20 µm, 250 µm from piece 1 and far from piece 2.
+    // A dense speck of 20 x 20 µm, 250 µm from section 1 and far from section 2.
     add_rect(pts, rng, 650, 100, 670, 120, 2 * kDensity, 3);
     const auto det = detect(pts);
     const auto comps = sections_of_points(det, pts);
@@ -261,11 +261,11 @@ TEST(Sections, DebrisIsAttachedToTheNearestSection) {
 }
 
 TEST(Sections, DebrisAcrossTheBorderGoesWholeToOneSection) {
-    // The reviewer's synthetic case: two pieces of 30,000 and 28,800 molecules
+    // The reviewer's synthetic case: two sections of 30,000 and 28,800 molecules
     // 1,000 units apart and a blob of 600 molecules (56 x 56 units) on the
-    // midline. The blob is debris (0.31 mm^2 < 10 % of the pieces' area) and
-    // sits across the border; its bins used to split between the pieces, now
-    // the whole piece takes the component of the bin closest to tissue.
+    // midline. The blob is debris (0.31 mm^2 < 10 % of the sections' area) and
+    // sits across the border; its bins used to split between the sections, now
+    // the whole section takes the component of the bin closest to tissue.
     std::mt19937 rng(26);
     Points pts;
     add_rect(pts, rng, 0, 0, 300, 200, kDensity, 1);        // 30,000 molecules
@@ -291,8 +291,8 @@ TEST(Sections, DebrisAcrossTheBorderGoesWholeToOneSection) {
 }
 
 TEST(Sections, DebrisIsDecidedByTissueArea) {
-    // Next to a 1 mm^2 piece, a 330 x 330 µm piece (0.109 mm^2, 5 % of the
-    // molecules) is a component of its own and a 200 x 200 µm piece
+    // Next to a 1 mm^2 section, a 330 x 330 µm section (0.109 mm^2, 5 % of the
+    // molecules) is a component of its own and a 200 x 200 µm section
     // (0.04 mm^2) is debris: the limit is min(0.2 mm^2, 10 % of the largest).
     std::mt19937 rng(21);
     Points pts;
@@ -306,15 +306,15 @@ TEST(Sections, DebrisIsDecidedByTissueArea) {
     EXPECT_NE(comps.at(2), comps.at(1));
     EXPECT_EQ(comps.at(3), comps.at(1));
     EXPECT_EQ(det.n_debris, 1);
-    // A smaller absolute limit keeps the 0.04 mm^2 piece.
+    // A smaller absolute limit keeps the 0.04 mm^2 section.
     SectionParams params;
     params.min_section_area = 3e4;
     EXPECT_EQ(detect(pts, params).map.n_sections, 3);
 }
 
 TEST(Sections, TinySectionsByMoleculesAreDebris) {
-    // A far piece of 0.109 mm^2 (enough area: 10 % of the largest) with
-    // 0.87 % of the molecules is attached to the large piece: a component
+    // A far section of 0.109 mm^2 (enough area: 10 % of the largest) with
+    // 0.87 % of the molecules is attached to the large section: a component
     // needs 1 % of the molecules (or 50,000).
     std::mt19937 rng(23);
     Points pts;
@@ -332,7 +332,7 @@ TEST(Sections, TinySectionsByMoleculesAreDebris) {
     SectionParams floor;
     floor.min_section_molecules = 3000;
     EXPECT_EQ(detect(pts, floor).map.n_sections, 2);
-    // Pieces that are all below the share (many small cores): the largest
+    // Sections that are all below the share (many small cores): the largest
     // one is still a component, the others join it.
     SectionParams strict;
     strict.min_section_molecule_fraction = 0.99;
@@ -394,13 +394,13 @@ TEST(Sections, HolesInsideASectionDoNotMatter) {
         const auto det = detect(pts);
         EXPECT_EQ(det.map.n_sections, 1) << "hole " << hole;
         EXPECT_EQ(sections_of_points(det, pts).size(), 1u);
-        // A point in the hole belongs to the piece.
+        // A point in the hole belongs to the section.
         EXPECT_EQ(det.map.section_of(c, c), 1);
     }
 }
 
 TEST(Sections, CShapeAroundAnotherSectionGivesTwoSections) {
-    // A C-shaped piece (an annulus with an opening) whose bounding box holds
+    // A C-shaped section (an annulus with an opening) whose bounding box holds
     // a disc that does not touch it: the gap between them is 200 µm.
     std::mt19937 rng(8);
     Points pts;
@@ -422,14 +422,14 @@ TEST(Sections, CShapeAroundAnotherSectionGivesTwoSections) {
     const auto& a = det.sections[0];
     const auto& b = det.sections[1];
     EXPECT_TRUE(a.box.intersects(b.box));
-    // The ring around the inner piece: background in the gap goes to the
-    // nearer piece.
+    // The ring around the inner section: background in the gap goes to the
+    // nearer section.
     EXPECT_EQ(det.map.section_of(cx + 380, cy - 200), comps.at(1));
     EXPECT_EQ(det.map.section_of(cx, cy), comps.at(2));
 }
 
 TEST(Sections, SparseTissueIsStillTissue) {
-    // A tenth of the typical density with no glass: one piece per blob.
+    // A tenth of the typical density with no glass: one section per blob.
     std::mt19937 rng(9);
     Points pts;
     add_rect(pts, rng, 0, 0, 500, 500, 0.05, 1);
@@ -668,9 +668,9 @@ TEST(Sections, ScanMatchesSummaryAndIsIndependentOf2D3DAndOrder) {
     EXPECT_EQ(d3.map, d3p.map);
     EXPECT_EQ(d3.map.n_sections, 4);
 
-    // Loaded molecules all map to the component of their piece: every
-    // molecule inside one of the four rectangles gets its piece's component,
-    // and one piece never maps to two components.
+    // Loaded molecules all map to the component of their section: every
+    // molecule inside one of the four rectangles gets its section's component,
+    // and one section never maps to two components.
     MoleculeData data = load_molecules(f3, opts);
     ASSERT_EQ(data.n_molecules(), ref.n_molecules);
     std::map<int, int> comp_of_section;
@@ -860,7 +860,7 @@ TEST(SectionsMask, CloudOnTheGlassDoesNotJoinSections) {
 
 /// The slide both rules are tested on: a dense reference blob (7 ± 3 molecules
 /// per 2 µm cell), a moderate second mode of the mask fit (3 molecules in every
-/// other cell) and a sparse piece or clump whose 16 µm bins sit between the
+/// other cell) and a sparse section or clump whose 16 µm bins sit between the
 /// mask cut and the dense threshold. `piece_molecules` is per 2 µm cell.
 struct RuleSlide {
     static constexpr std::int64_t kNx = 240, kNy = 180;  // 16 µm bins
@@ -871,7 +871,7 @@ struct RuleSlide {
     static bool in_small(std::int64_t i, std::int64_t j) { return i >= 160 && i < 196 && j >= 130 && j < 166; }
 
     /// `wide`: the 44 x 44-bin clump of the dense-tissue rule; otherwise the
-    /// 36 x 36-bin piece of the size-rule test.
+    /// 36 x 36-bin section of the size-rule test.
     explicit RuleSlide(bool wide) : wide_(wide) {}
 
     FineGrid fine() const {
@@ -891,7 +891,7 @@ struct RuleSlide {
     }
 
     /// The all-molecule grid: 352 molecules per blob bin, 96 per moderate bin
-    /// and 45 per bin of the piece (more than the 2 µm grid keeps).
+    /// and 45 per bin of the section (more than the 2 µm grid keeps).
     DensityGrid coarse() const {
         return coarse_grid(kNx, kNy, [this](std::int64_t i, std::int64_t j) -> std::int64_t {
             if (in_blob(i, j)) return 352;
@@ -906,8 +906,8 @@ struct RuleSlide {
 };
 
 TEST(SectionsMask, SizeRuleCountsAllMolecules) {
-    // A piece whose masked tissue holds 38 K molecules and whose all-molecule
-    // count is 58 K: the size rule reads the all-molecule grid, so the piece is
+    // A section whose masked tissue holds 38 K molecules and whose all-molecule
+    // count is 58 K: the size rule reads the all-molecule grid, so the section is
     // a component; counting the masked molecules only makes it debris.
     SectionParams params;
     params.mask_require_dense_tissue = false;  // this test isolates the size rule
@@ -918,7 +918,7 @@ TEST(SectionsMask, SizeRuleCountsAllMolecules) {
     ASSERT_TRUE(cut.applied);
     const DensityGrid masked = masked_grid(all, fine, cut);
     const SectionDetection det = detect_sections(all, &fine, params);
-    EXPECT_EQ(det.sections.size(), 3u);  // the blob, the moderate region, the piece
+    EXPECT_EQ(det.sections.size(), 3u);  // the blob, the moderate region, the section
     std::int64_t section_all = 0, section_masked = 0, section_tissue_bins = 0;
     for (std::int64_t j = 0; j < RuleSlide::kNy; ++j) for (std::int64_t i = 0; i < RuleSlide::kNx; ++i) {
         if (!RuleSlide::in_small(i, j)) continue;
@@ -931,7 +931,7 @@ TEST(SectionsMask, SizeRuleCountsAllMolecules) {
     EXPECT_GT(section_all, 50000);
     EXPECT_EQ(section_tissue_bins, 36 * 36);
     // The same detection with the masked molecules as the size-rule source: the
-    // piece falls under the floor and becomes debris.
+    // section falls under the floor and becomes debris.
     const SectionDetection masked_only = detect_sections(masked, &fine, params);
     EXPECT_EQ(masked_only.sections.size(), 2u);
 }
@@ -956,7 +956,7 @@ TEST(SectionsMask, SectionWithoutDenseTissueIsDebris) {
     EXPECT_EQ(three.map.n_sections, 3);
     EXPECT_GT(det.demoted_molecules, 50000);
     EXPECT_LT(det.demoted_molecules, 3 * 50000);
-    // The demoted piece is reported in the log.
+    // The demoted section is reported in the log.
     bool reported = false;
     for (const auto& m : section_messages(det, {})) {
         if (m.text.find("without the size rule's area of tissue at the dense threshold") != std::string::npos) {
@@ -1174,7 +1174,7 @@ TEST(SectionsCli, DryRunPrintsTableAndWritesNothing) {
     auto r = run_cli(tmp, "run '" + f + "' -m 5 -s 5 -o '" + out + "' --dry-run");
     EXPECT_EQ(r.exit_code, 0) << r.err;
     EXPECT_NE(r.out.find("Tissue sections: 4 sections"), std::string::npos) << r.out;
-    // The dry run sees the same pieces as the run: the same table title and the
+    // The dry run sees the same sections as the run: the same table title and the
     // same tissue-mask line (the mask is fitted in the counting pass).
     {
         const std::string run_out = tmp.file("run");

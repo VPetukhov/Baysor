@@ -1,7 +1,7 @@
-// Tests of the chunked fits (data_loading/chunk_fits.h,
+// Tests of the chunked fits (chunked/chunk_fits.h,
 // processing/data_processing/noise_blocks.h): phase 1, the exact global
-// quantiles, the block-list noise EM, the single-chunk control against the
-// monolith and the independent mode against a run on one chunk.
+// quantiles, the block-list noise EM and the single-chunk control against
+// the in-memory computation.
 
 #include <gtest/gtest.h>
 
@@ -288,7 +288,7 @@ FitOutputs collect_outputs(const std::string& dir, const ChunkStore& store,
 // The block-list noise EM
 // ===========================================================================
 
-TEST(NoiseBlocks, OneBlockEqualsTheMonolithFitBitwise) {
+TEST(NoiseBlocks, OneBlockEqualsTheInMemoryFitBitwise) {
     const BlockData block = make_block(4000, 11u, /*nn_id=*/7);
     for (int threads : {1, 6}) {
         // The one-block fit is the monolith fit and does not depend on the
@@ -347,7 +347,7 @@ TEST(NoiseBlocks, SeveralBlocksDoNotDependOnTheThreadCount) {
     std::vector<std::unique_ptr<BlockData>> data;
     for (int i = 0; i < 3; ++i) data.push_back(std::make_unique<BlockData>(make_block(
         1500 + 300 * i, 21u + static_cast<unsigned>(i), /*nn_id=*/5)));
-    // The piece's start quantiles from all distances (the caller's job).
+    // The section's start quantiles from all distances (the caller's job).
     std::vector<double> all_distances;
     for (const auto& block : data) {
         all_distances.insert(all_distances.end(), block->distances.begin(),
@@ -397,9 +397,9 @@ TEST(ChunkFits, PriorAwareCellCountAbove2To31UnassignedMolecules) {
     EXPECT_EQ(section_n_cells_init(n, counts, 10), 600'000'012);
 }
 
-TEST(ChunkFits, ExactQuantilesMatchTheMonolith) {
+TEST(ChunkFits, ExactQuantilesMatchTheInMemory) {
     TempDir dir("chunk_quantiles");
-    // A halo far larger than the piece: every chunk sees the whole graph, so
+    // A halo far larger than the section: every chunk sees the whole graph, so
     // every edge is counted exactly once and the quantiles must be the
     // monolith's own values, bit for bit.
     const StoreFixture fixture = build_store(dir, 3, 60.0, /*single_chunk=*/false,
@@ -427,7 +427,7 @@ TEST(ChunkFits, ExactQuantilesMatchTheMonolith) {
     // lengths of the whole data.
     const double noise_scale = quantile_of(mono.unfiltered_lengths, 0.3);
     EXPECT_EQ(std::memcmp(&q.noise_min_edge_length, &noise_scale, sizeof(double)), 0);
-    // Each molecule and each edge of the piece exactly once.
+    // Each molecule and each edge of the section exactly once.
     EXPECT_EQ(q.n_distances, static_cast<std::int64_t>(mono.fit.params.molecule_count));
     EXPECT_EQ(q.n_edges, static_cast<std::int64_t>(mono.unfiltered_lengths.size()));
 }
@@ -443,7 +443,7 @@ TEST(ChunkFits, ANonPositiveMemoryLimitIsRejected) {
     EXPECT_THROW(fit_chunk_section(fixture.store, 1, opts), std::invalid_argument);
 }
 
-TEST(ChunkFits, SingleChunkReproducesTheMonolithParamsAndConfidences) {
+TEST(ChunkFits, SingleChunkReproducesTheInMemoryParamsAndConfidences) {
     TempDir dir("chunk_single");
     const StoreFixture fixture = build_store(dir, 3, 60.0, /*single_chunk=*/true,
                                              /*halo_um=*/100.0, /*budget=*/1);
@@ -500,7 +500,7 @@ TEST(ChunkFits, SingleChunkReproducesTheMonolithParamsAndConfidences) {
 
 // E-31: coordinates on a grid make duplicate points; the graph stage uses the
 // confidence stage's edges (one triangulation, one jitter). The monolith and a
-// one-chunk piece record the same thresholds and there is no second adjacency.
+// one-chunk section record the same thresholds and there is no second adjacency.
 TEST(ChunkFits, SingleChunkWithDuplicatePointsUsesTheConfidenceAdjacencyThresholds) {
     TempDir dir("chunk_single_dup");
     const StoreFixture fixture = build_store(dir, 3, 60.0, /*single_chunk=*/true,
@@ -625,7 +625,7 @@ TEST(ChunkFits, SharedSectionCellsAreSplitOverTheChunks) {
     }
     ASSERT_TRUE(fit.params.noise.has_value());
     EXPECT_EQ(core_sum, fit.n_molecules);
-    // A chunk starts from the piece's initial cells among its core and halo
+    // A chunk starts from the section's initial cells among its core and halo
     // rows: every centre is in exactly one core, the halos repeat some.
     ASSERT_GT(fit.centres, 0);
     EXPECT_EQ(fit.centres, std::min<std::int64_t>(fit.n_cells_init, fit.centre_candidates));
@@ -651,8 +651,8 @@ void expect_monolith_initial_cells(double quantum) {
     ASSERT_EQ(static_cast<std::int64_t>(centres.size()), fit.centres);
     ASSERT_GT(fit.centres, 1);
 
-    // The monolith's selection on the piece: its processing order, the stored
-    // (piece) confidence of every molecule, cell_centers_uniformly().
+    // The monolith's selection on the section: its processing order, the stored
+    // (section) confidence of every molecule, cell_centers_uniformly().
     ChunkStore store(fixture.store);
     MoleculeData section;
     std::vector<double> section_conf;
@@ -725,11 +725,11 @@ void expect_monolith_initial_cells(double quantum) {
 
 }  // namespace
 
-TEST(ChunkFits, SeveralChunksStartFromTheMonolithsInitialCells) {
+TEST(ChunkFits, SeveralChunksStartFromTheInMemorysInitialCells) {
     expect_monolith_initial_cells(/*quantum=*/0.0);
 }
 
-TEST(ChunkFits, SeveralChunksStartFromTheMonolithsInitialCellsOnAGrid) {
+TEST(ChunkFits, SeveralChunksStartFromTheInMemorysInitialCellsOnAGrid) {
     // Coordinates on a coarse grid (as Atera's 1/32 um grid is on a whole
     // slide) tie many coordinate sums: the monolith's processing order (Morton
     // key, then input row) decides which molecule of a tie is a centre.
@@ -743,13 +743,13 @@ TEST(ChunkFits, ASingleChunkSelectsItsOwnInitialCells) {
     const ChunkSectionFit fit = fit_chunk_section(fixture.store, 1, fit_options(10));
     ASSERT_EQ(fit.chunks.size(), 1u);
     // The monolith's own selection runs in the chunk: no centres file, the
-    // piece's count.
+    // section's count.
     EXPECT_EQ(fit.centres, 0);
     EXPECT_FALSE(std::filesystem::exists(chunk_section_centres_path(fixture.store, 1)));
     EXPECT_EQ(fit.chunks[0].n_cells_init, fit.n_cells_init);
 }
 
-TEST(ChunkFits, IsolatedMoleculesGetTheMonolithsDistance) {
+TEST(ChunkFits, IsolatedMoleculesGetTheInMemorysDistance) {
     TempDir dir("chunk_far");
     const StoreFixture fixture = build_store(dir, 4, 60.0, /*single_chunk=*/false,
                                              /*halo_um=*/12.0, /*budget=*/300,
@@ -798,7 +798,7 @@ TEST(ChunkFits, IsolatedMoleculesGetTheMonolithsDistance) {
 // The synchronous MRF profile fit over the chunks
 // ===========================================================================
 
-TEST(MrfChunks, SingleChunkMatchesMonolithTrajectoryLabelsAndMatrix) {
+TEST(MrfChunks, SingleChunkMatchesInMemoryTrajectoryLabelsAndMatrix) {
     TempDir dir("mrf_single");
     const StoreFixture fixture = build_store(dir, 3, 60.0, /*single_chunk=*/true,
                                              /*halo_um=*/100.0, /*budget=*/1);
@@ -848,8 +848,8 @@ TEST(MrfChunks, SingleChunkMatchesMonolithTrajectoryLabelsAndMatrix) {
                           static_cast<std::size_t>(chunk_matrix.size()) * sizeof(double)), 0);
 }
 
-// FITSB-OD-1: the stop rule of a cut piece counts core rows only, the same
-// count the report plots; a chunk with a whole-piece halo repeats many rows
+// FITSB-OD-1: the stop rule of a cut section counts core rows only, the same
+// count the report plots; a chunk with a whole-section halo repeats many rows
 // that must not delay the stop.
 TEST(MrfChunks, CutSectionStopRuleCountsCoreRowsOnly) {
     TempDir dir("mrf_stop_core");
@@ -1273,7 +1273,7 @@ TEST(MrfChunks, ProfileAndNoiseLogEveryIterationWithoutVerbose) {
         EXPECT_LE(frac, 1.0);
     }
     // The change fraction counts core rows only, like its denominator: a
-    // piece with halos repeats the halo's molecules, so counting them too made
+    // section with halos repeats the halo's molecules, so counting them too made
     // the share exceed 1 on every iteration.
     ASSERT_FALSE(fit.profile.change_fracs.empty());
     for (double frac : fit.profile.change_fracs) {
@@ -1353,7 +1353,7 @@ TEST(ChunkIo, PrefetchWarmsThePageCache) {
 #endif
 
 
-TEST(MrfChunks, SingleChunkSparseMatrixMatchesMonolith) {
+TEST(MrfChunks, SingleChunkSparseMatrixMatchesInMemory) {
     TempDir dir("mrf_sparse");
     const StoreFixture fixture = build_store(dir, 3, 60.0, /*single_chunk=*/true,
                                              /*halo_um=*/100.0, /*budget=*/1,

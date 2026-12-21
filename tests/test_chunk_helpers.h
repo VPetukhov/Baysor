@@ -186,9 +186,9 @@ inline PriorInputOptions fixture_prior_options() {
     return prior;
 }
 
-/// Plan and write a chunk store for the one piece of the CSV. `single_chunk`
-/// uses a budget above the piece's mass so the piece stays one chunk.
-/// `halo_um` larger than the piece makes every halo cover the whole piece.
+/// Plan and write a chunk store for the one section of the CSV. `single_chunk`
+/// uses a budget above the section's mass so the section stays one chunk.
+/// `halo_um` larger than the section makes every halo cover the whole section.
 inline StoreFixture build_store(const TempDir& dir, int n_side, double step, bool single_chunk,
                                 double halo_um, std::int64_t budget,
                                 int min_molecules_per_gene = 1, int n_gene_names = 7,

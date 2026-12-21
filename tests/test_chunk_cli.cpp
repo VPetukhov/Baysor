@@ -1,6 +1,6 @@
-// Tests of the chunked CLI path (data_loading/chunk_outputs.h and the run
-// wiring): a piece forced into one chunk writes the monolith's bytes, and a
-// piece cut into several chunks writes one set of outputs whose molecules,
+// Tests of the chunked CLI path (chunked/chunk_outputs.h and the run
+// wiring): a section forced into one chunk writes one set of outputs, and a
+// section cut into several chunks writes one set of outputs whose molecules,
 // cells and counts add up, with a chunks block in run_info.json and a resume
 // that keeps the chunk work.
 
@@ -52,7 +52,7 @@ using baysor_test::h5_strings;
 namespace fs = std::filesystem;
 
 
-/// Two tissue blobs far enough apart for two pieces (`[sections] gap = 50`), 4,000
+/// Two tissue blobs far enough apart for two sections (`[sections] gap = 50`), 4,000
 /// molecules each.
 /// The same field with a numeric transcript id column.
 std::string with_transcript_ids(const TempDir& tmp, const std::string& from,
@@ -129,7 +129,7 @@ std::string write_field_3d_with_copies(const TempDir& tmp, const std::string& na
     return tmp.file(name);
 }
 
-// E-31: a piece that is one chunk fits the MRF on the confidence adjacency;
+// E-31: a section that is one chunk fits the MRF on the confidence adjacency;
 // with copied molecules the 3D graph is a kNN graph and the run still
 // completes and writes its tables.
 TEST(ChunkCli, OneChunkSectionOf3dDataWithCopiedMoleculesRuns) {
@@ -431,7 +431,7 @@ TEST(ChunkCli, SeveralChunksWriteOneSetOfOutputsAndResume) {
                                "' --keep-scratch --resume -o '" + out + "'");
     ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
     // The resumed run keeps every chunk's fragments and the stitch, and
-    // rewrites the run's shared files from them (no per-piece copy or marker).
+    // rewrites the run's shared files from them (no per-section copy or marker).
     const std::string log = r.out + r.err;
     std::size_t kept_chunks = 0;
     for (std::size_t at = log.find("finished by an earlier run"); at != std::string::npos;
@@ -443,14 +443,14 @@ TEST(ChunkCli, SeveralChunksWriteOneSetOfOutputsAndResume) {
     EXPECT_NE(log.find("stitched by an earlier run"), std::string::npos) << log;
     EXPECT_EQ(read_text_file(o / "segmentation.csv"), molecules);
     EXPECT_EQ(read_text_file(o / "segmentation_cell_stats.csv"), stats);
-    // A piece of several chunks writes no chunk cell column: the tables are
+    // A section of several chunks writes no chunk cell column: the tables are
     // the run's own.
     EXPECT_EQ(mol[0].find("chunk"), std::string::npos);
 }
 
 TEST(ChunkCli, SeveralChunksCarryTheSharedNcvColours) {
     // The default run (NCV on): every chunk projects its core molecules with
-    // the piece's model and the merged table carries the colour of every
+    // the section's model and the merged table carries the colour of every
     // molecule, in the monolith's column position.
     TempDir tmp("chunk_ncv");
     const std::string f = write_field(tmp, "field.csv", 20, 15, 13, 400);
@@ -532,7 +532,7 @@ TEST(ChunkCli, SeveralChunksWriteTsvAndParquetCountMatrices) {
 
 
 TEST(ChunkCli, CountMatricesAreSizedByTheFinalisationMarkers) {
-    // The 10x layout needs the piece's non-zero total before its first row is
+    // The 10x layout needs the section's non-zero total before its first row is
     // written; the finalisation records it per chunk and `write_count_matrices`
     // rebuilds the rows from the chunk streams. The dataset lengths must be
     // exactly the markers' sum (the writer throws otherwise, this checks it
@@ -558,7 +558,7 @@ TEST(ChunkCli, CountMatricesAreSizedByTheFinalisationMarkers) {
     }
     ASSERT_GT(counts, 0);
     ASSERT_GT(expected, 0);
-    // The markers' kept cells are the piece's cells (the parquet style writes
+    // The markers' kept cells are the section's cells (the parquet style writes
     // cells.parquet, so the count is the markers').
     const auto n_cells = n_kept;
     EXPECT_GT(n_cells, 0);
@@ -579,8 +579,8 @@ TEST(ChunkCli, CountMatricesAreSizedByTheFinalisationMarkers) {
 }
 
 TEST(ChunkCli, SplitChunkedParquetMergesThePolygons) {
-    // CHUNKOUT-1: the polygon fragments of a chunked piece carried a `component` column that the
-    // piece merge of a split run refused, so the run ended with exit code 3 and no top-level
+    // CHUNKOUT-1: the polygon fragments of a chunked section carried a `component` column that the
+    // section merge of a split run refused, so the run ended with exit code 3 and no top-level
     // polygon file.
     TempDir tmp("chunk_split_parquet");
     const std::string f = write_two_blobs(tmp, "two.csv");
@@ -601,8 +601,8 @@ TEST(ChunkCli, SplitChunkedParquetMergesThePolygons) {
         for (std::int64_t i = 0; i < values.length(); ++i) sections.insert(values.Value(i));
     }
     EXPECT_EQ(sections, (std::set<std::int32_t>{1, 2}));
-    // The cells and polygons of the two pieces are written straight into the
-    // run's files: no per-piece directories, one polygon per cell.
+    // The cells and polygons of the two sections are written straight into the
+    // run's files: no per-section directories, one polygon per cell.
     const auto cells = baysor_test::arrow_test::read_parquet_table((o / "cells.parquet").string());
     ASSERT_TRUE(cells);
     const auto cell_section = cells->GetColumnByName("section");
@@ -632,7 +632,7 @@ TEST(ChunkCli, SplitChunkedParquetMergesThePolygons) {
         EXPECT_EQ(cell_names.count("cell_" + std::to_string(i + 1)), 1u)
             << "missing merged cell_" << (i + 1);
     }
-    // The merged molecule table has both pieces and only existing cells.
+    // The merged molecule table has both sections and only existing cells.
     const auto molecules = baysor_test::arrow_test::read_parquet_table((o / "molecules.parquet").string());
     ASSERT_TRUE(molecules);
     ASSERT_GE(molecules->schema()->GetFieldIndex("section"), 0);
@@ -700,7 +700,7 @@ std::string write_field_3d(const TempDir& tmp, const std::string& name, unsigned
     return tmp.file(name);
 }
 
-TEST(ChunkCli, ThreeDChunksShareTheZLayersOfTheMonolith) {
+TEST(ChunkCli, ThreeDChunksShareTheZLayersOfTheInMemory) {
     // CHUNKOUT-3: every chunk binned its own rows by its own z quantiles, so the 3D polygon file
     // of a chunked run had one set of layers per chunk (50 for 5 chunks, a monolith has 10).
     TempDir tmp("chunk_3d_layers");
@@ -728,7 +728,7 @@ TEST(ChunkCli, ThreeDChunksShareTheZLayersOfTheMonolith) {
 }
 
 TEST(ChunkCli, TheCountMatrixIsTheLastOutputOfAChunkedSection) {
-    // CHUNKOUT-6: the count matrix of a chunked piece was written before the molecule table
+    // CHUNKOUT-6: the count matrix of a chunked section was written before the molecule table
     // and the polygons; a run that stops at it has every other file.
     TempDir tmp("chunk_counts_last");
     const std::string f = write_field(tmp, "field.csv", 20, 15, 17, 400);
@@ -761,7 +761,7 @@ TEST(ChunkCli, AnErrorInAChunkedRunPrintsTheResumeHint) {
     EXPECT_NE(log.find("--resume"), std::string::npos) << log;
 }
 
-/// Two tissue pieces whose prior cells differ in size (12 and 24 µm apart), `prior` = the cell.
+/// Two tissue sections whose prior cells differ in size (12 and 24 µm apart), `prior` = the cell.
 std::string write_two_prior_blobs(const TempDir& tmp, const std::string& name) {
     std::mt19937 rng(9);
     std::normal_distribution<double> jitter(0.0, 1.5);
@@ -789,8 +789,8 @@ std::string write_two_prior_blobs(const TempDir& tmp, const std::string& name) {
 }
 
 TEST(ChunkCli, EveryChunkedSectionHasItsOwnScaleFromItsPriorCells) {
-    // MAIN-1: the pieces after the first got the first piece's scale (and the default
-    // scale_std); MAIN-8: the parameter dumps of the pieces did not state the effective values.
+    // MAIN-1: the sections after the first got the first section's scale (and the default
+    // scale_std); MAIN-8: the parameter dumps of the sections did not state the effective values.
     TempDir tmp("chunk_section_scales");
     const std::string f = write_two_prior_blobs(tmp, "two.csv");
     const std::string out = tmp.file("out");
@@ -800,7 +800,7 @@ TEST(ChunkCli, EveryChunkedSectionHasItsOwnScaleFromItsPriorCells) {
                                 "--unassigned-prior-label 0 -o '" + out + "'");
     ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
     const fs::path o(out);
-    // The chunk line logs the effective scale and scale_std of every piece.
+    // The chunk line logs the effective scale and scale_std of every section.
     const std::string log = r.out + r.err;
     std::vector<std::pair<std::string, std::string>> scales;
     const std::string key = "Initializing algorithm. Scale: ";
@@ -815,7 +815,7 @@ TEST(ChunkCli, EveryChunkedSectionHasItsOwnScaleFromItsPriorCells) {
                             line.substr(comma + std::string(", scale_std: ").size()));
     }
     ASSERT_GE(scales.size(), 2u) << log;
-    // OUT3-1: every piece with molecules has its plan line, including the
+    // OUT3-1: every section with molecules has its plan line, including the
     // second whose cells-per-molecule ratio is below the first's maximum.
     EXPECT_NE(log.find("Chunk plan: section 1 has"), std::string::npos) << log;
     EXPECT_NE(log.find("Chunk plan: section 2 has"), std::string::npos) << log;
@@ -892,8 +892,8 @@ TEST(ChunkCli, AResumeWithPlotFinalisesTheChunksThatHaveNoOutlines) {
 }
 
 TEST(ChunkCli, SingleCutSectionWithGraphClusteringRunsAsOneChunk) {
-    // A9: a single piece above the chunk cap with Leiden or Louvain clustering
-    // runs whole as one chunk with the multi-piece rule's warning (one code
+    // A9: a single section above the chunk cap with Leiden or Louvain clustering
+    // runs whole as one chunk with the multi-section rule's warning (one code
     // path for both).
     TempDir tmp("chunk_graph_one_chunk_single");
     const std::string f = write_field(tmp, "field.csv", 20, 15, 22, 400);
@@ -982,7 +982,7 @@ PriorFixture write_prior_fixture(const TempDir& tmp) {
     return out;
 }
 
-// D1: a one-chunk piece accepts an image label mask and a boundary table; the
+// D1: a one-chunk section accepts an image label mask and a boundary table; the
 // estimated scale comes from the mask areas / centroids (no --scale here).
 TEST(ChunkCli, OneChunkSectionAcceptsImageOrBoundaryPrior) {
     TempDir tmp("chunk_identity_file_prior");
@@ -1005,7 +1005,7 @@ TEST(ChunkCli, OneChunkSectionAcceptsImageOrBoundaryPrior) {
 }
 
 // Every run prints the chunk plan of the one path; the old monolith-estimate
-// routing line and text are gone for a single piece, whatever the limit.
+// routing line and text are gone for a single section, whatever the limit.
 TEST(ChunkCli, DryRunPrintsTheChunkPlanForEveryMemoryLimit) {
     TempDir tmp("chunk_limit_window");
     const std::string f = write_field(tmp, "field.csv", 20, 15, 17, 400);
@@ -1021,7 +1021,7 @@ TEST(ChunkCli, DryRunPrintsTheChunkPlanForEveryMemoryLimit) {
     }
 }
 
-// mem3d: the same chunk-plan dry run for a 3D piece: a single piece is one
+// mem3d: the same chunk-plan dry run for a 3D section: a single section is one
 // chunk without halo and the plan names the dimension's rows and predicted peak.
 TEST(ChunkCli, DryRunPrintsTheThreeDChunkPlanForEveryMemoryLimit) {
     TempDir tmp("chunk_limit_window_3d");
@@ -1041,17 +1041,17 @@ TEST(ChunkCli, DryRunPrintsTheThreeDChunkPlanForEveryMemoryLimit) {
         ASSERT_TRUE(std::regex_search(text, m, peak_re)) << text;
         EXPECT_GT(std::stoi(m[1].str()), 0) << text;
         // The run peak is the one model's maximum over the chunk and the
-        // piece-wide stages (here the graph-clustering stage).
+        // section-wide stages (here the graph-clustering stage).
         EXPECT_NE(text.find("Predicted peak RSS"), std::string::npos) << text;
         EXPECT_NE(text.find("(binding stage: graph clustering)"), std::string::npos) << text;
     }
 }
 
-/// Two 3D tissue blobs far enough apart for two pieces, with 25 distinct z
+/// Two 3D tissue blobs far enough apart for two sections, with 25 distinct z
 /// values so the 3D polygons use the layer breaks.
 // D3 (PIECES-OD-1): an interrupted multi-section chunked run resumes at every
-// named point (the store pass, a piece's fit, the stitch, the finalisation of
-// the second piece) and writes the bytes of an uninterrupted run. The shared
+// named point (the store pass, a section's fit, the stitch, the finalisation of
+// the second section) and writes the bytes of an uninterrupted run. The shared
 // output files are written once for the whole run, so resume reuses the kept
 // chunk fragments and rewrites them. TESTA3-4 adds the paths only a cut
 // section with a prior column or with z takes: prior-cell snapping, the
@@ -1131,8 +1131,8 @@ TEST(ChunkCli, ResumeOfInterruptedMultiSectionChunkedRunsGivesTheUninterruptedBy
     }
 }
 
-// D3: a 3D multi-piece chunked run writes the merged 3D polygons and tables
-// with contiguous cell numbering and the pieces' component values.
+// D3: a 3D multi-section chunked run writes the merged 3D polygons and tables
+// with contiguous cell numbering and the sections' component values.
 TEST(ChunkCli, ThreeDimensionalMultiSectionChunkedRunReadsBackMergedCells) {
     TempDir tmp("chunk_3d_sections");
     const std::string f = write_two_blobs(tmp, "two3d.csv", 5, true);
@@ -1164,8 +1164,8 @@ TEST(ChunkCli, ThreeDimensionalMultiSectionChunkedRunReadsBackMergedCells) {
         nlohmann::json::parse(read_text_file(o / "segmentation_polygons_3d.json"));
     ASSERT_TRUE(stack.is_object());
     EXPECT_GT(stack.size(), 1u);
-    // Every piece shares one set of z layers across its chunks: at most
-    // max_z_slices layers per piece (the old per-chunk bisection gave one set
+    // Every section shares one set of z layers across its chunks: at most
+    // max_z_slices layers per section (the old per-chunk bisection gave one set
     // per chunk).
     EXPECT_LE(stack.size(), 20u);
     std::size_t polygons = 0;
@@ -1183,7 +1183,7 @@ TEST(ChunkCli, ThreeDimensionalMultiSectionChunkedRunReadsBackMergedCells) {
 
 
 // ---------------------------------------------------------------------------
-// Surviving polygon/Parquet merge helpers and multi-piece runs through the
+// Surviving polygon/Parquet merge helpers and multi-section runs through the
 // chunk store (moved from the removed split-run tests).
 // ---------------------------------------------------------------------------
 
@@ -1283,7 +1283,7 @@ TEST(ChunkPolygonMerge, GeoJsonPolygons) {
     EXPECT_FALSE(fs::exists(tmp.file("m3.json.layer0.tmp")));
 }
 
-/// Two square pieces 400 um apart with spatially structured genes.
+/// Two square sections 400 um apart with spatially structured genes.
 std::string write_two_sections_split(const TempDir& tmp, const std::string& name) {
     std::mt19937 rng(5);
     std::uniform_real_distribution<double> u(0, 1);
@@ -1315,7 +1315,7 @@ TEST(ChunkCli, MultiSectionRunsGoThroughTheChunkStoreAndMergeDirectly) {
     const SectionMap map = baysor_test::section_map_from_json(read_text_file(o / "sections.json"));
     ASSERT_EQ(map.n_sections, 2);
 
-    // The merged table has both pieces, the component column and unique cells.
+    // The merged table has both sections, the component column and unique cells.
     const auto mol = lines_of(read_text_file(o / "segmentation.csv"));
     ASSERT_GT(mol.size(), 1u);
     EXPECT_NE(mol[0].find(",section,is_noise"), std::string::npos) << mol[0];
@@ -1346,7 +1346,7 @@ TEST(ChunkCli, MultiSectionRunsGoThroughTheChunkStoreAndMergeDirectly) {
     }
     EXPECT_GT(cells1, 0);
     EXPECT_GT(cells2, 0);
-    // The union gene list of both pieces (piece 1 has G0..G5, piece 2 G2..G7).
+    // The union gene list of both sections (section 1 has G0..G5, section 2 G2..G7).
     {
         const auto h = baysor_test::h5_open((o / "segmentation_counts.loom").string());
         ASSERT_GE(h.id, 0);
@@ -1371,9 +1371,9 @@ TEST(ChunkCli, MultiSectionRunsGoThroughTheChunkStoreAndMergeDirectly) {
     EXPECT_EQ(list[1]["cell_offset"], cells1);
     EXPECT_TRUE(info.contains("chunks"));
 
-    // --no-independent-sections: no piece detection, the whole dataset is one piece
+    // --no-independent-sections: no section detection, the whole dataset is one section
     // planned by --memory-limit like any other, no components files and
-    // run_info.json as for one piece (no components list).
+    // run_info.json as for one section (no components list).
     const std::string single = tmp.file("single");
     r = run_cli(tmp, "run '" + f + "'" + opts + " --no-independent-sections -o '" + single + "'");
     ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
@@ -1389,7 +1389,7 @@ TEST(ChunkCli, MultiSectionRunsGoThroughTheChunkStoreAndMergeDirectly) {
         EXPECT_EQ(one["chunks"]["sections"][0]["chunks"][0]["halo_molecules"], 0);
         EXPECT_FALSE(one.contains("sections"));
     }
-    // Above the cap the same one piece is cut by the plan.
+    // Above the cap the same one section is cut by the plan.
     const std::string cut_single = tmp.file("single_cut");
     const std::string molecules1000 = tmp.write("molecules1000.toml", "[chunks]\nmolecules = 1000\n");
     r = run_cli(tmp, "run '" + f + "' -m 5 -s 4 --iters 8 -t 1 --skip-ncv-color"
@@ -1405,7 +1405,7 @@ TEST(ChunkCli, MultiSectionRunsGoThroughTheChunkStoreAndMergeDirectly) {
         EXPECT_FALSE(cut.contains("sections"));
     }
 
-    // A [chunks] molecules above both pieces runs each piece as one chunk
+    // A [chunks] molecules above both sections runs each section as one chunk
     // without cutting, and writes the same merged files.
     const std::string one_chunk_each = tmp.file("one_chunk_each");
     const std::string molecules_large = tmp.write("molecules_large.toml",
@@ -1435,8 +1435,8 @@ TEST(ChunkCli, MultiSectionRunsGoThroughTheChunkStoreAndMergeDirectly) {
     EXPECT_TRUE(fs::exists(o / "sections" / "notes"));
 }
 
-/// The two pieces of write_two_pieces_split with a prior column: cells on the
-/// 12 um lattice in piece 1, label 0 for every molecule of piece 2.
+/// The two sections of write_two_pieces_split with a prior column: cells on the
+/// 12 um lattice in section 1, label 0 for every molecule of section 2.
 std::string write_two_sections_prior_in_one_split(const TempDir& tmp, const std::string& name) {
     const auto lines = lines_of(read_text_file(write_two_sections_split(tmp, "base_" + name)));
     std::ofstream f(tmp.path / name);
@@ -1476,7 +1476,7 @@ TEST(ChunkCli, SectionThatFailsADatasetCheckIsReportedAndTheOthersAreMerged) {
     EXPECT_GT(info["sections"]["list"][1]["molecules"].get<std::int64_t>(), 0);
 
     // --resume keeps the finished work (the scratch and finished chunks) and
-    // retries the failed piece, which fails again.
+    // retries the failed section, which fails again.
     const std::string merged = read_text_file(o / "segmentation.csv");
     r = run_cli(tmp, "run '" + f + "'" + args + " -o '" + out + "' --resume");
     EXPECT_EQ(r.exit_code, 3) << r.out << r.err;
@@ -1654,7 +1654,7 @@ TEST(ChunkCli, MultiSectionParquetTsvAndReport) {
     EXPECT_TRUE(fs::exists(fs::path(tsv) / "segmentation_counts_expected.tsv"));
     EXPECT_FALSE(fs::exists(fs::path(tsv) / "segmentation_polygons_2d.json"));
 
-    // --dry-run of a multi-piece dataset prints the plan of the path that runs.
+    // --dry-run of a multi-section dataset prints the plan of the path that runs.
     r = run_cli(tmp, "run '" + f + "'" + opts + " --dry-run");
     ASSERT_EQ(r.exit_code, 0) << r.err;
     EXPECT_NE(r.out.find("Chunk plan (dry run"), std::string::npos) << r.out;
@@ -1718,7 +1718,7 @@ TEST(ChunkCli, OneChunkSectionTakesAStdZeroPriorScale) {
         << r.all();
 }
 
-// O3/O4: a single one-chunk piece writes a sections.json without a chunk
+// O3/O4: a single one-chunk section writes a sections.json without a chunk
 // layer, chunk id or plan notes; the run prints the one-section summary
 // lines (OUT3-2, moved here with TESTA3-2).
 TEST(ChunkCli, OneChunkSectionsHaveNoChunkLayer) {

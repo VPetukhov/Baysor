@@ -1,5 +1,5 @@
-// Tests of the chunk runner (data_loading/chunk_runner.h): the .seg file, the
-// single-chunk control against a monolith run of the same segmentation stage,
+// Tests of the chunk runner (chunked/chunk_runner.h): the .seg file, the
+// single-chunk control against the in-memory run of the same segmentation stage,
 // and resume (a finished chunk is kept, a truncated or foreign one is not).
 
 #include <gtest/gtest.h>
@@ -78,7 +78,7 @@ ChunkSegOptions seg_options(int iters = 20) {
 
 // ---------------------------------------------------------------------------
 // A monolith reference: the same sequence of calls as cmd_run() between the
-// loaded molecules and the cell stats, with the piece's fitted parameters.
+// loaded molecules and the cell stats, with the section's fitted parameters.
 // ---------------------------------------------------------------------------
 
 struct MonolithReference {
@@ -157,7 +157,7 @@ MonolithReference run_monolith(MoleculeData data, int nn_id, double psc, int n_c
 // The single-chunk control
 // ===========================================================================
 
-TEST(ChunkRunner, SingleChunkSegmentationMatchesTheMonolith) {
+TEST(ChunkRunner, SingleChunkSegmentationMatchesTheInMemory) {
     PoolSizeGuard guard(1);
     TempDir dir("chunk_runner_single");
     const StoreFixture fixture = build_store(dir, 3, 60.0, /*single_chunk=*/true,
@@ -183,7 +183,7 @@ TEST(ChunkRunner, SingleChunkSegmentationMatchesTheMonolith) {
     ASSERT_EQ(seg.molecules.size(), static_cast<std::size_t>(seg.n_rows));
     ASSERT_EQ(seg.cells.size(), static_cast<std::size_t>(seg.n_cells));
 
-    // The expected-count section read on its own (the piece's expected layer
+    // The expected-count section read on its own (the section's expected layer
     // is written from it) holds the same entries.
     ChunkSegMeta expected_meta;
     std::vector<ChunkSegExpected> expected;
@@ -226,7 +226,7 @@ TEST(ChunkRunner, SingleChunkSegmentationMatchesTheMonolith) {
     EXPECT_EQ(bad_ac, 0);
     EXPECT_EQ(bad_conf, 0);
     EXPECT_EQ(bad_cluster, 0);
-    EXPECT_EQ(bad_core, 0);  // the whole piece is core
+    EXPECT_EQ(bad_core, 0);  // the whole section is core
 
     // Per cell: the five values the stitch and the finalisation read, bit for
     // bit (the other cell stats are recomputed by the finalisation from the
@@ -269,7 +269,7 @@ TEST(ChunkRunner, SingleChunkSegmentationMatchesTheMonolith) {
 // ===========================================================================
 
 
-TEST(ChunkRunner, SingleChunkNcvColorsMatchTheMonolith) {
+TEST(ChunkRunner, SingleChunkNcvColorsMatchTheInMemory) {
     PoolSizeGuard guard(1);
     TempDir dir("chunk_runner_ncv_single");
     const StoreFixture fixture = build_store(dir, 3, 60.0, /*single_chunk=*/true,
@@ -290,7 +290,7 @@ TEST(ChunkRunner, SingleChunkNcvColorsMatchTheMonolith) {
     ASSERT_TRUE(seg.has_ncv());
 
     // The reference: the same fitted confidence and the monolith's full NCV fit on
-    // the whole piece in its processing order, then back to the input order.
+    // the whole section in its processing order, then back to the input order.
     ChunkStore store(fixture.store);
     MoleculeData data = store.load_chunk(1);
     const std::int64_t n = data.n_molecules();
@@ -491,8 +491,8 @@ TEST(ChunkRunner, ResumeRejectsResultsOfAnotherRun) {
     EXPECT_NE(baysor_test::read_text_file(chunk_seg_path(fixture.store, 1)), before);
 }
 
-// CHUNKOUT-4: the summary of a one-chunk piece in a chunked run is sampled with the run's
-// stride like the cut pieces' (it held every molecule, and the report weighted them as if it
+// CHUNKOUT-4: the summary of a one-chunk section in a chunked run is sampled with the run's
+// stride like the cut sections' (it held every molecule, and the report weighted them as if it
 // were sampled).
 TEST(ChunkRunner, OneChunkSectionReportSummaryIsSampledWithTheRunsStride) {
     PoolSizeGuard guard(1);

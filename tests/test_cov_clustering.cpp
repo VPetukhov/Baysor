@@ -395,7 +395,7 @@ TEST(Cov2Clust, MrfZeroInitGeneColumnProducesUniformProbabilities) {
 
 // FITSB-3: the hash start is the gene frequency of the rows the fit sees. The
 // monolith counts its molecules' genes and the chunk fit its core rows; both
-// pass the same count vector, so a one-chunk piece starts where the monolith
+// pass the same count vector, so a one-chunk section starts where the monolith
 // does (it used to pass one id per gene, i.e. a uniform frequency).
 TEST(MrfHashInit, TheStartFollowsTheMoleculeGeneFrequencies) {
     // One count per gene, built the way the monolith builds it.

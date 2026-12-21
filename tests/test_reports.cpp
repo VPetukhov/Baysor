@@ -1,4 +1,4 @@
-// Offline HTML reports (dataset report, segmentation QC report): image
+// Offline HTML reports: image
 // encoding, rasterization, geometry, stain-image reading, SVG charts, option
 // parsing, the generated pages and the outlines of 3D runs.
 

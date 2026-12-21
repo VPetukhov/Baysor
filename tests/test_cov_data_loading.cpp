@@ -1345,7 +1345,7 @@ TEST_F(Cov1Data_Validation, BinaryGeneAndIntegerPriorColumnsReadAsText) {
 
 TEST_F(Cov1Data_Validation, TsvIsTabSeparated) {
     // A .tsv input is read with tabs, by the loader and by the scan (dry run,
-    // crop, tissue pieces, chunk store), and gives what its CSV spelling gives.
+    // crop, tissue sections, chunk store), and gives what its CSV spelling gives.
     TempDir dir("input_val");
     std::string csv = "x,y,gene,cell\n", tsv = "x\ty\tgene\tcell\n";
     for (int i = 0; i < 12; ++i) {

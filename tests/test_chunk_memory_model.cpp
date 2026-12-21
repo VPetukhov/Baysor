@@ -2,8 +2,7 @@
 // (utils/resource_estimate.cpp): the row and core caps, the smallest limit
 // that holds a chunk, the cell term, the predicted chunk peaks, the report
 // stage's model, the study slides at the default limit and the option's
-// size grammar. Moved out of test_chunks.cpp so the refit of the estimate
-// touches one file (TCHUNK-15).
+// size grammar.
 
 #include <gtest/gtest.h>
 
@@ -43,7 +42,7 @@ std::int64_t test_peak_bytes(std::int64_t rows, std::int64_t cells = 0, int dims
 
 // The default memory limit on the study slides: 6 GiB gives a 19,685,266-row
 // cap, a 16,404,388-molecule core cap and a 14,763,949-molecule target; every
-// chunk of every piece that needs chunks is within the row cap, including the
+// chunk of every section that needs chunks is within the row cap, including the
 // chunks the post-halo check split again.
 TEST(ChunkMemoryModel, DefaultMemoryLimitOnTheStudySlides) {
     constexpr double kGiB = 1024.0 * 1024.0 * 1024.0;
@@ -80,8 +79,8 @@ TEST(ChunkMemoryModel, DefaultMemoryLimitOnTheStudySlides) {
     }
 }
 
-// E3 boundary: a one-chunk piece's prediction is one model's peak (its
-// per-chunk stages and the once-per-piece stages); the early warning is on
+// E3 boundary: a one-chunk section's prediction is one model's peak (its
+// per-chunk stages and the once-per-section stages); the early warning is on
 // each side of --memory-limit and of the host's available memory.
 TEST(ChunkMemoryModel, OneChunkPredictionAtTheLimitWarnsOnEachSide) {
     constexpr double kGiB = 1024.0 * 1024.0 * 1024.0;
@@ -100,7 +99,7 @@ TEST(ChunkMemoryModel, OneChunkPredictionAtTheLimitWarnsOnEachSide) {
         predict_chunk_peaks(plan, inputs, 0.03, static_cast<std::int64_t>(6 * kGiB));
     ASSERT_GT(pred.whole.bytes, 0);
     ASSERT_NE(pred.section(1), nullptr);
-    EXPECT_EQ(pred.section(1)->bytes, pred.whole.bytes);   // one piece, one chunk
+    EXPECT_EQ(pred.section(1)->bytes, pred.whole.bytes);   // one section, one chunk
     EXPECT_GE(pred.whole.bytes, plan.chunks.front().predicted_peak_bytes);
     EXPECT_FALSE(pred.whole.stage.empty());
 
@@ -173,7 +172,7 @@ TEST(ChunkMemoryModel, MinimumMemoryLimitIsTheBindingStagesFixedPartPlusItsRows)
     }
     EXPECT_GT(chunk_min_memory_limit(2).bytes, minimum.bytes);
     // The per-chunk rows are what the row cap charges: the gene panel of the
-    // piece's shared fits is not a per-chunk stage.
+    // section's shared fits is not a per-chunk stage.
     EXPECT_EQ(chunk_min_memory_limit(1, 0.0, 0, 18'000).bytes, minimum.bytes);
     for (const std::int64_t genes : {0, 315, 5'000, 18'000}) {
         for (const double cells_per_row : {0.0, 0.0288}) {
@@ -194,10 +193,10 @@ TEST(ChunkMemoryModel, MinimumMemoryLimitIsTheBindingStagesFixedPartPlusItsRows)
     }
 }
 
-// The minimum workable limit of a piece is the larger of the one-row per-chunk
-// minimum and the piece-wide stages' peaks of a whole-piece one-chunk plan (the
+// The minimum workable limit of a section is the larger of the one-row per-chunk
+// minimum and the section-wide stages' peaks of a whole-section one-chunk plan (the
 // same numbers predict_chunk_peaks gives). For the 130 k Xenium prior crop the
-// piece-wide NCV fit sets it, above the per-chunk phase-1/seg-write minimum.
+// section-wide NCV fit sets it, above the per-chunk phase-1/seg-write minimum.
 TEST(ChunkMemoryModel, SectionMinimumCoversTheSectionWideStages) {
     constexpr double kGiB = 1024.0 * 1024.0 * 1024.0;
     constexpr double kMiB = 1024.0 * 1024.0;
@@ -310,13 +309,13 @@ TEST(ChunkMemoryModel, RowCapFitsEveryStageOfTheModel) {
 }
 
 // The model: every stage of a chunk adds its per-cell term to the
-// rows and the fixed base. A piece with more initial cells per molecule has a
+// rows and the fixed base. A section with more initial cells per molecule has a
 // smaller row cap, and at that cap no stage exceeds the limit; the predicted
 // peak is the binding stage's.
 TEST(ChunkMemoryModel, TheCellTermShrinksTheRowCap) {
     constexpr double kGiB = 1024.0 * 1024.0 * 1024.0;
     // Every limit is above the model's largest floor (2.45 GiB): a limit below
-    // it cannot hold a chunk of a piece that pays that fixed block, and the
+    // it cannot hold a chunk of a section that pays that fixed block, and the
     // plan warns instead of promising it.
     for (double limit : {6.0 * kGiB, 12.0 * kGiB, 32.0 * kGiB}) {
         // The zero-cell cap of every dimension (the folded
@@ -393,10 +392,10 @@ TEST(ChunkMemoryModel, ThreeDPhaseOneIsTheRowsOnlyFit) {
     EXPECT_GT(chunk_stage_model("finalisation").bytes_per_cell, 0.0);
 }
 
-// mem3d boundary: the row cap of a 3D piece is the exact largest chunk whose
+// mem3d boundary: the row cap of a 3D section is the exact largest chunk whose
 // binding stage fits the limit. The limit is the model's own peak of a 800 k-row
-// chunk of 241 genes: a MiB above it the whole piece is one chunk, a MiB below it
-// the cap is under the piece (the cap rounds to whole rows and the cells it
+// chunk of 241 genes: a MiB above it the whole section is one chunk, a MiB below it
+// the cap is under the section (the cap rounds to whole rows and the cells it
 // carries, so the exact byte is not the boundary).
 TEST(ChunkMemoryModel, AThreeDChunkAtTheLimitOfItsPredictedPeakFitsAndOneByteBelowDoesNot) {
     constexpr std::int64_t rows = 800'000;
@@ -415,12 +414,12 @@ TEST(ChunkMemoryModel, AThreeDChunkAtTheLimitOfItsPredictedPeakFitsAndOneByteBel
               rows);
     EXPECT_LT(chunk_row_cap(static_cast<double>(peak) - kMiB, cells_per_row, 3, genes, &inputs),
               rows);
-    // The same rows in 2D are another model: the 3D row does not bind a 2D piece.
+    // The same rows in 2D are another model: the 3D row does not bind a 2D section.
     EXPECT_NE(test_peak_stage(rows, cells, 3, genes).stage, std::string("phase 1 (2D)"));
     EXPECT_NE(test_peak_stage(rows, cells, 2, genes).stage, std::string("phase 1 (3D)"));
 }
 
-// The planner predicts every chunk's initial cells from the piece's cells per
+// The planner predicts every chunk's initial cells from the section's cells per
 // molecule (the same proportional share the fits give the chunks) and names the
 // binding stage.
 TEST(ChunkMemoryModel, PredictChunkPeaksScalesTheCellsWithTheRows) {
@@ -500,7 +499,7 @@ TEST(ChunkMemoryModel, ReportModelReproducesTheTraces) {
         EXPECT_GE(ratio, 0.95) << t.run;
         EXPECT_LE(ratio, 1.05) << t.run;
     }
-    // The model grows with the sample rows and the piece's cells; the report
+    // The model grows with the sample rows and the section's cells; the report
     // sample stride uses the budget it leaves (the production rule, TESTA3-7:
     // no test-side copy of it).
     EXPECT_EQ(report_sample_stride_for(6.0 * 1024.0 * 1024.0 * 1024.0, 5'000'000,
@@ -512,7 +511,7 @@ TEST(ChunkMemoryModel, ReportModelReproducesTheTraces) {
               1);
 }
 
-// The report's own budget: the sample-row allowance shrinks with the piece's
+// The report's own budget: the sample-row allowance shrinks with the section's
 // cells, and the report at that allowance fits the limit.
 TEST(ChunkMemoryModel, ReportSampleBudgetUsesTheCellTerm) {
     constexpr double kGiB = 1024.0 * 1024.0 * 1024.0;
@@ -541,8 +540,8 @@ TEST(ChunkMemoryModel, ReportSampleBudgetUsesTheCellTerm) {
 }
 
 // Whole-slide terms: phase 1's retained prior tables (1 kB per prior label),
-// the cut-piece EM residency fields and the compact polygon finalisation
-// (row term on whole-slide pieces, larger cell term without a prior).
+// the cut-section EM residency fields and the compact polygon finalisation
+// (row term on whole-slide sections, larger cell term without a prior).
 TEST(ChunkMemoryModel, WholeSlideTermsChargePriorTablesCompactPolygonsAndEmResidency) {
     const ChunkStageModel& phase1 = chunk_stage_model("phase 1 (2D)");
     const std::int64_t no_prior =
@@ -558,7 +557,7 @@ TEST(ChunkMemoryModel, WholeSlideTermsChargePriorTablesCompactPolygonsAndEmResid
     EXPECT_GT(slide, ladder);
     const std::int64_t slide_prior =
         chunk_stage_peak_bytes(fin, 1'000'000, 20'000, 2, 300, -1, true, 0, 1, 0, true);
-    EXPECT_GT(slide, slide_prior);   // the compact cell term is for no-prior pieces
+    EXPECT_GT(slide, slide_prior);   // the compact cell term is for no-prior sections
     const ChunkStageModel& noise = chunk_stage_model("noise fit");
     const ChunkStageModel& mrf = chunk_stage_model("MRF fit");
     EXPECT_GT(noise.em_resident_bytes, 0.0);
@@ -573,7 +572,7 @@ TEST(ChunkMemoryModel, WholeSlideTermsChargePriorTablesCompactPolygonsAndEmResid
     // streamed peak; an all-resident fit adds no retained peak term.
     EXPECT_EQ(chunk_em_retained_bytes(0), 0);
     EXPECT_EQ(chunk_em_retained_bytes(1'000'000), 3'000'000);
-    // A cut piece whose caches fit entirely is predicted with the
+    // A cut section whose caches fit entirely is predicted with the
     // all-resident working set, not the streamed one.
     ChunkPlan plan;
     for (int i = 0; i < 3; ++i) {
@@ -595,9 +594,9 @@ TEST(ChunkMemoryModel, WholeSlideTermsChargePriorTablesCompactPolygonsAndEmResid
     EXPECT_FALSE(roomy.whole.stage.empty());
 }
 
-// R7: a run with one piece and one chunk is not capped at 6 million report
+// R7: a run with one section and one chunk is not capped at 6 million report
 // rows: only the report model's memory budget decides. Multi-chunk and
-// multi-piece runs keep the 6-million cap.
+// multi-section runs keep the 6-million cap.
 TEST(ChunkMemoryModel, OneSectionOneChunkReportIsSampledOnlyByTheModelBudget) {
     constexpr double kGiB = 1024.0 * 1024.0 * 1024.0;
     const std::int64_t cells = 240'000;
@@ -605,10 +604,10 @@ TEST(ChunkMemoryModel, OneSectionOneChunkReportIsSampledOnlyByTheModelBudget) {
     const double limit = 6.0 * kGiB;
     const std::int64_t budget = report_sample_row_budget(limit, cells, genes);
     ASSERT_GT(budget, 6'000'000);
-    // Multi-chunk / multi-piece rule: the 6-million cap binds just above it.
+    // Multi-chunk / multi-section rule: the 6-million cap binds just above it.
     EXPECT_EQ(report_sample_stride_for(limit, 6'000'000, cells, genes, false), 1);
     EXPECT_EQ(report_sample_stride_for(limit, 6'000'001, cells, genes, false), 2);
-    // One piece and one chunk: the cap does not apply; the model budget binds.
+    // One section and one chunk: the cap does not apply; the model budget binds.
     EXPECT_EQ(report_sample_stride_for(limit, 6'000'001, cells, genes, true), 1);
     EXPECT_EQ(report_sample_stride_for(limit, budget, cells, genes, true), 1);
     EXPECT_EQ(report_sample_stride_for(limit, budget + 1, cells, genes, true), 2);

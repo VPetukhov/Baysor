@@ -1,4 +1,4 @@
-// Tests of the chunk stitcher (data_loading/chunk_stitch.h): the rules of
+// Tests of the chunk stitcher (chunked/chunk_stitch.h): the rules of
 // notes/limited-memory/design.md §3.5 on synthetic label fields — every
 // molecule gets one label, a matched cell appears once, two identical runs
 // stitch to themselves, the result does not depend on the chunk order, and a
@@ -576,7 +576,7 @@ TEST(ChunkStitch, MatchedGroupWithTwoCellsOfOneChunkIsCounted) {
 }
 
 // RUNNER-2: a centroid that the plan puts in no chunk (a hole in the tissue, a bin of another
-// piece) stopped the whole run after every chunk had been segmented.
+// section) stopped the whole run after every chunk had been segmented.
 int chunk_of_left_half(double x, double) { return x < 100.0 ? (x < 50.0 ? 0 : 1) : -1; }
 
 TEST(ChunkStitch, AnUnmatchedVersionOutsideThePlanIsKeptByItsOwnRun) {
@@ -612,7 +612,7 @@ TEST(ChunkStitch, AMatchedPairWhoseMeanIsOutsideThePlanKeepsTheLargerVersion) {
     for (std::int32_t label : molecule_labels(p, l)) EXPECT_EQ(label, 1);
 }
 
-// RUNNER-3: the number of chunks is the caller's: a chunk without cells at the end of the piece
+// RUNNER-3: the number of chunks is the caller's: a chunk without cells at the end of the section
 // used to leave the offsets of a molecule that it processed past the end of the table.
 TEST(ChunkStitch, AChunkWithoutVersionsAtTheEndIsNotPastTheOffsets) {
     Problem p;

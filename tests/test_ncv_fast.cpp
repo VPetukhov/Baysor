@@ -409,7 +409,7 @@ TEST(NcvFast, CalibrationPicksTheSmallestRoundCountReachingTheTarget) {
     EXPECT_LT(spreads[static_cast<std::size_t>(cal.rounds - 2)], target);
 }
 
-// The chunked form of the calibration: the per-chunk accumulators of a piece
+// The chunked form of the calibration: the per-chunk accumulators of a section
 // give the same T as the monolith's whole-graph calibration when the sample is
 // the same.
 TEST(NcvFast, ChunkedCalibrationCurveMatchesTheWholeGraph) {
@@ -418,7 +418,7 @@ TEST(NcvFast, ChunkedCalibrationCurveMatchesTheWholeGraph) {
     const Eigen::MatrixXd pos = d.position_matrix();
     const int k = 60;
     const double floor = 0.5;
-    // The monolith's default sample is the whole piece below 20,000 molecules.
+    // The monolith's default sample is the whole section below 20,000 molecules.
     const std::vector<std::int64_t> all =
         baysor::even_sample_ids(static_cast<std::int64_t>(pos.cols()),
                                             static_cast<std::int64_t>(pos.cols()));
@@ -877,7 +877,7 @@ TEST(NcvFastCli, ResumeMayChangeTheMethod) {
     }
 }
 
-// A chunked piece's fast colours survive a resume of the colour stage: the
+// A chunked section's fast colours survive a resume of the colour stage: the
 // resumed run keeps the finished stage's colours, and the dry run says fast.
 // TESTB3-3: the three method runs repeated MethodsAndSkipSynonym; the info
 // line lives there now.
@@ -938,7 +938,7 @@ TEST(NcvFastCli, SeveralChunksShareOneFastPalette) {
     // The title of the test: the chunks share one palette. The checkerboard
     // has two cell types, so the dominant colour of the G1 molecules (and of
     // the G3 ones) is the same in the first and in the last chunk of the
-    // piece; a palette per chunk would give unrelated colours.
+    // section; a palette per chunk would give unrelated colours.
     {
         const auto xs = baysor_test::csv_column(fast / "segmentation.csv", "x");
         const auto genes = baysor_test::csv_column(fast / "segmentation.csv", "gene");

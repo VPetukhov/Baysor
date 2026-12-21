@@ -63,7 +63,7 @@ bool chunk_halo_contains(const ChunkPlan& plan, int chunk, double x, double y) {
 }
 
 // The target at the cap on grids whose bin masses do not divide the quantiles:
-// every chunk fits the cap, the cores cover the piece, the count is at least
+// every chunk fits the cap, the cores cover the section, the count is at least
 // ceil(mass / T), and no cut reports a cap window whose bounds cross.
 TEST(ChunksPlanner, TargetAtTheCapKeepsEveryChunkWithinTheBudget) {
     std::mt19937 rng(17);
@@ -197,7 +197,7 @@ TEST(ChunksPlanner, ExactHaloCoversWithinHOnly) {
     for (double y = -10; y < ny * g.bin_um; y += step) {
         for (double x = -10; x < nx * g.bin_um; x += step) {
             const int core = plan.map.chunk_of(x, y);
-            if (core <= 0) continue;  // outside the piece
+            if (core <= 0) continue;  // outside the section
             // The store skips the exact test in a bin not flagged as near
             // another chunk: there, no chunk but the core one is within h.
             const std::int64_t bin = g.index_of(x, y);
@@ -241,7 +241,7 @@ TEST(ChunksPlanner, ExactHaloCoversWithinHOnly) {
     EXPECT_EQ(beyond, 0);
 }
 
-// PLAN-1: the empty bins of a piece (a hole inside the tissue, a corner outside
+// PLAN-1: the empty bins of a section (a hole inside the tissue, a corner outside
 // it) carry the label of their nearest occupied bin. `nearest_source_bins` kept
 // only the nearest source's column, so the label was that of row 0 of the box at
 // the same column (0 or a far chunk): `ChunkMap::chunk_of` of a point in the hole
@@ -336,7 +336,7 @@ TEST(ChunksPlanner, EmptyBinsCarryTheLabelOfTheirNearestOccupiedBin) {
 // The study slides of the chunk-geometry study: for every cell (a slide grid
 // at one molecule budget) the plan at the cap (target = budget) and at the
 // three target fractions the study used (0.9 is kChunkSoftTarget, the planner default).
-// Every chunk fits the cap, the cores cover the piece and the count is at
+// Every chunk fits the cap, the cores cover the section and the count is at
 // least ceil(mass / target). On the cell marked `soft_target` the plan is
 // also a pure function of the grids, every chunk holds molecules and no cut
 // reports "no admissible cut".
@@ -825,7 +825,7 @@ TEST(ChunksStore, RecordLayoutRoundTripsEveryFlagCombination) {
     }
 }
 
-TEST(ChunksStore, Csv2dRoundTripEqualsTheMonolithLoader) {
+TEST(ChunksStore, Csv2dRoundTripEqualsTheInMemoryLoader) {
     TempDir dir;
     store_case(dir, synthetic_table(false, true), false);
 }
@@ -835,7 +835,7 @@ TEST(ChunksStore, Csv3dRoundTripWithoutExtraColumns) {
     store_case(dir, synthetic_table(true, false), false);
 }
 
-TEST(ChunksStore, Parquet3dRoundTripEqualsTheMonolithLoader) {
+TEST(ChunksStore, Parquet3dRoundTripEqualsTheInMemoryLoader) {
     TempDir dir;
     store_case(dir, synthetic_table(true, true), true);
 }
@@ -845,7 +845,7 @@ TEST(ChunksStore, Parquet2dWithoutPriorRoundTrip) {
     store_case(dir, synthetic_table(false, true), true, false);
 }
 
-TEST(ChunksStore, AteraRoundTripEqualsTheMonolithLoader) {
+TEST(ChunksStore, AteraRoundTripEqualsTheInMemoryLoader) {
     TempDir dir;
     const std::string path = std::string(BAYSOR_TEST_DATA_DIR) + "/atera/all.zip";
     MoleculeInputOptions mol;
@@ -1018,16 +1018,16 @@ void expect_prior_scale_equals_the_monoliths(bool parquet, int min_molecules_per
     EXPECT_LT(all.n_molecules(), static_cast<std::int64_t>(t.x.size()) * 3 / 4);
 }
 
-TEST(ChunksStore, PriorScaleEqualsTheMonolithsWithExcludedGenesInCsv) {
+TEST(ChunksStore, PriorScaleEqualsTheInMemorysWithExcludedGenesInCsv) {
     expect_prior_scale_equals_the_monoliths(false, 1);
 }
-TEST(ChunksStore, PriorScaleEqualsTheMonolithsWithExcludedGenesInParquet) {
+TEST(ChunksStore, PriorScaleEqualsTheInMemorysWithExcludedGenesInParquet) {
     expect_prior_scale_equals_the_monoliths(true, 1);
 }
-TEST(ChunksStore, PriorScaleEqualsTheMonolithsWithExcludedAndDroppedGenesInCsv) {
+TEST(ChunksStore, PriorScaleEqualsTheInMemorysWithExcludedAndDroppedGenesInCsv) {
     expect_prior_scale_equals_the_monoliths(false, 3);
 }
-TEST(ChunksStore, PriorScaleEqualsTheMonolithsWithExcludedAndDroppedGenesInParquet) {
+TEST(ChunksStore, PriorScaleEqualsTheInMemorysWithExcludedAndDroppedGenesInParquet) {
     expect_prior_scale_equals_the_monoliths(true, 3);
 }
 
@@ -1254,7 +1254,7 @@ TEST(ChunksEmResidency, TheDryRunPrintsThePlan) {
     EXPECT_EQ(tiny.mrf.resident_chunks, 0);
     EXPECT_FALSE(tiny.mrf.probabilities_in_memory);
     EXPECT_TRUE(format_chunk_em_residency(plan, n_clusters, 0).empty());
-    // A dataset of two pieces prints one plan per piece: the pieces are fitted
+    // A dataset of two sections prints one plan per section: the sections are fitted
     // one at a time, each with its own budget.
     ChunkPlan two_sections = plan;
     two_sections.chunks.front().section = 2;
@@ -1265,14 +1265,14 @@ TEST(ChunksEmResidency, TheDryRunPrintsThePlan) {
     EXPECT_NE(split[2].find("section 1, noise fit"), std::string::npos) << split[2];
     EXPECT_NE(split[3].find("section 2, MRF fit"), std::string::npos) << split[3];
     EXPECT_NE(split[4].find("section 2, noise fit"), std::string::npos) << split[4];
-    // The pieces' chunks are counted separately.
+    // The sections' chunks are counted separately.
     EXPECT_EQ(chunk_em_residency_plan(two_sections, 2, n_clusters, std::int64_t{64} << 30)
                   .mrf.chunk_resident.size(), 1u);
     EXPECT_EQ(chunk_em_residency_plan(two_sections, 1, n_clusters, std::int64_t{64} << 30)
                   .mrf.chunk_resident.size(), plan.chunks.size() - 1);
 }
 
-// P7: the active-label count used by the single-piece and the per-piece prior
+// P7: the active-label count used by the single-section and the per-section prior
 // checks counts index 0 as a label, ignores labels below min_molecules_per_segment,
 // and the coverage check fires strictly below 1 %.
 TEST(ChunkPriorChecks, ActiveCountAtTheOnePercentBoundary) {

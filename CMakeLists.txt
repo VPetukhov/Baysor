@@ -399,7 +399,7 @@ if(BAYSOR_WITH_TESTS)
     # suite names (mostly `*Cli`) plus the tests that run the binary under a
     # different name.
     string(CONCAT BAYSOR_CLI_TESTS
-        "CliResume.*:CliDryRun.*:CliCrop.*:ItersAutoCli.*:Cov5Cli*:NcvColorCli.*:Bug1_Cli.*:ChunkCli.*:ChunkReportCli.*:SectionsCli.*:DetCli.*:MoleculeOrderCli.*:NcvFastCli.*:PolygonFilesCli.*:PlatformCli.*:Bug2IcaFallback.Cli*:Bug117PriorConsistency.*:Atera.PresetResolvesManifestLogsAndCliCanRunIt:"
+        "CliResume.*:CliDryRun.*:CliCrop.*:ItersAutoCli.*:CliRun.*:CliHelp.*:CliPreview.*:CliSegfree.*:Cli.*:NcvColorCli.*:Bug1_Cli.*:ChunkCli.*:ChunkReportCli.*:SectionsCli.*:DetCli.*:MoleculeOrderCli.*:NcvFastCli.*:PolygonFilesCli.*:PlatformCli.*:Bug2IcaFallback.Cli*:Bug117PriorConsistency.*:Atera.PresetResolvesManifestLogsAndCliCanRunIt:"
         "ConfigValues.RemovedCliFlagsAreRejected")
     add_test(NAME baysor_tests COMMAND baysor_tests --gtest_filter=-${BAYSOR_CLI_TESTS})
     set_tests_properties(baysor_tests PROPERTIES TIMEOUT 900
@@ -411,7 +411,7 @@ if(BAYSOR_WITH_TESTS)
     # time with 64-bit molecule indices (the wide instantiations, the test
     # part of D-3). `run_cli` passes the environment on to the `baysor` child.
     add_test(NAME baysor_resume_wide
-        COMMAND baysor_tests --gtest_filter=CliResume.*:Cov5CliPreview.*:NcvFastCli.Preview*)
+        COMMAND baysor_tests --gtest_filter=CliResume.*:CliPreview.*:NcvFastCli.Preview*)
     set_tests_properties(baysor_resume_wide PROPERTIES TIMEOUT 900
         ENVIRONMENT "TMPDIR=${CMAKE_BINARY_DIR}/test-tmp;BAYSOR_FORCE_WIDE_INDICES=1")
 endif()

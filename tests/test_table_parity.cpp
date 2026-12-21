@@ -1,4 +1,4 @@
-// LOAD-32: the passes of a chunked run (tissue-piece detection, chunk tables,
+// LOAD-32: the passes of a chunked run (tissue-section detection, chunk tables,
 // chunk store) and the monolith loader read the same molecules, labels and ids
 // from every input format: CSV, TSV, CSV.gz, Parquet and Atera. The tables
 // carry 19-digit prior labels and transcript ids above 2^63, a text optional
@@ -159,8 +159,8 @@ PriorInputOptions column_prior(const std::string& column, const std::string& una
 }
 
 /// The core rows of every chunk of a chunked run, in input order, as one
-/// MoleculeData (the store's gene and prior numbering is the piece's, which
-/// for one piece is the loader's). `summary` receives the detection pass's.
+/// MoleculeData (the store's gene and prior numbering is the section's, which
+/// for one section is the loader's). `summary` receives the detection pass's.
 MoleculeData store_molecules(const TempDir& dir, const std::string& path, const MoleculeInputOptions& mol,
                              const PriorInputOptions& prior, DatasetSummary& summary) {
     FineGrid fine;
