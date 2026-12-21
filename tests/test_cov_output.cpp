@@ -56,32 +56,6 @@ protected:
 /// so that writes past the cap fail with an error instead of killing it.
 /// Restore happens in the destructor (RAII); ok() reports whether both the
 /// rlimit query and the update succeeded.
-class ScopedFileSizeLimit {
-public:
-    explicit ScopedFileSizeLimit(rlim_t bytes) {
-        ok_ = (::getrlimit(RLIMIT_FSIZE, &old_) == 0);
-        if (!ok_) return;
-        keep_ = old_;
-        keep_.rlim_cur = bytes;
-        ok_ = (::setrlimit(RLIMIT_FSIZE, &keep_) == 0);
-        if (!ok_) return;
-        old_handler_ = std::signal(SIGXFSZ, SIG_IGN);
-    }
-    ~ScopedFileSizeLimit() {
-        if (!ok_) return;
-        std::signal(SIGXFSZ, old_handler_);
-        ::setrlimit(RLIMIT_FSIZE, &old_);
-    }
-    ScopedFileSizeLimit(const ScopedFileSizeLimit&) = delete;
-    ScopedFileSizeLimit& operator=(const ScopedFileSizeLimit&) = delete;
-    bool ok() const { return ok_; }
-
-private:
-    struct rlimit old_ {};
-    struct rlimit keep_ {};
-    bool ok_ = false;
-    void (*old_handler_)(int) = nullptr;
-};
 
 template <typename T>
 T unwrap_arrow(arrow::Result<T>&& result) {
@@ -133,16 +107,12 @@ struct LoomMatrix {
 
 LoomMatrix h5_read_matrix(hid_t fid) {
     LoomMatrix m;
-    baysor_test::H5Handle ds(H5Dopen2(fid, "/matrix", H5P_DEFAULT), H5Dclose);
-    EXPECT_GE(ds.id, 0);
-    if (ds.id < 0) return m;
-    baysor_test::H5Handle space(H5Dget_space(ds), H5Sclose);
-    hsize_t dims[2] = {0, 0};
-    EXPECT_EQ(H5Sget_simple_extent_dims(space, dims, nullptr), 2);
+    const auto dims = baysor_test::h5_dims(fid, "/matrix");
+    EXPECT_EQ(dims.size(), 2u) << "/matrix";
+    if (dims.size() < 2) return m;
     m.rows = dims[0];
     m.cols = dims[1];
-    m.values.assign(static_cast<size_t>(m.rows * m.cols), -1.0f);
-    EXPECT_GE(H5Dread(ds, H5T_NATIVE_FLOAT, H5S_ALL, H5S_ALL, H5P_DEFAULT, m.values.data()), 0);
+    m.values = baysor_test::h5_numbers<float>(fid, "/matrix");
     return m;
 }
 
@@ -911,12 +881,9 @@ TEST_F(Cov4OutputFiles, ParquetOpenFailureThrowsRuntimeError) {
 TEST_F(Cov4OutputFiles, ParquetMidStreamWriteFailureThrowsRuntimeError) {
     // Cap the file size so the header write succeeds but a later write fails:
     // this exercises the arrow_check() error path (a failure during
-    // FileWriter::Open itself would take the arrow_unwrap path instead).
-    ScopedFileSizeLimit limit(4096);
-    if (!limit.ok()) {
-        GTEST_SKIP() << "cannot lower RLIMIT_FSIZE in this process";
-    }
-
+    // FileWriter::Open itself would take the arrow_unwrap path instead). The
+    // cap lives in a child process (TESTB3-7: run_with_file_size_limit), so
+    // a throw cannot leave this process with a lowered limit.
     // Random doubles do not compress away, so the parquet file is far larger
     // than the 4 KiB cap.
     Eigen::MatrixXd stats(5000, 1);
@@ -926,17 +893,22 @@ TEST_F(Cov4OutputFiles, ParquetMidStreamWriteFailureThrowsRuntimeError) {
     std::vector<std::string> cells(5000, "cell");
 
     const std::string out = path("too_big.parquet");
-    baysor_test::MatrixCellStatsRows rows(stats, cells);
-    try {
-        baysor::save_cell_stats_rows(rows, {"area"}, baysor::OutputStyle::Parquet, out);
-        FAIL() << "expected std::runtime_error once the file-size limit is hit";
-    } catch (const std::runtime_error& e) {
-        const std::string msg = e.what();
-        // Failure happened after the writer was opened -> arrow_check() path.
-        EXPECT_EQ(msg.find("Open parquet"), std::string::npos) << msg;
-        EXPECT_NE(msg.find("IOError"), std::string::npos) << msg;
-        EXPECT_NE(msg.find("parquet"), std::string::npos) << msg;
-    }
+    const int rc = baysor_test::run_with_file_size_limit(4096, [&]() -> int {
+        baysor_test::MatrixCellStatsRows rows(stats, cells);
+        try {
+            baysor::save_cell_stats_rows(rows, {"area"}, baysor::OutputStyle::Parquet, out);
+            return 3;  // no throw
+        } catch (const std::runtime_error& e) {
+            const std::string msg = e.what();
+            if (msg.find("Open parquet") != std::string::npos) return 1;  // wrong path
+            if (msg.find("IOError") == std::string::npos) return 2;  // not arrow_check()
+            if (msg.find("parquet") == std::string::npos) return 2;
+            return 0;  // the mid-stream IOError path
+        }
+    });
+    if (rc == 125) GTEST_SKIP() << "cannot lower RLIMIT_FSIZE in this process";
+    EXPECT_EQ(rc, 0) << "0 = arrow_check()'s mid-stream IOError; 1 = failed at Open; "
+                     << "2 = another message; 3 = no throw";
 }
 
 namespace {
@@ -997,10 +969,10 @@ TEST_F(Cov4OutputFiles, StreamedTenXMatrixMatchesTheMatrixRowSource) {
         baysor::save_matrix_rows_to_10x_h5(rows, matrix.nonZeros(), n_cells, n_genes, genes, cells,
                                            streamed);
 
-        hid_t a = H5Fopen(dense.c_str(), H5F_ACC_RDONLY, H5P_DEFAULT);
-        hid_t b = H5Fopen(streamed.c_str(), H5F_ACC_RDONLY, H5P_DEFAULT);
-        ASSERT_GE(a, 0);
-        ASSERT_GE(b, 0);
+        const auto a = baysor_test::h5_open(dense);
+        const auto b = baysor_test::h5_open(streamed);
+        ASSERT_GE(a.id, 0);
+        ASSERT_GE(b.id, 0);
         const auto indptr = h5_numbers<std::int64_t>(b, "matrix/indptr", H5T_NATIVE_INT64);
         ASSERT_EQ(indptr.size(), static_cast<std::size_t>(n_cells) + 1) << n_cells;
         EXPECT_EQ(indptr.front(), 0) << n_cells;

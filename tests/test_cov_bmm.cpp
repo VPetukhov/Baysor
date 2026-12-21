@@ -23,50 +23,8 @@ using baysor::BmmData;
 using baysor::CategoricalSmoothed;
 using baysor::MvNormal;
 using baysor::ShapePrior;
+using baysor_test::make_disconnected_bmm_data;
 
-// Three disconnected pairs of molecules, assigned to three components
-// (sizes 3, 3, 2) — mirroring the stable fixture used elsewhere.
-BmmData<2> cov2_make_disconnected_data() {
-    BmmData<2> data;
-    data.position_data.resize(2, 8);
-    data.position_data <<
-        0.0,  0.1,  0.2,   10.0, 10.1, 10.2,   20.0, 20.1,
-        0.0,  0.0,  0.1,    0.0,  0.0,  0.1,    0.0,  0.0;
-    data.composition_data = {0, 0, 0, 1, 1, 1, 0, 0};
-    data.confidence.assign(8, 1.0);
-
-    const int edge_src[] = {0, 1, 3, 4, 6};
-    const int edge_dst[] = {1, 2, 4, 5, 7};
-    const double edge_wt[] = {1.0, 1.0, 1.0, 1.0, 1.0};
-    data.adj_list = baysor_test::as_graph(AdjList::from_edge_list(edge_src, edge_dst, edge_wt, 5, 8));
-
-    ShapePrior<2> prior;
-    prior.std_values << 0.25, 0.25;
-    prior.std_value_stds << 0.05, 0.05;
-    prior.n_samples = 3;
-
-    const Eigen::Matrix2d sigma = Eigen::Matrix2d::Identity() * 0.05;
-    const Eigen::Vector2d centers[] = {
-        (Eigen::Vector2d() << 0.1, 0.03).finished(),
-        (Eigen::Vector2d() << 10.1, 0.03).finished(),
-        (Eigen::Vector2d() << 20.05, 0.0).finished()
-    };
-
-    for (int ci = 0; ci < 3; ++ci) {
-        MvNormal<2> pos_params(centers[ci], sigma);
-        CategoricalSmoothed comp_params(2);
-        data.components.emplace_back(pos_params, comp_params, prior, ci + 1);
-    }
-
-    data.assignment = {1, 1, 1, 2, 2, 2, 3, 3};
-    data.noise_position_density = 1e-6;
-    data.noise_density = 1e-6;
-    data.prior_seg_confidence = 0.2;
-    data.cluster_penalty_mult = 0.25;
-    data.use_gene_smoothing = true;
-    data.mrf_strength = 0.1;
-    return data;
-}
 
 // Molecule 0 sits between component 1 (main segment 1) and component 2
 // (main segment 2). With prior_seg_confidence > 0 the under-segmentation
@@ -178,7 +136,7 @@ BmmData<3> cov2_make_3d_data() {
 // ============================================================================
 
 TEST(Cov2Bmm, MaximizeTracksClusterPerCellMode) {
-    auto data = cov2_make_disconnected_data();
+    auto data = make_disconnected_bmm_data();
     data.cluster_per_molecule = {1, 1, 1, 2, 2, 2, 1, 1};
     data.cluster_per_cell.clear();
 
@@ -190,7 +148,7 @@ TEST(Cov2Bmm, MaximizeTracksClusterPerCellMode) {
 }
 
 TEST(Cov2Bmm, MaximizeClusterModeTieGoesToLowestId) {
-    auto data = cov2_make_disconnected_data();
+    auto data = make_disconnected_bmm_data();
     // comp1: 5,2,7 tied at 1 -> 2; comp2: 9 wins; comp3: 4,1 tied -> 1.
     data.cluster_per_molecule = {5, 2, 7, 9, 9, 9, 4, 1};
     data.cluster_per_cell.clear();
@@ -262,7 +220,7 @@ TEST(Cov2Bmm, UnderSegmentationBranchPenalizesForeignMainSegment) {
 // ============================================================================
 
 TEST(Cov2Bmm, DropUnusedComponentsResizesSegmentAndClusterBookkeeping) {
-    auto data = cov2_make_disconnected_data();
+    auto data = make_disconnected_bmm_data();
     data.main_segment_per_cell = {1, 2, 3};
     data.cluster_per_cell = {1, 1, 2};
 
@@ -275,7 +233,7 @@ TEST(Cov2Bmm, DropUnusedComponentsResizesSegmentAndClusterBookkeeping) {
     EXPECT_EQ(data.cluster_per_cell, (std::vector<int>{1, 1}));
 
     // Nothing to drop: bookkeeping arrays stay untouched.
-    auto stable = cov2_make_disconnected_data();
+    auto stable = make_disconnected_bmm_data();
     stable.main_segment_per_cell = {1, 2, 3};
     stable.cluster_per_cell = {1, 1, 2};
     baysor::drop_unused_components(stable, /*min_n_samples=*/2);
@@ -289,7 +247,7 @@ TEST(Cov2Bmm, DropUnusedComponentsResizesSegmentAndClusterBookkeeping) {
 // ============================================================================
 
 TEST(Cov2Bmm, EstimateAssignmentByHistoryMajorityVote) {
-    auto data = cov2_make_disconnected_data();
+    auto data = make_disconnected_bmm_data();
     // Drop component 3 (guid 3) from the current component list so history
     // entries with guid 3 no longer match any current component.
     data.components.pop_back();
@@ -328,7 +286,7 @@ TEST(Cov2Bmm, EstimateAssignmentByHistoryMajorityVote) {
 
 TEST(Cov2Bmm, VerboseLoopWithHistoryAndRefineKeepsStableComponents) {
     baysor_test::GlobalRngGuard rng_guard;  // bmm() advances the global RNG
-    auto data = cov2_make_disconnected_data();
+    auto data = make_disconnected_bmm_data();
 
     baysor::BmmOptions opts;
     opts.n_iters = 3;
@@ -353,7 +311,7 @@ TEST(Cov2Bmm, VerboseLoopOmitsTheDisplayColumnAtTheDropThreshold) {
     baysor_test::GlobalRngGuard rng_guard;  // bmm() advances the global RNG
     auto sink = std::make_shared<baysor_test::CapturingSink>();
     baysor_test::LoggerGuard logger(sink);
-    auto data = cov2_make_disconnected_data();
+    auto data = make_disconnected_bmm_data();
 
     baysor::BmmOptions opts;
     opts.n_iters = 1;

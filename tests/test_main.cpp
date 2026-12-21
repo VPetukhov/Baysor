@@ -48,78 +48,6 @@
 #include "test_prior_helpers.h"
 #include "test_image_helpers.h"
 
-static baysor::BmmData<2> make_disconnected_bmm_data() {
-    using AdjList = baysor::AdjList<>;
-    using baysor::BmmData;
-    using baysor::CategoricalSmoothed;
-    using baysor::Component;
-    using baysor::MvNormal;
-    using baysor::ShapePrior;
-
-    BmmData<2> data;
-
-    // Three disconnected spatial groups with sizes 3, 3, and 2.
-    data.position_data.resize(2, 8);
-    data.position_data <<
-        0.0,  0.1,  0.2,   10.0, 10.1, 10.2,   20.0, 20.1,
-        0.0,  0.0,  0.1,    0.0,  0.0,  0.1,    0.0,  0.0;
-
-    // Internal representation is 0-based gene IDs.
-    data.composition_data = {0, 0, 0, 1, 1, 1, 0, 0};
-    data.confidence.assign(8, 1.0);  // disable the noise class in the E-step
-
-    const int edge_src[] = {0, 1, 3, 4, 6};
-    const int edge_dst[] = {1, 2, 4, 5, 7};
-    const double edge_wt[] = {1.0, 1.0, 1.0, 1.0, 1.0};
-    data.adj_list = baysor_test::as_graph(AdjList::from_edge_list(edge_src, edge_dst, edge_wt, 5, 8));
-
-    ShapePrior<2> prior;
-    prior.std_values << 0.25, 0.25;
-    prior.std_value_stds << 0.05, 0.05;
-    prior.n_samples = 3;
-
-    const Eigen::Matrix2d sigma = Eigen::Matrix2d::Identity() * 0.05;
-    const Eigen::Vector2d centers[] = {
-        (Eigen::Vector2d() << 0.1, 0.03).finished(),
-        (Eigen::Vector2d() << 10.1, 0.03).finished(),
-        (Eigen::Vector2d() << 20.05, 0.0).finished()
-    };
-
-    for (int ci = 0; ci < 3; ++ci) {
-        MvNormal<2> pos_params(centers[ci], sigma);
-        CategoricalSmoothed comp_params(2);
-        data.components.emplace_back(pos_params, comp_params, prior, ci + 1);
-    }
-
-    data.assignment = {1, 1, 1, 2, 2, 2, 3, 3};
-    data.noise_position_density = 1e-6;
-    data.noise_density = 1e-6;
-    data.prior_seg_confidence = 0.2;
-    data.cluster_penalty_mult = 0.25;
-    data.use_gene_smoothing = true;
-    data.mrf_strength = 0.1;
-
-    return data;
-}
-
-static baysor::AdjList<> make_chain_adj_list(int n_molecules) {
-    std::vector<int> src;
-    std::vector<int> dst;
-    std::vector<double> wts;
-    src.reserve(std::max(0, n_molecules - 1));
-    dst.reserve(std::max(0, n_molecules - 1));
-    wts.reserve(std::max(0, n_molecules - 1));
-
-    for (int i = 0; i < n_molecules - 1; ++i) {
-        src.push_back(i);
-        dst.push_back(i + 1);
-        wts.push_back(1.0 + 0.2 * (i % 3));
-    }
-
-    return baysor::AdjList<>::from_edge_list(
-        src.data(), dst.data(), wts.data(),
-        static_cast<int>(src.size()), n_molecules);
-}
 
 template <typename TActual, typename TExpected>
 static void expect_vector_near(
@@ -1562,7 +1490,7 @@ TEST(NoiseEstimation, JuliaParityWithoutPrior) {
     };
     const std::vector<int> expected_assignment = {1, 2, 1, 2, 1, 1, 1, 1, 1, 2};
 
-    auto adj = make_chain_adj_list(static_cast<int>(edge_lengths.size()));
+    auto adj = baysor_test::chain_adj(static_cast<int>(edge_lengths.size(, [](int i) { return 1.0 + 0.2 * (i % 3); })));
     auto result = baysor::fit_noise_probabilities(
         edge_lengths, baysor_test::as_graph(adj), nullptr, /*max_iters=*/10000, /*tol=*/0.005,
         /*verbose=*/false);
@@ -1596,7 +1524,7 @@ TEST(NoiseEstimation, JuliaParityWithPriorFloor) {
     };
     const std::vector<int> expected_assignment = {1, 1, 1, 1, 1, 1, 1, 1, 2, 1};
 
-    auto adj = make_chain_adj_list(static_cast<int>(edge_lengths.size()));
+    auto adj = baysor_test::chain_adj(static_cast<int>(edge_lengths.size(, [](int i) { return 1.0 + 0.2 * (i % 3); })));
     auto result = baysor::fit_noise_probabilities(
         edge_lengths, baysor_test::as_graph(adj), &min_confidence, /*max_iters=*/10000,
         /*tol=*/0.005, /*verbose=*/false);
@@ -2236,7 +2164,7 @@ TEST(ColorUtils, GeneCompositionColorEmbeddingStreamingDoesNotCollapseToSingleCo
 // ============================================================================
 
 TEST(BmmLoop, StableDisconnectedComponentsRemainStable) {
-    auto data = make_disconnected_bmm_data();
+    auto data = baysor_test::make_disconnected_bmm_data();
 
     baysor::BmmOptions opts;
     opts.n_iters = 3;
@@ -2290,7 +2218,7 @@ TEST(BmmLoop, ConnectedComponentSplitMatchesAcrossThreadCounts) {
     for (int t = 0; t < 2; ++t) {
         baysor_test::GlobalRngGuard rng_guard;
         baysor_test::PoolSizeGuard pool(t == 0 ? 1 : 4);
-        auto data = make_disconnected_bmm_data();
+        auto data = baysor_test::make_disconnected_bmm_data();
         data.components.erase(data.components.begin() + 1, data.components.end());
         data.assignment.assign(data.assignment.size(), 1);
         data.confidence.assign(data.confidence.size(), 1.0);

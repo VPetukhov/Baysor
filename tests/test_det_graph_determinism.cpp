@@ -91,7 +91,7 @@ TEST(DetCli, SameAssignmentsForDifferentOutputPathLengthsAtOneThread) {
         csv << x << "," << y << "," << genes[idx % 4] << ","
             << (idx % 100 >= 5 ? ("cell" + std::to_string(c + 1)) : "0") << "\n";
     }
-    const std::string csv_path = baysor_test::cli::write_text(tmp, "mols.csv", csv.str());
+    const std::string csv_path = tmp.write("mols.csv", csv.str());
 
     std::vector<std::string> segmentations;
     for (const char* dir : {"o1", "o1_padding_16_chars_here"}) {

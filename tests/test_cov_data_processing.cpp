@@ -42,19 +42,6 @@ using AdjList = baysor::AdjList<>;
 // Small local helpers
 // ---------------------------------------------------------------------------
 
-AdjList cov3_chain_adj(int n_molecules) {
-    std::vector<int> src;
-    std::vector<int> dst;
-    std::vector<double> wts;
-    for (int i = 0; i < n_molecules - 1; ++i) {
-        src.push_back(i);
-        dst.push_back(i + 1);
-        wts.push_back(1.0);
-    }
-    return AdjList::from_edge_list(src.data(), dst.data(), wts.data(),
-                                   static_cast<int>(src.size()), n_molecules);
-}
-
 // Shoelace signed area (positive = counter-clockwise).
 double cov3_signed_area(const Eigen::MatrixXd& poly) {
     double s = 0.0;
@@ -405,7 +392,7 @@ TEST(Cov3Data_Triangulation, FilterKeepsASubsetOfEdgesForIrregularPoints) {
 TEST(Cov3Data_Noise, FitHardAssignsExtremeOutlierToNoise) {
     // One distance that clearly exceeds q90 + 3 * init_std.
     const std::vector<double> edge_lengths = {1.0, 1.0, 1.0, 1.0, 1.0, 1000.0};
-    auto adj = cov3_chain_adj(6);
+    auto adj = baysor_test::chain_adj(6);
 
     auto result = baysor::fit_noise_probabilities(edge_lengths, baysor_test::as_graph(adj), nullptr,
                                                   /*max_iters=*/200, /*tol=*/0.005,
@@ -427,7 +414,7 @@ TEST(Cov3Data_Noise, DegenerateEqualInputsStillYieldOrderedSignalAndNoise) {
     // to zero width, the zero-weight M-step fallback sets the first component
     // mean to 0. The final guard must still order signal_mu <= noise_mu.
     const std::vector<double> edge_lengths(6, -5.0);
-    auto adj = cov3_chain_adj(6);
+    auto adj = baysor_test::chain_adj(6);
 
     auto result = baysor::fit_noise_probabilities(edge_lengths, baysor_test::as_graph(adj), nullptr,
                                                   /*max_iters=*/100, /*tol=*/0.005,

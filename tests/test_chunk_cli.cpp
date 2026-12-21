@@ -46,6 +46,7 @@ using baysor_test::csv_column;
 using baysor_test::read_text_file;
 using baysor_test::write_field;
 using baysor_test::write_two_blobs;
+using baysor_test::toml_value;
 using baysor_test::cli::run_cli;
 using baysor_test::h5_strings;
 namespace fs = std::filesystem;

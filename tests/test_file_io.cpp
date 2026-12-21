@@ -28,23 +28,16 @@ using baysor_test::TempDir;
 // limit fail like on a full disk). Returns the child's exit status: 0 = the
 // write succeeded, 1 = it threw an error that names `path`, 2 = other.
 int write_with_file_size_limit(const std::string& path, std::size_t bytes, rlim_t limit) {
-    const pid_t pid = fork();
-    if (pid == 0) {
-        std::signal(SIGXFSZ, SIG_IGN);
-        rlimit rl{limit, limit};
-        setrlimit(RLIMIT_FSIZE, &rl);
+    return baysor_test::run_with_file_size_limit(limit, [&]() -> int {
         try {
             baysor::write_text_file_atomically(path, std::string(bytes, 'x'));
         } catch (const std::runtime_error& e) {
-            _exit(std::string(e.what()).find("Could not write '" + path + "'") != std::string::npos ? 1 : 2);
+            return std::string(e.what()).find("Could not write '" + path + "'") != std::string::npos ? 1 : 2;
         } catch (...) {
-            _exit(2);
+            return 2;
         }
-        _exit(0);
-    }
-    int status = 0;
-    waitpid(pid, &status, 0);
-    return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+        return 0;
+    });
 }
 
 }  // namespace

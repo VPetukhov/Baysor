@@ -78,7 +78,7 @@ TEST(Bug1_Cli, AtMostOneInitialCellExitsCleanly) {
     for (int i = 0; i < 10; ++i) {
         csv << xs[i] << "," << ys[i] << "," << (i % 2 ? "GeneB" : "GeneA") << "\n";
     }
-    const std::string path = baysor_test::cli::write_text(tmp, "tiny.csv", csv.str());
+    const std::string path = tmp.write("tiny.csv", csv.str());
 
     // 10 molecules with -m 100 infer n_cells_init = div(10, 100) * 2 = 0; the
     // second run asks for one cell. Both used to crash (exit 139 in release,

@@ -3,7 +3,9 @@
 #pragma once
 
 #include <algorithm>
+#include <csignal>
 #include <cstdlib>
+#include <functional>
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
@@ -17,6 +19,9 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <sys/resource.h>
+#include <sys/wait.h>
+#include <unistd.h>
 #include <system_error>
 #include <utility>
 #include <unordered_map>
@@ -32,7 +37,10 @@
 #include "baysor/processing/data_processing/boundary_estimation.h"
 #include "baysor/data_loading/data.h"
 #include "baysor/data_loading/prior_segmentation.h"
+#include "baysor/processing/bmm_algorithm/bmm_algorithm.h"
 #include "baysor/processing/data_processing/initialization.h"
+#include "baysor/processing/distributions/mv_normal.h"
+#include "baysor/processing/models/bmm_data.h"
 #include "baysor/processing/data_processing/triangulation.h"
 #include "baysor/processing/utils/stats.h"
 #include "baysor/processing/distributions/categorical_smoothed.h"
@@ -588,11 +596,6 @@ struct CliResult {
     std::string all() const { return out + err; }
 };
 
-inline std::string write_text(const TempDir& tmp, const std::string& name,
-                              const std::string& content) {
-    return tmp.write(name, content);
-}
-
 /// A 20 x 12-cell checkerboard (7,200 molecules, seed 17): two cell types
 /// on a jittered lattice with one gene variant, for the chunked colour and
 /// cell-set CLI tests (TESTB3-2 moved it here from test_ncv_fast.cpp).
@@ -646,6 +649,91 @@ inline CliResult run_cli(const TempDir& tmp, const std::string& args,
 
 }  // namespace cli
 
+
+/// The chain 0-1-...-(n-1); `weight` gives edge i its weight (TESTB3-7: the
+/// five per-file copies).
+inline baysor::AdjList<> chain_adj(
+    int n, const std::function<double(int)>& weight = [](int) { return 1.0; }) {
+    std::vector<int> src, dst;
+    std::vector<double> wts;
+    for (int i = 0; i + 1 < n; ++i) {
+        src.push_back(i);
+        dst.push_back(i + 1);
+        wts.push_back(weight(i));
+    }
+    return baysor::AdjList<>::from_edge_list(src.data(), dst.data(), wts.data(),
+                                             static_cast<int>(src.size()), n);
+}
+
+/// Run `fn` in a child process whose file-size limit is `limit` bytes
+/// (SIGXFSZ ignored, so writes past the limit fail like on a full disk) and
+/// return the child's exit status (125 = the limit could not be set, -1 = the
+/// child did not exit normally).
+inline int run_with_file_size_limit(rlim_t limit, const std::function<int()>& fn) {
+    const pid_t pid = fork();
+    if (pid == 0) {
+        std::signal(SIGXFSZ, SIG_IGN);
+        rlimit rl{limit, limit};
+        if (setrlimit(RLIMIT_FSIZE, &rl) != 0) _exit(125);
+        _exit(fn());
+    }
+    int status = 0;
+    waitpid(pid, &status, 0);
+    return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+}
+
+/// Three disconnected spatial groups with sizes 3, 3 and 2: the BMM fixture
+/// the core tests share (TESTB3-7: the copies in test_cov_bmm.cpp and
+/// test_main.cpp).
+inline baysor::BmmData<2> make_disconnected_bmm_data() {
+    using AdjList = baysor::AdjList<>;
+    using baysor::BmmData;
+    using baysor::CategoricalSmoothed;
+    using baysor::Component;
+    using baysor::MvNormal;
+    using baysor::ShapePrior;
+
+    BmmData<2> data;
+    data.position_data.resize(2, 8);
+    data.position_data <<
+        0.0,  0.1,  0.2,   10.0, 10.1, 10.2,   20.0, 20.1,
+        0.0,  0.0,  0.1,    0.0,  0.0,  0.1,    0.0,  0.0;
+    data.composition_data = {0, 0, 0, 1, 1, 1, 0, 0};
+    data.confidence.assign(8, 1.0);  // disable the noise class in the E-step
+
+    const int edge_src[] = {0, 1, 3, 4, 6};
+    const int edge_dst[] = {1, 2, 4, 5, 7};
+    const double edge_wt[] = {1.0, 1.0, 1.0, 1.0, 1.0};
+    data.adj_list = baysor_test::as_graph(AdjList::from_edge_list(edge_src, edge_dst, edge_wt, 5, 8));
+
+    ShapePrior<2> prior;
+    prior.std_values << 0.25, 0.25;
+    prior.std_value_stds << 0.05, 0.05;
+    prior.n_samples = 3;
+
+    const Eigen::Matrix2d sigma = Eigen::Matrix2d::Identity() * 0.05;
+    const Eigen::Vector2d centers[] = {
+        (Eigen::Vector2d() << 0.1, 0.03).finished(),
+        (Eigen::Vector2d() << 10.1, 0.03).finished(),
+        (Eigen::Vector2d() << 20.05, 0.0).finished()
+    };
+
+    for (int ci = 0; ci < 3; ++ci) {
+        MvNormal<2> pos_params(centers[ci], sigma);
+        CategoricalSmoothed comp_params(2);
+        data.components.emplace_back(pos_params, comp_params, prior, ci + 1);
+    }
+
+    data.assignment = {1, 1, 1, 2, 2, 2, 3, 3};
+    data.noise_position_density = 1e-6;
+    data.noise_density = 1e-6;
+    data.prior_seg_confidence = 0.2;
+    data.cluster_penalty_mult = 0.25;
+    data.use_gene_smoothing = true;
+    data.mrf_strength = 0.1;
+
+    return data;
+}
 
 // Builds the molecule graph the way the old monolith wrapper did (the same
 // adjacency_list + filter + from_edges steps the chunk line uses); tests of the

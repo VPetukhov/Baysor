@@ -26,15 +26,7 @@
 namespace {
 
 baysor::MoleculeGraph chain_adj_list(int n_molecules) {
-    std::vector<int> src, dst;
-    for (int i = 0; i < n_molecules - 1; ++i) {
-        src.push_back(i);
-        dst.push_back(i + 1);
-    }
-    auto weight = [](std::int64_t) { return 1.0; };
-    return baysor::MoleculeGraph::from_sorted_edges(
-        src.empty() ? nullptr : src.data(), dst.empty() ? nullptr : dst.data(),
-        weight, static_cast<std::int64_t>(src.size()), n_molecules);
+    return baysor_test::as_graph(baysor_test::chain_adj(n_molecules));
 }
 
 // 3 spatially separated groups of 24 molecules, one gene per group.
