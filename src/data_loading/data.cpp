@@ -155,6 +155,12 @@ std::shared_ptr<parquet::arrow::FileReader> open_parquet_reader(const std::strin
     auto input = arrow_unwrap(arrow::io::ReadableFile::Open(path));
     parquet::arrow::FileReaderBuilder builder;
     arrow_unwrap(builder.Open(input));
+    // No pre-buffering: it keeps every column chunk a pass has read until the
+    // reader is destroyed (4 bytes per input row of x, y, gene and prior, 2.5 GB
+    // over a 631 M-row slide, also under a crop window).
+    parquet::ArrowReaderProperties properties;
+    properties.set_pre_buffer(false);
+    builder.properties(properties);
     auto reader = arrow_unwrap(builder.Build());
     reader->set_use_threads(true);
     reader->set_batch_size(65536);

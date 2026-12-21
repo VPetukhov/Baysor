@@ -23,6 +23,11 @@ All notable changes to the C++ line of Baysor are documented here.
   is refused, and the 37 M CosMx lung section's default and twice-minimum peaks
   (phase 1, noise fit, MRF fit) are predicted within the 0.90-1.25 band.
 
+- **A pass over a Parquet input no longer keeps the columns it has read.** The
+  reader held every column chunk of a pass until it ended, about 4 bytes per
+  input row (2.5 GB on a 631 M-row slide, also under a crop window), above
+  `--memory-limit` at small limits.
+
 - **The default thread count follows the process's CPU affinity mask.** A job
   pinned to a few CPUs (SLURM cpusets, `taskset`, container cpusets) starts
   its workers and Eigen's thread pool on the cores it may run on, not on the
