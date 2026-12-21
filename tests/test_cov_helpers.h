@@ -190,7 +190,7 @@ inline std::vector<std::string> csv_column(const fs::path& p, const std::string&
 }
 
 /// One molecule table written through the production row writer: the test
-/// helper for the in-memory tables of the monolith (the columns follow the
+/// helper for the in-memory molecule table (the columns follow the
 /// same optional-column rules as the writer).
 inline void write_molecule_table(const baysor::MoleculeData& data,
                                  const std::vector<int>& assignment,
@@ -735,9 +735,9 @@ inline baysor::BmmData<2> make_disconnected_bmm_data() {
     return data;
 }
 
-// Builds the molecule graph the way the old monolith wrapper did (the same
-// adjacency_list + filter + from_edges steps the chunk line uses); tests of the
-// shared kernels call this instead of the removed wrapper.
+// Builds the molecule graph the way the chunk line does (the same
+// adjacency_list + filter + from_edges steps); tests of the shared kernels
+// call this directly.
 template<class IdxT = baysor::NarrowMoleculeIndex>
 baysor::MoleculeGraph build_graph_for_test(
     const baysor::MoleculeData& data, bool filter = true,
@@ -817,7 +817,7 @@ inline std::vector<int> encode_prior_labels(
 }
 
 // ---- prior-segmentation helpers used by the tests of the shared labelers ----
-// (The old monolith wrappers were removed in wave E; these use the shared
+// (These use the shared
 // streaming labelers, the label filter and scale_from_centres directly.)
 
 // The run's centroid-scale rule (chunks.cpp): the labels with at least

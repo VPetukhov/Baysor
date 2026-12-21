@@ -1,5 +1,5 @@
 // LOAD-32: the passes of a chunked run (tissue-section detection, chunk tables,
-// chunk store) and the monolith loader read the same molecules, labels and ids
+// chunk store) and the in-memory loader read the same molecules, labels and ids
 // from every input format: CSV, TSV, CSV.gz, Parquet and Atera. The tables
 // carry 19-digit prior labels and transcript ids above 2^63, a text optional
 // column (ignored by both, issue #189), and optionally invalid rows.

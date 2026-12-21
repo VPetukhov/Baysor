@@ -106,11 +106,11 @@ void expect_invariant_holds(const TempDir& tmp, bool dups) {
 
 }  // namespace
 
-TEST(Bug117PriorConsistency, ConfidenceOneKeepsOverlappingPriorCellsTogether) {
+TEST(PriorConfidenceOneCli, ConfidenceOneKeepsOverlappingPriorCellsTogether) {
     expect_invariant_holds(TempDir("bug117_prior"), /*dups=*/false);
 }
 
-TEST(Bug117PriorConsistency, ConfidenceOneKeepsDuplicatedMoleculesTogether) {
+TEST(PriorConfidenceOneCli, ConfidenceOneKeepsDuplicatedMoleculesTogether) {
     expect_invariant_holds(TempDir("bug117_prior_dup"), /*dups=*/true);
 }
 

@@ -1,4 +1,4 @@
-// Coverage tests for the data-processing modules (COV-3): initialization,
+// Tests of the data-processing modules: initialization,
 // umap_wrappers, boundary_estimation, noise_estimation, triangulation,
 // neighborhood_composition, utils, convex_hull.
 
@@ -66,14 +66,14 @@ std::set<std::pair<int, int>> edge_set(const baysor::AdjacencyResult<>& r) {
 // convex_hull.cpp
 // ============================================================================
 
-TEST(Cov3Data_ConvexHull, EmptyInputReturnsEmptyMatrix) {
+TEST(ConvexHull, EmptyInputReturnsEmptyMatrix) {
     Eigen::MatrixXd pts(2, 0);
     const Eigen::MatrixXd hull = baysor::convex_hull(pts);
     EXPECT_EQ(hull.rows(), 0);
     EXPECT_EQ(hull.cols(), 0);
 }
 
-TEST(Cov3Data_ConvexHull, FewerThanThreePointsReturnedAsIs) {
+TEST(ConvexHull, FewerThanThreePointsReturnedAsIs) {
     Eigen::MatrixXd one(2, 1);
     one << 3.0, 4.0;
     const Eigen::MatrixXd hull1 = baysor::convex_hull(one);
@@ -94,7 +94,7 @@ TEST(Cov3Data_ConvexHull, FewerThanThreePointsReturnedAsIs) {
 // origin/master:src/processing/utils/convex_hull.jl returns the hull in
 // clockwise order (its own test expects [0 0 1 1 0; 0 1 1 0 0], whose signed
 // shoelace area is -1). The C++ port must match.
-TEST(Cov3Data_ConvexHull, SquareHullKeepsExactlyTheCornersClockwise) {
+TEST(ConvexHull, SquareHullKeepsExactlyTheCornersClockwise) {
     // A square with two interior points, and a square with every corner duplicated.
     Eigen::MatrixXd interior(2, 6), duplicated(2, 8);
     interior << 0.0, 4.0, 4.0, 0.0, 1.0, 2.0,
@@ -117,7 +117,7 @@ TEST(Cov3Data_ConvexHull, SquareHullKeepsExactlyTheCornersClockwise) {
     }
 }
 
-TEST(Cov3Data_ConvexHull, CollinearPointsReduceToEndpoints) {
+TEST(ConvexHull, CollinearPointsReduceToEndpoints) {
     Eigen::MatrixXd pts(2, 3);
     pts << 0.0, 1.0, 2.0,
            0.0, 0.0, 0.0;
@@ -135,7 +135,7 @@ TEST(Cov3Data_ConvexHull, CollinearPointsReduceToEndpoints) {
     EXPECT_DOUBLE_EQ(xs[1], 2.0);
 }
 
-TEST(Cov3Data_ConvexHull, PolygonAreaShoelaceBasics) {
+TEST(ConvexHull, PolygonAreaShoelaceBasics) {
     Eigen::MatrixXd tri(2, 3);
     tri << 0.0, 1.0, 0.0,
            0.0, 0.0, 1.0;
@@ -165,14 +165,14 @@ TEST(Cov3Data_ConvexHull, PolygonAreaShoelaceBasics) {
 // umap_wrappers.cpp
 // ============================================================================
 
-TEST(Cov3Data_Umap, PrecomputedEmptyMatrixReturnsEmptyEmbedding) {
+TEST(Umap, PrecomputedEmptyMatrixReturnsEmptyEmbedding) {
     Eigen::MatrixXd dist(0, 0);
     const Eigen::MatrixXd emb = baysor::umap_embed_precomputed(dist, 3, 5, 10, 1);
     EXPECT_EQ(emb.rows(), 3);
     EXPECT_EQ(emb.cols(), 0);
 }
 
-TEST(Cov3Data_Umap, PrecomputedRunsDeterministicallyAndKeepsSize) {
+TEST(Umap, PrecomputedRunsDeterministicallyAndKeepsSize) {
     // Two tight clusters in 2D -> symmetric distance matrix.
     constexpr int n = 40;
     Eigen::MatrixXd pts(2, n);
@@ -206,7 +206,7 @@ TEST(Cov3Data_Umap, PrecomputedRunsDeterministicallyAndKeepsSize) {
 // utils.cpp
 // ============================================================================
 
-TEST(Cov3Data_Utils, KnnParallelReturnsEmptyOnEmptyInputs) {
+TEST(Knn, KnnParallelReturnsEmptyOnEmptyInputs) {
     Eigen::MatrixXd empty_tree(2, 0);
     Eigen::MatrixXd queries(2, 3);
     queries.setZero();
@@ -229,7 +229,7 @@ TEST(Cov3Data_Utils, KnnParallelReturnsEmptyOnEmptyInputs) {
     EXPECT_EQ(r3.n, 0);
 }
 
-TEST(Cov3Data_Utils, KnnParallelRowsAreContiguousAndKIsClamped) {
+TEST(Knn, KnnParallelRowsAreContiguousAndKIsClamped) {
     Eigen::MatrixXd pts(2, 20);
     for (int i = 0; i < 20; ++i) {
         pts.col(i) << static_cast<double>(i % 5), static_cast<double>(i / 5);
@@ -244,7 +244,7 @@ TEST(Cov3Data_Utils, KnnParallelRowsAreContiguousAndKIsClamped) {
     EXPECT_EQ(baysor::knn_parallel(pts, pts, 50).k, 20);
 }
 
-TEST(Cov3Data_Utils, KnnDistanceRowsMatchFullKnnResultInBlocks) {
+TEST(Knn, KnnDistanceRowsMatchFullKnnResultInBlocks) {
     // More queries than one block (k = 1500 gives the smallest block, 2048
     // queries) and a query set that is not the tree: every row is bitwise the
     // distance row of the full knn_parallel result, delivered once.
@@ -282,7 +282,7 @@ TEST(Cov3Data_Utils, KnnDistanceRowsMatchFullKnnResultInBlocks) {
     EXPECT_EQ(calls, 0);
 }
 
-TEST(Cov3Data_Utils, KnnKthDistancesMatchesFullKnnResult) {
+TEST(Knn, KnnKthDistancesMatchesFullKnnResult) {
     // Deterministic pseudo-random points with duplicated columns (distance
     // ties): the streamed kth-distance result must be bitwise equal to the
     // row of the full knn_parallel result for every k/kth combination.
@@ -324,7 +324,7 @@ TEST(Cov3Data_Utils, KnnKthDistancesMatchesFullKnnResult) {
 // triangulation.cpp
 // ============================================================================
 
-TEST(Cov3Data_Triangulation, FilterLongEdgesDropsEverythingWhenMadIsZero) {
+TEST(Triangulation, FilterLongEdgesDropsEverythingWhenMadIsZero) {
     // A perfect square: 4 equal sides + 1 diagonal => 5 (odd) edges.
     // All side log-distances equal the median, so with MAD == 0 the strict
     // `< median` filter drops every edge.
@@ -342,7 +342,7 @@ TEST(Cov3Data_Triangulation, FilterLongEdgesDropsEverythingWhenMadIsZero) {
 
 // 3D uses the KNN triangulation (moved from the retired Triangulation suite
 // of test_main.cpp with its cube of five points and its one assertion).
-TEST(Cov3Data_Triangulation, AdjacencyListIn3DUsesKnn) {
+TEST(Triangulation, AdjacencyListIn3DUsesKnn) {
     Eigen::MatrixXd pts(3, 5);
     pts.col(0) << 0.0, 0.0, 0.0;
     pts.col(1) << 1.0, 0.0, 0.0;
@@ -355,7 +355,7 @@ TEST(Cov3Data_Triangulation, AdjacencyListIn3DUsesKnn) {
     EXPECT_GT(static_cast<int>(result.edge_src.size()), 0);
 }
 
-TEST(Cov3Data_Triangulation, FilterKeepsASubsetOfEdgesForIrregularPoints) {
+TEST(Triangulation, FilterKeepsASubsetOfEdgesForIrregularPoints) {
     // 5 irregular points: an odd number of Delaunay edges (7), non-zero MAD.
     Eigen::MatrixXd pts(2, 5);
     pts << 0.0, 1.0, 0.2, 1.1, 0.5,
@@ -389,7 +389,7 @@ TEST(Cov3Data_Triangulation, FilterKeepsASubsetOfEdgesForIrregularPoints) {
 // noise_estimation.cpp
 // ============================================================================
 
-TEST(Cov3Data_Noise, FitHardAssignsExtremeOutlierToNoise) {
+TEST(NoiseEstimation, FitHardAssignsExtremeOutlierToNoise) {
     // One distance that clearly exceeds q90 + 3 * init_std.
     const std::vector<double> edge_lengths = {1.0, 1.0, 1.0, 1.0, 1.0, 1000.0};
     auto adj = baysor_test::chain_adj(6);
@@ -409,7 +409,7 @@ TEST(Cov3Data_Noise, FitHardAssignsExtremeOutlierToNoise) {
     EXPECT_TRUE(std::isfinite(result.params.noise_sigma));
 }
 
-TEST(Cov3Data_Noise, DegenerateEqualInputsStillYieldOrderedSignalAndNoise) {
+TEST(NoiseEstimation, DegenerateEqualInputsStillYieldOrderedSignalAndNoise) {
     // All distances identical (and negative): both initial Gaussians collapse
     // to zero width, the zero-weight M-step fallback sets the first component
     // mean to 0. The final guard must still order signal_mu <= noise_mu.
@@ -438,7 +438,7 @@ TEST(Cov3Data_Noise, DegenerateEqualInputsStillYieldOrderedSignalAndNoise) {
     }
 }
 
-TEST(Cov3Data_Noise, EstimateConfidenceDetailsUsesDefaultNnId) {
+TEST(NoiseEstimation, EstimateConfidenceDetailsUsesDefaultNnId) {
     // 20 molecules on a 5x4 grid, one gene.
     baysor::MoleculeData data;
     for (int i = 0; i < 20; ++i) {
@@ -456,7 +456,7 @@ TEST(Cov3Data_Noise, EstimateConfidenceDetailsUsesDefaultNnId) {
     EXPECT_EQ(details.fit_result.signal_probs.size(), 20u);
 }
 
-TEST(Cov3Data_Noise, EstimateConfidenceDetailsFloorsAtPriorConfidence) {
+TEST(NoiseEstimation, EstimateConfidenceDetailsFloorsAtPriorConfidence) {
     // First 10 molecules carry a prior segment; the last 10 do not.
     baysor::MoleculeData data;
     for (int i = 0; i < 20; ++i) {
@@ -493,7 +493,7 @@ TEST(Cov3Data_Noise, EstimateConfidenceDetailsFloorsAtPriorConfidence) {
 // initialization.cpp
 // ============================================================================
 
-TEST(Cov3Data_Initialization, BuildMoleculeGraphWithSingleMoleculeHasNoEdges) {
+TEST(Initialization, BuildMoleculeGraphWithSingleMoleculeHasNoEdges) {
     baysor::MoleculeData data;
     data.x = {1.0};
     data.y = {2.0};
@@ -509,7 +509,7 @@ TEST(Cov3Data_Initialization, BuildMoleculeGraphWithSingleMoleculeHasNoEdges) {
     EXPECT_EQ(plain.indptr[1], 0);
 }
 
-TEST(Cov3Data_Initialization, CellCenters2DUsesIsotropicCovarianceWithConfidences) {
+TEST(Initialization, CellCenters2DUsesIsotropicCovarianceWithConfidences) {
     // 6 molecules near the origin, 4 near (10,10); last one is low-confidence.
     Eigen::MatrixXd pos(2, 10);
     const double ax[6] = {1.0, -1.0, 0.0, 0.0, 0.5, -0.5};
@@ -540,7 +540,7 @@ TEST(Cov3Data_Initialization, CellCenters2DUsesIsotropicCovarianceWithConfidence
     for (int i = 0; i < 6; ++i) EXPECT_LE(init.assignment[i], 3);
 }
 
-TEST(Cov3Data_Initialization, CellCentersUniformlyWithOneClusterReturnsOneCenter) {
+TEST(Initialization, CellCentersUniformlyWithOneClusterReturnsOneCenter) {
     Eigen::MatrixXd pos(2, 4);
     pos << 0.0, 1.0, 0.0, 1.0,
            0.0, 0.0, 1.0, 1.0;
@@ -551,7 +551,7 @@ TEST(Cov3Data_Initialization, CellCentersUniformlyWithOneClusterReturnsOneCenter
     for (int a : init.assignment) EXPECT_EQ(a, 1);
 }
 
-TEST(Cov3Data_Initialization, CellCentersDegenerateWhenAllConfidencesAreLow) {
+TEST(Initialization, CellCentersDegenerateWhenAllConfidencesAreLow) {
     // No molecule clears the 0.25 confidence threshold, so the center
     // selection degenerates to an empty set and every molecule is assigned
     // to cluster 1 (today's behaviour kept for owner decision OD-8).
@@ -568,7 +568,7 @@ TEST(Cov3Data_Initialization, CellCentersDegenerateWhenAllConfidencesAreLow) {
     for (int a : init.assignment) EXPECT_EQ(a, 1);
 }
 
-TEST(Cov3Data_Initialization, InitializeBmmData2DWithoutPriorAndDefaultConfidence) {
+TEST(Initialization, InitializeBmmData2DWithoutPriorAndDefaultConfidence) {
     baysor::MoleculeData data;
     data.x = {0.0, 0.5, 1.0, 3.0, 3.5, 4.0};
     data.y = {0.0, 0.5, 0.0, 0.0, 0.5, 1.0};
@@ -633,7 +633,7 @@ TEST(Cov3Data_Initialization, InitializeBmmData2DWithoutPriorAndDefaultConfidenc
     }
 }
 
-TEST(Cov3Data_Initialization, InitializeBmmData3DWithPriorSegmentationAndConfidence) {
+TEST(Initialization, InitializeBmmData3DWithPriorSegmentationAndConfidence) {
     baysor::MoleculeData data;
     data.x = {0.0, 1.0, 2.0, 10.0, 11.0, 12.0, 20.0, 21.0, 22.0};
     data.y = {0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0};
@@ -732,7 +732,7 @@ void check_initialize_bmm_data_hand_over() {
     EXPECT_EQ(bm.n_components(), static_cast<int>(ref.centers.rows()));
 }
 
-TEST(Cov3Data_Initialization, InitializeBmmDataHandsOverPositionsAndAssignment) {
+TEST(Initialization, InitializeBmmDataHandsOverPositionsAndAssignment) {
     check_initialize_bmm_data_hand_over<2>();
     check_initialize_bmm_data_hand_over<3>();
 }
@@ -741,7 +741,7 @@ TEST(Cov3Data_Initialization, InitializeBmmDataHandsOverPositionsAndAssignment) 
 // boundary_estimation.cpp
 // ============================================================================
 
-TEST(Cov3Data_Boundary, DirectCall2DReturnsCellsInIdOrder) {
+TEST(Boundary, DirectCall2DReturnsCellsInIdOrder) {
     // Two well-separated 2x2 squares (compact polygons: each cell its own
     // envelope around its hull).
     Eigen::MatrixXd pos(2, 8);
@@ -764,7 +764,7 @@ TEST(Cov3Data_Boundary, DirectCall2DReturnsCellsInIdOrder) {
 }
 
 
-TEST(Cov3Data_Boundary, AutoWithoutPerZReturnsSingleLayer) {
+TEST(Boundary, AutoWithoutPerZReturnsSingleLayer) {
     Eigen::MatrixXd pos(2, 4);
     pos << 0.0, 2.0, 2.0, 0.0,
            0.0, 0.0, 2.0, 2.0;
@@ -780,7 +780,7 @@ TEST(Cov3Data_Boundary, AutoWithoutPerZReturnsSingleLayer) {
     EXPECT_EQ(joined[0].cell, 1);
 }
 
-TEST(Cov3Data_Boundary, AutoBinnedZStackProducesTenLayers) {
+TEST(Boundary, AutoBinnedZStackProducesTenLayers) {
     auto run = [](int n_mols) {
         Eigen::MatrixXd pos(3, n_mols);
         std::vector<double> z_all(static_cast<std::size_t>(n_mols));
@@ -825,7 +825,7 @@ TEST(Cov3Data_Boundary, AutoBinnedZStackProducesTenLayers) {
     EXPECT_EQ(stack42[1].first.front(), '[');
 }
 
-TEST(Cov3Data_Boundary, AutoBinnedZStackHonoursCustomSliceLimit) {
+TEST(Boundary, AutoBinnedZStackHonoursCustomSliceLimit) {
     // 20 distinct z values with a 4-point square per layer and a single cell,
     // so every quantile bin is non-empty. More z values than either limit.
     constexpr int n_z = 20;
@@ -872,7 +872,7 @@ TEST(Cov3Data_Boundary, AutoBinnedZStackHonoursCustomSliceLimit) {
 // neighborhood_composition.cpp
 // ============================================================================
 
-TEST(Cov3Data_Neighborhood, DistanceFloorRetriesWhenNearestNeighborsCoincide) {
+TEST(Neighborhood, DistanceFloorRetriesWhenNearestNeighborsCoincide) {
     // Three coincident points force the exact-closest search to widen its
     // k (2 -> 4) before any non-zero distance shows up.
     Eigen::MatrixXd pos(2, 5);
@@ -921,7 +921,7 @@ baysor::MoleculeData make_reuse_duplicates() {
 } // namespace
 
 
-TEST(Cov3Data_GraphReuse, PrecomputedEdgesAreReusedWithDuplicatesWithoutDrawingAgain) {
+TEST(GraphReuse, PrecomputedEdgesAreReusedWithDuplicatesWithoutDrawingAgain) {
     // One adjacency, one duplicate jitter: the segmentation graph is built
     // from the confidence stage's edges even when they jittered duplicates,
     // and the build draws nothing from the RNG.
@@ -991,7 +991,7 @@ void check_confidence_details_against_steps(const baysor::MoleculeData& data, bo
                                  ref_adj.template to_adj_list<IdxT>());
 }
 
-TEST(Cov3Data_GraphReuse, ConfidenceDetailsMatchTheStepByStepComputation) {
+TEST(GraphReuse, ConfidenceDetailsMatchTheStepByStepComputation) {
     const auto dups = make_reuse_duplicates();
     auto dups_prior = dups;
     for (int i = 0; i < dups.n_molecules(); ++i) dups_prior.prior_segmentation.push_back(i % 3);
@@ -1011,3 +1011,103 @@ TEST(Cov3Data_GraphReuse, ConfidenceDetailsMatchTheStepByStepComputation) {
     }
 }
 
+// ============================================================================
+// Merged here with the file renames of TESTB3-8.
+// ============================================================================
+
+// BUG-1 / GEOM3-1: select_ids_uniformly divided by (n - 1) == 0 and read out
+// of bounds when asked for n <= 1 centers. It now returns no center for n <= 0
+// and the single molecule for n == 1 (Julia's range(1, len, length=1) is [1]).
+
+#include <gtest/gtest.h>
+
+#include <sstream>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+#include "baysor/processing/data_processing/initialization.h"
+
+#include "test_cov_helpers.h"
+
+namespace {
+
+// Distinct coordinate sums, so the sort is deterministic.
+Eigen::MatrixXd make_positions_2d(int n) {
+    Eigen::MatrixXd pos(2, n);
+    for (int i = 0; i < n; ++i) {
+        pos(0, i) = static_cast<double>(i);
+        pos(1, i) = static_cast<double>((i * 7) % 5);
+    }
+    return pos;
+}
+
+}  // namespace
+
+TEST(Initialization, ApiZeroOrOneCenterDoesNotThrow) {
+    // n_clusters = 0 is what tiny datasets infer (div(n, m) * 2); n_clusters = 1
+    // is an explicit --n-cells-init 1. Both are accepted now: zero centers
+    // keep the old empty-centre state and one center is that single molecule.
+    const Eigen::MatrixXd pos = make_positions_2d(6);
+    auto zero = baysor::cell_centers_uniformly<2>(pos, /*n_clusters=*/0,
+                                                  /*confidences=*/nullptr,
+                                                  /*scale=*/1.0);
+    EXPECT_EQ(zero.centers.rows(), 0);
+    EXPECT_EQ(zero.centers.cols(), 2);
+    ASSERT_EQ(zero.assignment.size(), 6u);
+    for (int a : zero.assignment) EXPECT_EQ(a, 1);
+
+    auto one = baysor::cell_centers_uniformly<2>(pos, /*n_clusters=*/1,
+                                                 /*confidences=*/nullptr,
+                                                 /*scale=*/1.0);
+    EXPECT_EQ(one.centers.rows(), 1);
+    EXPECT_EQ(one.centers.cols(), 2);
+    EXPECT_EQ(one.centers.rows(), 1);
+    ASSERT_EQ(one.assignment.size(), 6u);
+    for (int a : one.assignment) EXPECT_EQ(a, 1);
+}
+
+TEST(Initialization, SingleHighConfidenceMoleculeYieldsSingleCenter) {
+    // n >= 2 requested, but only one molecule clears the 0.25 confidence
+    // threshold: the clamp drops n to 1 and Julia returns that single id.
+    Eigen::MatrixXd pos = make_positions_2d(5);
+    std::vector<double> confidences(5, 0.1);
+    confidences[0] = 0.95;
+
+    auto init = baysor::cell_centers_uniformly<2>(pos, /*n_clusters=*/3,
+                                                  &confidences, /*scale=*/1.0);
+
+    ASSERT_EQ(init.centers.rows(), 1);
+    ASSERT_EQ(init.centers.cols(), 2);
+    EXPECT_DOUBLE_EQ(init.centers(0, 0), pos(0, 0));
+    EXPECT_DOUBLE_EQ(init.centers(0, 1), pos(1, 0));
+    ASSERT_EQ(init.assignment.size(), 5u);
+    for (int a : init.assignment) EXPECT_EQ(a, 1);
+    EXPECT_EQ(init.centers.rows(), 1);
+}
+
+TEST(InitializationCli, AtMostOneInitialCellExitsCleanly) {
+    baysor_test::TempDir tmp("bug1_cli");
+    std::ostringstream csv;
+    csv << "x,y,gene\n";
+    const double xs[10] = {1.0, 1.5, 2.0, 2.5, 10.0, 10.5, 11.0, 11.5, 20.0, 20.5};
+    const double ys[10] = {1.0, 1.2, 1.0, 1.4, 10.0, 10.2, 10.0, 10.4, 20.0, 20.2};
+    for (int i = 0; i < 10; ++i) {
+        csv << xs[i] << "," << ys[i] << "," << (i % 2 ? "GeneB" : "GeneA") << "\n";
+    }
+    const std::string path = tmp.write("tiny.csv", csv.str());
+
+    // 10 molecules with -m 100 infer n_cells_init = div(10, 100) * 2 = 0; the
+    // second run asks for one cell. Both used to crash (exit 139 in release,
+    // 134 with debug assertions); now both run cleanly (GEOM3-1).
+    for (const std::string args : {"-m 100 -s 2.5", "-m 10 -s 2.5 --n-cells-init 1"}) {
+        auto r = baysor_test::cli::run_cli(
+            tmp, "run '" + path + "' " + args + " -o '" + (tmp.path / "seg").string() + "'");
+
+        EXPECT_EQ(r.exit_code, 0) << args << ": expected a clean run, not a crash"
+                                  << "\n--- stdout ---\n" << r.out
+                                  << "\n--- stderr ---\n" << r.err;
+        EXPECT_EQ(r.err.find("n must be > 1"), std::string::npos)
+            << args << "\n--- stderr ---\n" << r.err;
+    }
+}

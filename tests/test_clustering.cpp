@@ -336,7 +336,7 @@ const std::vector<int> kThreeGenes = {1, 2, 3, 1, 2, 3, 1, 2, 3, 1, 2, 3};
 // cluster_molecules_on_mrf
 // ============================================================================
 
-TEST(Cov2Clust, MrfAutoIterationsHashInitConvergesVerbosely) {
+TEST(Clustering, MrfAutoIterationsHashInitConvergesVerbosely) {
     const std::vector<int> genes = {1, 1, 1, 1, 1, 2, 2, 2, 2, 2};
     const std::vector<double> confidence(10, 1.0);
     auto adj = chain_adj(10, [](int i) { return 1.0 + 0.2 * (i % 3); });
@@ -368,7 +368,7 @@ TEST(Cov2Clust, MrfAutoIterationsHashInitConvergesVerbosely) {
     EXPECT_EQ(result.assignment_probs.cols(), 10);
 }
 
-TEST(Cov2Clust, MrfZeroInitGeneColumnProducesUniformProbabilities) {
+TEST(Clustering, MrfZeroInitGeneColumnProducesUniformProbabilities) {
     const std::vector<int> genes = {1, 1, 2, 2};
     const std::vector<double> confidence(4, 1.0);
     auto adj = chain_adj(4, [](int i) { return 1.0 + 0.2 * (i % 3); });
@@ -587,7 +587,7 @@ TEST(MrfQuantileStop, EmStopsAtTheFirstConvergedWindow) {
 // Like Julia's fit(ICA, X, k), the ICA rejects k > min(m, n) (here 4 clusters
 // for 3 genes) on the dense and on the truncated whitening path, and the
 // clustering falls back to the hash initialisation.
-TEST(Bug2IcaFallback, FewerGenesThanClustersFallsBackToHashInit) {
+TEST(IcaFallback, FewerGenesThanClustersFallsBackToHashInit) {
     const std::vector<double> confidence(kThreeGenes.size(), 1.0);
     auto adj = chain_adj(static_cast<int>(kThreeGenes.size()));
     const auto expected = baysor::cluster_molecules_on_mrf(
@@ -620,7 +620,7 @@ TEST(Bug2IcaFallback, FewerGenesThanClustersFallsBackToHashInit) {
 }
 
 // n_clusters == n_genes is allowed (only k > min(m, n) is rejected).
-TEST(Bug2IcaFallback, EqualGenesAndClustersStillUsesIca) {
+TEST(IcaFallback, EqualGenesAndClustersStillUsesIca) {
     auto sink = std::make_shared<CapturingSink>();
     LoggerGuard guard(sink);
     const std::vector<double> confidence(kThreeGenes.size(), 1.0);
@@ -727,7 +727,7 @@ TEST(IcaTruncatedWhitening, SparseCoOccurrenceMatchesDenseBuilder) {
 // cluster_molecules dispatcher
 // ============================================================================
 
-TEST(Cov2Clust, DispatcherRoutesEveryMethodAndRejectsUnknownValues) {
+TEST(Clustering, DispatcherRoutesEveryMethodAndRejectsUnknownValues) {
     auto data = make_patch_data();
     auto run = [&](ClusterMethod method, int n_clusters, int graph_k = 15) {
         ClusteringOptions opts;
@@ -753,7 +753,7 @@ TEST(Cov2Clust, DispatcherRoutesEveryMethodAndRejectsUnknownValues) {
 // Louvain / Leiden graph backend
 // ============================================================================
 
-TEST(Cov2Clust, LouvainBackendLogsAnchorDiagnostics) {
+TEST(Clustering, LouvainBackendLogsAnchorDiagnostics) {
     auto sink = std::make_shared<CapturingSink>();
     LoggerGuard guard(sink);
 
@@ -777,7 +777,7 @@ TEST(Cov2Clust, LouvainBackendLogsAnchorDiagnostics) {
     EXPECT_NE(sink->data().find("Louvain clustering complete"), std::string::npos);
 }
 
-TEST(Cov2Clust, LeidenBackendWithZeroGraphKWarnsAboutIsolatedAnchors) {
+TEST(Clustering, LeidenBackendWithZeroGraphKWarnsAboutIsolatedAnchors) {
     auto sink = std::make_shared<CapturingSink>();
     LoggerGuard guard(sink);
 
@@ -800,7 +800,7 @@ TEST(Cov2Clust, LeidenBackendWithZeroGraphKWarnsAboutIsolatedAnchors) {
     EXPECT_NE(sink->data().find("Leiden clustering complete"), std::string::npos);
 }
 
-TEST(Cov2Clust, GraphPartitionToTargetEdgeCases) {
+TEST(Clustering, GraphPartitionToTargetEdgeCases) {
     Eigen::MatrixXf vecs(2, 6);
     for (int i = 0; i < 6; ++i) {
         vecs(0, i) = static_cast<float>(i);
@@ -856,7 +856,7 @@ TEST(Cov2Clust, GraphPartitionToTargetEdgeCases) {
     EXPECT_TRUE(none.empty());
 }
 
-TEST(Cov2Clust, LeidenPartitionSeparatesWeaklyConnectedCliques) {
+TEST(Clustering, LeidenPartitionSeparatesWeaklyConnectedCliques) {
     const int edge_src[] = {0, 1, 0, 3, 4, 3, 2};
     const int edge_dst[] = {1, 2, 2, 4, 5, 5, 3};
     const double edge_wt[] = {3.0, 3.0, 3.0, 3.0, 3.0, 3.0, 0.05};
@@ -877,7 +877,7 @@ TEST(Cov2Clust, LeidenPartitionSeparatesWeaklyConnectedCliques) {
 // on the hash-initialisation fallback.
 // ============================================================================
 
-TEST(Bug2IcaFallback, CliThreeGeneDatasetWithDefaultOptionsExitsZero) {
+TEST(IcaFallbackCli, ThreeGeneDatasetWithDefaultOptionsExitsZero) {
     baysor_test::TempDir tmp("bug2_cli_3gene");
     // 4 clumps x 30 molecules, exactly 3 genes (cycling), no prior column.
     std::ostringstream csv;
