@@ -399,7 +399,7 @@ if(BAYSOR_WITH_TESTS)
     # suite names (mostly `*Cli`) plus the tests that run the binary under a
     # different name.
     string(CONCAT BAYSOR_CLI_TESTS
-        "CliResume.*:CliDryRun.*:CliCrop.*:ItersAutoCli.*:Cov5Cli*:NcvColorCli.*:Bug1_Cli.*:ChunkCli.*:ChunkReportCli.*:SectionsCli.*:DetCli.*:MoleculeOrderCli.*:NcvFastCli.*:PlatformCli.*:Bug2IcaFallback.Cli*:Bug117PriorConsistency.*:Atera.PresetResolvesManifestLogsAndCliCanRunIt:"
+        "CliResume.*:CliDryRun.*:CliCrop.*:ItersAutoCli.*:Cov5Cli*:NcvColorCli.*:Bug1_Cli.*:ChunkCli.*:ChunkReportCli.*:SectionsCli.*:DetCli.*:MoleculeOrderCli.*:NcvFastCli.*:PolygonFilesCli.*:PlatformCli.*:Bug2IcaFallback.Cli*:Bug117PriorConsistency.*:Atera.PresetResolvesManifestLogsAndCliCanRunIt:"
         "ConfigValues.ChunkSizeIsAConfigKeyNotACliFlag:ConfigValues.ChunkHaloIsAConfigKeyNotACliFlag:"
         "ConfigValues.NoChunksFlagAndKeyAreRemoved:ConfigValues.ChunkTargetFlagIsRemoved:ConfigValues.NoChunkPriorCellsFlagIsRemoved")
     add_test(NAME baysor_tests COMMAND baysor_tests --gtest_filter=-${BAYSOR_CLI_TESTS})

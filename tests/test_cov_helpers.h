@@ -591,6 +591,26 @@ inline std::string write_text(const TempDir& tmp, const std::string& name,
     return tmp.write(name, content);
 }
 
+/// A 20 x 12-cell checkerboard (7,200 molecules, seed 17): two cell types
+/// on a jittered lattice with one gene variant, for the chunked colour and
+/// cell-set CLI tests (TESTB3-2 moved it here from test_ncv_fast.cpp).
+inline std::string write_checkerboard_field(const TempDir& tmp, const std::string& name) {
+    std::mt19937 rng(17);
+    std::normal_distribution<double> jitter(0.0, 3.0);
+    std::string csv = "x,y,gene\n";
+    for (int cj = 0; cj < 12; ++cj) {
+        for (int ci = 0; ci < 20; ++ci) {
+            for (int m = 0; m < 30; ++m) {
+                const int g = (ci + cj) % 2 == 0 ? 1 : 3;
+                csv += std::to_string(ci * 20.0 + 10.0 + jitter(rng)) + "," +
+                       std::to_string(cj * 20.0 + 10.0 + jitter(rng)) + ",G" +
+                       std::to_string(g + (m % 7 == 0 ? 1 : 0)) + "\n";
+            }
+        }
+    }
+    return tmp.write(name, csv);
+}
+
 /// Run the `baysor` binary (BAYSOR_CLI_PATH) with `args` in a POSIX shell,
 /// `env` inserted before the binary (e.g. "OMP_NUM_THREADS=3" or
 /// "-u OMP_NUM_THREADS JULIA_NUM_THREADS=4") and `setup` run in the shell

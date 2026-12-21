@@ -952,22 +952,8 @@ TEST(NcvFastCli, OneChunkFastColoursEqualTheMonolith) {
 
 TEST(NcvFastCli, SeveralChunksShareOneFastPalette) {
     baysor_test::TempDir tmp("ncv_fast_cli_multichunk");
-    std::mt19937 rng(17);
-    std::normal_distribution<double> jitter(0.0, 3.0);
-    std::string csv = "x,y,gene\n";
-    // A 20 x 12-cell checkerboard (7,200 molecules): the runs stay small; the
-    // full NCV colours' UMAP fit dominates the cost of this test (TALGO-2).
-    for (int cj = 0; cj < 12; ++cj) {
-        for (int ci = 0; ci < 20; ++ci) {
-            for (int m = 0; m < 30; ++m) {
-                const int g = (ci + cj) % 2 == 0 ? 1 : 3;
-                csv += std::to_string(ci * 20.0 + 10.0 + jitter(rng)) + "," +
-                       std::to_string(cj * 20.0 + 10.0 + jitter(rng)) + ",G" +
-                       std::to_string(g + (m % 7 == 0 ? 1 : 0)) + "\n";
-            }
-        }
-    }
-    const std::string path = tmp.write("field.csv", csv);
+    // A 20 x 12-cell checkerboard (7,200 molecules): the runs stay small.
+    const std::string path = baysor_test::write_checkerboard_field(tmp, "field.csv");
     const std::string cfg = tmp.write("molecules2500.toml", "[chunks]\nmolecules = 2500\n");
     const std::string opts =
         " -m 10 -s 4 --iters 10 -t 2 -c '" + cfg + "'";
