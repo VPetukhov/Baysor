@@ -31,13 +31,14 @@ struct Component {
               std::optional<ShapePrior<N>> prior = std::nullopt, int guid = -1)
         : position_params(pos), composition_params(comp), guid(guid), shape_prior(std::move(prior)) {}
 
-    /// M-step from the molecules `mol_ids` (32-bit chunk molecule IDs).
-    /// n_points is the number of molecules of this component; a component with
-    /// more than 2^31 - 1 molecules is rejected (its per-cell bookkeeping is
-    /// 32-bit).
+    /// M-step from the molecules `mol_ids` (molecule-ID element type IdxT:
+    /// 32- or 64-bit by data size, see molecule_index.h). n_points is the
+    /// number of molecules of this component; a component with more than
+    /// 2^31 - 1 molecules is rejected (its per-cell bookkeeping is 32-bit).
+    template<class IdxT>
     void maximize_indexed(const Eigen::MatrixXd& pos_data,
                           const std::vector<int>& gene_ids,
-                          const std::int32_t* mol_ids, std::int64_t n_points);
+                          const IdxT* mol_ids, std::int64_t n_points);
 };
 
 extern template struct Component<2>;

@@ -23,8 +23,10 @@ struct CategoricalSmoothed {
     float count_for_gene(int gene_id) const;
     int size() const { return total_genes; }
 
-    /// M-step: recount the genes of the molecules `ids` (32-bit chunk IDs).
-    void maximize_indexed(const std::vector<int>& genes, const std::int32_t* ids, std::int64_t n);
+    /// M-step: recount the genes of the molecules `ids` (molecule-ID element
+    /// type IdxT: 32- or 64-bit by chunk size, see molecule_index.h).
+    template<class IdxT>
+    void maximize_indexed(const std::vector<int>& genes, const IdxT* ids, std::int64_t n);
 };
 
 } // namespace baysor

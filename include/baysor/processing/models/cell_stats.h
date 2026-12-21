@@ -1,7 +1,7 @@
 #pragma once
 
-// Per-cell statistics of the `run` output stage (the cell's molecule IDs are
-// 32-bit chunk molecule IDs).
+// Per-cell statistics of the `run` output stage, templated on the run's
+// molecule-ID type (the cell's molecule IDs come from split_ids<IdxT>).
 
 #include "baysor/processing/models/molecule_index.h"
 
@@ -64,12 +64,22 @@ std::vector<double> cell_stats_values(const CellStatsRow& row, const CellStatsCo
 /// caller; `assignment_confidence` may be null and
 /// `cluster_per_molecule`, `cluster_per_cell` and `cell_lifespan` empty, which
 /// drops the same optional columns as the CSV writer does.
+template<class IdxT>
 std::vector<CellStatsRow> compute_cell_stats_rows(
     const MoleculeData& data,
-    const std::vector<std::vector<NarrowMoleculeIndex>>& ids_by_cell,
+    const std::vector<std::vector<IdxT>>& ids_by_cell,
     const std::vector<double>* assignment_confidence,
     const std::vector<int>& cluster_per_molecule,
     const std::vector<int>& cluster_per_cell,
     const std::vector<int>& cell_lifespan);
+
+extern template std::vector<CellStatsRow> compute_cell_stats_rows<NarrowMoleculeIndex>(
+    const MoleculeData&, const std::vector<std::vector<NarrowMoleculeIndex>>&,
+    const std::vector<double>*, const std::vector<int>&, const std::vector<int>&,
+    const std::vector<int>&);
+extern template std::vector<CellStatsRow> compute_cell_stats_rows<WideMoleculeIndex>(
+    const MoleculeData&, const std::vector<std::vector<WideMoleculeIndex>>&,
+    const std::vector<double>*, const std::vector<int>&, const std::vector<int>&,
+    const std::vector<int>&);
 
 } // namespace baysor

@@ -697,7 +697,7 @@ ChunkSegResult segment_one(const std::string& dir, const ChunkStore& store,
     // runner's per-chunk lines instead.
     stage_params.log = one_chunk_log;
     stage_params.after_iteration = []() { run_control::throw_if_stopped(); };
-    SegmentationResult seg = run_bmm_stage<N>(
+    SegmentationResult seg = run_bmm_stage<N, IdxT>(
         in.data, std::move(in.graph), stage_params,
         in.centre_ids.empty() ? nullptr : &in.centre_ids, in.data.cluster);
     result.n_cells = seg.n_cells;

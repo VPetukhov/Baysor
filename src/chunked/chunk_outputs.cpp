@@ -451,7 +451,7 @@ FinalChunkStats finalize_one_chunk(const std::string& dir, const ChunkStoreChunk
             has_lifespan ? static_cast<int>(std::llround(cell.lifespan)) : 0;
     }
     t_rows = timer.step();
-    std::vector<CellStatsRow> rows = compute_cell_stats_rows(
+    std::vector<CellStatsRow> rows = compute_cell_stats_rows<NarrowMoleculeIndex>(
         data, ids_by_cell, &ac, mol_cluster,
         has_cell_cluster ? cluster_per_cell : std::vector<int>(),
         has_lifespan ? lifespan : std::vector<int>());

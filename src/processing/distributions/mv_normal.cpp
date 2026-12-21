@@ -29,7 +29,8 @@ double MvNormal<N>::log_pdf(const double* x) const {
 }
 
 template<int N>
-void MvNormal<N>::maximize_indexed(const Eigen::MatrixXd& pos_data, const std::int32_t* ids,
+template<class IdxT>
+void MvNormal<N>::maximize_indexed(const Eigen::MatrixXd& pos_data, const IdxT* ids,
                                    std::int64_t n_points,
                                    const ShapePrior<N>* shape_prior) {
     if (n_points == 0) return;
@@ -151,5 +152,13 @@ template void adjust_cov_matrix<2>(Eigen::Matrix2d&);
 template void adjust_cov_matrix<3>(Eigen::Matrix3d&);
 template void adjust_cov_by_prior<2>(Eigen::Matrix2d&, const ShapePrior<2>&, std::int64_t);
 template void adjust_cov_by_prior<3>(Eigen::Matrix3d&, const ShapePrior<3>&, std::int64_t);
+template void MvNormal<2>::maximize_indexed<std::int32_t>(
+    const Eigen::MatrixXd&, const std::int32_t*, std::int64_t, const ShapePrior<2>*);
+template void MvNormal<2>::maximize_indexed<std::int64_t>(
+    const Eigen::MatrixXd&, const std::int64_t*, std::int64_t, const ShapePrior<2>*);
+template void MvNormal<3>::maximize_indexed<std::int32_t>(
+    const Eigen::MatrixXd&, const std::int32_t*, std::int64_t, const ShapePrior<3>*);
+template void MvNormal<3>::maximize_indexed<std::int64_t>(
+    const Eigen::MatrixXd&, const std::int64_t*, std::int64_t, const ShapePrior<3>*);
 
 } // namespace baysor

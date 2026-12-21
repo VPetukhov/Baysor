@@ -180,8 +180,9 @@ std::vector<std::pair<int, int>> table_values(const AssignmentVoteTable& table, 
     return out;
 }
 
-BmmData<2> data_with_components(int n, const std::vector<int>& guids) {
-    BmmData<2> data;
+template<class IdxT = baysor::NarrowMoleculeIndex>
+BmmData<2, IdxT> data_with_components(int n, const std::vector<int>& guids) {
+    BmmData<2, IdxT> data;
     data.position_data = Eigen::MatrixXd::Zero(2, n);
     data.composition_data.assign(n, 0);
     data.confidence.assign(n, 1.0);
@@ -350,7 +351,8 @@ TEST(AssignmentVoteTable, LifespanMatchesRowBasedComputation) {
 }
 
 // bmm() releases the loop scratch and the assignment before the vote; the
-// vote must not depend on either.
+// vote must not depend on either (narrow and wide molecule IDs).
+template<class IdxT>
 void check_vote_without_assignment_and_workspace() {
     const std::vector<int> current = {1, 3, 4, 6};
     for (int n_threads : {1, 4}) {
@@ -359,13 +361,13 @@ void check_vote_without_assignment_and_workspace() {
             SCOPED_TRACE("threads " + std::to_string(n_threads) + " seed " + std::to_string(seed));
             const int n = 20000;
             auto rows = random_rows(10, n, 7, seed);
-            auto data = data_with_components(n, current);
+            auto data = data_with_components<IdxT>(n, current);
             data.assignment_history = baysor_test::vote_table(rows);
             // A current assignment and filled loop scratch, as at the end of the loop.
             data.assignment = rows.back();
             data.workspace.new_assignment.assign(n, 3);
             data.workspace.ids_by_comp.offsets = {0, n};
-            data.workspace.ids_by_comp.ids.assign(n, baysor::NarrowMoleculeIndex{1});
+            data.workspace.ids_by_comp.ids.assign(n, IdxT{1});
 
             const auto [full_reassign, full_frac] = baysor::estimate_assignment_by_history(data.assignment_history, data.cell_of_guid());
 
@@ -386,7 +388,7 @@ TEST(AssignmentVoteTable, HistoryVoteTieGoesToLowestGuid) {
     // Component order differs from GUID order; equal vote counts resolve to
     // the smaller GUID (2 beats 7, and noise GUID 0 beats a cell GUID).
     const std::vector<int> guids = {7, 2};
-    auto data = data_with_components(2, guids);
+    auto data = data_with_components<>(2, guids);
     data.assignment_history = baysor_test::vote_table({
         {7, 0},
         {2, 2},
@@ -402,11 +404,13 @@ TEST(AssignmentVoteTable, HistoryVoteTieGoesToLowestGuid) {
 }
 
 TEST(AssignmentVoteTable, HistoryVoteIgnoresAssignmentAndWorkspace) {
-    check_vote_without_assignment_and_workspace();
+    check_vote_without_assignment_and_workspace<baysor::NarrowMoleculeIndex>();
+    check_vote_without_assignment_and_workspace<baysor::WideMoleculeIndex>();
 }
 
 // The table against the reference history readers on random histories with
 // forced ties: the vote, the stability line and the lifespans must be equal.
+template<class IdxT>
 void check_table_against_reference_history(const std::vector<std::pair<int, unsigned>>& cases) {
     for (const auto& [n_rows, seed] : cases) {
         SCOPED_TRACE("rows " + std::to_string(n_rows) + " seed " + std::to_string(seed));
@@ -428,7 +432,7 @@ void check_table_against_reference_history(const std::vector<std::pair<int, unsi
         for (int n_threads : {1, 4}) {
             PoolSizeGuard guard(n_threads);
             SCOPED_TRACE("threads " + std::to_string(n_threads));
-            auto data = data_with_components(n, current);
+            auto data = data_with_components<IdxT>(n, current);
             data.assignment_history = baysor_test::vote_table(rows);
             const auto [reassign, frac] = baysor::estimate_assignment_by_history(data.assignment_history, data.cell_of_guid());
             EXPECT_EQ(reassign, ref_reassign);
@@ -449,8 +453,11 @@ void check_table_against_reference_history(const std::vector<std::pair<int, unsi
 }
 
 TEST(AssignmentVoteTable, MatchesReferenceHistoryWithForcedTies) {
-    check_table_against_reference_history(
+    // The table stores no molecule IDs: the wide instantiation only re-tests
+    // the loop index type of the vote, so one case is enough.
+    check_table_against_reference_history<baysor::NarrowMoleculeIndex>(
         {{12, 31u}, {12, 32u}, {24, 31u}, {24, 32u}, {50, 31u}, {50, 32u}});
+    check_table_against_reference_history<baysor::WideMoleculeIndex>({{24, 32u}});
 }
 
 // ============================================================================

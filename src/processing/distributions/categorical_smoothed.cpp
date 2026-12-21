@@ -55,8 +55,9 @@ double CategoricalSmoothed::pdf(int gene_id, bool use_smoothing) const {
     return std::max(cnt, kSmooth) / (sum_counts + kSmooth);
 }
 
-void CategoricalSmoothed::maximize_indexed(const std::vector<int>& genes,
-                                           const std::int32_t* ids, std::int64_t n) {
+template<class IdxT>
+void CategoricalSmoothed::maximize_indexed(const std::vector<int>& genes, const IdxT* ids,
+                                           std::int64_t n) {
     auto& scratch = g_sparse_count_scratch;
     scratch.ensure_size(total_genes);
 
@@ -85,5 +86,11 @@ void CategoricalSmoothed::maximize_indexed(const std::vector<int>& genes,
     }
     n_genes = static_cast<int>(gene_ids.size());
 }
+
+// Explicit instantiations of the molecule-ID-typed M-step
+template void CategoricalSmoothed::maximize_indexed<std::int32_t>(
+    const std::vector<int>&, const std::int32_t*, std::int64_t);
+template void CategoricalSmoothed::maximize_indexed<std::int64_t>(
+    const std::vector<int>&, const std::int64_t*, std::int64_t);
 
 } // namespace baysor

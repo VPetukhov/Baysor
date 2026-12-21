@@ -30,13 +30,13 @@ void log_stability(const BmmStabilityStats& stability) {
 
 }  // namespace
 
-template <int N>
+template <int N, class IdxT>
 SegmentationResult run_bmm_stage(
     MoleculeData& data, MoleculeGraph&& graph, const BmmStageParams& params,
-    const std::vector<NarrowMoleculeIndex>* initial_centres, std::vector<int>& clusters
+    const std::vector<IdxT>* initial_centres, std::vector<int>& clusters
 ) {
     if (params.log) spdlog::info("Initializing BmmData ({}D)...", N);
-    BmmData<N> bm_data = initialize_bmm_data<N>(
+    BmmData<N, IdxT> bm_data = initialize_bmm_data<N, IdxT>(
         data, std::move(graph), params.n_cells, params.scale, params.scale_std,
         params.prior_confidence, params.min_molecules_per_cell, params.verbose,
         initial_centres);
@@ -160,14 +160,16 @@ SegmentationResult run_bmm_stage(
     return seg;
 }
 
-#define BAYSOR_INSTANTIATE_BMM_STAGE(N)                                                   \
-    template SegmentationResult run_bmm_stage<N>(                                         \
+#define BAYSOR_INSTANTIATE_BMM_STAGE(N, IDXT)                                                   \
+    template SegmentationResult run_bmm_stage<N, IDXT>(                                         \
         MoleculeData&, MoleculeGraph&&, const BmmStageParams&,                            \
-        const std::vector<NarrowMoleculeIndex>*, std::vector<int>&);
+        const std::vector<IDXT>*, std::vector<int>&);
 
-BAYSOR_INSTANTIATE_BMM_STAGE(2)
-BAYSOR_INSTANTIATE_BMM_STAGE(3)
+BAYSOR_INSTANTIATE_BMM_STAGE(2, NarrowMoleculeIndex)
+BAYSOR_INSTANTIATE_BMM_STAGE(3, NarrowMoleculeIndex)
+BAYSOR_INSTANTIATE_BMM_STAGE(2, WideMoleculeIndex)
+BAYSOR_INSTANTIATE_BMM_STAGE(3, WideMoleculeIndex)
 
 #undef BAYSOR_INSTANTIATE_BMM_STAGE
 
-} // namespace baysor
+}  // namespace baysor

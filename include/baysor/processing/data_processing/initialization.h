@@ -24,13 +24,13 @@ struct InitialParams {
 /// Place initial cell centers uniformly in space; `scale` (the cell radius)
 /// must be positive. IdxT is the molecule-ID type of the run (the candidate
 /// list holds one ID per molecule).
-template<int N>
+template<int N, class IdxT = NarrowMoleculeIndex>
 InitialParams<N> cell_centers_uniformly(
     const Eigen::MatrixXd& pos_data,
     int n_clusters,
     const std::vector<double>* confidences,
     double scale,
-    const std::vector<NarrowMoleculeIndex>* fixed_center_ids = nullptr
+    const std::vector<IdxT>* fixed_center_ids = nullptr
 );
 
 /// Build the weighted molecule graph (compact form) from edges produced by
@@ -43,8 +43,8 @@ MoleculeGraph build_molecule_graph_compact_from_edges(
     const GraphParams* fixed = nullptr, GraphParams* recorded = nullptr);
 
 /// Full initialization of BmmData from molecule data (adj_list is moved in)
-template<int N>
-BmmData<N> initialize_bmm_data(
+template<int N, class IdxT = NarrowMoleculeIndex>
+BmmData<N, IdxT> initialize_bmm_data(
     const MoleculeData& mol_data,
     MoleculeGraph adj_list,
     int n_cells_init,
@@ -53,7 +53,7 @@ BmmData<N> initialize_bmm_data(
     double prior_seg_confidence = 0.5,
     int min_molecules_per_cell = 3,
     bool verbose = true,
-    const std::vector<NarrowMoleculeIndex>* initial_center_ids = nullptr
+    const std::vector<IdxT>* initial_center_ids = nullptr
 );
 
 extern template MoleculeGraph
@@ -62,11 +62,17 @@ build_molecule_graph_compact_from_edges<NarrowMoleculeIndex>(
 extern template MoleculeGraph
 build_molecule_graph_compact_from_edges<WideMoleculeIndex>(
     const AdjacencyResult<WideMoleculeIndex>&, std::int64_t, const GraphParams*, GraphParams*);
-extern template BmmData<2> initialize_bmm_data<2>(
+extern template BmmData<2, NarrowMoleculeIndex> initialize_bmm_data<2, NarrowMoleculeIndex>(
     const MoleculeData&, MoleculeGraph, int, double,
     const std::string&, double, int, bool, const std::vector<NarrowMoleculeIndex>*);
-extern template BmmData<3> initialize_bmm_data<3>(
+extern template BmmData<3, NarrowMoleculeIndex> initialize_bmm_data<3, NarrowMoleculeIndex>(
     const MoleculeData&, MoleculeGraph, int, double,
     const std::string&, double, int, bool, const std::vector<NarrowMoleculeIndex>*);
+extern template BmmData<2, WideMoleculeIndex> initialize_bmm_data<2, WideMoleculeIndex>(
+    const MoleculeData&, MoleculeGraph, int, double,
+    const std::string&, double, int, bool, const std::vector<WideMoleculeIndex>*);
+extern template BmmData<3, WideMoleculeIndex> initialize_bmm_data<3, WideMoleculeIndex>(
+    const MoleculeData&, MoleculeGraph, int, double,
+    const std::string&, double, int, bool, const std::vector<WideMoleculeIndex>*);
 
 } // namespace baysor
