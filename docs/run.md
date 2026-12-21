@@ -48,7 +48,10 @@ dropped with a warning; many broken rows stop the run with an error that names
 the problems. Pass `--ignore-input-errors` to drop them and continue. A run
 that ends with 0 cells stops with an error instead of writing an empty output
 bundle; that usually means the scale is in different units than the
-coordinates. See [Input data](inputs.md#validation-and-error-handling).
+coordinates. A tissue section in which no molecule reaches a confidence of
+0.25 is skipped with a warning naming the section and its molecules are
+written as noise (cell `0`) in every output; a run stops with an error only
+when every section is like that. See [Input data](inputs.md#validation-and-error-handling).
 
 After the noise model, Baysor checks the scale against the data: it warns when
 `scale` is more than about 30× or less than about 0.3× the median signal
