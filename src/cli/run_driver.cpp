@@ -472,6 +472,12 @@ int dry_run(
             std::cout << "Section-wide stages (chunk peak aside): " << stages.str()
                       << " (binding: " << binding << ").\n";
         }
+        if (args.output_style == OutputStyle::Legacy && args.count_matrix_format == "loom") {
+            std::int64_t predicted_cells = 0;
+            for (const auto& chunk : chunks.plan.chunks) predicted_cells += chunk.predicted_cells_init;
+            std::cout << format_loom_dry_run(summary.n_genes, predicted_cells,
+                                             opts.segmentation.expected_counts);
+        }
         // Every scratch file a chunked run writes: the same estimate
         // the store's free-space check uses.
         const std::int64_t scratch = estimated_scratch_bytes(

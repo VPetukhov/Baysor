@@ -88,4 +88,15 @@ private:
 std::string format_chunk_verdict(double peak_bytes, double limit_bytes,
                                  const MemoryBudget& budget);
 
+/// The dense float32 payload of a Loom count matrix file: `n_genes x n_cells`
+/// floats for `/matrix`, and the same for `/layers/expected` when
+/// `expected_counts` is on.
+std::int64_t loom_dense_bytes(std::int64_t n_genes, std::int64_t n_cells,
+                              bool expected_counts);
+/// The dry run's Loom output line: the predicted dense float32 size, and above
+/// about 50 GiB a warning naming the sparse 10x HDF5 output
+/// (`--output-style parquet`). Ends with a newline.
+std::string format_loom_dry_run(std::int64_t n_genes, std::int64_t n_cells,
+                                bool expected_counts);
+
 } // namespace baysor
