@@ -330,7 +330,7 @@ styles:
 {
  "format": "baysor-sections",
  "version": 1,
- "units": "input coordinate units after coordinate_scale (micrometres on every documented platform)",
+ "units": "input coordinate units after [molecules] coordinate_scale (micrometres on every documented platform)",
  "n_molecules": 1179804,
  "n_sections": 2,
  "parameters": {"gap": 150.0, "base_bin": 16.0, "max_bins": 4194304, "tissue_fraction": 0.025,

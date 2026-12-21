@@ -1359,7 +1359,7 @@ std::string sections_json(const SectionDetection& det, const SectionPeaks& peaks
     ojson doc = {
         {"format", "baysor-sections"},
         {"version", 1},
-        {"units", "input coordinate units after --coordinate-scale (micrometres on every documented platform)"},
+        {"units", "input coordinate units after [molecules] coordinate_scale (micrometres on every documented platform)"},
         {"n_molecules", det.n_molecules()},
         {"n_sections", det.map.n_sections},
         {"parameters", {
