@@ -542,9 +542,10 @@ void write_chunk_report_summary(const std::string& path, const ChunkReportSummar
     out.put<std::int32_t>(s.has_trace ? 1 : 0);
     out.put<std::int32_t>(s.is_3d ? 1 : 0);
     out.put(s.n_core);
-    out.put<std::int32_t>(static_cast<std::int32_t>(s.molecules.size()));
+    // 64-bit counts: a chunk above 2^31 - 1 rows can sample every core row.
+    out.put<std::int64_t>(static_cast<std::int64_t>(s.molecules.size()));
     out.put_vector(s.molecules);
-    out.put<std::int32_t>(static_cast<std::int32_t>(s.distances.size()));
+    out.put<std::int64_t>(static_cast<std::int64_t>(s.distances.size()));
     out.put_vector(s.distances);
     write_trace(out, s.trace);
     out.commit();
@@ -559,11 +560,11 @@ ChunkReportSummary read_chunk_report_summary(const std::string& path) {
     s.has_trace = in.get<std::int32_t>("a report summary") != 0;
     s.is_3d = in.get<std::int32_t>("a report summary") != 0;
     s.n_core = in.get<std::int64_t>("a report summary");
-    const std::int32_t n_molecules = in.get<std::int32_t>("a report summary");
+    const std::int64_t n_molecules = in.get<std::int64_t>("a report summary");
     if (n_molecules < 0) throw std::runtime_error("chunk report: a sample is invalid");
     s.molecules = in.get_vector<ChunkReportMolecule>(
         static_cast<std::size_t>(n_molecules), "a report summary");
-    const std::int32_t n_distances = in.get<std::int32_t>("a report summary");
+    const std::int64_t n_distances = in.get<std::int64_t>("a report summary");
     if (n_distances < 0) throw std::runtime_error("chunk report: distances are invalid");
     s.distances = in.get_vector<double>(static_cast<std::size_t>(n_distances), "a report summary");
     s.trace = read_trace(in);

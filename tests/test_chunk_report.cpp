@@ -77,6 +77,20 @@ TEST(ChunkReport, SummaryRoundTrip) {
     EXPECT_EQ(r.trace.n_components.count(1, 0), 4);
     EXPECT_DOUBLE_EQ(r.trace.stability.change_frac, 0.125);
     EXPECT_TRUE(r.has_trace);
+    EXPECT_EQ(r.distances, s.distances);
+
+    // The sample and distance counts are 64-bit (OD-1: a chunk above 2^31 - 1
+    // rows may sample every core row): after the 16-byte prefix, four int32
+    // fields and the int64 core count, then after the one 56-byte record.
+    std::ifstream in(path, std::ios::binary);
+    std::int64_t n_molecules = 0, n_distances = 0;
+    in.seekg(16 + 4 * 4 + 8);
+    in.read(reinterpret_cast<char*>(&n_molecules), sizeof(n_molecules));
+    in.seekg(16 + 4 * 4 + 8 + 8 + 56);
+    in.read(reinterpret_cast<char*>(&n_distances), sizeof(n_distances));
+    ASSERT_TRUE(in.good());
+    EXPECT_EQ(n_molecules, 1);
+    EXPECT_EQ(n_distances, 2);
 }
 
 // The report streams the outline sidecars and keeps only the polygons of the
