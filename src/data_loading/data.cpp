@@ -20,6 +20,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <climits>
 #include <deque>
@@ -1365,6 +1366,16 @@ void MoleculeTable::for_each_row(const ScanColumns& columns,
     // A text confidence column is ignored whole, so it is not validated
     // either (this drops the problems recorded before a late text value).
     if (p.has(kConfidence) && !t.numeric[1]) t.validator.drop_column("confidence");
+}
+
+void configure_arrow_memory_pool() {
+    if (std::getenv("ARROW_DEFAULT_MEMORY_POOL") == nullptr) {
+#ifdef _WIN32
+        _putenv_s("ARROW_DEFAULT_MEMORY_POOL", "system");
+#else
+        setenv("ARROW_DEFAULT_MEMORY_POOL", "system", 0);
+#endif
+    }
 }
 
 void release_reader_memory() {

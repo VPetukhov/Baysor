@@ -74,6 +74,20 @@ std::vector<int> leiden_partition(
     int max_passes = 100
 );
 
+namespace detail {
+
+/// One Louvain/Leiden aggregation step: `membership` maps the nodes of `graph`
+/// to the 0-based communities 0..n_comms-1. Edge weights sum per community
+/// pair; each node's adjacency list is sorted by neighbour id, independent of
+/// the input adjacency order.
+AdjList<NarrowMoleculeIndex> aggregate_louvain_graph(
+    const AdjList<NarrowMoleculeIndex>& graph,
+    const std::vector<int>& membership,
+    int n_comms
+);
+
+} // namespace detail
+
 AdjList<NarrowMoleculeIndex> build_knn_similarity_graph(
     const Eigen::MatrixXf& mol_vecs,
     const std::vector<double>& confidence,

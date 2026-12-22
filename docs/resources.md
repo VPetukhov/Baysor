@@ -139,7 +139,7 @@ and the section's halo rows are used where the stage streams the chunks):
 | report | 153.3 MiB | 238 B per sample row | – | – | 101 B | – | `--plot` |
 | stitch | 91.0 MiB | – | – | – | 337 B | – | always |
 | cell stats | 114.2 MiB | – | 15.7 B | – | 127.6 B | – | always |
-| count matrices | 120.6 MiB | – | – | – | 80 B | – | always |
+| count matrices | 120.6 MiB | – | 34 B | – | 80 B | – | always |
 | molecule table | 101.6 MiB | – | 21.7 B | – | – | – | always (+3.4 MiB per chunk stream) |
 | polygons | 114.2 MiB | – | 15.7 B | – | 127.6 B | – | always |
 | merge: sections | 120.0 MiB | – | – | – | 390 B | – | multi-section |

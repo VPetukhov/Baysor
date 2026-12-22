@@ -873,6 +873,7 @@ int dispatch_segfree(CliArgs& args, RunOptions& opts, const PlatformPreset& pres
 }  // namespace
 
 int main(int argc, char* argv[]) {
+    configure_arrow_memory_pool();
     // Default logger before `run` installs its file logger: warnings and errors
     // also go to stderr, so config errors and the preview/segfree messages reach
     // pipelines that keep stderr.
