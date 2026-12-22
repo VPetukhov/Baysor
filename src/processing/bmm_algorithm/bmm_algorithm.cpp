@@ -812,6 +812,7 @@ static void enforce_prior_consistency(ParallelRegion& region, BmmData<N, IdxT>& 
 // estimate_assignment_by_history
 // ============================================================================
 
+#ifndef BAYSOR_BMM_WIDE_UNIT  // not a template: compiled in the narrow unit only
 std::pair<std::vector<int>, std::vector<double>>
 estimate_assignment_by_history(const AssignmentVoteTable& votes, const std::vector<int>& cell_of_guid) {
     const std::int64_t n = votes.n_molecules();
@@ -885,6 +886,7 @@ estimate_assignment_by_history(const AssignmentVoteTable& votes, const std::vect
     // the pair, and at the vote both copies would be alive at once.
     return {std::move(reassignment), std::move(match_frac)};
 }
+#endif  // BAYSOR_BMM_WIDE_UNIT
 
 // ============================================================================
 // bmm — main EM loop
@@ -1193,8 +1195,13 @@ BmmHistorySummary bmm(BmmData<N, IdxT>& data, BmmOptions& options)
     return summary;
 }
 
-// Explicit instantiations: dimensionality (2, 3) x molecule-ID type
-// (narrow, wide).
+// Explicit instantiations: dimensionality (2, 3) x molecule-ID type. This
+// unit instantiates the narrow type; bmm_algorithm_wide.cpp includes this file
+// and instantiates the wide one. One unit per width keeps GCC's per-unit
+// inlining budget (--param inline-unit-growth) of the narrow E-step as it was
+// with one width: with both in one unit the E-step lost its inlined helpers
+// (add_expected_counts, JuliaIntDoubleDict::reset) and ran 3 % more
+// instructions.
 #define BAYSOR_INSTANTIATE_BMM(IDXT)                                                     \
     template BmmHistorySummary bmm<2, IDXT>(BmmData<2, IDXT>&, BmmOptions&);             \
     template BmmHistorySummary bmm<3, IDXT>(BmmData<3, IDXT>&, BmmOptions&);             \
@@ -1207,8 +1214,11 @@ BmmHistorySummary bmm(BmmData<N, IdxT>& data, BmmOptions& options)
     template void drop_unused_components<2, IDXT>(BmmData<2, IDXT>&, int);                \
     template void drop_unused_components<3, IDXT>(BmmData<3, IDXT>&, int);
 
-BAYSOR_INSTANTIATE_BMM(NarrowMoleculeIndex)
+#ifdef BAYSOR_BMM_WIDE_UNIT
 BAYSOR_INSTANTIATE_BMM(WideMoleculeIndex)
+#else
+BAYSOR_INSTANTIATE_BMM(NarrowMoleculeIndex)
+#endif
 
 #undef BAYSOR_INSTANTIATE_BMM
 
