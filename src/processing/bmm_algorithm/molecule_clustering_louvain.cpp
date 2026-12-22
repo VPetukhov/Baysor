@@ -246,83 +246,6 @@ static std::vector<int> split_disconnected_communities_zero_based(
     return refined;
 }
 
-static AdjList<NarrowMoleculeIndex> aggregate_graph(
-    const LouvainGraph& graph,
-    const std::vector<int>& membership,
-    int n_comms
-) {
-    const AdjList<NarrowMoleculeIndex>& adj = *graph.adj;
-    std::unordered_map<std::uint64_t, double> edge_weight;
-    edge_weight.reserve(static_cast<size_t>(adj.nnz()));
-
-    auto key = [](int a, int b) -> std::uint64_t {
-        return (static_cast<std::uint64_t>(static_cast<std::uint32_t>(a)) << 32) |
-               static_cast<std::uint32_t>(b);
-    };
-
-    for (int i = 0; i < adj.n_molecules(); ++i) {
-        const int ci = membership[i];
-        const std::int64_t nc = adj.neighbor_count(i);
-        const int32_t* nb_ids = adj.neighbor_ids(i);
-        const double* nb_wts = adj.neighbor_weights(i);
-
-        for (int ai = 0; ai < nc; ++ai) {
-            const int j = nb_ids[ai];
-            const double w = nb_wts[ai];
-            if (j < i) continue;
-
-            const int cj = membership[j];
-            if (i == j) {
-                edge_weight[key(ci, ci)] += w;
-            } else if (ci == cj) {
-                edge_weight[key(ci, ci)] += 2.0 * w;
-            } else {
-                const int a = std::min(ci, cj);
-                const int b = std::max(ci, cj);
-                edge_weight[key(a, b)] += w;
-            }
-        }
-    }
-
-    AdjList<NarrowMoleculeIndex> agg;
-    agg.indptr.assign(n_comms + 1, 0);
-
-    AdjList<NarrowMoleculeIndex>::Offset nnz = 0;
-    for (const auto& kv : edge_weight) {
-        int a = static_cast<int>(kv.first >> 32);
-        int b = static_cast<int>(kv.first & 0xffffffffu);
-        if (a == b) {
-            agg.indptr[a + 1] += 1;
-            ++nnz;
-        } else {
-            agg.indptr[a + 1] += 1;
-            agg.indptr[b + 1] += 1;
-            nnz += 2;
-        }
-    }
-
-    for (int i = 1; i <= n_comms; ++i) agg.indptr[i] += agg.indptr[i - 1];
-    agg.indices.resize(static_cast<std::size_t>(nnz));
-    agg.weights.resize(static_cast<std::size_t>(nnz));
-
-    std::vector<AdjList<NarrowMoleculeIndex>::Offset> write_pos = agg.indptr;
-    for (const auto& kv : edge_weight) {
-        int a = static_cast<int>(kv.first >> 32);
-        int b = static_cast<int>(kv.first & 0xffffffffu);
-        double w = kv.second;
-        AdjList<NarrowMoleculeIndex>::Offset pos = write_pos[a]++;
-        agg.indices[pos] = b;
-        agg.weights[pos] = w;
-        if (a != b) {
-            pos = write_pos[b]++;
-            agg.indices[pos] = a;
-            agg.weights[pos] = w;
-        }
-    }
-
-    return agg;
-}
-
 /// One Louvain run, or one Leiden run with `refine`: levels of local moves on
 /// the aggregate graph, each level's communities split into their connected
 /// parts when refining, until a level moves nothing or stops merging.
@@ -356,7 +279,7 @@ static std::vector<int> run_partition_zero_based(
         for (int& id : finest_to_current) id = (*blocks)[id];
 
         if ((!moved && !refined_changed) || n_comms == graph.adj->n_molecules()) break;
-        graph.owned = aggregate_graph(graph, *blocks, n_comms);
+        graph.owned = detail::aggregate_louvain_graph(*graph.adj, *blocks, n_comms);
         graph.adj = &graph.owned;
         compute_degrees(graph);
         membership.resize(graph.adj->n_molecules());
@@ -380,6 +303,103 @@ static Eigen::MatrixXd normalize_columns_l2(const Eigen::MatrixXf& mol_vecs) {
 }
 
 } // namespace
+
+namespace detail {
+
+AdjList<NarrowMoleculeIndex> aggregate_louvain_graph(
+    const AdjList<NarrowMoleculeIndex>& adj,
+    const std::vector<int>& membership,
+    int n_comms
+) {
+    struct Edge {
+        std::uint64_t key;
+        double weight;
+    };
+    std::vector<Edge> edges;
+    edges.reserve(static_cast<std::size_t>(adj.nnz()));
+
+    auto key = [](int a, int b) -> std::uint64_t {
+        return (static_cast<std::uint64_t>(static_cast<std::uint32_t>(a)) << 32) |
+               static_cast<std::uint32_t>(b);
+    };
+
+    for (int i = 0; i < adj.n_molecules(); ++i) {
+        const int ci = membership[i];
+        const std::int64_t nc = adj.neighbor_count(i);
+        const int32_t* nb_ids = adj.neighbor_ids(i);
+        const double* nb_wts = adj.neighbor_weights(i);
+
+        for (int ai = 0; ai < nc; ++ai) {
+            const int j = nb_ids[ai];
+            const double w = nb_wts[ai];
+            if (j < i) continue;
+
+            const int cj = membership[j];
+            if (i == j) {
+                edges.push_back({key(ci, ci), w});
+            } else if (ci == cj) {
+                edges.push_back({key(ci, ci), 2.0 * w});
+            } else {
+                const int a = std::min(ci, cj);
+                const int b = std::max(ci, cj);
+                edges.push_back({key(a, b), w});
+            }
+        }
+    }
+
+    // Sorted keys make the aggregated adjacency lists sorted by neighbour id
+    // and independent of the input edge order. The stable sort keeps the
+    // summation order of edges between the same pair of communities.
+    std::stable_sort(edges.begin(), edges.end(),
+                     [](const Edge& a, const Edge& b) { return a.key < b.key; });
+    std::size_t n_edges = 0;
+    for (std::size_t i = 0; i < edges.size();) {
+        const std::uint64_t k = edges[i].key;
+        double w = edges[i].weight;
+        for (++i; i < edges.size() && edges[i].key == k; ++i) w += edges[i].weight;
+        edges[n_edges++] = {k, w};
+    }
+    edges.resize(n_edges);
+
+    AdjList<NarrowMoleculeIndex> agg;
+    agg.indptr.assign(n_comms + 1, 0);
+
+    AdjList<NarrowMoleculeIndex>::Offset nnz = 0;
+    for (const auto& e : edges) {
+        const int a = static_cast<int>(e.key >> 32);
+        const int b = static_cast<int>(e.key & 0xffffffffu);
+        if (a == b) {
+            agg.indptr[a + 1] += 1;
+            ++nnz;
+        } else {
+            agg.indptr[a + 1] += 1;
+            agg.indptr[b + 1] += 1;
+            nnz += 2;
+        }
+    }
+
+    for (int i = 1; i <= n_comms; ++i) agg.indptr[i] += agg.indptr[i - 1];
+    agg.indices.resize(static_cast<std::size_t>(nnz));
+    agg.weights.resize(static_cast<std::size_t>(nnz));
+
+    std::vector<AdjList<NarrowMoleculeIndex>::Offset> write_pos = agg.indptr;
+    for (const auto& e : edges) {
+        const int a = static_cast<int>(e.key >> 32);
+        const int b = static_cast<int>(e.key & 0xffffffffu);
+        AdjList<NarrowMoleculeIndex>::Offset pos = write_pos[a]++;
+        agg.indices[pos] = b;
+        agg.weights[pos] = e.weight;
+        if (a != b) {
+            pos = write_pos[b]++;
+            agg.indices[pos] = a;
+            agg.weights[pos] = e.weight;
+        }
+    }
+
+    return agg;
+}
+
+} // namespace detail
 
 AdjList<NarrowMoleculeIndex> build_knn_similarity_graph(
     const Eigen::MatrixXf& mol_vecs,

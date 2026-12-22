@@ -1,7 +1,6 @@
 #pragma once
 
 #include "baysor/processing/models/molecule_index.h"
-#include "baysor/utils/julia_int_dict.h"
 
 #include <algorithm>
 #include <cstddef>
@@ -60,7 +59,6 @@ struct BmmWorkspace {
     // E-step: Jacobi target and per-worker candidate buffers.
     std::vector<int> new_assignment;
     struct alignas(kCacheLine) EstepScratch {
-        JuliaIntDoubleDict component_weights;
         std::vector<int>    adj_classes;
         std::vector<double> adj_weights;
         std::vector<double> denses;
