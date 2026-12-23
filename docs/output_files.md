@@ -313,7 +313,8 @@ keeps it) and named the same in both output styles:
 `-m auto` adds `min_molecules_per_cell`: the estimated `value`, `mode`
 (`auto`), `method` (`prior` or `density`), `N`, `scale`, `N_density`,
 `density_exact`, with a prior `prior_segments`, `N_prior` and
-`prior_segment_radius`, and the `warnings` (see
+`prior_segment_radius`, with the scale from the prior `scale_from_prior_steps`,
+and the `warnings` (see
 [Choose `-m` and scale](run.md#choose-m-and-scale)). This is the
 file to quote when reporting a problem; it records which Baysor produced the
 run.

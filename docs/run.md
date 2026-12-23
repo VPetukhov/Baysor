@@ -49,9 +49,11 @@ the datasets this rule was evaluated on. Every value derived from `-m` follows
 the estimate exactly as it follows an explicit `-m`, and all tissue sections
 and chunks use the same value. The estimate needs the scale: a run, preview
 or segfree without a scale (and without a prior to estimate it from) needs an
-explicit `-m`. With `-m auto` and the scale estimated from the prior, the
-scale estimate reads the prior segments of at least 5 molecules (with an
-explicit `-m`, those of at least `-m` molecules, as before).
+explicit `-m`. The scale estimated from a prior reads the prior segments of at
+least `-m` molecules, so with `-m auto` and no `--scale` the two are solved
+together: starting from `-m 5`, the scale is estimated with the current `-m`
+and `-m` from that scale until `-m` repeats. The run is then the same as a run
+with that `-m` given explicitly.
 
 The log, `segmentation_params.dump.toml` (the estimated value, with the
 estimate as a comment), `run_info.json` (`min_molecules_per_cell`: value,
