@@ -254,6 +254,16 @@ std::string chunk_scratch_dir(const ChunkOptions& opts, const std::string& outpu
     return opts.scratch.empty() ? (std::filesystem::path(output) / "chunks").string() : opts.scratch;
 }
 
+/// The density input of the -m estimate at `scale` (min_molecules.h): the
+/// section pass's exact count when it was made at this scale, else the
+/// approximation from the pass's coarse grid.
+std::pair<double, bool> run_density(const TissueSections& tissue, double scale) {
+    if (tissue.density_n >= 0 && tissue.density_scale == scale) {
+        return {tissue.density_n, tissue.density_exact};
+    }
+    return {density_cell_molecules(tissue.det.grid, scale), false};
+}
+
 /// The gene and prior tables of the sections above the budget: one streaming pass
 /// over the input, which also estimates the halo scale from the prior segments
 /// when the plan has none. `scale` is updated in place.
@@ -270,6 +280,14 @@ void read_chunk_tables(const TissueSections& tissue, const std::string& coordina
                                      prior_labels &&
                                      opts.segmentation.scale <= 0;
     spec.table_scale = opts.segmentation.scale;
+    if (is_auto_min_molecules(opts.molecules.min_molecules_per_cell) &&
+        spec.estimate_scale_from_prior) {
+        // -m auto and the scale from the prior: the scan solves them together.
+        spec.auto_min_molecules = [&tissue](double s, const std::vector<PriorSegmentMoments>& seg) {
+            const auto [n, exact] = run_density(tissue, s);
+            return estimate_min_molecules(s, n, exact, /*has_prior=*/true, seg).m;
+        };
+    }
     spec.need_prior_cells = need_prior_cells;
     spec.plan_grid = &tissue.plan_grid;
     const auto t0 = std::chrono::steady_clock::now();
@@ -453,16 +471,14 @@ static MinMoleculesEstimate run_min_molecules_estimate(const TissueSections& tis
                                                        const ChunkPreparation& prep, double scale,
                                                        const RunOptions& opts) {
     if (!(scale > 0) || !std::isfinite(scale)) return {};
-    double n_density = tissue.density_n;
-    bool exact = tissue.density_exact;
-    if (!(n_density >= 0) || tissue.density_scale != scale) {
-        n_density = density_cell_molecules(tissue.det.grid, scale);
-        exact = false;
-    }
+    const auto [n_density, exact] = run_density(tissue, scale);
     const bool has_prior = prior_has_labels(opts.prior) && prep.has_tables;
     MinMoleculesEstimate estimate = estimate_min_molecules(
         scale, n_density, exact, has_prior, prep.tables.segment_moments);
     estimate.automatic = is_auto_min_molecules(opts.molecules.min_molecules_per_cell);
+    if (estimate.automatic && prep.tables.auto_min_molecules > 0) {
+        estimate.scale_steps = prep.tables.auto_min_molecules_steps;
+    }
     return estimate;
 }
 

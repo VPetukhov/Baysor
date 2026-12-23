@@ -462,6 +462,19 @@ TEST(MinMoleculesCli, ScaleFromThePriorThenMFromThatScale) {
     EXPECT_NEAR(m["N"].get<double>(), expected_prior_n(f, scale), 1e-9 * m["N"].get<double>());
     // The density was not counted at a known scale: the approximate coarse-grid value.
     EXPECT_FALSE(m["density_exact"].get<bool>());
+    // -m and the scale were solved together: the scale is the one an explicit -m of the
+    // estimate gives (the prior segments of at least -m molecules), and so is the run.
+    EXPECT_GE(m["scale_from_prior_steps"].get<int>(), 1);
+    const int value = m["value"].get<int>();
+    const std::string out2 = tmp.file("out2");
+    const auto r2 = run_cli(tmp, "run '" + f.path + "' :cell --iters 5 -t 1 --ncv-method no "
+                                 "--no-independent-sections -m " + std::to_string(value) +
+                                 " -o '" + out2 + "'");
+    ASSERT_EQ(r2.exit_code, 0) << r2.all();
+    const std::string dump2 = read_text_file(fs::path(out2) / "segmentation_params.dump.toml");
+    EXPECT_EQ(toml_value(dump2, "scale"), toml_value(dump, "scale")) << dump2;
+    EXPECT_EQ(read_text_file(fs::path(out) / "segmentation.csv"),
+              read_text_file(fs::path(out2) / "segmentation.csv"));
 }
 
 TEST(MinMoleculesCli, RunWithoutAPriorUsesTheDensity) {

@@ -87,6 +87,10 @@ struct MinMoleculesEstimate {
     std::string method;          ///< "prior" or "density"
     double n = 0;                ///< the N of the rule
     int m = 0;                   ///< max(2, round(0.25 N))
+    /// -m auto with the scale estimated from the prior: the steps that solved
+    /// -m and the scale together (the scale from the segments of at least -m
+    /// molecules); -1 when the scale was given.
+    int scale_steps = -1;
     std::vector<std::string> warnings;
 };
 
