@@ -3,7 +3,7 @@
 Check the data before choosing parameters for a full segmentation:
 
 ```bash
-baysor preview -m 30 -o preview.html molecules.csv
+baysor preview -s 8 -o preview.html molecules.csv
 ```
 
 Open `preview.html` in a browser. It uses the same [tabbed report](reports.md)
@@ -12,22 +12,24 @@ as `run -p`, showing only tabs with content: **Segmentation Statistics**
 Report** (pan/zoom NCV overview with tissue insets, gene frequencies, maps and
 gene structure). There is no QC maps tab without a segmentation. The shared
 Summary is folded; all other sections start open and can be folded.
-`-m` must be positive (CLI or config); no scale or prior is needed. The file is
-self-contained and works offline.
+`-s` / `--scale` (the cell radius) is used only to estimate `-m` as a run does
+without a prior (`-m auto`, the default; see
+[Choose `-m` and scale](run.md#choose-m-and-scale)); with an explicit `-m`,
+e.g. `-m 30`, no scale is needed. The file is self-contained and works offline.
 
 Add stain images to see the molecules over DAPI or membrane stains
 (see [Stain images](reports.md#stain-images)):
 
 ```bash
-baysor preview -m 30 -o preview.html molecules.csv \
+baysor preview -s 8 -o preview.html molecules.csv \
   --image dapi=dapi.tif --image-pixel-size 0.108 --image-origin 0,0
 ```
 
 For a large dataset, preview a representative crop instead of the whole slide:
 
 ```bash
-baysor preview -m 30 --crop auto molecules.csv -o preview.html  # ~150,000 molecules
-baysor preview -m 30 --crop auto:40000 molecules.csv -o preview.html
+baysor preview -s 8 --crop auto molecules.csv -o preview.html  # ~150,000 molecules
+baysor preview -s 8 --crop auto:40000 molecules.csv -o preview.html
 ```
 
 `--crop auto[:N]` previews the automatically selected window; it does not run
@@ -36,7 +38,7 @@ of a crop, see [Choosing a crop automatically](resources.md#choosing-a-crop-auto
 Explicit bounds work too, in input coordinate units:
 
 ```bash
-baysor preview -m 30 --x-min 0 --x-max 2000 --y-min 0 --y-max 2000 \
+baysor preview -s 8 --x-min 0 --x-max 2000 --y-min 0 --y-max 2000 \
   -o preview.html molecules.csv
 ```
 

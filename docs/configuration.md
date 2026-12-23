@@ -10,15 +10,13 @@ baysor run -c config.toml -o out --threads 8 molecules.csv
 A minimal `config.toml` for a table with `x`, `y` and `gene` columns is:
 
 ```toml
-[molecules]
-min_molecules_per_cell = 30
-
 [segmentation]
 scale = 8.0
 ```
 
-These values are examples; choose `min_molecules_per_cell` and scale for your
-[dataset](run.md#choose-m-and-scale). Output choices such as `--output-style`
+The scale is an example; choose it for your [dataset](run.md#choose-m-and-scale).
+`min_molecules_per_cell` is estimated from the data unless the config or `-m`
+sets it. Output choices such as `--output-style`
 and `--plot` are CLI flags, not config keys. Use the space-separated form
 `-c config.toml` or `--config config.toml`.
 
@@ -53,7 +51,8 @@ such as `min-molecules-per-cell` are matched against
 `min_molecules_per_cell`). See
 [Unknown tables and keys](#unknown-tables-and-keys).
 
-Derived defaults use integer division and `m = max(min_molecules_per_cell, 3)`.
+Derived defaults use integer division and `m = max(min_molecules_per_cell, 3)`,
+with the estimated value under `"auto"`.
 
 ### Top-level keys
 
@@ -76,7 +75,7 @@ Use `[molecules]` in new configs. `[data]` is an alias; if both are present,
 | `force_2d` | bool | `false` | Ignore the z column. |
 | `min_molecules_per_gene` | int | `1` | Drop genes with fewer molecules. |
 | `exclude_genes` | string | empty | Comma-separated gene names or glob patterns (`*`, `?`). |
-| `min_molecules_per_cell` | int | `0` | Minimum molecules expected in a real cell; must be set to a positive value. |
+| `min_molecules_per_cell` | int or string | `"auto"` | Minimum molecules expected in a real cell: a positive integer, or `"auto"` (`0` means the same) to estimate it from the data once the scale is known, as `-m auto` does; see [Choose `-m` and scale](run.md#choose-m-and-scale). The parameter dump records the estimated value. |
 | `confidence_nn_id` | int | `0` | Neighbors for noise-confidence estimation; `0` = `max(m / 2 + 1, 5)`. |
 | `min_qv` | float | `-1` | Drop molecules below this quality value; negative disables. |
 | `ignore_input_errors` | bool | `false` | Drop the unreadable input rows and continue instead of stopping the run when more than `max(10, 0.1 % of the rows)` are broken; same as `--ignore-input-errors`. |

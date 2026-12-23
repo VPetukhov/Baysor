@@ -21,7 +21,7 @@ the explicit arguments that give the same result:
 
 ```text
 Detected Xenium Onboard Analysis 2.0.0 bundle (xenium-2.0.0.10); using transcripts.parquet; columns x=x_location y=y_location z=z_location gene=feature_name; filters: qv >= 20, exclude NegControl*,BLANK_*,antisense_*,UnassignedCodeword*,DeprecatedCodeword*,Intergenic_Region*; prior :cell_id (unassigned 'UNASSIGNED', confidence 0.5)
-Equivalent explicit arguments: xenium_outs/transcripts.parquet :cell_id -x x_location -y y_location -z z_location -g feature_name --qv-column qv --min-qv 20 --exclude-genes 'NegControl*,BLANK_*,antisense_*,UnassignedCodeword*,DeprecatedCodeword*,Intergenic_Region*' --min-molecules-per-gene 10 -m 50 --prior-segmentation-confidence 0.5 --unassigned-prior-label=UNASSIGNED (explicit flags and -c override the preset)
+Equivalent explicit arguments: xenium_outs/transcripts.parquet :cell_id -x x_location -y y_location -z z_location -g feature_name --qv-column qv --min-qv 20 --exclude-genes 'NegControl*,BLANK_*,antisense_*,UnassignedCodeword*,DeprecatedCodeword*,Intergenic_Region*' --min-molecules-per-gene 10 --prior-segmentation-confidence 0.5 --unassigned-prior-label=UNASSIGNED (explicit flags and -c override the preset)
 ```
 
 ## What each preset sets
@@ -37,10 +37,12 @@ Equivalent explicit arguments: xenium_outs/transcripts.parquet :cell_id -x x_loc
 | Prior | `:cell_id`; unassigned `-1` (1.x) or `UNASSIGNED` (2.0+) | `:cell_ID` made unique per `fov`; unassigned `0` | `:cell_id`; unassigned `-1` |
 | Stain image (reports) | DAPI focus image, 0.2125 µm/px, if this build can decode it | — | not attached; the log prints the flags |
 
-All four presets also set `--min-molecules-per-gene 10`, `-m 50` and
+All four presets also set `--min-molecules-per-gene 10` and
 `--prior-segmentation-confidence 0.5`, the values of the former
-`xenium.toml` preset. Choose `-m` for your data as described in
-[Cell segmentation](run.md#choose-m-and-scale).
+`xenium.toml` preset. They leave `-m` at `auto`: the run estimates it from the
+vendor cells and the scale (a fixed `-m 50` is far from the right value on
+whole-transcriptome panels and on sparse ones). An explicit `-m` still
+overrides it; see [Cell segmentation](run.md#choose-m-and-scale).
 
 Without a cell assignment in the table (MERSCOPE exports without `cell_id`,
 CosMx tables without `cell_ID`) there is no prior: give `-s` / `--scale` or a
@@ -116,7 +118,7 @@ indices by **1.5 µm**. The zero remains the table's zero (relative to the
 first plane); no absolute stage-height offset is added. Xenium z is already
 in micrometres and is unchanged. These conversions affect 3D distances,
 segmentation and output z coordinates **only with the platform presets**.
-No per-platform changes to `-m` or prior confidence are made.
+No per-platform changes to `-m` (estimated) or prior confidence are made.
 
 Sources:
 
@@ -208,8 +210,8 @@ pixel size and z-step size are not applied. `--force-2d`, coordinate bounds,
 `--crop auto`, `--dry-run`, gene maps and explicit coordinate scaling work as
 for tables; native fields cannot be remapped to CSV column names.
 
-The preset sets `-m 50`, `--min-molecules-per-gene 10` and a `:cell_id` prior
-with confidence 0.5. Both packed 32-bit cell words are kept before distinct
+The preset sets `--min-molecules-per-gene 10` and a `:cell_id` prior
+with confidence 0.5; `-m` is estimated (`-m auto`). Both packed 32-bit cell words are kept before distinct
 labels are encoded; the all-ones pair is unassigned, zero is a valid cell. A
 positional `none` disables the prior. Masks, polygons and morphology images are
 not read.

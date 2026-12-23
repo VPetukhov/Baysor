@@ -19,7 +19,7 @@ Xenium `experiment.xenium` manifest, or one platform flag instead. See
 
 | Option | Default | Meaning |
 | --- | --- | --- |
-| `--xenium` | — | Xenium output bundle (directory with `experiment.xenium`, or its transcript file): columns, `qv >= 20`, control filters, `-m 50`, prior `:cell_id`. Replaces the coordinates argument; for `run` the only positional argument is then the prior (`none`: no prior). |
+| `--xenium` | — | Xenium output bundle (directory with `experiment.xenium`, or its transcript file): columns, `qv >= 20`, control filters, prior `:cell_id` (`-m` is estimated, as without a preset). Replaces the coordinates argument; for `run` the only positional argument is then the prior (`none`: no prior). |
 | `--atera` | — | 10x Atera bundle directory, `experiment.spatial` manifest or `transcripts.zarr.zip`: native Zarr input, control filtering and packed `cell_id` prior. Replaces the coordinates argument; for `run` the only positional argument is then the prior (`none`: no prior). |
 | `--cosmx` | — | CosMx flat-file directory or `*_tx_file.csv[.gz]`: columns, pixel size, control filters, prior `:cell_ID` per FOV. |
 | `--merscope` | — | MERSCOPE region directory or `detected_transcripts.csv`: columns, `Blank-*` filter, prior `:cell_id`. |
@@ -31,7 +31,7 @@ vendor values; see [z coordinates](platforms.md#z-coordinates-in-micrometres).
 | Option | Default | Meaning |
 | --- | --- | --- |
 | `-c, --config` | — | TOML file; `-c config.toml`, `-cconfig.toml`, `--config config.toml` and `--config=config.toml` all work. |
-| `-m, --min-molecules-per-cell` | — | Minimum molecules expected in a real cell. Must be positive (CLI or config); drives derived defaults. |
+| `-m, --min-molecules-per-cell` | `auto` | Minimum molecules expected in a real cell: a positive number, or `auto` to estimate it from the data once the scale is known (see [Choose `-m` and scale](run.md#choose-m-and-scale)); drives derived defaults. `-m auto` needs the scale: `preview` and `segfree` take it from `-s`. |
 | `-x, --x-column` | `x` | x-coordinate column. |
 | `-y, --y-column` | `y` | y-coordinate column. |
 | `-z, --z-column` | `z` | Optional z-coordinate column. |
@@ -149,6 +149,7 @@ In addition to the [shared options](#input-and-threads-all-subcommands):
 | --- | --- | --- |
 | `--crop` | off | `auto` or `auto:N` (approximate target, default `150000`): preview the selected window instead of the whole dataset. See [crop selection](resources.md#choosing-a-crop-automatically-crop-auto). |
 | `--ncv-method` | `fast` | [NCV colours](reports.md#ncv-colours): `fast`, `full` or `no`, as for `run`. |
+| `-s, --scale` | — | Approximate cell radius; used only to estimate `-m` (`-m auto`, the default needs it). |
 | `-o, --output` | `preview.html` | Output HTML file, not a directory. |
 
 ## Segmentation-free analysis (`segfree`)
@@ -157,5 +158,6 @@ In addition to the [shared options](#input-and-threads-all-subcommands):
 
 | Option | Default | Meaning |
 | --- | --- | --- |
+| `-s, --scale` | — | Approximate cell radius; used only to estimate `-m` (`-m auto`, the default needs it). |
 | `-k, --k-neighbors` | auto | Neighbors per NCV; `max(min(n_genes / 10, 400), min_molecules_per_cell, 3)` with integer division. |
 | `-o, --output` | `ncvs.loom` | Output Loom file, not a directory. |

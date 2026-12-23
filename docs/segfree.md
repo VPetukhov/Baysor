@@ -3,7 +3,7 @@
 Analyze local gene composition without assigning molecules to cells:
 
 ```bash
-baysor segfree -m 30 -k 100 -o ncvs.loom molecules.csv
+baysor segfree -s 8 -k 100 -o ncvs.loom molecules.csv
 ```
 
 Baysor computes one neighborhood composition vector (NCV) per molecule from
@@ -12,8 +12,10 @@ neighborhood size: larger values emphasize broader spatial patterns. If
 omitted, it is `max(min(n_genes / 10, 400), min_molecules_per_cell, 3)`
 (integer division): panels above 4,000 genes use k = 400.
 
-`-m` is required (CLI or config) for noise-estimation defaults even when `-k`
-is set. No scale or prior is needed. CSV, Parquet and Xenium manifests are
+`-m` sets the noise-estimation defaults even when `-k` is set. By default
+(`-m auto`) it is estimated from the molecule density at the scale `-s` (the
+cell radius), as a run without a prior does; with an explicit `-m`, e.g.
+`-m 30`, no scale is needed. No prior is used. CSV, Parquet and Xenium manifests are
 accepted; use `-c config.toml` for column mappings and filters. See
 [Input data](inputs.md) and [Configuration](configuration.md).
 

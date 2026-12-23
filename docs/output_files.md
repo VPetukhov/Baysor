@@ -285,7 +285,9 @@ column per cell name, with one row per gene. Shape: `G × (1 + C)`.
 
 Config values used by the pipeline, with the CLI invocation in a comment on
 the first line. Keep the original config and command for reproducibility:
-not every setting is serialized. The Baysor version and git commit are in
+not every setting is serialized. With `-m auto` the dump records the estimated
+`min_molecules_per_cell` (so the dump reproduces the run) with the estimate
+and its warnings as comment lines above it. The Baysor version and git commit are in
 `run_info.json` rather than here, so default dumps stay byte-identical.
 
 ### `run_info.json`
@@ -307,7 +309,12 @@ keeps it) and named the same in both output styles:
 `prior` is present only for image and boundary priors. Every run also records
 `"peak_rss_bytes"` (the true process peak, report and merges included) and a
 `chunks` block (the chunk plan and the store's measured rows; see
-[`chunks`](#run-info-chunks), a one-chunk single section included). This is the
+[`chunks`](#run-info-chunks), a one-chunk single section included). A run with
+`-m auto` adds `min_molecules_per_cell`: the estimated `value`, `mode`
+(`auto`), `method` (`prior` or `density`), `N`, `scale`, `N_density`,
+`density_exact`, with a prior `prior_segments`, `N_prior` and
+`prior_segment_radius`, and the `warnings` (see
+[Choose `-m` and scale](run.md#choose-m-and-scale)). This is the
 file to quote when reporting a problem; it records which Baysor produced the
 run.
 

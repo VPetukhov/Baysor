@@ -80,6 +80,8 @@ KNOWN_IDENTIFIERS = {
     # fields of sections.json (output_files.md)
     "tissue_bbox", "molecule_bbox", "close_pairs", "dense_regions", "dense_threshold",
     "reference_count", "tissue_threshold", "label_position",
+    # the min_molecules_per_cell block of run_info.json (-m auto)
+    "density_exact", "prior_segments", "prior_segment_radius",
     # the mask block of sections.json
     "local_count_cut", "rho_cut", "signal_mean_um", "dropped_fraction",
     "demoted_regions", "demoted_molecules",

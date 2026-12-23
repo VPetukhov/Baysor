@@ -1,12 +1,12 @@
 # Cell segmentation
 
 ```bash
-baysor run -m 30 -s 8 molecules.csv
+baysor run -s 8 molecules.csv
 ```
 
 | Parameter | Meaning |
 | --- | --- |
-| `-m` | Minimum molecules expected in a real cell. Required on the CLI or in a config. |
+| `-m` | Minimum molecules expected in a real cell: a number, or `auto` (the default) to [estimate it from the data](#choose-m-and-scale). |
 | `-s` / `--scale` | Approximate cell radius, in coordinate units. Or pass a [prior](priors.md) as the second input to estimate it; `--prior-segmentation-confidence` controls trust in the prior (default `0.2`). |
 | `-c` | [TOML config](configuration.md); CLI flags override its values. |
 | `-o` | Output directory (default `segmentation`). |
@@ -20,11 +20,55 @@ and its columns, e.g. `baysor run --xenium xenium_outs -o out`; see
 
 ## Choose `-m` and scale
 
-`30` and `8` above are examples, not defaults. `-m` depends on how many
-molecules your protocol detects per cell: sparse protocols need smaller
-values than dense ones. It sets neighborhood and noise-estimation defaults,
-not a strict filter on the size of output cells. To remove small cells after
-segmentation, use `n_transcripts` in the [cell statistics](output_files.md#segmentation_cell_statscsv).
+`8` above is an example, not a default. `-m` depends on how many molecules
+your protocol detects per cell: sparse protocols need smaller values than
+dense ones. It sets the initial number of cells, the neighborhood of the noise
+estimate (`max(m / 2 + 1, 5)`), the prior-segment filter and the NCV
+neighborhood, and the threshold of a "cell" in the reports; it is not a strict
+filter on the size of output cells. To remove small cells after segmentation,
+use `n_transcripts` in the [cell statistics](output_files.md#segmentation_cell_statscsv).
+
+By default (`-m auto`, or no `-m` and no `min_molecules_per_cell` in the
+config) Baysor estimates `-m` once per run, after the scale is known (the
+given `--scale`, or the scale estimated from the prior), from the passes over
+the input it already makes:
+
+    N = median over the prior segments of n_i * (scale / r_i)^2   (a prior with >= 30 segments of >= 5 molecules)
+        else the molecules in a disc of radius `scale` around the median molecule
+    m = max(2, round(0.25 * N))
+
+Here n<sub>i</sub> is the number of molecules of prior segment *i* and
+r<sub>i</sub> = sqrt(2 (var<sub>x</sub> + var<sub>y</sub>)) the radius of the
+uniform disc with the second moment of their coordinates, so `N` is the number of molecules of a
+cell of radius `scale` at the density inside the prior cells (method `prior`;
+nucleus and whole-cell priors alike). Without a prior, or with fewer than 30
+usable segments, `N` is the molecule count of a square bin of area
+`pi * scale^2` around the median molecule (method `density`; two grid offsets,
+averaged). A quarter of `N` is where the 10 % quantile of real cells lies in
+the datasets this rule was evaluated on. Every value derived from `-m` follows
+the estimate exactly as it follows an explicit `-m`, and all tissue sections
+and chunks use the same value. The estimate needs the scale: a run, preview
+or segfree without a scale (and without a prior to estimate it from) needs an
+explicit `-m`. With `-m auto` and the scale estimated from the prior, the
+scale estimate reads the prior segments of at least 5 molecules (with an
+explicit `-m`, those of at least `-m` molecules, as before).
+
+The log, `segmentation_params.dump.toml` (the estimated value, with the
+estimate as a comment), `run_info.json` (`min_molecules_per_cell`: value,
+method, `N` and its inputs, warnings), the Summary of the HTML report and
+`--dry-run` state `N`, the method and the resulting `-m`. The value is used
+even when the estimate warns that it may be unreliable:
+
+- the prior-based and the density-based `N` differ by more than 3× (the prior
+  may not represent the tissue);
+- `m < 5`: fewer than 20 molecules in a cell-sized area (sparse data or a
+  scale that is too small);
+- the prior segments are more than 1.5× the scale (the scale and the prior
+  describe different objects).
+
+An explicit `-m N` overrides the estimate; the log then states the value the
+data suggest. The estimate inherits an error of the scale squared, so check
+the scale first.
 
 Scale is the most sensitive parameter. Use an approximate cell radius in the
 same units as the coordinates (e.g. microns or pixels), not the diameter.
@@ -32,7 +76,7 @@ A poor choice can lead to over- or under-segmentation. `--scale-std` describes
 variation across cells: the default is `25%` of scale, or you can pass an
 absolute value.
 
-A run needs a positive `-m` and either an explicit scale or a usable prior.
+A run needs either an explicit scale or a usable prior (`-m auto` needs it too).
 Use a [preview](preview.md) or a small crop to check the data and parameters
 before a full run; [`--crop auto`](resources.md#choosing-a-crop-automatically-crop-auto)
 picks a representative window, and `--dry-run` predicts the resources it needs.
@@ -55,16 +99,18 @@ when every section is like that. See [Input data](inputs.md#validation-and-error
 
 After the noise model, Baysor checks the scale against the data: it warns when
 `scale` is more than about 30× or less than about 0.3× the median signal
-nearest-neighbour distance, and when the scale and molecule density imply an
-expected molecules-per-cell far from `-m`. Both usually mean the scale and the
-coordinates use different units (µm vs pixels) or the prior is misaligned.
+nearest-neighbour distance. This usually means the scale and the coordinates
+use different units (µm vs pixels) or the prior is misaligned. Before the
+chunk plan, an explicit `-m` is compared with `0.25 N` of the `-m auto`
+estimate: a value more than 3× away from it gets a `Scale/parameter check`
+warning (the scale, `-m` or both are off).
 
 ## Use a prior segmentation
 
 If the table contains prior cell labels in `cell_id`:
 
 ```bash
-baysor run -m 30 --prior-segmentation-confidence 0.5 \
+baysor run --prior-segmentation-confidence 0.5 \
   -o out --threads 8 molecules.csv :cell_id
 ```
 
@@ -95,7 +141,8 @@ Save your settings in [a config file](configuration.md), then run:
 baysor run -c config.toml -o out --threads 8 molecules.csv
 ```
 
-The config must provide `min_molecules_per_cell` and a scale or prior. Protocol
+The config (or the CLI) must provide a scale or a prior; `min_molecules_per_cell`
+is `"auto"` unless set. Protocol
 [presets](configuration.md#protocol-presets) provide starting points; they
 are downloaded separately from the binary. The parameter dump records the
 resolved plotting defaults (for example `gene_composition_neighborhood`);
@@ -343,10 +390,10 @@ takes about 16 CPU-minutes per million molecules at 377 genes. Before starting
 a large run, ask Baysor to predict it with the same arguments:
 
 ```bash
-baysor run -m 50 -s 4.3 --dry-run molecules.parquet :prior
+baysor run -s 4.3 --dry-run molecules.parquet :prior
 ```
 
-This prints the predicted peak memory and the [chunk plan](resources.md#chunks)
+This prints the `-m auto` estimate, the predicted peak memory and the [chunk plan](resources.md#chunks)
 of the run that will execute (the chunks, their predicted peaks, the
 once-per-section stages and the scratch estimate), without segmenting anything.
 Every run logs its chunk plan and warns when the run's predicted peak is above
@@ -358,7 +405,7 @@ To compare scale, minimum-molecule, prior-confidence or clustering settings
 before a full run, segment a representative crop:
 
 ```bash
-baysor run -m 50 -s 4.3 --prior-segmentation-confidence 0.5 \
+baysor run -s 4.3 --prior-segmentation-confidence 0.5 \
   --crop auto molecules.parquet :prior
 ```
 
