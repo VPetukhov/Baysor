@@ -55,7 +55,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <fstream>
-#include <functional>
 #include <optional>
 #include <string>
 #include <utility>
@@ -792,6 +791,10 @@ struct ChunkSectionTable {
     std::vector<std::uint8_t> prior_crosses_sections;
     double scale = -1;
     double scale_std = -1;
+    /// -m auto with the scale from the prior: the molecule cutoff of the
+    /// segments the scale estimate read (kMinMoleculesScaleCutoff, or the largest
+    /// cutoff that keeps kMinMoleculesScaleSegments segments); 0 otherwise.
+    int scale_cutoff = 0;
     bool has_prior_column = false;
 };
 
@@ -818,10 +821,6 @@ struct ChunkTableResult {
     /// min_molecules.h). Filled when the scan reads the prior geometry or
     /// estimates the scale.
     std::vector<PriorSegmentMoments> segment_moments;
-    /// -m auto with the scale from the prior (`ChunkScanSpec::auto_min_molecules`):
-    /// the -m the tables were finished with and the steps it took; 0 otherwise.
-    int auto_min_molecules = 0;
-    int auto_min_molecules_steps = 0;
 };
 
 /// The options of a streaming pass over the input for the chunk tables/store.
@@ -836,15 +835,6 @@ struct ChunkScanSpec {
     /// segment centroids. When false, `table_scale` must be > 0 for the halo.
     bool estimate_scale_from_prior = false;
     double table_scale = -1;  ///< an explicit scale (not estimated)
-    /// -m auto with the scale estimated from the prior: the -m estimate at a
-    /// run scale (min_molecules.h). The scan then solves -m and the scale
-    /// together before its prior tables: starting from -m 5, the scale is
-    /// estimated with the filters of the current -m (segments of at least -m
-    /// molecules, the prior filter of that -m) and -m from that scale, until
-    /// -m repeats; the tables are finished with that -m (its filters replace
-    /// `min_molecules_per_cell` and, when derived, `min_molecules_per_segment`).
-    std::function<int(double scale, const std::vector<PriorSegmentMoments>& segments)>
-        auto_min_molecules;
     bool need_prior_counts = true;
     /// Accumulate the exact stored rows, boxes and bins of every prior cell
     /// (`ChunkSectionTable::prior_geometry`); needs `plan_grid`.

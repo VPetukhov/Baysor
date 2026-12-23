@@ -66,6 +66,15 @@ ChunkPreparation prepare_chunks(
     bool need_tables,
     bool plot = false);
 
+/// The scale and the -m estimate of `run` without a chunk plan (`preview` and
+/// `segfree` with a prior): the tables pass of the run over `tissue`'s
+/// sections, the scale (the given one, or the run's estimate from the prior),
+/// then the estimate at that scale; with `-m auto` it sets -m and the derived
+/// values in `opts`. Throws when no scale can be determined.
+MinMoleculesEstimate estimate_scale_and_min_molecules(const TissueSections& tissue,
+                                                      const std::string& coordinates,
+                                                      RunOptions& opts);
+
 /// The comment lines of the parameter dump for a `-m auto` estimate (none for
 /// an explicit -m).
 std::vector<std::string> min_molecules_dump_comments(const MinMoleculesEstimate& estimate);

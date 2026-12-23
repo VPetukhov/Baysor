@@ -2909,56 +2909,10 @@ void finish_gene_tables(const ChunkScanSpec& spec, const MoleculeTable& input,
 /// The prior tables: the labels of every section sorted by name, their ids and,
 /// when the scan asked for them, the geometry of the prior cells and the scale
 /// estimated from the cells' centroids.
-/// The run scale the prior gives with the filters of one -m (the rule of
-/// finish_prior_tables and read_chunk_tables, without logging): each section's
-/// scale from its labels with at least `min_molecules_per_segment` molecules
-/// (the image areas, or the centroids of the labels that also have at least
-/// `min_molecules_per_cell` stored rows), then the middle one of the sections'
-/// positive scales. -1 when no section gives one.
-double prior_run_scale(const ChunkScanSpec& spec, const std::vector<SectionAcc>& acc,
-                       int min_molecules_per_segment, int min_molecules_per_cell) {
-    std::vector<double> scales;
-    for (const SectionAcc& a : acc) {
-        double scale = -1.0;
-        if (spec.prior.type == PriorInputType::Image) {
-            std::vector<std::size_t> areas;
-            for (const PriorLabel& label : a.labels) {
-                if (label.count == 0 || label.count < min_molecules_per_segment) continue;
-                if (label.pixel_area > 0) areas.push_back(label.pixel_area);
-            }
-            try {
-                scale = estimate_scale_from_image_areas(areas).first;
-            } catch (const std::exception&) {
-                scale = -1.0;
-            }
-        } else {
-            std::vector<const LabelSum*> centres;
-            for (const PriorLabel& label : a.labels) {
-                if (label.count == 0 || label.count < min_molecules_per_segment) continue;
-                if (label.sum.n < min_molecules_per_cell) continue;
-                centres.push_back(&label.sum);
-            }
-            if (centres.size() >= 3) {
-                Eigen::MatrixXd mat(3, static_cast<Eigen::Index>(centres.size()));
-                for (std::size_t i = 0; i < centres.size(); ++i) {
-                    const auto n_cell = static_cast<double>(centres[i]->n);
-                    mat(0, static_cast<Eigen::Index>(i)) = centres[i]->gx / n_cell;
-                    mat(1, static_cast<Eigen::Index>(i)) = centres[i]->gy / n_cell;
-                    mat(2, static_cast<Eigen::Index>(i)) = centres[i]->gz / n_cell;
-                }
-                scale = scale_from_centres(mat).first;
-            }
-        }
-        if (scale > 0) scales.push_back(scale);
-    }
-    if (scales.empty()) return -1.0;
-    std::sort(scales.begin(), scales.end());
-    return scales[scales.size() / 2];
-}
-
 void finish_prior_tables(const ChunkScanSpec& spec, const std::vector<SectionAcc>& acc,
                          bool need_prior_cells, bool want_scale, ChunkTableResult& result,
                          int min_molecules_per_segment, int min_molecules_per_cell) {
+    const bool scale_cutoff_auto = want_scale && is_auto_min_molecules(spec.molecules.min_molecules_per_cell);
     for (auto& table : result.sections) {
         const SectionAcc& a = acc[idx(table.section)];
         table.prior_names.clear();
@@ -3042,10 +2996,46 @@ void finish_prior_tables(const ChunkScanSpec& spec, const std::vector<SectionAcc
 
         table.scale = spec.table_scale;
         if (!want_scale) continue;
-        if (spec.prior.type == PriorInputType::Image) {
+        // The segments the estimate reads: those of the prior filter (and, for
+        // the centroids, with at least -m stored rows). With -m auto the scale
+        // keeps a cutoff of its own instead of following the -m estimate:
+        // kMinMoleculesScaleCutoff molecules (the presets' former -m), lowered to
+        // the largest cutoff that keeps kMinMoleculesScaleSegments segments of the
+        // section, as an explicit -m of that cutoff would filter them.
+        const bool image = spec.prior.type == PriorInputType::Image;
+        int scale_segment = min_molecules_per_segment;
+        int scale_cell = min_molecules_per_cell;
+        if (scale_cutoff_auto) {
+            auto segment_of = [&](int c) {
+                return spec.prior.min_molecules_per_segment > 0
+                    ? spec.prior.min_molecules_per_segment
+                    : default_param_value("min_molecules_per_segment", c);
+            };
+            auto passing = [&](int c) {
+                const int seg = segment_of(c);
+                std::int64_t k = 0;
+                for (std::size_t rank = 0; rank < n; ++rank) {
+                    const PriorLabel& label = a.labels[order[rank]];
+                    if (label.count < seg) continue;
+                    if (image ? label.pixel_area == 0 : label.sum.n < c) continue;
+                    ++k;
+                }
+                return k;
+            };
+            int c = kMinMoleculesScaleCutoff;
+            while (c > 1 && passing(c) < kMinMoleculesScaleSegments) --c;
+            scale_segment = segment_of(c);
+            scale_cell = c;
+            table.scale_cutoff = c;
+        }
+        auto scale_label = [&](std::size_t rank) {
+            if (!scale_cutoff_auto) return table.prior_ids[rank] > 0;
+            return a.labels[order[rank]].count >= scale_segment;
+        };
+        if (image) {
             std::vector<std::size_t> areas;
             for (std::size_t rank = 0; rank < n; ++rank) {
-                if (table.prior_ids[rank] <= 0) continue;
+                if (!scale_label(rank)) continue;
                 const std::size_t area = a.labels[order[rank]].pixel_area;
                 if (area > 0) areas.push_back(area);
             }
@@ -3065,8 +3055,8 @@ void finish_prior_tables(const ChunkScanSpec& spec, const std::vector<SectionAcc
         // for the labels with enough of them.
         std::vector<std::size_t> centres;
         for (std::size_t rank = 0; rank < n; ++rank) {
-            if (table.prior_ids[rank] <= 0) continue;
-            if (a.labels[order[rank]].sum.n < min_molecules_per_cell) continue;
+            if (!scale_label(rank)) continue;
+            if (a.labels[order[rank]].sum.n < scale_cell) continue;
             centres.push_back(order[rank]);
         }
         if (centres.size() < 3) {
@@ -3083,9 +3073,17 @@ void finish_prior_tables(const ChunkScanSpec& spec, const std::vector<SectionAcc
             mat(2, static_cast<Eigen::Index>(i)) = sum.gz / n_cell;
         }
         std::tie(table.scale, table.scale_std) = scale_from_centres(mat);
-        if (table.scale > 0 && table.scale_std >= 0)
-            spdlog::info("Estimated scale from prior segmentation: {:.2f} (std: {:.2f})",
-                         table.scale, table.scale_std);
+        if (table.scale > 0 && table.scale_std >= 0) {
+            if (scale_cutoff_auto) {
+                spdlog::info("Estimated scale from prior segmentation: {:.2f} (std: {:.2f}) from "
+                             "the {} prior segments of at least {} molecules (-m auto: the "
+                             "scale's own cutoff)",
+                             table.scale, table.scale_std, centres.size(), scale_cell);
+            } else {
+                spdlog::info("Estimated scale from prior segmentation: {:.2f} (std: {:.2f})",
+                             table.scale, table.scale_std);
+            }
+        }
     }
 }
 
@@ -3524,36 +3522,8 @@ ChunkTableResult scan_chunk_tables(const ChunkScanSpec& spec) {
             }
         }
     }
-    // -m auto with the scale from the prior: -m and the scale together (see
-    // ChunkScanSpec::auto_min_molecules), then the tables with that -m.
-    int min_segment = spec.min_molecules_per_segment;
-    int min_cell = spec.min_molecules_per_cell;
-    if (spec.auto_min_molecules && want_scale) {
-        const bool derived_segment = is_auto_min_molecules(spec.molecules.min_molecules_per_cell) &&
-                                     spec.prior.min_molecules_per_segment <= 0;
-        auto segment_filter = [&](int m) {
-            return derived_segment ? default_param_value("min_molecules_per_segment", m)
-                                   : spec.min_molecules_per_segment;
-        };
-        int m = static_cast<int>(kMinMoleculesSegmentSize);
-        int steps = 0;
-        constexpr int kMaxSteps = 32;
-        for (; steps < kMaxSteps; ++steps) {
-            const double scale = prior_run_scale(spec, acc, segment_filter(m), m);
-            if (!(scale > 0)) break;
-            const int next = spec.auto_min_molecules(scale, result.segment_moments);
-            if (next == m) break;
-            m = next;
-        }
-        if (steps == kMaxSteps) {
-            spdlog::warn("-m auto: -m and the scale from the prior did not settle in {} steps; "
-                         "using -m {}.", kMaxSteps, m);
-        }
-        min_cell = m;
-        min_segment = segment_filter(m);
-        result.auto_min_molecules = m;
-        result.auto_min_molecules_steps = steps;
-    }
+    const int min_segment = spec.min_molecules_per_segment;
+    const int min_cell = spec.min_molecules_per_cell;
     finish_prior_tables(spec, acc, need_prior_cells, want_scale, result, min_segment, min_cell);
 
     result.input_has_z = false;

@@ -127,10 +127,10 @@ static ChunkScanSpec chunk_scan_spec(const TissueSections& tissue,
     spec.min_molecules_per_segment = opts.prior.min_molecules_per_segment;
     spec.min_molecules_per_cell = opts.molecules.min_molecules_per_cell;
     if (is_auto_min_molecules(opts.molecules.min_molecules_per_cell)) {
-        // -m auto before the estimate (the tables pass): the scale estimate
-        // reads the segments of at least kMinMoleculesSegmentSize molecules and
-        // the prior filter the -m of that size; the estimate replaces the filter
-        // (refilter_prior_ids) before the store reads it.
+        // -m auto before the estimate (the tables pass): the prior filter of a
+        // -m of kMinMoleculesSegmentSize, replaced with the estimate's
+        // (refilter_prior_ids) before the store reads it. The scale estimate
+        // keeps its own cutoff (kMinMoleculesScaleCutoff, finish_prior_tables).
         spec.min_molecules_per_cell = static_cast<int>(kMinMoleculesSegmentSize);
         if (spec.min_molecules_per_segment <= 0) {
             spec.min_molecules_per_segment = default_param_value(
@@ -280,14 +280,6 @@ void read_chunk_tables(const TissueSections& tissue, const std::string& coordina
                                      prior_labels &&
                                      opts.segmentation.scale <= 0;
     spec.table_scale = opts.segmentation.scale;
-    if (is_auto_min_molecules(opts.molecules.min_molecules_per_cell) &&
-        spec.estimate_scale_from_prior) {
-        // -m auto and the scale from the prior: the scan solves them together.
-        spec.auto_min_molecules = [&tissue](double s, const std::vector<PriorSegmentMoments>& seg) {
-            const auto [n, exact] = run_density(tissue, s);
-            return estimate_min_molecules(s, n, exact, /*has_prior=*/true, seg).m;
-        };
-    }
     spec.need_prior_cells = need_prior_cells;
     spec.plan_grid = &tissue.plan_grid;
     const auto t0 = std::chrono::steady_clock::now();
@@ -476,8 +468,13 @@ static MinMoleculesEstimate run_min_molecules_estimate(const TissueSections& tis
     MinMoleculesEstimate estimate = estimate_min_molecules(
         scale, n_density, exact, has_prior, prep.tables.segment_moments);
     estimate.automatic = is_auto_min_molecules(opts.molecules.min_molecules_per_cell);
-    if (estimate.automatic && prep.tables.auto_min_molecules > 0) {
-        estimate.scale_steps = prep.tables.auto_min_molecules_steps;
+    if (estimate.automatic) {
+        for (const auto& t : prep.tables.sections) {
+            if (t.scale_cutoff <= 0) continue;
+            estimate.scale_cutoff_min = estimate.scale_cutoff_min > 0
+                ? std::min(estimate.scale_cutoff_min, t.scale_cutoff) : t.scale_cutoff;
+            estimate.scale_cutoff_max = std::max(estimate.scale_cutoff_max, t.scale_cutoff);
+        }
     }
     return estimate;
 }
@@ -507,6 +504,27 @@ std::vector<std::string> min_molecules_dump_comments(const MinMoleculesEstimate&
     lines.push_back("-m auto: " + min_molecules_summary(estimate));
     for (const auto& w : estimate.warnings) lines.push_back("-m auto warning: " + w);
     return lines;
+}
+
+MinMoleculesEstimate estimate_scale_and_min_molecules(const TissueSections& tissue,
+                                                      const std::string& coordinates,
+                                                      RunOptions& opts) {
+    ChunkPreparation out;
+    double scale = opts.segmentation.scale > 0 ? opts.segmentation.scale : -1.0;
+    read_chunk_tables(tissue, coordinates, opts,
+                      static_cast<std::size_t>(std::max(tissue.det.map.n_sections, 0)),
+                      /*need_tables=*/false, prior_has_labels(opts.prior),
+                      /*halo_from_scale=*/true, scale, out);
+    if (!(scale > 0)) {
+        throw std::runtime_error(
+            "Scale could not be determined from the prior segmentation. Set -s/--scale "
+            "explicitly, or check the prior file and units.");
+    }
+    out.m_estimate = run_min_molecules_estimate(tissue, out, scale, opts);
+    if (is_auto_min_molecules(opts.molecules.min_molecules_per_cell)) {
+        apply_min_molecules(opts, out.m_estimate);
+    }
+    return out.m_estimate;
 }
 
 ChunkPreparation prepare_chunks(

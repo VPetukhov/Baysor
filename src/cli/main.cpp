@@ -1,5 +1,6 @@
 #include <third_party/CLI11.hpp>
 #include "baysor/cli/run_driver.h"
+#include "baysor/pipeline/chunk_run.h"
 #include "baysor/utils/docs_links.h"
 #include <spdlog/spdlog.h>
 #include <spdlog/sinks/stdout_color_sinks.h>
@@ -55,25 +56,38 @@ using namespace baysor;
 // the O(G^2) embedding and the unreadable SVG are skipped in preview.
 constexpr int kGeneStructureScatterMaxGenes = 2000;
 
-/// -m of `preview` and `segfree`: the estimate of the loaded molecules (the
-/// density method of a run without a prior, min_molecules.h) at the scale of
-/// -s / [segmentation] scale. -m auto needs the scale; an explicit -m is kept
-/// and only compared with the estimate when the scale is given.
-MinMoleculesEstimate resolve_min_molecules_of_data(const MoleculeData& data, RunOptions& opts,
+/// -m of `preview` and `segfree`, as `run` estimates it. With -m auto and a
+/// prior (a platform preset's vendor cells, or a configured prior): the run's
+/// own passes (tissue sections, prior labels) give the scale (the given -s, or
+/// the run's estimate from the prior) and the estimate. Without a prior: the
+/// density method on the loaded molecules at the scale of -s / [segmentation]
+/// scale, through the same counter as a run. An explicit -m is kept and only
+/// compared with the density estimate when the scale is given.
+MinMoleculesEstimate resolve_min_molecules_of_data(const std::string& coordinates,
+                                                   const MoleculeData& data, RunOptions& opts,
                                                    const char* command) {
     const bool automatic = is_auto_min_molecules(opts.molecules.min_molecules_per_cell);
+    const bool prior = (opts.prior.type == PriorInputType::Column && !opts.prior.column_name.empty()) ||
+                       opts.prior.type == PriorInputType::Image ||
+                       opts.prior.type == PriorInputType::Boundary;
     MinMoleculesEstimate estimate;
-    if (opts.segmentation.scale > 0) {
+    if (automatic && prior) {
+        fill_and_check_prior_input_options(opts.prior, opts.molecules.min_molecules_per_cell);
+        spdlog::info("-m auto with the prior '{}': the scale and the prior segments from the "
+                     "passes of `run` over the input...",
+                     opts.prior.type == PriorInputType::Column ? ":" + opts.prior.column_name
+                                                               : opts.prior.path);
+        const TissueSections tissue = detect_tissue(coordinates, opts);
+        estimate = estimate_scale_and_min_molecules(tissue, coordinates, opts);
+    } else if (opts.segmentation.scale > 0) {
         estimate = estimate_min_molecules_of_points(data.x, data.y, opts.segmentation.scale);
         estimate.automatic = automatic;
+        if (automatic) apply_min_molecules(opts, estimate);
     }
-    if (automatic) {
-        if (!estimate.computed) {
-            throw std::runtime_error(std::string("-m auto (the default) estimates "
-                "min_molecules_per_cell from the scale: pass -s/--scale (the cell radius) to `") +
-                command + "`, or set -m explicitly.");
-        }
-        apply_min_molecules(opts, estimate);
+    if (automatic && !estimate.computed) {
+        throw std::runtime_error(std::string("-m auto (the default) estimates "
+            "min_molecules_per_cell from the scale: pass -s/--scale (the cell radius) to `") +
+            command + "`, or a prior to estimate it from, or set -m explicitly.");
     }
     log_min_molecules(estimate, opts.molecules.min_molecules_per_cell);
     return estimate;
@@ -97,7 +111,7 @@ int cmd_preview(
     auto data = load_molecules(coordinates, opts.molecules);
     spdlog::info("Loaded {} transcripts, {} genes.", data.n_molecules(), data.n_genes());
 
-    const MinMoleculesEstimate m_estimate = resolve_min_molecules_of_data(data, opts, "preview");
+    const MinMoleculesEstimate m_estimate = resolve_min_molecules_of_data(coordinates, data, opts, "preview");
     fill_and_check_plotting_options(opts.plotting, opts.molecules.min_molecules_per_cell, data.n_genes());
 
     // Confidence estimation — done once; the graph, the colours and the gene
@@ -284,7 +298,7 @@ int cmd_segfree(
     auto data = load_molecules(coordinates, opts.molecules);
     spdlog::info("Loaded {} transcripts, {} genes.", data.n_molecules(), data.n_genes());
 
-    resolve_min_molecules_of_data(data, opts, "segfree");
+    resolve_min_molecules_of_data(coordinates, data, opts, "segfree");
     if (k_neighbors <= 0) {
         k_neighbors = default_param_value(
             "composition_neighborhood", opts.molecules.min_molecules_per_cell, -1, data.n_genes());

@@ -332,9 +332,9 @@ struct PriorFixture {
     std::map<int, std::vector<std::pair<double, double>>> cells;
 };
 
-/// 12 x 10 cells of 30-50 molecules on a 12-unit lattice with prior labels in
+/// 12 x 10 cells of `base` to `base` + 20 molecules on a 12-unit lattice with prior labels in
 /// `cell` (0 = unassigned for a sparse background), 3 genes.
-PriorFixture write_prior_cells(const TempDir& tmp) {
+PriorFixture write_prior_cells(const TempDir& tmp, int base = 30) {
     PriorFixture f;
     std::mt19937 rng(5);
     std::normal_distribution<double> jitter(0.0, 2.2);
@@ -346,7 +346,7 @@ PriorFixture write_prior_cells(const TempDir& tmp) {
     for (int cj = 0; cj < 10; ++cj) {
         for (int ci = 0; ci < 12; ++ci) {
             ++id;
-            const int n = 30 + (ci * 7 + cj * 3) % 21;
+            const int n = base + (ci * 7 + cj * 3) % 21;
             for (int k = 0; k < n; ++k) {
                 const double px = ci * 12.0 + 6.0 + jitter(rng);
                 const double py = cj * 12.0 + 6.0 + jitter(rng);
@@ -444,37 +444,55 @@ TEST(MinMoleculesCli, RunWithAPriorEstimatesMFromThePriorSegments) {
               std::string::npos) << dry.out;
 }
 
-TEST(MinMoleculesCli, ScaleFromThePriorThenMFromThatScale) {
-    TempDir tmp("m_auto_prior_scale");
-    const PriorFixture f = write_prior_cells(tmp);
-    const std::string out = tmp.file("out");
+/// The run's dump `scale` and run_info's -m estimate of a run on `f` without --scale.
+std::pair<std::string, nlohmann::json> run_prior_scale(const TempDir& tmp, const PriorFixture& f,
+                                                       const std::string& name,
+                                                       const std::string& m_arg) {
+    const std::string out = tmp.file(name);
     const auto r = run_cli(tmp, "run '" + f.path + "' :cell --iters 5 -t 1 --ncv-method no "
-                                "--no-independent-sections -o '" + out + "'");
-    ASSERT_EQ(r.exit_code, 0) << r.all();
-    const auto info = nlohmann::json::parse(read_text_file(fs::path(out) / "run_info.json"));
-    const auto& m = info["min_molecules_per_cell"];
-    EXPECT_EQ(m["method"], "prior");
-    const double scale = m["scale"].get<double>();
-    EXPECT_GT(scale, 0);
-    // The estimate is made at the scale the run estimated from the prior.
+                                "--no-independent-sections " + m_arg + " -o '" + out + "'");
+    EXPECT_EQ(r.exit_code, 0) << r.all();
     const std::string dump = read_text_file(fs::path(out) / "segmentation_params.dump.toml");
-    EXPECT_NEAR(std::stod(toml_value(dump, "scale")), scale, 1e-3 * scale) << dump;
-    EXPECT_NEAR(m["N"].get<double>(), expected_prior_n(f, scale), 1e-9 * m["N"].get<double>());
-    // The density was not counted at a known scale: the approximate coarse-grid value.
-    EXPECT_FALSE(m["density_exact"].get<bool>());
-    // -m and the scale were solved together: the scale is the one an explicit -m of the
-    // estimate gives (the prior segments of at least -m molecules), and so is the run.
-    EXPECT_GE(m["scale_from_prior_steps"].get<int>(), 1);
-    const int value = m["value"].get<int>();
-    const std::string out2 = tmp.file("out2");
-    const auto r2 = run_cli(tmp, "run '" + f.path + "' :cell --iters 5 -t 1 --ncv-method no "
-                                 "--no-independent-sections -m " + std::to_string(value) +
-                                 " -o '" + out2 + "'");
-    ASSERT_EQ(r2.exit_code, 0) << r2.all();
-    const std::string dump2 = read_text_file(fs::path(out2) / "segmentation_params.dump.toml");
-    EXPECT_EQ(toml_value(dump2, "scale"), toml_value(dump, "scale")) << dump2;
-    EXPECT_EQ(read_text_file(fs::path(out) / "segmentation.csv"),
-              read_text_file(fs::path(out2) / "segmentation.csv"));
+    const auto info = nlohmann::json::parse(read_text_file(fs::path(out) / "run_info.json"));
+    return {toml_value(dump, "scale"),
+            info.contains("min_molecules_per_cell") ? info["min_molecules_per_cell"]
+                                                    : nlohmann::json()};
+}
+
+TEST(MinMoleculesCli, ScaleFromThePriorKeepsItsOwnCutoffThenMFromThatScale) {
+    // At least 30 segments of at least 50 molecules: the scale of -m auto is the one an
+    // explicit -m 50 (the presets' former value) estimates, whatever -m auto gives.
+    {
+        TempDir tmp("m_auto_scale50");
+        const PriorFixture f = write_prior_cells(tmp, 60);
+        const auto [scale, m] = run_prior_scale(tmp, f, "auto", "");
+        const auto [scale50, none] = run_prior_scale(tmp, f, "m50", "-m 50");
+        EXPECT_EQ(scale, scale50);
+        EXPECT_TRUE(none.is_null());
+        EXPECT_EQ(m["method"], "prior");
+        EXPECT_EQ(m["scale_segment_cutoff"].get<int>(), 50);
+        // -m from that scale (the estimate's scale is the run's).
+        const double s = m["scale"].get<double>();
+        EXPECT_NEAR(std::stod(scale), s, 1e-3 * s);
+        EXPECT_NEAR(m["N"].get<double>(), expected_prior_n(f, s), 1e-9 * m["N"].get<double>());
+        // The density was not counted at a known scale: the approximate coarse-grid value.
+        EXPECT_FALSE(m["density_exact"].get<bool>());
+    }
+    // Fewer than 30 segments of 50 molecules (30 to 50 per cell): the largest cutoff that
+    // keeps 30 segments, the 30th largest segment, filtered as an explicit -m of it.
+    {
+        TempDir tmp("m_auto_scale_fallback");
+        const PriorFixture f = write_prior_cells(tmp, 30);
+        std::vector<std::size_t> sizes;
+        for (const auto& [id, pts] : f.cells) sizes.push_back(pts.size());
+        std::sort(sizes.rbegin(), sizes.rend());
+        const int cutoff = static_cast<int>(std::min<std::size_t>(50, sizes[29]));
+        ASSERT_LT(cutoff, 50);
+        const auto [scale, m] = run_prior_scale(tmp, f, "auto", "-m auto");
+        const auto [scale_c, none] = run_prior_scale(tmp, f, "mc", "-m " + std::to_string(cutoff));
+        EXPECT_EQ(m["scale_segment_cutoff"].get<int>(), cutoff);
+        EXPECT_EQ(scale, scale_c);
+    }
 }
 
 TEST(MinMoleculesCli, RunWithoutAPriorUsesTheDensity) {
@@ -522,6 +540,20 @@ TEST(MinMoleculesCli, PreviewAndSegfreeEstimateMFromTheScale) {
     const auto no_scale = run_cli(tmp, "preview '" + f.path + "' -o '" + tmp.file("q.html") + "'");
     EXPECT_NE(no_scale.exit_code, 0);
     EXPECT_NE(no_scale.all().find("pass -s/--scale"), std::string::npos) << no_scale.all();
+    // With a prior (here from a config, as a platform preset sets it) and neither -s nor
+    // -m: the scale from the prior and -m auto as `run` estimates them.
+    const std::string cfg = tmp.write("prior.toml", "[prior]\ntype = \"column\"\ncolumn_name = \"cell\"\n");
+    const auto with_prior = run_cli(tmp, "preview '" + f.path + "' -c '" + cfg + "' -o '" +
+                                             tmp.file("s.html") + "'");
+    ASSERT_EQ(with_prior.exit_code, 0) << with_prior.all();
+    const auto [run_scale, run_m] = run_prior_scale(tmp, f, "run", "-c '" + cfg + "'");
+    EXPECT_NE(with_prior.all().find("-m auto: min_molecules_per_cell = " +
+                                    std::to_string(run_m["value"].get<int>()) + " "),
+              std::string::npos) << with_prior.all();
+    EXPECT_NE(with_prior.all().find("method prior"), std::string::npos) << with_prior.all();
+    const auto segfree_prior = run_cli(tmp, "segfree '" + f.path + "' -c '" + cfg + "' -o '" +
+                                                tmp.file("p.loom") + "'");
+    EXPECT_EQ(segfree_prior.exit_code, 0) << segfree_prior.all();
     const auto explicit_m = run_cli(tmp, "preview '" + f.path + "' -m 10 -o '" +
                                              tmp.file("r.html") + "'");
     EXPECT_EQ(explicit_m.exit_code, 0) << explicit_m.all();

@@ -196,10 +196,12 @@ std::string min_molecules_summary(const MinMoleculesEstimate& e) {
         }
         s += ")";
     }
-    if (e.scale_steps >= 0) {
-        s += fmt::format("; the scale from the prior segments of at least {} molecules ({} {} "
-                         "of -m and the scale)",
-                         e.m, e.scale_steps + 1, e.scale_steps == 0 ? "step" : "steps");
+    if (e.scale_cutoff_max > 0) {
+        s += e.scale_cutoff_min == e.scale_cutoff_max
+            ? fmt::format("; the scale from the prior segments of at least {} molecules",
+                          e.scale_cutoff_max)
+            : fmt::format("; the scale from the prior segments of at least {} to {} molecules "
+                          "(per section)", e.scale_cutoff_min, e.scale_cutoff_max);
     }
     return s;
 }
@@ -220,7 +222,11 @@ nlohmann::json min_molecules_json(const MinMoleculesEstimate& e) {
             j["prior_segment_radius"] = e.prior_radius;
         }
     }
-    if (e.scale_steps >= 0) j["scale_from_prior_steps"] = e.scale_steps + 1;
+    if (e.scale_cutoff_max > 0) {
+        j["scale_segment_cutoff"] = e.scale_cutoff_min == e.scale_cutoff_max
+            ? nlohmann::json(e.scale_cutoff_max)
+            : nlohmann::json::array({e.scale_cutoff_min, e.scale_cutoff_max});
+    }
     j["warnings"] = e.warnings;
     return j;
 }

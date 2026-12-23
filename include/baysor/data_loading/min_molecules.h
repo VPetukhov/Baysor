@@ -12,6 +12,11 @@
 //         molecule (square bins of that area, two grid offsets)
 //     m = max(2, round(0.25 * N))
 //
+// The scale comes first (the given --scale, or the scale estimated from the
+// prior, which under -m auto keeps a segment cutoff of its own: 50 molecules,
+// see kMinMoleculesScaleCutoff), then -m from that scale; -m auto never
+// changes the scale estimate.
+//
 // The inputs come from the passes a run already makes: the density from the
 // tissue-section pass, the prior-segment moments from the pass that counts
 // the molecules per prior label. Every value derived from -m (the noise
@@ -37,6 +42,14 @@ inline constexpr std::int64_t kMinMoleculesSegmentSize = 5;  ///< molecules of a
 inline constexpr double kMinMoleculesDisagreement = 3.0;     ///< prior vs density factor that warns
 inline constexpr double kMinMoleculesSegmentRadius = 1.5;    ///< segment radius / scale that warns
 inline constexpr int kMinMoleculesLow = 5;                   ///< m below this warns
+/// With -m auto the scale estimated from a prior does not follow the -m
+/// estimate: it reads the prior segments of at least this many molecules (the
+/// former -m of the platform presets), filtered as an explicit -m of that value
+/// would filter them ...
+inline constexpr int kMinMoleculesScaleCutoff = 50;
+/// ... lowered, per tissue section, to the largest cutoff that keeps at least
+/// this many segments (1 when no cutoff does).
+inline constexpr std::int64_t kMinMoleculesScaleSegments = 30;
 /// Bins of the section pass's density counter (4 bytes each): above this the
 /// counter coarsens by powers of two and the density count is approximate.
 inline constexpr std::int64_t kMinMoleculesDensityMaxBins = std::int64_t{1} << 24;
@@ -87,10 +100,11 @@ struct MinMoleculesEstimate {
     std::string method;          ///< "prior" or "density"
     double n = 0;                ///< the N of the rule
     int m = 0;                   ///< max(2, round(0.25 N))
-    /// -m auto with the scale estimated from the prior: the steps that solved
-    /// -m and the scale together (the scale from the segments of at least -m
-    /// molecules); -1 when the scale was given.
-    int scale_steps = -1;
+    /// -m auto with the scale estimated from the prior: the molecule cutoff of
+    /// the prior segments the scale estimate read (the smallest and largest over
+    /// the sections); 0 when the scale was given.
+    int scale_cutoff_min = 0;
+    int scale_cutoff_max = 0;
     std::vector<std::string> warnings;
 };
 
