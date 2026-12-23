@@ -41,8 +41,11 @@ All four presets also set `--min-molecules-per-gene 10` and
 `--prior-segmentation-confidence 0.5`, the values of the former
 `xenium.toml` preset. They leave `-m` at `auto`: the run estimates it from the
 vendor cells and the scale (a fixed `-m 50` is far from the right value on
-whole-transcriptome panels and on sparse ones). An explicit `-m` still
-overrides it; see [Cell segmentation](run.md#choose-m-and-scale).
+whole-transcriptome panels and on sparse ones). Without `--scale`, the scale
+is estimated from the vendor cells as before (from the cells of at least 50
+molecules); `-m auto` does not change it. An explicit `-m` still overrides
+it; see [Cell segmentation](run.md#choose-m-and-scale). `preview` and
+`segfree` with a platform flag estimate the scale and `-m` the same way.
 
 Without a cell assignment in the table (MERSCOPE exports without `cell_id`,
 CosMx tables without `cell_ID`) there is no prior: give `-s` / `--scale` or a

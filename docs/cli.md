@@ -149,7 +149,7 @@ In addition to the [shared options](#input-and-threads-all-subcommands):
 | --- | --- | --- |
 | `--crop` | off | `auto` or `auto:N` (approximate target, default `150000`): preview the selected window instead of the whole dataset. See [crop selection](resources.md#choosing-a-crop-automatically-crop-auto). |
 | `--ncv-method` | `fast` | [NCV colours](reports.md#ncv-colours): `fast`, `full` or `no`, as for `run`. |
-| `-s, --scale` | — | Approximate cell radius; used only to estimate `-m` (`-m auto`, the default needs it). |
+| `-s, --scale` | — | Approximate cell radius; used only to estimate `-m` (`-m auto`). Not needed with a prior (a platform flag, or `[prior]` in the config): the scale is then estimated from it as in `run`. |
 | `-o, --output` | `preview.html` | Output HTML file, not a directory. |
 
 ## Segmentation-free analysis (`segfree`)
@@ -158,6 +158,6 @@ In addition to the [shared options](#input-and-threads-all-subcommands):
 
 | Option | Default | Meaning |
 | --- | --- | --- |
-| `-s, --scale` | — | Approximate cell radius; used only to estimate `-m` (`-m auto`, the default needs it). |
+| `-s, --scale` | — | Approximate cell radius; used only to estimate `-m` (`-m auto`). Not needed with a prior (a platform flag, or `[prior]` in the config): the scale is then estimated from it as in `run`. |
 | `-k, --k-neighbors` | auto | Neighbors per NCV; `max(min(n_genes / 10, 400), min_molecules_per_cell, 3)` with integer division. |
 | `-o, --output` | `ncvs.loom` | Output Loom file, not a directory. |

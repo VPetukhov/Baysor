@@ -12,10 +12,13 @@ as `run -p`, showing only tabs with content: **Segmentation Statistics**
 Report** (pan/zoom NCV overview with tissue insets, gene frequencies, maps and
 gene structure). There is no QC maps tab without a segmentation. The shared
 Summary is folded; all other sections start open and can be folded.
-`-s` / `--scale` (the cell radius) is used only to estimate `-m` as a run does
-without a prior (`-m auto`, the default; see
-[Choose `-m` and scale](run.md#choose-m-and-scale)); with an explicit `-m`,
-e.g. `-m 30`, no scale is needed. The file is self-contained and works offline.
+`-m` is estimated as `run` estimates it (`-m auto`, the default; see
+[Choose `-m` and scale](run.md#choose-m-and-scale)). With a prior (the vendor
+cells of a platform flag, or a `[prior]` in the config) and no `-s`, the scale
+comes from the prior as in `run`, which reads the input twice more for it
+(the tissue sections and the prior labels). Without a prior, `-s` / `--scale`
+(the cell radius) is needed for the estimate. With an explicit `-m`, e.g.
+`-m 30`, no scale is needed. The file is self-contained and works offline.
 
 Add stain images to see the molecules over DAPI or membrane stains
 (see [Stain images](reports.md#stain-images)):

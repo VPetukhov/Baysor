@@ -13,9 +13,12 @@ omitted, it is `max(min(n_genes / 10, 400), min_molecules_per_cell, 3)`
 (integer division): panels above 4,000 genes use k = 400.
 
 `-m` sets the noise-estimation defaults even when `-k` is set. By default
-(`-m auto`) it is estimated from the molecule density at the scale `-s` (the
-cell radius), as a run without a prior does; with an explicit `-m`, e.g.
-`-m 30`, no scale is needed. No prior is used. CSV, Parquet and Xenium manifests are
+(`-m auto`) it is estimated as `run` estimates it: with a prior (a platform
+flag's vendor cells or a `[prior]` in the config) from the prior segments at the
+scale `-s` or, without `-s`, at the scale estimated from the prior; without a
+prior from the molecule density at the scale `-s` (the cell radius). With an
+explicit `-m`, e.g. `-m 30`, no scale is needed. The prior is not used
+otherwise. CSV, Parquet and Xenium manifests are
 accepted; use `-c config.toml` for column mappings and filters. See
 [Input data](inputs.md) and [Configuration](configuration.md).
 

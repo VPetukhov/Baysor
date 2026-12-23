@@ -37,8 +37,8 @@ All notable changes to the C++ line of Baysor are documented here.
 ### Changed
 
 - `-m` defaults to `auto`: `max(2, round(0.25 N))`, with `N` the molecules of a cell of radius `scale`
-  from the prior segments (or the molecule density), estimated once per run; the platform presets no
-  longer set `-m 50`, and an explicit `-m` overrides it. See [Choose -m and scale](https://kharchenkolab.github.io/Baysor/latest/run/#choose-m-and-scale).
+  from the prior segments (or the molecule density), estimated once per run after the scale, which
+  `-m auto` does not change; the platform presets no longer set `-m 50`, and an explicit `-m` overrides it. See [Choose -m and scale](https://kharchenkolab.github.io/Baysor/latest/run/#choose-m-and-scale).
 - Cell polygons form a non-overlapping partition: `[plotting] polygon_style` is `compact`
   (default) or `strict`. Files are larger and written in cell order. See [Polygons](https://kharchenkolab.github.io/Baysor/latest/output_files/#how-the-polygons-are-drawn).
 - `--iters auto` stops at a plateau, capped at 500; `--iters auto:N` changes the cap.
