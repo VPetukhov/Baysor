@@ -11,8 +11,10 @@ All notable changes to the C++ line of Baysor are documented here.
   With enough memory, each section runs whole; `louvain` and `leiden` always run whole.
   Outputs include `sections.json`, `sections.png` and one merged set of results.
   `--no-independent-sections` treats the data as one section, without these two files. See [Large datasets and resources](https://kharchenkolab.github.io/Baysor/latest/resources/).
-- `--dry-run` prints the chunk plan, predicted peak memory and Loom file size without
-  segmenting. It exits with code 1 if no plan fits `--memory-limit`.
+- `--dry-run` prints the chunk plan, predicted peak memory and the predicted compressed
+  on-disk size of the Loom count matrix as a low-high range (`Loom output`, with the
+  estimated final cells) without segmenting. It exits with code 1 if no plan fits
+  `--memory-limit`.
 - `--resume` continues interrupted or failed runs from scratch files in `<output>/chunks`
   (`--chunk-scratch` changes the path). Every run needs scratch space; successful runs
   remove it unless `--keep-scratch` is set. Resume points are between chunks, not within

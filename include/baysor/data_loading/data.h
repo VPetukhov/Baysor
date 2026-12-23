@@ -256,6 +256,11 @@ struct DatasetSummary {
     std::int64_t n_molecules = 0;   ///< rows that survive the filters and gene selection
     int n_genes = 0;                ///< genes after --min-molecules-per-gene / --exclude-genes
     bool has_z = false;             ///< z varies over the kept molecules
+    /// Molecule counts of the kept genes (kept order), filled by the density
+    /// scan `--dry-run` runs through: the gene shares behind `n_molecules`,
+    /// used by the Loom size estimate. Empty when the pass did not count them
+    /// (`summarize_dataset`). Sums to `n_molecules`.
+    std::vector<std::int64_t> gene_counts;
 };
 
 /// Count molecules and genes the way `load_molecules` would, without holding

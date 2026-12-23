@@ -475,8 +475,47 @@ int dry_run(
         if (args.output_style == OutputStyle::Legacy && args.count_matrix_format == "loom") {
             std::int64_t predicted_cells = 0;
             for (const auto& chunk : chunks.plan.chunks) predicted_cells += chunk.predicted_cells_init;
-            std::cout << format_loom_dry_run(summary.n_genes, predicted_cells,
-                                             opts.segmentation.expected_counts);
+            LoomSizeInputs loom;
+            loom.n_genes = summary.n_genes;
+            loom.n_molecules = summary.n_molecules;
+            loom.plan_cells = static_cast<double>(predicted_cells);
+            for (const auto& sec : sections.sections) {
+                loom.tissue_molecules += static_cast<double>(sec.n_tissue_molecules);
+                loom.tissue_area += sec.tissue_area;
+            }
+            if (loom.tissue_area <= 0.0) {
+                // `--no-independent-sections` has no tissue bins: the occupied
+                // bins of the density grid stand in for the tissue area.
+                const double bin = sections.grid.bin_size();
+                std::int64_t occupied = 0;
+                for (const auto count : sections.grid.counts) {
+                    if (count > 0) ++occupied;
+                }
+                loom.tissue_area = static_cast<double>(occupied) * bin * bin;
+                if (loom.tissue_molecules <= 0.0)
+                    loom.tissue_molecules = static_cast<double>(summary.n_molecules);
+            }
+            loom.multi_section = sections.sections.size() > 1;
+            loom.expected_counts = opts.segmentation.expected_counts;
+            loom.gene_counts = &summary.gene_counts;
+            // The cell scale the plan was built with: the option, or the prior
+            // estimate the tables pass resolved (the same median read_chunk_tables
+            // takes), or the halo the plan carries (h = 6 x scale).
+            loom.scale_um = opts.segmentation.scale;
+            if (loom.scale_um <= 0) {
+                std::vector<double> scales;
+                for (const auto& table : chunks.tables.sections) {
+                    if (table.scale > 0) scales.push_back(table.scale);
+                }
+                if (!scales.empty()) {
+                    std::nth_element(scales.begin(), scales.begin() + scales.size() / 2,
+                                     scales.end());
+                    loom.scale_um = scales[scales.size() / 2];
+                } else if (opts.chunks.halo <= 0 && chunks.plan.halo_um > 0) {
+                    loom.scale_um = chunks.plan.halo_um / 6.0;
+                }
+            }
+            std::cout << format_loom_dry_run(loom);
         }
         // Every scratch file a chunked run writes: the same estimate
         // the store's free-space check uses.

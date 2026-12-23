@@ -93,10 +93,51 @@ std::string format_chunk_verdict(double peak_bytes, double limit_bytes,
 /// `expected_counts` is on.
 std::int64_t loom_dense_bytes(std::int64_t n_genes, std::int64_t n_cells,
                               bool expected_counts);
-/// The dry run's Loom output line: the predicted dense float32 size, and above
-/// about 50 GiB a warning naming the sparse 10x HDF5 output
-/// (`--output-style parquet`). Ends with a newline.
-std::string format_loom_dry_run(std::int64_t n_genes, std::int64_t n_cells,
-                                bool expected_counts);
+
+/// What `baysor run --dry-run` knows about the Loom count matrix it would
+/// write: the kept molecules and genes, the plan's initial cells (not the
+/// final cells), the tissue the detection found, the resolved cell scale and
+/// the per-gene molecule counts of the scan pass (nullptr without them).
+struct LoomSizeInputs {
+    std::int64_t n_genes = 0;
+    std::int64_t n_molecules = 0;    ///< kept molecules (the gene_counts sum)
+    double plan_cells = 0;           ///< the chunk plan's initial cells
+    double tissue_molecules = 0;     ///< molecules in the detected tissue bins
+    double tissue_area = 0;          ///< tissue bins' area, coordinate units^2
+    double scale_um = -1;            ///< the resolved cell scale, <= 0 unknown
+    bool expected_counts = true;
+    bool multi_section = false;      ///< the run writes /col_attrs/section
+    const std::vector<std::int64_t>* gene_counts = nullptr;  ///< per kept gene
+};
+
+/// The final cells the Loom estimate assumes: the geometric blend of the
+/// plan's initial cells and `n_molecules / m` with the molecules per cell
+/// `m = 20 x tissue density x pi x scale^2`, capped at the plan's cells.
+/// Falls back to the plan's cells when the density or the scale is unknown.
+double loom_estimated_cells(const LoomSizeInputs& in);
+
+/// The predicted on-disk (deflated) size in bytes of `segmentation_counts.loom`
+/// at the given cell count: the shuffle+deflate chunks of `/matrix` and
+/// `/layers/expected`, the column and row attributes and the HDF5 metadata.
+/// The size grows with the cell count.
+std::int64_t loom_compressed_bytes_at_cells(const LoomSizeInputs& in, double cells);
+/// The predicted on-disk size at `loom_estimated_cells(in)` (the point
+/// estimate the dry run's low end is half of).
+std::int64_t loom_compressed_bytes(const LoomSizeInputs& in);
+
+/// The dry run's Loom output line: the predicted size of
+/// `segmentation_counts.loom` as a low-high range of the compressed file,
+/// with the estimated cells and the dense float32 payload it comes from.
+/// The final cells are unknown before segmentation (the plan's initial cells
+/// run 1.1-33x the final ones and the density x scale estimate 0.1-11x), so
+/// the point estimate is reported as a range: `low = point / 2` (the
+/// validated over-prediction never exceeded 1.5x) to
+/// `high = min(5 x point, 2 x the same model at the plan's cells)` (the plan
+/// cells bound the file from above because the final cells never exceed the
+/// initial ones, times 2 for the model's own bias; the 5x covers the
+/// measured under-prediction, worst 3.4x).
+/// Above about 50 GiB at the high end it warns naming `--output-style
+/// parquet`. Ends with a newline.
+std::string format_loom_dry_run(const LoomSizeInputs& in);
 
 } // namespace baysor
