@@ -21,9 +21,14 @@ baysor run -m 50 -s 4.3 --dry-run molecules.parquet :prior
 The output starts with the post-filter counts and options and the memory the
 machine has available, then the tissue sections, the chunk plan and the predicted
 peak RSS from the one memory model. For the legacy Loom count matrix it also
-prints the predicted dense float32 size (`Loom output`, matrix plus the expected
-layer when it is on) and warns above about 50 GiB, naming `--output-style
-parquet` (the sparse 10x HDF5 matrix) as the alternative:
+prints the predicted on-disk size of `segmentation_counts.loom` (`Loom output`:
+the compressed file it would write — estimated final cells, genes and layers,
+with the dense float32 payload it comes from) and warns above about 50 GiB,
+naming `--output-style parquet` (the sparse 10x HDF5 matrix) as the
+alternative. The final cells are not known before segmentation, so the dry run
+estimates them from the kept molecules, the plan's initial cells, the tissue
+density and the cell scale; the file size is predicted within about a factor of
+two of the real file:
 
 ```
 Dry run: estimating resources, no segmentation is performed.

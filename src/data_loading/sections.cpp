@@ -546,6 +546,9 @@ DensityGrid scan_density_grid(const std::string& path, const MoleculeInputOption
         });
         summary->n_genes = static_cast<int>(kept.names.size());
         summary->n_molecules = kept.total;
+        // The gene shares of the kept molecules (sums to n_molecules): the
+        // dry run's Loom size estimate reads them from the same pass.
+        summary->gene_counts = kept.molecules;
     }
     if (fine_builder) *fine = fine_builder->finish();
     return builder.finish();

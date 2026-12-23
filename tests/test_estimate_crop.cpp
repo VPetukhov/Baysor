@@ -558,13 +558,14 @@ TEST(CliDryRun, PrintsTheEstimateAndWritesNothing) {
     EXPECT_NE(r.out.find("NCV colours      fast"), std::string::npos);
     EXPECT_NE(r.out.find("4,000"), std::string::npos);
     EXPECT_NE(r.out.find("Loom output"), std::string::npos) << r.out;
-    EXPECT_NE(r.out.find("predicted dense float32"), std::string::npos) << r.out;
+    EXPECT_NE(r.out.find("predicted compressed"), std::string::npos) << r.out;
+    EXPECT_NE(r.out.find("dense float32"), std::string::npos) << r.out;
     EXPECT_NE(r.out.find("2 layers"), std::string::npos) << r.out;
     EXPECT_FALSE(std::filesystem::exists(out)) << "a dry run must not create the output directory";
     const auto no_expected = run_cli(tmp, "run '" + path + "' -m 5 -s 5 -o '" + out.string() +
                                             "' --dry-run --no-expected-counts");
     ASSERT_EQ(no_expected.exit_code, 0) << no_expected.all();
-    EXPECT_NE(no_expected.out.find("1 layer)"), std::string::npos) << no_expected.out;
+    EXPECT_NE(no_expected.out.find("1 layer"), std::string::npos) << no_expected.out;
 
     // Option errors are reported before the estimate, also writing nothing.
     const auto bad = run_cli(tmp, "run '" + cells + "' -m 0 -s 3 --dry-run -o '" + out.string() + "'");
@@ -581,27 +582,75 @@ TEST(CliDryRun, PrintsTheEstimateAndWritesNothing) {
     EXPECT_EQ(parquet.all().find("Loom output"), std::string::npos) << parquet.all();
 }
 
-// OD-11: the predicted dense Loom payload counts the expected layer when it is
-// on, and the dry-run text warns above about 50 GiB naming the sparse 10x
-// output option.
+// OD-11 (wave G compressed): the dry run predicts the on-disk compressed size
+// of the Loom file from the inputs it has (the plan's cells, the tissue
+// density, the scale and the gene shares), counts the expected layer when it
+// is on, and warns above about 50 GiB naming the sparse 10x output option.
 TEST(CliDryRun, LoomSizeEstimateWarnsAbove50GiB) {
     EXPECT_EQ(baysor::loom_dense_bytes(1000, 500, false), 2'000'000);
     EXPECT_EQ(baysor::loom_dense_bytes(1000, 500, true), 4'000'000);
-    const std::string small = baysor::format_loom_dry_run(262, 635, true);
+
+    baysor::LoomSizeInputs in;
+    in.n_genes = 262;
+    in.n_molecules = 125'000;
+    in.plan_cells = 635;
+    in.expected_counts = true;
+    // No tissue density or scale: the plan's own cells are the estimate.
+    EXPECT_EQ(baysor::loom_estimated_cells(in), 635.0);
+    const std::string small = baysor::format_loom_dry_run(in);
     EXPECT_NE(small.find("Loom output"), std::string::npos) << small;
-    EXPECT_NE(small.find("predicted dense float32"), std::string::npos) << small;
+    EXPECT_NE(small.find("predicted compressed"), std::string::npos) << small;
+    EXPECT_NE(small.find(" - "), std::string::npos) << small;  // low - high
+    EXPECT_NE(small.find("635 estimated cells"), std::string::npos) << small;
+    EXPECT_NE(small.find("dense float32"), std::string::npos) << small;
     EXPECT_NE(small.find("2 layers"), std::string::npos) << small;
     EXPECT_EQ(small.find("Warning"), std::string::npos) << small;
-    const std::string one = baysor::format_loom_dry_run(3000, 3'000'000, false);
-    EXPECT_EQ(one.find("Warning"), std::string::npos) << one;
-    const std::string two = baysor::format_loom_dry_run(3000, 3'000'000, true);
-    EXPECT_NE(two.find("Warning"), std::string::npos) << two;
-    EXPECT_NE(two.find("--output-style parquet"), std::string::npos) << two;
-    EXPECT_NE(two.find("sparse 10x"), std::string::npos) << two;
-    // The WTX whole-slide dense payload (18,935 genes x 2.95 M cells x 2 layers).
+    // Deflate shrinks the dense payload: the prediction is below it.
+    EXPECT_LT(baysor::loom_compressed_bytes(in), baysor::loom_dense_bytes(262, 635, true));
+
+    // The expected layer counts, and the gene shares change the estimate.
+    in.expected_counts = false;
+    EXPECT_NE(baysor::format_loom_dry_run(in).find("1 layer"), std::string::npos)
+        << baysor::format_loom_dry_run(in);
+    EXPECT_LT(baysor::loom_compressed_bytes(in), baysor::loom_dense_bytes(262, 635, false) * 2);
+    in.expected_counts = true;
+    // The gene shares change the estimate (a skewed panel has fewer distinct
+    // genes per cell than the uniform fallback over the panel).
+    std::vector<std::int64_t> skewed(262, 233);
+    skewed[0] = 64'000;
+    in.gene_counts = &skewed;
+    const std::int64_t with_counts = baysor::loom_compressed_bytes(in);
+    in.gene_counts = nullptr;
+    EXPECT_NE(with_counts, baysor::loom_compressed_bytes(in));
+
+    // A density and a scale that put the molecules per cell above the plan's
+    // blended cells lower the estimate.
+    in.tissue_area = 1.0;
+    in.tissue_molecules = 10.0;
+    in.scale_um = 1.0;
+    EXPECT_LT(baysor::loom_estimated_cells(in), in.plan_cells);
+    in.tissue_area = 0.0;
+    in.tissue_molecules = 0.0;
+    in.scale_um = -1.0;
+
+    // The warning follows the compressed size: a WTX-scale slide (18,935
+    // genes) stays below 50 GiB at 3 M cells and warns above it at 16 M.
+    baysor::LoomSizeInputs wtx;
+    wtx.n_genes = 18'935;
+    wtx.plan_cells = 3'000'000;
+    wtx.n_molecules = 630'000'000;
+    wtx.expected_counts = true;
     EXPECT_GT(baysor::loom_dense_bytes(18935, 2'950'000, true), std::int64_t{50} << 30);
-    EXPECT_NE(baysor::format_loom_dry_run(18935, 2'950'000, true).find("Warning"),
-              std::string::npos);
+    EXPECT_LT(baysor::loom_compressed_bytes(wtx), std::int64_t{50} << 30);
+    EXPECT_EQ(baysor::format_loom_dry_run(wtx).find("Warning"), std::string::npos)
+        << baysor::format_loom_dry_run(wtx);
+    wtx.plan_cells = 16'000'000;
+    wtx.n_molecules = 3'200'000'000LL;
+    EXPECT_GT(baysor::loom_compressed_bytes(wtx), std::int64_t{50} << 30);
+    const std::string warn = baysor::format_loom_dry_run(wtx);
+    EXPECT_NE(warn.find("Warning"), std::string::npos) << warn;
+    EXPECT_NE(warn.find("--output-style parquet"), std::string::npos) << warn;
+    EXPECT_NE(warn.find("sparse 10x"), std::string::npos) << warn;
 }
 
 }  // namespace
