@@ -424,7 +424,8 @@ TEST(PlatformLayering, ConfigOnTopOfPreset) {
     const auto opts = baysor::load_config(cfg, base);
     EXPECT_EQ(opts.molecules.min_qv, 30.0);
     EXPECT_EQ(opts.molecules.x_col, "x_location");
-    EXPECT_EQ(opts.molecules.min_molecules_per_cell, 50);
+    // -m auto: the preset leaves -m to the estimate (it set 50 before).
+    EXPECT_TRUE(baysor::is_auto_min_molecules(opts.molecules.min_molecules_per_cell));
     EXPECT_EQ(opts.prior.type, baysor::PriorInputType::Column);
     EXPECT_EQ(opts.prior.column_name, "cell_id");
     EXPECT_EQ(opts.prior.unassigned_label, "X");

@@ -18,6 +18,7 @@
 
 #include "baysor/data_loading/dataset_checks.h"
 #include "baysor/data_loading/min_molecules.h"
+#include "baysor/data_loading/platform.h"
 #include "baysor/utils/general.h"
 #include "baysor/utils/options.h"
 #include "test_cov_helpers.h"
@@ -281,6 +282,21 @@ TEST(MinMolecules, AutoLeavesTheDerivedValuesToTheEstimate) {
     given.molecules.min_molecules_per_cell = 50;
     apply_min_molecules(given, e);
     EXPECT_EQ(given.molecules.min_molecules_per_cell, 50);
+}
+
+TEST(MinMolecules, PlatformPresetsLeaveMinMoleculesAuto) {
+    const fs::path data = fs::path(BAYSOR_TEST_DATA_DIR) / "platforms";
+    for (const auto& [platform, dir] : std::vector<std::pair<Platform, std::string>>{
+             {Platform::Xenium, "xenium_2.0.0"}, {Platform::Cosmx, "cosmx_legacy"},
+             {Platform::Merscope, "merscope"}}) {
+        const auto preset = detect_platform_bundle(platform, (data / dir).string());
+        RunOptions opts;
+        opts.molecules.min_molecules_per_cell = 7;
+        apply_platform_preset(preset, opts);
+        EXPECT_TRUE(is_auto_min_molecules(opts.molecules.min_molecules_per_cell)) << dir;
+        const std::string args = platform_explicit_args(preset, true, false);
+        EXPECT_EQ(args.find(" -m "), std::string::npos) << args;
+    }
 }
 
 TEST(MinMolecules, ScaleParameterCheckComparesAnExplicitMWithTheEstimate) {

@@ -51,7 +51,8 @@ struct PlatformPreset {
     std::string coordinate_note;     ///< how coordinate_scale was chosen, for the log
     std::string exclude_genes;       ///< control / blank probes
     int min_molecules_per_gene = 10;
-    int min_molecules_per_cell = 50;
+    /// -m of the preset: `-m auto` (the run estimates it from the data).
+    int min_molecules_per_cell = kMinMoleculesAuto;
     double prior_segmentation_confidence = 0.5;
 
     // Vendor segmentation as a `:column` prior; empty column: none in the bundle.
@@ -82,7 +83,7 @@ std::string xenium_transcripts_beside(const std::string& manifest);
 /// Throws std::runtime_error with a user-facing message.
 PlatformPreset detect_platform_bundle(Platform platform, const std::string& path);
 
-/// Write the preset into `opts` (molecule columns, filters, -m, prior
+/// Write the preset into `opts` (molecule columns, filters, -m auto, prior
 /// confidence and the vendor prior). Explicit config keys and flags are
 /// applied on top of the result.
 void apply_platform_preset(const PlatformPreset& preset, RunOptions& opts);

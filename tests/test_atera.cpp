@@ -209,7 +209,8 @@ TEST(Atera, PresetResolvesManifestLogsAndCliCanRunIt) {
         const auto preset = baysor::detect_platform_bundle(baysor::Platform::Atera, p.string());
         EXPECT_EQ(fs::path(preset.transcripts_path), tmp.path / "custom.zip");
         EXPECT_EQ(preset.min_qv, -1);
-        EXPECT_EQ(preset.min_molecules_per_cell, 50);
+        // -m auto: the presets no longer set -m 50.
+        EXPECT_EQ(preset.min_molecules_per_cell, baysor::kMinMoleculesAuto);
         EXPECT_EQ(preset.min_molecules_per_gene, 10);
         EXPECT_EQ(preset.prior_segmentation_confidence, .5);
         EXPECT_EQ(preset.coordinate_scale, 1);

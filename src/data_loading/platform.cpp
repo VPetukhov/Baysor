@@ -718,8 +718,11 @@ std::string platform_explicit_args(const PlatformPreset& preset, bool with_prior
         a.insert(a.end(), {"--qv-column", preset.qv_col, "--min-qv", format_number(preset.min_qv, 10)});
     }
     a.insert(a.end(), {"--exclude-genes", shell_word(preset.exclude_genes),
-                       "--min-molecules-per-gene", std::to_string(preset.min_molecules_per_gene),
-                       "-m", std::to_string(preset.min_molecules_per_cell)});
+                       "--min-molecules-per-gene", std::to_string(preset.min_molecules_per_gene)});
+    // -m auto is the default: an explicit -m appears only when a preset sets one.
+    if (!is_auto_min_molecules(preset.min_molecules_per_cell)) {
+        a.insert(a.end(), {"-m", std::to_string(preset.min_molecules_per_cell)});
+    }
     if (with_prior) {
         a.insert(a.end(), {"--prior-segmentation-confidence",
                            format_number(preset.prior_segmentation_confidence, 10)});
