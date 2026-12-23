@@ -9,6 +9,7 @@
 #include "baysor/chunked/chunks.h"
 #include "baysor/data_loading/data.h"
 #include "baysor/data_loading/dataset_checks.h"
+#include "baysor/data_loading/min_molecules.h"
 #include "baysor/chunked/chunk_report.h"
 #include "baysor/reporting/qc_flags.h"
 #include "baysor/reporting/report_image.h"
@@ -125,6 +126,17 @@ static ChunkScanSpec chunk_scan_spec(const TissueSections& tissue,
     spec.sections = tissue.det.map;
     spec.min_molecules_per_segment = opts.prior.min_molecules_per_segment;
     spec.min_molecules_per_cell = opts.molecules.min_molecules_per_cell;
+    if (is_auto_min_molecules(opts.molecules.min_molecules_per_cell)) {
+        // -m auto before the estimate (the tables pass): the scale estimate
+        // reads the segments of at least kMinMoleculesSegmentSize molecules and
+        // the prior filter the -m of that size; the estimate replaces the filter
+        // (refilter_prior_ids) before the store reads it.
+        spec.min_molecules_per_cell = static_cast<int>(kMinMoleculesSegmentSize);
+        if (spec.min_molecules_per_segment <= 0) {
+            spec.min_molecules_per_segment = default_param_value(
+                "min_molecules_per_segment", spec.min_molecules_per_cell);
+        }
+    }
     spec.need_prior_counts = prior_has_labels(opts.prior);
     spec.expected_counts = opts.segmentation.expected_counts;
     spec.memory_limit_bytes = opts.chunks.memory_limit;
@@ -434,10 +446,57 @@ AcceptedPlan plan_accepted_at_limit(
 
 }  // namespace
 
+/// The -m estimate of a run (min_molecules.h) at the run's `scale`: the density
+/// of the section pass (exact when the scale was given, else from its coarse
+/// grid) and the prior segments of the tables pass.
+static MinMoleculesEstimate run_min_molecules_estimate(const TissueSections& tissue,
+                                                       const ChunkPreparation& prep, double scale,
+                                                       const RunOptions& opts) {
+    if (!(scale > 0) || !std::isfinite(scale)) return {};
+    double n_density = tissue.density_n;
+    bool exact = tissue.density_exact;
+    if (!(n_density >= 0) || tissue.density_scale != scale) {
+        n_density = density_cell_molecules(tissue.det.grid, scale);
+        exact = false;
+    }
+    const bool has_prior = prior_has_labels(opts.prior) && prep.has_tables;
+    MinMoleculesEstimate estimate = estimate_min_molecules(
+        scale, n_density, exact, has_prior, prep.tables.segment_moments);
+    estimate.automatic = is_auto_min_molecules(opts.molecules.min_molecules_per_cell);
+    return estimate;
+}
+
+/// The prior filter of the tables after the -m estimate: a label is a prior
+/// segment when it has at least `min_molecules_per_segment` molecules (the
+/// rule of the tables pass, which ran with the provisional filter).
+static void refilter_prior_ids(ChunkTableResult& tables, int min_molecules_per_segment) {
+    for (auto& table : tables.sections) {
+        for (std::size_t rank = 0; rank < table.prior_ids.size(); ++rank) {
+            const bool keep = rank < table.prior_counts.size() &&
+                              table.prior_counts[rank] >= min_molecules_per_segment;
+            if (!keep) {
+                table.prior_ids[rank] = 0;
+            } else if (table.labels_are_values) {
+                table.prior_ids[rank] = table.prior_values[rank];
+            } else {
+                table.prior_ids[rank] = static_cast<int>(rank) + 1;
+            }
+        }
+    }
+}
+
+std::vector<std::string> min_molecules_dump_comments(const MinMoleculesEstimate& estimate) {
+    std::vector<std::string> lines;
+    if (!estimate.computed || !estimate.automatic) return lines;
+    lines.push_back("-m auto: " + min_molecules_summary(estimate));
+    for (const auto& w : estimate.warnings) lines.push_back("-m auto warning: " + w);
+    return lines;
+}
+
 ChunkPreparation prepare_chunks(
     const TissueSections& tissue,
     const std::string& coordinates,
-    const RunOptions& opts,
+    RunOptions& opts,
     bool need_tables,
     bool plot
 ) {
@@ -493,6 +552,21 @@ ChunkPreparation prepare_chunks(
             "--scale or a column prior (the scale is then "
             "estimated from the prior segments).");
     }
+    // The -m estimate: once per run, over the whole input, before the plan
+    // (its initial cells per molecule follow -m) and the store.
+    out.m_estimate = run_min_molecules_estimate(tissue, out, scale, opts);
+    const int given_m = opts.molecules.min_molecules_per_cell;
+    if (is_auto_min_molecules(opts.molecules.min_molecules_per_cell)) {
+        if (!out.m_estimate.computed) {
+            throw std::runtime_error(
+                "-m auto estimates min_molecules_per_cell from the scale, but the scale is not "
+                "known: pass --scale (or a prior to estimate it from), or set -m explicitly.");
+        }
+        apply_min_molecules(opts, out.m_estimate);
+        if (out.has_tables) refilter_prior_ids(out.tables, opts.prior.min_molecules_per_segment);
+    }
+    // The run logs the estimate (the dry run prints it with its plan).
+    if (need_tables) log_min_molecules(out.m_estimate, given_m);
     std::vector<std::int64_t> section_prior_labels;
     const double cells_per_row = chunk_cells_per_row(masses, active, out.tables, opts,
                                                      &section_prior_labels);
@@ -819,35 +893,14 @@ static std::map<int, std::string> check_chunked_prior_sections(
     return failures;
 }
 
-/// The scale/unit and scale/parameter warnings of docs/run.md for one chunked
-/// section: its fitted scale, the signal mean of its noise fit (the chunked path
-/// keeps no per-edge distances) and its plan territory box.
-void check_chunked_scale(const ChunkSectionFit& fit, const ChunkStoreSection& section,
-                         const ChunkPlan& plan, const ChunkStoreMeta& store,
-                         const RunOptions& opts) {
+/// The scale/unit warning of docs/run.md for one chunked section: its fitted
+/// scale against the signal mean of its noise fit (the chunked path keeps no
+/// per-edge distances). The scale/parameter check (-m against the estimate)
+/// is run-level: prepare_chunks.
+void check_chunked_scale(const ChunkSectionFit& fit, const RunOptions& opts) {
     if (!fit.params.noise) return;
-    MoleculeExtent extent;
-    extent.is_3d = section.is_3d;
-    if (section.is_3d && section.id >= 0 &&
-        static_cast<std::size_t>(section.id) < store.section_bounds.size()) {
-        const MoleculeBox& box = store.section_bounds[static_cast<std::size_t>(section.id)];
-        if (box.valid) extent.dz = box.z_max - box.z_min;
-    }
-    bool have_box = false;
-    for (const auto& chunk : plan.chunks) {
-        if (chunk.section != fit.section) continue;
-        if (!have_box) {
-            extent.dx = chunk.x_max - chunk.x_min;
-            extent.dy = chunk.y_max - chunk.y_min;
-            have_box = true;
-            continue;
-        }
-        extent.dx = std::max(extent.dx, chunk.x_max - chunk.x_min);
-        extent.dy = std::max(extent.dy, chunk.y_max - chunk.y_min);
-    }
     warn_about_scale(fit.params.scale > 0 ? fit.params.scale : opts.segmentation.scale,
-                     fit.params.noise->signal_mu, section.n_molecules, extent,
-                     opts.molecules.min_molecules_per_cell);
+                     fit.params.noise->signal_mu);
 }
 
 /// Remove the scratch files of an earlier attempt: the chunk results (`.seg`,
@@ -1135,8 +1188,11 @@ struct ChunkedRun {
         if (fit && fit->n_cells_init > 0) section_opts.segmentation.n_cells_init = fit->n_cells_init;
         run.skipped = fit && fit->skipped_no_confident;
         if (fit && !fit->skipped_no_confident)
-            check_chunked_scale(*fit, section, chunk_work.plan, store, opts);
-        if (!split) save_params_toml(section_opts, cli_cmd, out_paths.params_dump);
+            check_chunked_scale(*fit, opts);
+        if (!split) {
+            save_params_toml(section_opts, cli_cmd, out_paths.params_dump,
+                             min_molecules_dump_comments(chunk_work.m_estimate));
+        }
         // Phase 2: the segmentation of every chunk of this section.
         ChunkStitchResult stitch;
         try {
@@ -1288,6 +1344,8 @@ struct ChunkedRun {
                 // The report states one scale: the run's (--scale), else the largest section's.
                 ri.scale = opts.segmentation.scale;
                 ri.min_molecules_per_cell = opts.molecules.min_molecules_per_cell;
+                if (chunk_work.m_estimate.computed && chunk_work.m_estimate.automatic)
+                    ri.m_estimate = &chunk_work.m_estimate;
                 ri.confidence_nn_id = opts.molecules.confidence_nn_id;
                 ri.memory_limit = opts.chunks.memory_limit;
                 ri.peak_rss_bytes = process_peak_rss_bytes();
@@ -1328,6 +1386,14 @@ struct ChunkedRun {
         return true;
     }
 
+    /// The -m auto estimate in run_info.json (`min_molecules_per_cell`); an
+    /// explicit -m adds nothing, so its record stays as before.
+    void add_min_molecules_info(nlohmann::json& extra) const {
+        if (chunk_work.m_estimate.computed && chunk_work.m_estimate.automatic) {
+            extra["min_molecules_per_cell"] = min_molecules_json(chunk_work.m_estimate);
+        }
+    }
+
     /// The run's provenance record: the chunks block and, for several sections,
     /// the sections' summaries and their cell offsets. The data files were
     /// written directly by `finalize_outputs`.
@@ -1336,9 +1402,11 @@ struct ChunkedRun {
             nlohmann::json::parse(chunks_run_info_json(chunk_work.plan, &store));
         if (!split) {
             // One section: its outputs are the top-level files.
+            nlohmann::json extra = {{"chunks", chunks},
+                                    {"peak_rss_bytes", process_peak_rss_bytes()}};
+            add_min_molecules_info(extra);
             write_run_info(out_paths.run_info, cli_cmd, n_threads, coordinates, opts.prior,
-                           {{"chunks", chunks},
-                            {"peak_rss_bytes", process_peak_rss_bytes()}});
+                           extra);
             spdlog::info("Results saved to '{}' in {} style", args.output,
                          to_string(args.output_style));
             return runs.front().exit_code;
@@ -1371,6 +1439,7 @@ struct ChunkedRun {
                                                  {"list", list}}},
                                 {"chunks", chunks},
                                 {"peak_rss_bytes", process_peak_rss_bytes()}};
+        add_min_molecules_info(extra);
         write_run_info(out_paths.run_info, cli_cmd, n_threads, coordinates, opts.prior, extra);
         spdlog::info("Results of {} sections saved to '{}' in {} style ({} cells).", runs.size(),
                      args.output, to_string(args.output_style), format_count(total_cells));

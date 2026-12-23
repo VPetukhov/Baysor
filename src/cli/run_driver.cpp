@@ -7,6 +7,8 @@
 #include "baysor/data_loading/sections.h"
 #include "baysor/data_loading/crop.h"
 #include "baysor/data_loading/data.h"
+#include "baysor/data_loading/dataset_checks.h"
+#include "baysor/data_loading/min_molecules.h"
 #include "baysor/reporting/reports.h"
 #include "baysor/reporting/stain_image.h"
 #include "baysor/utils/docs_links.h"
@@ -30,6 +32,7 @@
 #include <cstring>
 #include <filesystem>
 #include <map>
+#include <optional>
 #include <sstream>
 #include <stdexcept>
 
@@ -179,22 +182,35 @@ TissueSections detect_tissue(const std::string& coordinates, const RunOptions& o
     DatasetSummary summary;
     SectionDetection det;
     ChunkGrid plan_grid;
+    // The density of the -m estimate, in the same pass when the scale is known.
+    const double scale = opts.segmentation.scale;
+    std::optional<FineGridBuilder> density;
+    if (scale > 0 && std::isfinite(scale)) {
+        density.emplace(density_counter_cell(scale), kMinMoleculesDensityMaxBins);
+    }
+    FineGridBuilder* density_ptr = density ? &*density : nullptr;
     if (!opts.sections.independent) {
         // No section detection: count the molecules on a density grid and build one
         // section over the whole dataset (no detection, no mask, no files).
         const DensityGrid grid = scan_density_grid(coordinates, opts.molecules, SectionParams{},
-                                                   &summary, nullptr);
+                                                   &summary, nullptr, density_ptr);
         det = single_section_detection(grid);
         plan_grid = chunk_grid_from_detection(grid, det);
     } else {
         const SectionParams params = section_params(opts.sections);
         FineGrid fine;
         const DensityGrid grid = scan_density_grid(coordinates, opts.molecules, params, &summary,
-                                                  &fine);
+                                                  &fine, density_ptr);
         det = detect_sections(grid, &fine, params);
         plan_grid = chunk_grid_from_detection(det.grid, det);
     }
     TissueSections out;
+    if (density) {
+        const FineGrid counts = density->finish();
+        out.density_n = density_cell_molecules(counts, scale);
+        out.density_scale = scale;
+        out.density_exact = counts.level == 0;
+    }
     out.det = std::move(det);
     out.plan_grid = std::move(plan_grid);
     out.summary = summary;
@@ -365,16 +381,28 @@ int cmd_run(
     const bool composition_k_auto = opts.plotting.gene_composition_neighborhood <= 0;
     // Resolve the plotting options and their checks before the chunk plan and
     // the store (the params dump records the resolved values), with the
-    // one-chunk section's error wording for an invalid value.
+    // one-chunk section's error wording for an invalid value. With -m auto
+    // they follow the estimate, made by prepare_chunks once the scale is known.
     set_stage("loading data");
-    fill_and_check_plotting_options(opts.plotting, opts.molecules.min_molecules_per_cell,
-                                    sections.n_genes);
-    save_params_toml(opts, cli_cmd, out_paths.params_dump);
+    const bool m_auto = is_auto_min_molecules(opts.molecules.min_molecules_per_cell);
+    if (!m_auto) {
+        fill_and_check_plotting_options(opts.plotting, opts.molecules.min_molecules_per_cell,
+                                        sections.n_genes);
+        save_params_toml(opts, cli_cmd, out_paths.params_dump);
+    } else {
+        check_plotting_options(opts.plotting);
+    }
 
     set_stage("planning the chunks");
     ChunkPreparation chunk_work = prepare_chunks(sections, coordinates, opts,
                                                  /*need_tables=*/true, args.plot);
     chunk_work.auto_composition_neighborhood = composition_k_auto;
+    if (m_auto) {
+        fill_and_check_plotting_options(opts.plotting, opts.molecules.min_molecules_per_cell,
+                                        sections.n_genes);
+        save_params_toml(opts, cli_cmd, out_paths.params_dump,
+                         min_molecules_dump_comments(chunk_work.m_estimate));
+    }
     if (opts.sections.independent) {
         write_planned_sections(sections, chunk_work.prediction, args.output);
     }
@@ -403,8 +431,14 @@ int dry_run(
     // The tissue sections and the dataset summary, in one pass over the input.
     TissueSections tissue = detect_tissue(coordinates, opts);
     const DatasetSummary& summary = tissue.summary;
-    fill_and_check_plotting_options(opts.plotting, opts.molecules.min_molecules_per_cell,
-                                    summary.n_genes);
+    // With -m auto the plotting options follow the estimate (prepare_chunks).
+    const bool m_auto = is_auto_min_molecules(opts.molecules.min_molecules_per_cell);
+    if (!m_auto) {
+        fill_and_check_plotting_options(opts.plotting, opts.molecules.min_molecules_per_cell,
+                                        summary.n_genes);
+    } else {
+        check_plotting_options(opts.plotting);
+    }
     const int n_dims = summary.has_z ? 3 : 2;
     const MemoryBudget budget = query_memory_budget();
     std::cout << "Dry run: estimating resources, no segmentation is performed.\n\n";
@@ -440,6 +474,15 @@ int dry_run(
     try {
         const ChunkPreparation chunks = prepare_chunks(
             tissue, coordinates, opts, /*need_tables=*/false, args.plot);
+        if (m_auto) {
+            fill_and_check_plotting_options(opts.plotting, opts.molecules.min_molecules_per_cell,
+                                            summary.n_genes);
+            std::cout << "-m auto: " << min_molecules_summary(chunks.m_estimate) << ".\n";
+            for (const auto& w : chunks.m_estimate.warnings) spdlog::warn("-m auto: {}", w);
+            std::cout << "\n";
+        } else {
+            warn_about_min_molecules(opts.molecules.min_molecules_per_cell, chunks.m_estimate);
+        }
         const std::vector<std::string> plan_lines = chunk_plan_lines(chunks.plan);
         if (opts.sections.independent) {
             const SectionPeaks peaks = peaks_from_prediction(sections, chunks.prediction);

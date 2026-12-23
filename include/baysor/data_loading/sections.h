@@ -246,10 +246,13 @@ SectionDetection single_section_detection(const DensityGrid& grid);
 /// molecules `load_molecules` keeps (row filters, gene exclusion patterns and
 /// --min-molecules-per-gene) and, in the same pass, the dataset summary that
 /// `summarize_dataset` gives. With `fine` non-null, the same pass also fills the
-/// mask's fine grid. The grid is the chunk plan's mass grid too.
+/// mask's fine grid. The grid is the chunk plan's mass grid too. With `density`
+/// non-null, the same kept molecules are also added to that counter (the
+/// density of the `-m auto` estimate, data_loading/min_molecules.h).
 DensityGrid scan_density_grid(const std::string& path, const MoleculeInputOptions& opts,
                               const SectionParams& params, DatasetSummary* summary = nullptr,
-                              FineGrid* fine = nullptr);
+                              FineGrid* fine = nullptr,
+                              CountGridBuilder<std::uint32_t>* density = nullptr);
 
 
 /// Base bin index floor(v / base_bin), clamped to +-2^30 (also maps NaN to

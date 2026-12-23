@@ -229,18 +229,19 @@ void fill_and_check_molecule_input_options(MoleculeInputOptions& opts) {
         !std::isfinite(opts.z_coordinate_scale) || opts.z_coordinate_scale <= 0.0) {
         throw std::runtime_error("coordinate_scale and z_coordinate_scale must be finite and positive");
     }
-    if (opts.min_molecules_per_cell <= 0) {
+    if (opts.min_molecules_per_cell <= 0 && !is_auto_min_molecules(opts.min_molecules_per_cell)) {
         throw std::runtime_error(
-            "'min_molecules_per_cell' must be positive. Set it with -m / "
-            "--min-molecules-per-cell on the command line or the config key "
-            "'min_molecules_per_cell' under [molecules] (alias [data]).");
+            "'min_molecules_per_cell' must be positive or \"auto\" (the default, estimated "
+            "from the data). Set it with -m / --min-molecules-per-cell on the command line or "
+            "the config key 'min_molecules_per_cell' under [molecules] (alias [data]).");
     }
     if (opts.confidence_nn_id < 0) {
         throw std::runtime_error(
             "'confidence_nn_id' must not be negative. Set it with the config key "
             "'confidence_nn_id' under [molecules] (alias [data]).");
     }
-    if (opts.confidence_nn_id == 0) {
+    // -m auto: filled from the estimate (apply_min_molecules).
+    if (opts.confidence_nn_id == 0 && !is_auto_min_molecules(opts.min_molecules_per_cell)) {
         opts.confidence_nn_id = default_param_value("confidence_nn_id",
                                                      opts.min_molecules_per_cell);
     }
@@ -254,7 +255,9 @@ void fill_and_check_prior_input_options(PriorInputOptions& opts, int min_molecul
         opts.path.empty()) {
         throw std::runtime_error("Prior image/boundary input requires a non-empty path");
     }
-    if (opts.type != PriorInputType::None && opts.min_molecules_per_segment == 0) {
+    // -m auto: filled from the estimate (apply_min_molecules).
+    if (opts.type != PriorInputType::None && opts.min_molecules_per_segment == 0 &&
+        !is_auto_min_molecules(min_molecules_per_cell)) {
         opts.min_molecules_per_segment = default_param_value(
             "min_molecules_per_segment", min_molecules_per_cell);
     }
@@ -277,6 +280,10 @@ void fill_and_check_plotting_options(PlottingOptions& opts, int min_molecules_pe
             "composition_neighborhood", min_molecules_per_cell, -1, n_genes
         );
     }
+    check_plotting_options(opts);
+}
+
+void check_plotting_options(const PlottingOptions& opts) {
     check_ncv_method(opts.ncv_method);
     if (opts.max_z_slices < 1) {
         throw std::runtime_error("max_z_slices must be at least 1");
@@ -594,8 +601,18 @@ RunOptions load_config(const std::string& path, const RunOptions& base) {
         opts.molecules.min_molecules_per_gene = toml_get_int(
             sec, "min_molecules_per_gene", opts.molecules.min_molecules_per_gene);
         opts.molecules.exclude_genes = toml_get(sec, "exclude_genes", opts.molecules.exclude_genes);
-        opts.molecules.min_molecules_per_cell = toml_get_int(
-            sec, "min_molecules_per_cell", opts.molecules.min_molecules_per_cell);
+        // A positive integer or "auto"; 0 is "auto" too (the config's "0: the
+        // default" convention, as in earlier example configs). Negative numbers
+        // are refused by fill_and_check_molecule_input_options.
+        if (const TomlValue* m = sec.find("min_molecules_per_cell"); m != nullptr) {
+            if (to_lower(m->raw) == "auto") {
+                opts.molecules.min_molecules_per_cell = kMinMoleculesAuto;
+            } else {
+                const int value = toml_get_int(sec, "min_molecules_per_cell", 0);
+                opts.molecules.min_molecules_per_cell =
+                    value > 0 ? value : (value == 0 ? kMinMoleculesAuto : 0);
+            }
+        }
         opts.molecules.confidence_nn_id = toml_get_int(
             sec, "confidence_nn_id", opts.molecules.confidence_nn_id);
         opts.molecules.min_qv = toml_get_double(sec, "min_qv", opts.molecules.min_qv);
@@ -771,7 +788,8 @@ std::string format_bound(double value) {
 
 } // anonymous namespace
 
-std::string params_toml_string(const RunOptions& opts, const std::string& cli_cmd) {
+std::string params_toml_string(const RunOptions& opts, const std::string& cli_cmd,
+                               const std::vector<std::string>& min_molecules_comments) {
     std::ostringstream f;
 
     f << "# CLI params: `" << cli_cmd << "`\n";
@@ -786,7 +804,12 @@ std::string params_toml_string(const RunOptions& opts, const std::string& cli_cm
     f << "force_2d = " << (opts.molecules.force_2d ? "true" : "false") << "\n";
     f << "min_molecules_per_gene = " << opts.molecules.min_molecules_per_gene << "\n";
     f << "exclude_genes = \"" << opts.molecules.exclude_genes << "\"\n";
-    f << "min_molecules_per_cell = " << opts.molecules.min_molecules_per_cell << "\n";
+    for (const auto& line : min_molecules_comments) f << "# " << line << "\n";
+    if (is_auto_min_molecules(opts.molecules.min_molecules_per_cell)) {
+        f << "min_molecules_per_cell = \"auto\"\n";
+    } else {
+        f << "min_molecules_per_cell = " << opts.molecules.min_molecules_per_cell << "\n";
+    }
     f << "confidence_nn_id = " << opts.molecules.confidence_nn_id << "\n";
     f << "min_qv = " << opts.molecules.min_qv << "\n";
     f << "x_min = " << format_bound(opts.molecules.x_min) << "\n";
@@ -881,8 +904,9 @@ bool section_options_are_default(const SectionOptions& opts) {
 }
 
 void save_params_toml(const RunOptions& opts, const std::string& cli_cmd,
-                      const std::string& path) {
-    write_text_file_atomically(path, params_toml_string(opts, cli_cmd));
+                      const std::string& path,
+                      const std::vector<std::string>& min_molecules_comments) {
+    write_text_file_atomically(path, params_toml_string(opts, cli_cmd, min_molecules_comments));
 }
 
 } // namespace baysor

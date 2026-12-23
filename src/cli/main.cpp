@@ -6,6 +6,7 @@
 
 #include "baysor/utils/options.h"
 #include "baysor/data_loading/crop.h"
+#include "baysor/data_loading/min_molecules.h"
 #include "baysor/data_loading/data.h"
 #include "baysor/data_loading/atera.h"
 #include "baysor/data_loading/prior_segmentation.h"
@@ -54,6 +55,30 @@ using namespace baysor;
 // the O(G^2) embedding and the unreadable SVG are skipped in preview.
 constexpr int kGeneStructureScatterMaxGenes = 2000;
 
+/// -m of `preview` and `segfree`: the estimate of the loaded molecules (the
+/// density method of a run without a prior, min_molecules.h) at the scale of
+/// -s / [segmentation] scale. -m auto needs the scale; an explicit -m is kept
+/// and only compared with the estimate when the scale is given.
+MinMoleculesEstimate resolve_min_molecules_of_data(const MoleculeData& data, RunOptions& opts,
+                                                   const char* command) {
+    const bool automatic = is_auto_min_molecules(opts.molecules.min_molecules_per_cell);
+    MinMoleculesEstimate estimate;
+    if (opts.segmentation.scale > 0) {
+        estimate = estimate_min_molecules_of_points(data.x, data.y, opts.segmentation.scale);
+        estimate.automatic = automatic;
+    }
+    if (automatic) {
+        if (!estimate.computed) {
+            throw std::runtime_error(std::string("-m auto (the default) estimates "
+                "min_molecules_per_cell from the scale: pass -s/--scale (the cell radius) to `") +
+                command + "`, or set -m explicitly.");
+        }
+        apply_min_molecules(opts, estimate);
+    }
+    log_min_molecules(estimate, opts.molecules.min_molecules_per_cell);
+    return estimate;
+}
+
 int cmd_preview(
     const std::string& coordinates,
     RunOptions& opts,
@@ -72,6 +97,7 @@ int cmd_preview(
     auto data = load_molecules(coordinates, opts.molecules);
     spdlog::info("Loaded {} transcripts, {} genes.", data.n_molecules(), data.n_genes());
 
+    const MinMoleculesEstimate m_estimate = resolve_min_molecules_of_data(data, opts, "preview");
     fill_and_check_plotting_options(opts.plotting, opts.molecules.min_molecules_per_cell, data.n_genes());
 
     // Confidence estimation — done once; the graph, the colours and the gene
@@ -164,6 +190,7 @@ int cmd_preview(
     ri.input_path = coordinates;
     ri.command = cli_cmd;
     ri.min_molecules_per_cell = opts.molecules.min_molecules_per_cell;
+    if (m_estimate.computed && m_estimate.automatic) ri.m_estimate = &m_estimate;
     ri.stains = stain_specs;
     const std::string html = generate_report(ri);
 
@@ -257,6 +284,7 @@ int cmd_segfree(
     auto data = load_molecules(coordinates, opts.molecules);
     spdlog::info("Loaded {} transcripts, {} genes.", data.n_molecules(), data.n_genes());
 
+    resolve_min_molecules_of_data(data, opts, "segfree");
     if (k_neighbors <= 0) {
         k_neighbors = default_param_value(
             "composition_neighborhood", opts.molecules.min_molecules_per_cell, -1, data.n_genes());
@@ -485,8 +513,14 @@ void add_molecule_input_options(CLI::App* sub, CliArgs& args, RunOptions& opts, 
         "Name of gene column (default: gene)");
     sub->add_option("--qv-column", opts.molecules.qv_col,
         "Name of quality-value column used by --min-qv (default: qv)");
-    sub->add_option("-m,--min-molecules-per-cell", opts.molecules.min_molecules_per_cell,
-        "Minimal number of molecules for a cell to be considered as real");
+    sub->add_option_function<std::string>("-m,--min-molecules-per-cell",
+        [&opts](const std::string& v) {
+            opts.molecules.min_molecules_per_cell = parse_min_molecules_spec(v);
+        },
+        "Minimal number of molecules for a cell to be considered as real: a number, or "
+        "'auto' (default) to estimate it from the data and the scale")
+        ->type_name("N|auto")
+        ->check(checked_value([](const std::string& v) { parse_min_molecules_spec(v); }));
     sub->add_option("--min-qv", opts.molecules.min_qv,
         "Drop molecules with qv below this threshold during input loading");
     sub->add_option("--x-min", opts.molecules.x_min,
@@ -637,6 +671,8 @@ void register_subcommands(CLI::App& app, CliArgs& args, RunOptions& opts, bool h
         ->required(!has_platform);
     add_platform_options(opts_preview, args, false);
     add_molecule_input_options(opts_preview, args, opts, &args.prev_crop, /*crop_to_dump=*/false);
+    opts_preview->add_option("-s,--scale", opts.segmentation.scale,
+        "Approximate cell radius; used only to estimate -m (-m auto, the default)");
     opts_preview->add_option("-o,--output", args.prev_output,
         "Output HTML file (default: preview.html)");
     add_ncv_method_option(opts_preview, opts);
@@ -652,6 +688,8 @@ void register_subcommands(CLI::App& app, CliArgs& args, RunOptions& opts, bool h
         ->required(!has_platform);
     add_platform_options(opts_segfree, args, false);
     add_molecule_input_options(opts_segfree, args, opts, /*crop=*/nullptr, /*crop_to_dump=*/false);
+    opts_segfree->add_option("-s,--scale", opts.segmentation.scale,
+        "Approximate cell radius; used only to estimate -m (-m auto, the default)");
     opts_segfree->add_option("-k,--k-neighbors", args.sf_k_neighbors,
         "Number of neighbors for segmentation-free pseudo-cells (default: inferred)");
     opts_segfree->add_option("-o,--output", args.sf_output,

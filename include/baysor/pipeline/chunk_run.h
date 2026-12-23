@@ -8,6 +8,7 @@
 
 #include "baysor/cli/run_driver.h"
 #include "baysor/chunked/chunks.h"
+#include "baysor/data_loading/min_molecules.h"
 #include "baysor/reporting/output.h"
 #include "baysor/utils/options.h"
 
@@ -43,6 +44,9 @@ struct ChunkPreparation {
     /// while each section's fit keeps the per-section default (its own gene
     /// panel), so a multi-section run's data stays as before.
     bool auto_composition_neighborhood = false;
+    /// The -m estimate of the run (min_molecules.h); with `-m auto` its value
+    /// is the run's -m.
+    MinMoleculesEstimate m_estimate;
 };
 
 /// Plan the chunks of every section of the dataset: a section at or below the core
@@ -52,12 +56,19 @@ struct ChunkPreparation {
 /// streaming passes over the input. For --dry-run the tables are read only
 /// when the scale cannot be resolved from the options. Throws when the halo
 /// cannot be built (no scale, unsupported prior) or a pass fails.
+/// Computes the -m estimate once the scale is known (`m_estimate`); with
+/// `-m auto` it sets -m and the values derived from it in `opts`
+/// (apply_min_molecules) before the plan.
 ChunkPreparation prepare_chunks(
     const TissueSections& tissue,
     const std::string& coordinates,
-    const RunOptions& opts,
+    RunOptions& opts,
     bool need_tables,
     bool plot = false);
+
+/// The comment lines of the parameter dump for a `-m auto` estimate (none for
+/// an explicit -m).
+std::vector<std::string> min_molecules_dump_comments(const MinMoleculesEstimate& estimate);
 
 /// Write the store of a prepared plan (with `reuse`, a resumed run, keep the
 /// store of the earlier attempt when it was written for the same input, options

@@ -49,6 +49,13 @@ struct TissueSections {
     DatasetSummary summary;
     int n_dims = 2;
     int n_genes = 0;
+    /// The density input of the -m estimate (min_molecules.h), counted in the
+    /// same pass when the scale was known before it: molecules per disc of
+    /// radius `density_scale`; < 0 otherwise (the estimate then reads the
+    /// coarse grid `det.grid`).
+    double density_n = -1.0;
+    double density_scale = 0.0;
+    bool density_exact = false;
 };
 
 /// Find the tissue sections of the input and the dataset summary from one

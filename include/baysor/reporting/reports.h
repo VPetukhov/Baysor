@@ -14,6 +14,7 @@
 // molecules. See the Reports page.
 
 #include "baysor/data_loading/data.h"
+#include "baysor/data_loading/min_molecules.h"
 #include "baysor/processing/bmm_algorithm/molecule_clustering.h"
 #include "baysor/processing/bmm_algorithm/tracing.h"
 #include "baysor/processing/data_processing/boundary_estimation.h"
@@ -130,6 +131,9 @@ struct ReportInputs {
     double scale = 0.0;
     std::string scale_std;
     int min_molecules_per_cell = 0;
+    /// The -m auto estimate (null for an explicit -m): a Summary row and its
+    /// warnings.
+    const MinMoleculesEstimate* m_estimate = nullptr;
     const QcFlagSummary* qc_flags = nullptr;         ///< counts of the qc_flags column
 
     std::vector<StainImageSpec> stains;

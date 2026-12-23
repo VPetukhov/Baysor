@@ -1662,32 +1662,27 @@ TEST(PriorInput, BoundaryLabelIdsAreExactAndNumberedDensely) {
 }
 
 
-// DATA3-3: the density half of warn_about_scale reads the z extent of 3D data.
-TEST(DatasetChecks, ScaleDensityCheckUsesTheZExtent) {
+// DATA3-3, replaced by -m auto: the scale/parameter check no longer reads the
+// molecule density of the bounding box (2D area or 3D volume); it compares an
+// explicit -m with 0.25 N of the run's estimate (x and y only, also for 3D
+// data), and the scale/unit check stays as it was.
+TEST(DatasetChecks, ScaleChecksUseTheEstimateAndTheSignalDistance) {
     auto sink = std::make_shared<baysor_test::CapturingSink>();
     baysor_test::LoggerGuard guard(sink);
-    baysor::MoleculeExtent extent;
-    extent.is_3d = true;
-    extent.dx = 100.0;
-    extent.dy = 100.0;
-    extent.dz = 100.0;
-    // 1000 molecules in 10^6 units^3 with scale 10: about 4.2 molecules per cell,
-    // below half of -m 50.
-    baysor::warn_about_scale(/*scale=*/10.0, /*median_signal_nn=*/10.0, /*n_molecules=*/1000,
-                             extent, /*min_molecules_per_cell=*/50);
+    // 1000 molecules per disc of radius 10: 0.25 N = 250, far above -m 50.
+    const auto estimate = baysor::estimate_min_molecules(10.0, 1000.0, true, false, {});
+    baysor::warn_about_min_molecules(/*min_molecules_per_cell=*/50, estimate);
     EXPECT_NE(sink->data().find("Scale/parameter check"), std::string::npos) << sink->data();
     EXPECT_NE(sink->data().find("molecules per cell"), std::string::npos) << sink->data();
     sink->clear();
-    // Without a z extent the 3D density is unknown and the check stays silent.
-    extent.dz = 0.0;
-    baysor::warn_about_scale(10.0, 10.0, 1000, extent, 50);
+    // Within a factor of 3 of the estimate the check stays silent.
+    baysor::warn_about_min_molecules(100, estimate);
     EXPECT_EQ(sink->data().find("Scale/parameter check"), std::string::npos) << sink->data();
-    // 2D uses the area.
-    extent.is_3d = false;
-    extent.dx = 20.0;
-    extent.dy = 20.0;
-    baysor::warn_about_scale(20.0, 20.0, 1000, extent, 50);
-    EXPECT_NE(sink->data().find("Scale/parameter check"), std::string::npos) << sink->data();
+    // The scale/unit check: the scale against the signal nearest-neighbour distance.
+    baysor::warn_about_scale(/*scale=*/10.0, /*median_signal_nn=*/10.0);
+    EXPECT_EQ(sink->data().find("Scale/unit check"), std::string::npos) << sink->data();
+    baysor::warn_about_scale(100.0, 2.0);
+    EXPECT_NE(sink->data().find("Scale/unit check"), std::string::npos) << sink->data();
 }
 
 }  // namespace

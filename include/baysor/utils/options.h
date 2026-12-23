@@ -26,6 +26,15 @@ enum class ClusterMethod {
     Leiden
 };
 
+/// `min_molecules_per_cell` of `-m auto` (the default): the run estimates -m
+/// from the data once the scale is known (data_loading/min_molecules.h). Any
+/// positive value is an explicit -m.
+inline constexpr int kMinMoleculesAuto = -1;
+
+inline bool is_auto_min_molecules(int min_molecules_per_cell) {
+    return min_molecules_per_cell == kMinMoleculesAuto;
+}
+
 struct MoleculeInputOptions {
     std::string x_col = "x";
     std::string y_col = "y";
@@ -35,7 +44,7 @@ struct MoleculeInputOptions {
     bool force_2d = false;
     int min_molecules_per_gene = 1;
     std::string exclude_genes;       // comma-separated, supports regex (e.g. "Blank*,MALAT1")
-    int min_molecules_per_cell = 0;
+    int min_molecules_per_cell = kMinMoleculesAuto;  ///< -m; kMinMoleculesAuto = "auto"
     int confidence_nn_id = 0;
     double min_qv = -1.0;
     double x_min = -std::numeric_limits<double>::infinity();
@@ -182,7 +191,9 @@ inline constexpr int kNcvMaxAutoNeighbors = 400;
 int default_param_value(const std::string& param, int min_molecules_per_cell,
                         std::int64_t n_molecules = -1, int n_genes = -1);
 
-/// Fill in zero-valued derived options from min_molecules_per_cell
+/// Fill in zero-valued derived options from min_molecules_per_cell. With
+/// `-m auto` the derived values stay unset until the estimate
+/// (apply_min_molecules in data_loading/min_molecules.h) fills them.
 void fill_and_check_molecule_input_options(MoleculeInputOptions& opts);
 void fill_and_check_prior_input_options(PriorInputOptions& opts, int min_molecules_per_cell);
 
@@ -196,19 +207,29 @@ void check_ncv_method(const std::string& method);
 void fill_and_check_plotting_options(PlottingOptions& opts, int min_molecules_per_cell,
                                      int n_genes = -1);
 
+/// The checks of fill_and_check_plotting_options alone (ncv_method,
+/// max_z_slices, polygon_style): `-m auto` runs them before its estimate and
+/// fills the defaults after it.
+void check_plotting_options(const PlottingOptions& opts);
+
 /// Load RunOptions from a TOML file, starting from `base` (keys missing from
 /// the file keep the values of `base`; platform presets pass their own, see
 /// platform.h). Unknown sections and keys are an error (with a did-you-mean
 /// suggestion).
 RunOptions load_config(const std::string& path, const RunOptions& base = {});
 
-/// The TOML dump of RunOptions written by save_params_toml.
-std::string params_toml_string(const RunOptions& opts, const std::string& cli_cmd);
+/// The TOML dump of RunOptions written by save_params_toml. `-m auto` before
+/// the estimate is written as `min_molecules_per_cell = "auto"`;
+/// `min_molecules_comments` (the estimate of `-m auto`, see min_molecules.h)
+/// are written as comment lines above the key.
+std::string params_toml_string(const RunOptions& opts, const std::string& cli_cmd,
+                               const std::vector<std::string>& min_molecules_comments = {});
 
 /// Serialize RunOptions to a TOML dump file (like Julia's segmentation_params.dump.toml).
 /// cli_cmd is the full CLI invocation string recorded as a comment.
 void save_params_toml(const RunOptions& opts, const std::string& cli_cmd,
-                      const std::string& path);
+                      const std::string& path,
+                      const std::vector<std::string>& min_molecules_comments = {});
 
 /// The `[section]` and `key = value` lines of a flat TOML file or of a
 /// parameter dump, as "section.key" -> raw value (a key before any section

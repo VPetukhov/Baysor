@@ -73,8 +73,7 @@ bool check_prior_coverage(const PriorFigures& figures, double scale, bool ignore
     return true;
 }
 
-void warn_about_scale(double scale, double median_signal_nn, std::int64_t n_molecules,
-                      const MoleculeExtent& extent, int min_molecules_per_cell) {
+void warn_about_scale(double scale, double median_signal_nn) {
     if (median_signal_nn > 0 && scale > 0) {
         const double ratio = scale / median_signal_nn;
         if (ratio < 0.3 || ratio > 30.0) {
@@ -86,29 +85,24 @@ void warn_about_scale(double scale, double median_signal_nn, std::int64_t n_mole
                 scale, ratio, median_signal_nn);
         }
     }
+}
 
-    if (scale <= 0 || extent.dx <= 0 || extent.dy <= 0) return;
-    double cell_volume = 0.0, bbox_volume = 0.0;
-    if (extent.is_3d) {
-        if (extent.dz <= 0) return;  // no z extent: the density is unknown
-        cell_volume = (4.0 / 3.0) * kPi * scale * scale * scale;
-        bbox_volume = extent.dx * extent.dy * extent.dz;
-    } else {
-        cell_volume = kPi * scale * scale;
-        bbox_volume = extent.dx * extent.dy;
-    }
-    if (bbox_volume <= 0) return;
-    const double expected = static_cast<double>(n_molecules) * cell_volume / bbox_volume;
-    const double m = static_cast<double>(min_molecules_per_cell);
-    if (expected < 0.5 * m || expected > 20.0 * m) {
-        spdlog::warn(
-            "Scale/parameter check: scale={:.4g} and the molecule density imply about "
-            "{:.4g} molecules per cell, while -m is {}. {}",
-            scale, expected, min_molecules_per_cell,
-            expected < 0.5 * m
-                ? "Cells will often fall below -m; the scale may be too small."
-                : "The scale may be too large (cells merge) or -m too low.");
-    }
+void warn_about_min_molecules(int min_molecules_per_cell, const MinMoleculesEstimate& estimate) {
+    if (!estimate.computed || estimate.automatic || min_molecules_per_cell <= 0) return;
+    const double expected = kMinMoleculesFactor * estimate.n;
+    if (!(expected > 0)) return;
+    const double ratio = static_cast<double>(min_molecules_per_cell) / expected;
+    if (ratio <= kMinMoleculesDisagreement && ratio >= 1.0 / kMinMoleculesDisagreement) return;
+    spdlog::warn(
+        "Scale/parameter check: -m {} is {:.3g}x the {:g} x N = {:.1f} the data suggest (N = "
+        "{:.1f} molecules per cell of radius {:.4g}, method {}). {}",
+        min_molecules_per_cell, ratio, kMinMoleculesFactor, expected, estimate.n, estimate.scale,
+        estimate.method,
+        ratio > 1.0
+            ? "Many real cells may fall below -m (they stay in the output as small cells) and "
+              "the run starts with few cells; check -m and the scale, or use -m auto."
+            : "The run starts with many cells and keeps many small fragments; check -m and the "
+              "scale, or use -m auto.");
 }
 
 } // namespace baysor

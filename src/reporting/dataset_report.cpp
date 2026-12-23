@@ -374,6 +374,9 @@ void dataset_summary_rows(const Context& c, const DatasetStats& st,
                                                          "% of molecules; confidence < 0.01: " +
                                                          fmt("%.1f", 100.0 * n_min_noise /
                                                                           static_cast<double>(std::max<std::int64_t>(1, n))) + "%"});
+    if (c.in.m_estimate != nullptr) {
+        rows.push_back({"Minimal molecules per cell (-m auto)", esc(min_molecules_summary(*c.in.m_estimate))});
+    }
     if (c.has_assignment) {
         const int m = std::max(1, c.in.min_molecules_per_cell);
         int n_cells = 0;
@@ -882,6 +885,11 @@ ReportSections dataset_report_sections(Context& c, const std::vector<Inset>& ins
     ReportSections out;
     const DatasetStats st = dataset_statistics(c);
     out.warnings = dataset_warnings(c, st);
+    if (c.in.m_estimate != nullptr) {
+        for (const auto& w : c.in.m_estimate->warnings) {
+            out.warnings.push_back({1, "-m auto: " + esc(w)});
+        }
+    }
     dataset_summary_rows(c, st, out.rows);
     out.overview = overview_section(c, insets);
     out.artifacts = artifacts_section(c, st);

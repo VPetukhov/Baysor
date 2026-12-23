@@ -164,6 +164,8 @@ struct ChunkedReportInputs {
     std::vector<StainImageSpec> stains;
     double scale = -1.0;
     int min_molecules_per_cell = 3;
+    /// The -m auto estimate (null for an explicit -m): the Summary states it.
+    const MinMoleculesEstimate* m_estimate = nullptr;
     int confidence_nn_id = 0;
     std::int64_t memory_limit = 0;
     /// The run's true process peak (the report states it; 0 = unknown).

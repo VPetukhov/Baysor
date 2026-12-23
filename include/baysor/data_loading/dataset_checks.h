@@ -6,6 +6,7 @@
 // pass and its per-section noise fits, so that every path warns about the same
 // mistakes.
 
+#include "baysor/data_loading/min_molecules.h"
 #include "baysor/utils/options.h"
 
 #include <cstdint>
@@ -56,19 +57,13 @@ void log_prior_diagnostics(PriorInputType type, const PriorFigures& figures,
 /// `ignore_input_errors`.
 bool check_prior_coverage(const PriorFigures& figures, double scale, bool ignore_input_errors);
 
-/// The extent of a run's molecules, the box the scale/parameter check reads.
-/// An empty dimension skips that check.
-struct MoleculeExtent {
-    double dx = 0;
-    double dy = 0;
-    double dz = 0;  ///< 0 for 2D data and for a 3D run without an extent
-    bool is_3d = false;
-};
+/// The scale/unit warning of docs/run.md: the scale against the median signal
+/// nearest-neighbour distance.
+void warn_about_scale(double scale, double median_signal_nn);
 
-/// The scale/unit and scale/parameter warnings of docs/run.md: the scale
-/// against the median signal nearest-neighbour distance and against the
-/// molecule density implied by the extent.
-void warn_about_scale(double scale, double median_signal_nn, std::int64_t n_molecules,
-                      const MoleculeExtent& extent, int min_molecules_per_cell);
+/// The scale/parameter warning of docs/run.md: an explicit -m against
+/// 0.25 x N of the run's estimate (min_molecules.h), outside a factor of 3.
+/// Silent for -m auto (the run uses the estimate) and without an estimate.
+void warn_about_min_molecules(int min_molecules_per_cell, const MinMoleculesEstimate& estimate);
 
 } // namespace baysor

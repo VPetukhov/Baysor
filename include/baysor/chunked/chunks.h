@@ -812,6 +812,11 @@ struct ChunkTableResult {
     /// An image prior is a multi-label mask (its loader logs the overlap of
     /// the molecules with the prior).
     bool image_multi_label = false;
+    /// The prior segments with at least kMinMoleculesSegmentSize stored rows,
+    /// every section: their molecules and second moment (the -m estimate,
+    /// min_molecules.h). Filled when the scan reads the prior geometry or
+    /// estimates the scale.
+    std::vector<PriorSegmentMoments> segment_moments;
 };
 
 /// The options of a streaming pass over the input for the chunk tables/store.

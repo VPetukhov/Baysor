@@ -462,7 +462,8 @@ DensityGrid masked_grid(const DensityGrid& all_molecules, const FineGrid& fine,
 }
 
 DensityGrid scan_density_grid(const std::string& path, const MoleculeInputOptions& opts,
-                              const SectionParams& params, DatasetSummary* summary, FineGrid* fine) {
+                              const SectionParams& params, DatasetSummary* summary, FineGrid* fine,
+                              CountGridBuilder<std::uint32_t>* density) {
     DensityGridBuilder builder(params.base_bin, params.max_bins);
     std::optional<FineGridBuilder> fine_builder;
     // The fine grid's base cells divide the density grid's base cells.
@@ -490,6 +491,8 @@ DensityGrid scan_density_grid(const std::string& path, const MoleculeInputOption
         return fine_builder ? fine_builder->base_index(v) : builder.base_index(v);
     };
     std::vector<std::vector<std::pair<std::int64_t, std::int64_t>>> pending;
+    // The same held molecules by the cells of the density counter.
+    std::vector<std::vector<std::pair<std::int64_t, std::int64_t>>> density_pending;
     auto add_molecule = [&](std::int64_t i0, std::int64_t j0) {
         const std::int64_t ci = floor_div(i0, hold_div), cj = floor_div(j0, hold_div);
         builder.add_binned(ci, cj);
@@ -512,13 +515,23 @@ DensityGrid scan_density_grid(const std::string& path, const MoleculeInputOption
         if (count < min_count) {  // held back until the gene reaches the threshold
             if (id >= pending.size()) pending.resize(id + 1);
             pending[id].emplace_back(hold_index(row.x), hold_index(row.y));
+            if (density) {
+                if (id >= density_pending.size()) density_pending.resize(id + 1);
+                density_pending[id].emplace_back(density->base_index(row.x),
+                                                 density->base_index(row.y));
+            }
             return;
         }
         if (count == min_count && id < pending.size()) {
             for (const auto& [pi, pj] : pending[id]) add_molecule(pi, pj);
             std::vector<std::pair<std::int64_t, std::int64_t>>().swap(pending[id]);
+            if (density && id < density_pending.size()) {
+                for (const auto& [di, dj] : density_pending[id]) density->add_binned(di, dj);
+                std::vector<std::pair<std::int64_t, std::int64_t>>().swap(density_pending[id]);
+            }
         }
         add_molecule(hold_index(row.x), hold_index(row.y));
+        if (density) density->add(row.x, row.y);
     });
     // Too many invalid rows stop the run here, before any piece is planned
     // (the loader or the chunk store reports the few it drops).

@@ -2807,6 +2807,9 @@ struct CellBinCount {
 struct LabelSum {
     std::int64_t n = 0;      ///< stored rows of the label (kept genes)
     double gx = 0, gy = 0, gz = 0;  ///< coordinate sums of those rows
+    /// Running means and sums of squared deviations of x and y (Welford):
+    /// the segment's second moment for the -m estimate (min_molecules.h).
+    double mx = 0, my = 0, m2x = 0, m2y = 0;
     double geom_x_min = std::numeric_limits<double>::infinity();
     double geom_x_max = -std::numeric_limits<double>::infinity();
     double geom_y_min = std::numeric_limits<double>::infinity();
@@ -2819,6 +2822,12 @@ struct LabelSum {
     void note(double px, double py, double pz, std::int32_t bin) {
         ++n;
         gx += px; gy += py; gz += pz;
+        const double inv_n = 1.0 / static_cast<double>(n);
+        const double dx = px - mx, dy = py - my;
+        mx += dx * inv_n;
+        my += dy * inv_n;
+        m2x += dx * (px - mx);
+        m2y += dy * (py - my);
         geom_x_min = std::min(geom_x_min, px); geom_x_max = std::max(geom_x_max, px);
         geom_y_min = std::min(geom_y_min, py); geom_y_max = std::max(geom_y_max, py);
         if (bin < 0) return;
@@ -3456,6 +3465,17 @@ ChunkTableResult scan_chunk_tables(const ChunkScanSpec& spec) {
     }
 
     finish_prior_tables(spec, acc, need_prior_cells, want_scale, result);
+    // The second moments of the prior segments for the -m estimate.
+    if (want_scale || need_prior_cells) {
+        for (const SectionAcc& a : acc) {
+            for (const PriorLabel& label : a.labels) {
+                const LabelSum& sum = label.sum;
+                if (sum.n < kMinMoleculesSegmentSize) continue;
+                const double n = static_cast<double>(sum.n);
+                result.segment_moments.push_back(PriorSegmentMoments{n, (sum.m2x + sum.m2y) / n});
+            }
+        }
+    }
 
     result.input_has_z = false;
     for (const auto& a : acc) result.input_has_z = result.input_has_z || a.saw_z;

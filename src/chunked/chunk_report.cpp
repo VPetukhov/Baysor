@@ -1208,6 +1208,7 @@ ChunkedReport generate_chunked_report(const ChunkedReportInputs& inputs) {
                                 : (main_fit != nullptr ? main_fit->params.scale : 0.0);
     ri.scale_std = main_fit != nullptr ? main_fit->params.scale_std : "";
     ri.min_molecules_per_cell = inputs.min_molecules_per_cell;
+    ri.m_estimate = inputs.m_estimate;
     ri.qc_flags = &qc;
     ri.stains = inputs.stains;
     ri.molecule_weight = weight;
