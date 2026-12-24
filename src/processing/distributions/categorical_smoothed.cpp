@@ -1,7 +1,6 @@
 #include "baysor/processing/distributions/categorical_smoothed.h"
 #include <algorithm>
 #include <cmath>
-#include <stdexcept>
 
 namespace baysor {
 
@@ -21,104 +20,20 @@ struct SparseCountScratch {
 
 thread_local SparseCountScratch g_sparse_count_scratch;
 
-template <typename GeneAccessor, typename WeightAccessor>
-void rebuild_sparse_counts(
-    CategoricalSmoothed& params,
-    int n_points,
-    GeneAccessor gene_at,
-    WeightAccessor weight_at
-) {
-    auto& scratch = g_sparse_count_scratch;
-    scratch.ensure_size(params.total_genes);
-
-    params.gene_ids.clear();
-    params.counts.clear();
-    params.base_count = 0.0f;
-    params.sum_counts = 0.0;
-    params.n_genes = 0;
-
-    for (int i = 0; i < n_points; ++i) {
-        const int g = gene_at(i);
-        if (g < 0 || g >= params.total_genes) continue;
-
-        const float w = static_cast<float>(weight_at(i));
-        if (scratch.dense[g] < 1e-10f) scratch.touched.push_back(g);
-        scratch.dense[g] += w;
-        params.sum_counts += static_cast<double>(w);
-    }
-
-    std::sort(scratch.touched.begin(), scratch.touched.end());
-    params.gene_ids.reserve(scratch.touched.size());
-    params.counts.reserve(scratch.touched.size());
-
-    for (int g : scratch.touched) {
-        const float cnt = scratch.dense[g];
-        if (cnt >= 1e-10f) {
-            params.gene_ids.push_back(g);
-            params.counts.push_back(cnt);
-        }
-        scratch.dense[g] = 0.0f;
-    }
-    params.n_genes = static_cast<int>(params.gene_ids.size());
-}
-
 } // namespace
 
-CategoricalSmoothed::CategoricalSmoothed(int n_total_genes, double smooth)
-    : smooth(smooth), sum_counts(0.0), n_genes(0), total_genes(n_total_genes) {}
+CategoricalSmoothed::CategoricalSmoothed(int n_total_genes)
+    : sum_counts(0.0), n_genes(0), total_genes(n_total_genes) {}
 
 float CategoricalSmoothed::count_for_gene(int gene_id) const {
     if (gene_id < 0 || gene_id >= total_genes) return 0.0f;
 
-    float cnt = base_count;
+    float cnt = 0.0f;
     auto it = std::lower_bound(gene_ids.begin(), gene_ids.end(), gene_id);
     if (it != gene_ids.end() && *it == gene_id) {
         cnt += counts[static_cast<size_t>(it - gene_ids.begin())];
     }
     return cnt;
-}
-
-void CategoricalSmoothed::set_uniform_counts(float value) {
-    gene_ids.clear();
-    counts.clear();
-    base_count = value;
-    if (value > 0.0f) {
-        sum_counts = static_cast<double>(total_genes) * static_cast<double>(value);
-        n_genes = total_genes;
-    } else {
-        sum_counts = 0.0;
-        n_genes = 0;
-    }
-}
-
-void CategoricalSmoothed::set_dense_counts(const std::vector<float>& dense_counts) {
-    if (static_cast<int>(dense_counts.size()) != total_genes) {
-        throw std::runtime_error("CategoricalSmoothed::set_dense_counts size mismatch");
-    }
-
-    gene_ids.clear();
-    counts.clear();
-    base_count = 0.0f;
-    sum_counts = 0.0;
-    n_genes = 0;
-
-    for (int g = 0; g < total_genes; ++g) {
-        const float cnt = dense_counts[g];
-        if (cnt >= 1e-10f) {
-            gene_ids.push_back(g);
-            counts.push_back(cnt);
-            ++n_genes;
-            sum_counts += static_cast<double>(cnt);
-        }
-    }
-}
-
-std::vector<float> CategoricalSmoothed::dense_counts() const {
-    std::vector<float> dense(static_cast<size_t>(total_genes), base_count);
-    for (size_t i = 0; i < gene_ids.size(); ++i) {
-        dense[static_cast<size_t>(gene_ids[i])] += counts[i];
-    }
-    return dense;
 }
 
 double CategoricalSmoothed::pdf(int gene_id, bool use_smoothing) const {
@@ -135,34 +50,47 @@ double CategoricalSmoothed::pdf(int gene_id, bool use_smoothing) const {
         return cnt / sum_counts;
     }
 
-    // Laplace smoothing: only smooth up from 0 to `smooth`, don't add to already-nonzero
-    // Matches Julia: max(cnt, smooth) / (sum_counts + smooth)
-    return std::max(cnt, smooth) / (sum_counts + smooth);
+    // Laplace smoothing: only smooth up from 0 to kSmooth, don't add to already-nonzero
+    // Matches Julia: max(cnt, kSmooth) / (sum_counts + kSmooth)
+    return std::max(cnt, kSmooth) / (sum_counts + kSmooth);
 }
 
-void CategoricalSmoothed::maximize(const int* gene_ids, int n, const double* confidences) {
-    rebuild_sparse_counts(
-        *this, n,
-        [&](int i) { return gene_ids[i]; },
-        [&](int i) { return (confidences != nullptr) ? confidences[i] : 1.0; }
-    );
-}
+template<class IdxT>
+void CategoricalSmoothed::maximize_indexed(const std::vector<int>& genes, const IdxT* ids,
+                                           std::int64_t n) {
+    auto& scratch = g_sparse_count_scratch;
+    scratch.ensure_size(total_genes);
 
-void CategoricalSmoothed::maximize_indexed(const std::vector<int>& gene_ids, const int* ids, int n,
-                                           const std::vector<double>* confidences) {
-    rebuild_sparse_counts(
-        *this, n,
-        [&](int i) { return gene_ids[ids[i]]; },
-        [&](int i) { return (confidences != nullptr) ? (*confidences)[ids[i]] : 1.0; }
-    );
-}
-
-void CategoricalSmoothed::reset() {
     gene_ids.clear();
     counts.clear();
-    base_count = 0.0f;
     sum_counts = 0.0;
     n_genes = 0;
+
+    for (std::int64_t i = 0; i < n; ++i) {
+        const int g = genes[static_cast<std::size_t>(ids[i])];
+        if (g < 0 || g >= total_genes) continue;
+
+        if (scratch.dense[g] < 1e-10f) scratch.touched.push_back(g);
+        scratch.dense[g] += 1.0f;
+        sum_counts += 1.0;
+    }
+
+    std::sort(scratch.touched.begin(), scratch.touched.end());
+    gene_ids.reserve(scratch.touched.size());
+    counts.reserve(scratch.touched.size());
+
+    for (int g : scratch.touched) {
+        gene_ids.push_back(g);
+        counts.push_back(scratch.dense[g]);
+        scratch.dense[g] = 0.0f;
+    }
+    n_genes = static_cast<int>(gene_ids.size());
 }
+
+// Explicit instantiations of the molecule-ID-typed M-step
+template void CategoricalSmoothed::maximize_indexed<std::int32_t>(
+    const std::vector<int>&, const std::int32_t*, std::int64_t);
+template void CategoricalSmoothed::maximize_indexed<std::int64_t>(
+    const std::vector<int>&, const std::int64_t*, std::int64_t);
 
 } // namespace baysor

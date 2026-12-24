@@ -2,6 +2,9 @@
 
 // Experimental gene map (`baysor run --gene-map FILE`, config key `gene_map`).
 //
+// GeneView is the model's view of a gene table, used by the run for the gene
+// map and for the built-in gene filter (processing/data_processing/gene_filter.h).
+//
 // A gene map relabels genes for the segmentation model only: each original
 // gene becomes a metagene label or is hidden as NA (a missing gene). Molecules
 // are never removed by the map; every output keeps reporting the original
@@ -75,5 +78,43 @@ struct GeneMapSummary {
     int n_absent_map_genes = 0;         ///< map rows whose gene is not in the data
     std::int64_t n_na_molecules = 0;    ///< molecules without a segmentation label
 };
+
+/// The model's view of a gene table (the data's or a tissue section's): the
+/// model label of every original gene.
+struct GeneView {
+    /// Model gene id (1-based, 0 = NA) of every original gene id; [0] is 0.
+    /// Empty: the model sees the original genes.
+    std::vector<int> model_of_gene;
+    std::vector<std::string> model_genes;   ///< model id m -> model_genes[m - 1]
+
+    bool active() const { return !model_of_gene.empty(); }
+    /// Number of model labels of a table of `n_genes` original genes.
+    int n_model_genes(int n_genes) const {
+        return active() ? static_cast<int>(model_genes.size()) : n_genes;
+    }
+    /// The model id of an original gene id (0 = NA).
+    int model_id(int gene) const {
+        if (!active()) return gene;
+        return gene > 0 && gene < static_cast<int>(model_of_gene.size())
+                   ? model_of_gene[static_cast<std::size_t>(gene)] : 0;
+    }
+    /// Model ids of per-molecule original ids.
+    std::vector<int> apply(const std::vector<int>& genes) const {
+        std::vector<int> out(genes.size());
+        for (std::size_t i = 0; i < genes.size(); ++i) out[i] = model_id(genes[i]);
+        return out;
+    }
+};
+
+/// The view of a gene table under a map. `gene_counts` (molecules per gene,
+/// parallel to `gene_names`) fills `summary` when it is given.
+GeneView gene_map_view(const std::vector<std::string>& gene_names,
+                       const std::vector<std::int64_t>& gene_counts, const GeneMap& map,
+                       GeneMapSummary* summary = nullptr);
+
+/// The run-log lines of a map applied to `n_molecules` molecules: the summary
+/// and, when it hides every gene, the geometry-only warning.
+void log_gene_map_summary(const GeneMap& map, const GeneMapSummary& summary,
+                          std::int64_t n_molecules);
 
 } // namespace baysor

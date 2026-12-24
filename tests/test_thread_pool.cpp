@@ -2,6 +2,7 @@
 #include <gtest/gtest.h>
 
 #include "baysor/utils/thread_pool.h"
+#include "test_cov_helpers.h"
 
 #include <algorithm>
 #include <atomic>
@@ -15,6 +16,9 @@
 #include <tuple>
 #include <utility>
 #include <vector>
+#if defined(__linux__)
+#include <sched.h>
+#endif
 
 namespace {
 
@@ -23,12 +27,7 @@ using baysor::Scheduling;
 using Chunk = std::pair<std::int64_t, std::int64_t>;
 using ChunkFn = std::function<void(std::int64_t, std::int64_t, int)>;
 
-// Sets the global pool size for the lifetime of the guard.
-struct PoolSizeGuard {
-    explicit PoolSizeGuard(int n) { baysor::set_thread_pool_size(n); }
-    ~PoolSizeGuard() { baysor::set_thread_pool_size(old); }
-    int old = baysor::thread_pool_size();
-};
+using baysor_test::PoolSizeGuard;
 
 std::vector<int> range(int begin, int end) {
     std::vector<int> v(end - begin);
@@ -202,13 +201,10 @@ TEST(ThreadPool, ParallelReduceFoldsFixedBucketsInIndexOrder) {
                 return a;
             });
     };
-    {
-        PoolSizeGuard guard(1);
-        EXPECT_EQ(reduce(), (Chunks{{0, 10'000}}));
-    }
-    for (int n_threads : {2, 3, 8}) {
+    for (int n_threads : {1, 2, 3, 8}) {
         PoolSizeGuard guard(n_threads);
-        // 625 buckets of 16 capped at 64 buckets of ceil(10000 / 64) = 157.
+        // 625 buckets of 16 capped at 64 buckets of ceil(10000 / 64) = 157,
+        // the same buckets at every thread count.
         EXPECT_EQ(reduce(), fixed_chunks(0, 10'000, 157)) << "threads " << n_threads;
     }
 }
@@ -350,6 +346,28 @@ TEST(ThreadPoolRegion, ExceptionsCancelTheRegionAndPropagate) {
         EXPECT_EQ(count.load(), 64);
     }
 }
+
+#if defined(__linux__)
+TEST(ThreadPool, DefaultThreadCountFollowsCpuAffinity) {
+    cpu_set_t old_mask;
+    CPU_ZERO(&old_mask);
+    ASSERT_EQ(sched_getaffinity(0, sizeof(old_mask), &old_mask), 0);
+    int first_cpu = -1;
+    for (int cpu = 0; cpu < CPU_SETSIZE; ++cpu) {
+        if (CPU_ISSET(cpu, &old_mask)) { first_cpu = cpu; break; }
+    }
+    ASSERT_GE(first_cpu, 0);
+    struct Restore {
+        cpu_set_t old;
+        ~Restore() { sched_setaffinity(0, sizeof(old), &old); }
+    } restore{old_mask};
+    cpu_set_t one;
+    CPU_ZERO(&one);
+    CPU_SET(first_cpu, &one);
+    if (sched_setaffinity(0, sizeof(one), &one) != 0) GTEST_SKIP() << "cannot pin the test process";
+    EXPECT_EQ(baysor::default_thread_count(), 1);
+}
+#endif
 
 TEST(ThreadPoolRegion, ManyRegionsWithLongSerialSectionsDoNotDeadlock) {
     PoolSizeGuard guard(4);

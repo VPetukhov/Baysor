@@ -1,5 +1,9 @@
 #pragma once
 
+#include <cstdint>
+
+#include <functional>
+#include <map>
 #include <string>
 #include <stdexcept>
 #include <limits>
@@ -51,6 +55,15 @@ struct GeneFilterOptions {
     int seed = 0;                ///< per-cluster: first-pass clustering seed
 };
 
+/// `min_molecules_per_cell` of `-m auto` (the default): the run estimates -m
+/// from the data once the scale is known (data_loading/min_molecules.h). Any
+/// positive value is an explicit -m.
+inline constexpr int kMinMoleculesAuto = -1;
+
+inline bool is_auto_min_molecules(int min_molecules_per_cell) {
+    return min_molecules_per_cell == kMinMoleculesAuto;
+}
+
 struct MoleculeInputOptions {
     std::string x_col = "x";
     std::string y_col = "y";
@@ -60,7 +73,7 @@ struct MoleculeInputOptions {
     bool force_2d = false;
     int min_molecules_per_gene = 1;
     std::string exclude_genes;       // comma-separated, supports regex (e.g. "Blank*,MALAT1")
-    int min_molecules_per_cell = 0;
+    int min_molecules_per_cell = kMinMoleculesAuto;  ///< -m; kMinMoleculesAuto = "auto"
     int confidence_nn_id = 0;
     double min_qv = -1.0;
     double x_min = -std::numeric_limits<double>::infinity();
@@ -70,10 +83,11 @@ struct MoleculeInputOptions {
     double z_min = -std::numeric_limits<double>::infinity();
     double z_max =  std::numeric_limits<double>::infinity();
     /// Micrometres per input coordinate unit, applied to x and y on loading
-    /// (`--coordinate-scale`, config `coordinate_scale`; CosMx pixel exports).
-    /// Coordinate bounds (`--x-min`, ...) are in the scaled units.
+    /// (config `[molecules] coordinate_scale` only, no CLI flag; CosMx pixel
+    /// exports). Coordinate bounds (`--x-min`, ...) are in the scaled units.
     double coordinate_scale = 1.0;
-    /// Multiplier for z only (e.g. micrometres per vendor z-plane index).
+    /// Multiplier for z only (e.g. micrometres per vendor z-plane index);
+    /// config `[molecules] z_coordinate_scale` only, no CLI flag.
     double z_coordinate_scale = 1.0;
     /// Drop invalid input rows and continue instead of stopping when too many
     /// rows are broken (`--ignore-input-errors`, config `ignore_input_errors`).
@@ -117,8 +131,6 @@ struct SegmentationOptions {
     bool iters_auto = true;  ///< default: stop at a plateau of the loop (at most `iters`)
     int n_cells_init = 0;
     bool expected_counts = true;  ///< also write the expected-count matrix (layer `expected`)
-    std::string nuclei_genes;
-    std::string cyto_genes;
 };
 
 /// `--iters` / `[segmentation] iters`: a number of iterations, `auto` (stop at
@@ -132,67 +144,95 @@ ClusterMethod parse_cluster_method(const std::string& method);
 std::string cluster_method_to_string(ClusterMethod method);
 int default_cluster_count(ClusterMethod method);
 
+/// `[prior] type` and the params dump: "none", "column", "image", "boundary".
+const char* to_string(PriorInputType type);
+/// The type named by `name` (case-insensitive; empty and "none" are
+/// PriorInputType::None). Throws std::invalid_argument for any other name.
+PriorInputType parse_prior_type(const std::string& name);
+
 struct PlottingOptions {
     int gene_composition_neighborhood = 0;
-    int min_pixels_per_cell = 15;
-    int max_plot_size = 3000;
     int max_z_slices = 10;  ///< z-layers for 3D polygons; larger z-stacks are binned
-    std::string ncv_method = "ri";
+    std::string polygon_style = "compact";  ///< compact | strict cell polygons
+    /// NCV colours: "fast" (gene colours averaged over the molecule graph),
+    /// "full" (per-molecule NCVs and a molecule UMAP) or "no" (no colours;
+    /// `--skip-ncv-color`). See check_ncv_method().
+    std::string ncv_method = "fast";
     /// Stain images shown in the HTML reports: (name, TIFF path) pairs from
-    /// `--image NAME=PATH` or the [plotting.images] config section.
+    /// `--image NAME=PATH` (CLI only, no config section).
     std::vector<std::pair<std::string, std::string>> images;
     double image_pixel_size = 0.0;  ///< micrometres per image pixel (required with images)
     double image_origin_x = 0.0;    ///< x of the image corner (pixel (0, 0)), micrometres
     double image_origin_y = 0.0;    ///< y of the image corner, micrometres
 };
 
-/// Thresholds for the per-cell `qc_flags` output column. All flags are
-/// computed from statistics Baysor already produces, so they never change
-/// segmentation. `[qc]` in the config file overrides any of these.
-struct QcOptions {
-    /// `fragment_prior`: the cell's dominant prior label must supply at least
-    /// this share of the cell's molecules ...
-    double prior_dominant_frac = 0.5;
-    /// ... and the cell must hold less than this share of that label's
-    /// molecules.
-    double prior_split_share = 0.5;
-    /// `fragment_unstable`: avg_assignment_confidence below this value.
-    double unstable_confidence = 0.7;
-    /// `merged_prior`: two or more prior labels each supply at least this
-    /// share of the cell's molecules.
-    double prior_merge_frac = 0.2;
-    /// `admixed`: the second most frequent molecule cluster holds at least
-    /// this share of the cell's molecules ...
-    double admixed_cluster_frac = 0.3;
-    /// ... and at least this many molecules.
-    int admixed_min_molecules = 10;
-    /// Separator used to join flag names in the `qc_flags` column.
-    std::string separator = ";";
+/// Detection of disconnected tissue sections before loading (`[sections]` in
+/// the config; see data_loading/sections.h).
+struct SectionOptions {
+    bool independent = true;    ///< `--no-independent-sections` / `[sections] independent = false` turns it off
+    double gap = 150.0;    ///< `[sections] gap` (config only): tissue bins closer than this are one section
 };
 
-/// True when every `[qc]` option is still at its default value. The params
-/// dump only writes the `[qc]` section for non-default options so runs that do
-/// not configure QC keep byte-identical output.
-bool qc_options_are_default(const QcOptions& opts);
+/// True when every `[sections]` option is still at its default value (the
+/// params dump writes the section only otherwise).
+bool section_options_are_default(const SectionOptions& opts);
+
+/// Chunks of a tissue section that is larger than the molecule budget
+/// (`[chunks]` in the config; see chunked/chunks.h).
+struct ChunkOptions {
+    /// The primary control: the memory limit of one chunk in bytes
+    /// (`--memory-limit`, `[chunks] memory_limit`). The chunk row cap and the
+    /// core cap are derived from it; 6 GiB by default, a fixed plan that fits a
+    /// 16 GB machine with headroom.
+    std::int64_t memory_limit = std::int64_t{6} * 1024 * 1024 * 1024;
+    /// Molecules in a chunk core, the hard core cap; 0 = derived from
+    /// `memory_limit` (`chunk_core_cap()`). `[chunks] molecules` is a config
+    /// key only (no CLI flag); an explicit value overrides the derived core
+    /// cap, but never the memory limit's cap on core + halo.
+    std::int64_t molecules = 0;
+    /// Scratch directory of the store from `--chunk-scratch` (CLI only, no
+    /// config key); empty = <output>/chunks.
+    std::string scratch;
+    bool keep_scratch = false;        ///< `--keep-scratch`
+    /// Halo size h in coordinate units; <= 0 = 6 x scale. `[chunks] halo`, config only.
+    double halo = -1.0;
+};
 
 struct RunOptions {
     MoleculeInputOptions molecules;
     PriorInputOptions prior;
     SegmentationOptions segmentation;
     PlottingOptions plotting;
-    QcOptions qc;
+    SectionOptions sections;
+    ChunkOptions chunks;
     int threads = 0;  ///< thread-pool size; 0 = OMP_NUM_THREADS or physical cores
 };
+
+/// Parse a memory size: a plain number is GiB (e.g. "6"), and the suffixes
+/// B, K/KiB, M/MiB, G/GiB, T/TiB scale a decimal number (e.g. "6G", "512MiB").
+/// Throws std::invalid_argument on a malformed or non-positive value.
+std::int64_t parse_memory_size(const std::string& text, const std::string& option);
 
 /// Parse scale_std: "25%" relative to scale, or absolute number like "5.0"
 double parse_scale_std(const std::string& scale_std, double scale);
 
+/// Upper bound on the genes-driven part of the automatic NCV neighbourhood
+/// (`n_genes / 10`). Panels above 4,000 genes therefore default to k = 400;
+/// a larger `min_molecules_per_cell` still wins, and an explicit k is never
+/// capped.
+inline constexpr int kNcvMaxAutoNeighbors = 400;
+
 /// Fill in default parameter values derived from min_molecules_per_cell.
 /// Throws if required info not available.
+/// `n_molecules` is 64-bit: derived counts are computed in 64 bits and
+/// clamped to int where the option itself is 32-bit (cell counts; a run cannot
+/// have more than 2^31 cells).
 int default_param_value(const std::string& param, int min_molecules_per_cell,
-                        int n_molecules = -1, int n_genes = -1);
+                        std::int64_t n_molecules = -1, int n_genes = -1);
 
-/// Fill in zero-valued derived options from min_molecules_per_cell
+/// Fill in zero-valued derived options from min_molecules_per_cell. With
+/// `-m auto` the derived values stay unset until the estimate
+/// (apply_min_molecules in data_loading/min_molecules.h) fills them.
 void fill_and_check_molecule_input_options(MoleculeInputOptions& opts);
 void fill_and_check_prior_input_options(PriorInputOptions& opts, int min_molecules_per_cell);
 /// Throws std::runtime_error for out-of-range segmentation options (mrf_weight < 0).
@@ -200,23 +240,43 @@ void check_segmentation_options(const SegmentationOptions& opts);
 /// Throws std::runtime_error for out-of-range gene-filter options.
 void check_gene_filter_options(const GeneFilterOptions& opts);
 
-/// Fill plotting defaults
+/// `--ncv-method` / `[plotting] ncv_method`: "fast", "full" or "no". Throws
+/// std::runtime_error otherwise; the Julia NCV methods "ri", "dense" and
+/// "sparse" get their own message.
+void check_ncv_method(const std::string& method);
+
+/// Fill plotting defaults and check the plotting options (check_ncv_method
+/// among them).
 void fill_and_check_plotting_options(PlottingOptions& opts, int min_molecules_per_cell,
                                      int n_genes = -1);
 
-/// Load RunOptions from a TOML file. Missing keys retain defaults.
-/// Unknown sections/keys are warned about; with `strict` they are an error.
-RunOptions load_config(const std::string& path, bool strict = false);
-/// The same, starting from `base` instead of the defaults: keys missing from
-/// the file keep the values of `base` (platform presets, see platform.h).
-RunOptions load_config(const std::string& path, bool strict, const RunOptions& base);
+/// The checks of fill_and_check_plotting_options alone (ncv_method,
+/// max_z_slices, polygon_style): `-m auto` runs them before its estimate and
+/// fills the defaults after it.
+void check_plotting_options(const PlottingOptions& opts);
 
-/// The TOML dump of RunOptions written by save_params_toml.
-std::string params_toml_string(const RunOptions& opts, const std::string& cli_cmd);
+/// Load RunOptions from a TOML file, starting from `base` (keys missing from
+/// the file keep the values of `base`; platform presets pass their own, see
+/// platform.h). Unknown sections and keys are an error (with a did-you-mean
+/// suggestion).
+RunOptions load_config(const std::string& path, const RunOptions& base = {});
+
+/// The TOML dump of RunOptions written by save_params_toml. `-m auto` before
+/// the estimate is written as `min_molecules_per_cell = "auto"`;
+/// `min_molecules_comments` (the estimate of `-m auto`, see min_molecules.h)
+/// are written as comment lines above the key.
+std::string params_toml_string(const RunOptions& opts, const std::string& cli_cmd,
+                               const std::vector<std::string>& min_molecules_comments = {});
 
 /// Serialize RunOptions to a TOML dump file (like Julia's segmentation_params.dump.toml).
 /// cli_cmd is the full CLI invocation string recorded as a comment.
 void save_params_toml(const RunOptions& opts, const std::string& cli_cmd,
-                      const std::string& path);
+                      const std::string& path,
+                      const std::vector<std::string>& min_molecules_comments = {});
+
+/// The `[section]` and `key = value` lines of a flat TOML file or of a
+/// parameter dump, as "section.key" -> raw value (a key before any section
+/// header keeps its bare name). Comments and blank lines are skipped.
+std::map<std::string, std::string> parse_section_values(const std::string& text);
 
 } // namespace baysor

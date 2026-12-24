@@ -26,8 +26,6 @@ BUILD_TYPE="${BAYSOR_BUILD_TYPE:-Release}"
 GENERATOR="${BAYSOR_GENERATOR:-}"
 JOBS="${BAYSOR_JOBS:-$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)}"
 WITH_TESTS=OFF
-WITH_CUDA=OFF
-WITH_REPORTING=ON
 COMPILE_COMMANDS=OFF
 WITH_COVERAGE=OFF
 NATIVE=OFF
@@ -47,7 +45,7 @@ CONDA_PACKAGES=(
     c-compiler cxx-compiler
     eigen spdlog cgal-cpp
     libarrow libarrow-compute libparquet
-    hdf5 nlohmann_json libtiff openjpeg zlib
+    hdf5 nlohmann_json libtiff openjpeg zlib c-blosc2
 )
 
 # ----------------------------------------------------------------------------
@@ -91,10 +89,6 @@ Build configuration:
   --debug               Shortcut for --build-type=Debug
   --with-tests          Build the GTest test suite (adds gtest to conda deps)
   --without-tests       Do not build the test suite (default)
-  --with-cuda           Enable CUDA support (BAYSOR_WITH_CUDA=ON)
-  --without-cuda        Disable CUDA support (default)
-  --with-reporting      Enable reporting/visualisation (default)
-  --without-reporting   Disable reporting/visualisation (BAYSOR_WITH_REPORTING=OFF)
   --coverage            Instrument for gcov coverage (implies --with-tests; adds
                         gcovr to conda deps). With --test, runs the 'coverage'
                         target, which writes <build-dir>/coverage/ reports
@@ -140,10 +134,6 @@ while [[ $# -gt 0 ]]; do
         --debug)             BUILD_TYPE=Debug ;;
         --with-tests)        WITH_TESTS=ON ;;
         --without-tests)     WITH_TESTS=OFF ;;
-        --with-cuda)         WITH_CUDA=ON ;;
-        --without-cuda)      WITH_CUDA=OFF ;;
-        --with-reporting)    WITH_REPORTING=ON ;;
-        --without-reporting) WITH_REPORTING=OFF ;;
         --native)            NATIVE=ON ;;
         --compile-commands)  COMPILE_COMMANDS=ON ;;
         --coverage)          WITH_COVERAGE=ON; WITH_TESTS=ON ;;
@@ -292,7 +282,9 @@ setup_conda() {
         done
         if [[ ${#missing[@]} -gt 0 ]]; then
             info "Adding to conda env: ${missing[*]}"
-            "$mm" install -y -q -p "$env_dir" -c "$CONDA_CHANNEL" --override-channels "${missing[@]}"
+            # Adding one optional dependency must not upgrade unrelated input
+            # libraries (e.g. Arrow) in a shared, already working environment.
+            "$mm" install -y -q -p "$env_dir" -c "$CONDA_CHANNEL" --override-channels --freeze-installed "${missing[@]}"
         else
             info "Reusing conda env $env_dir"
         fi
@@ -376,8 +368,6 @@ CMAKE_ARGS+=(
     "-DCMAKE_BUILD_TYPE=$BUILD_TYPE"
     "-DCMAKE_INSTALL_PREFIX=$PREFIX"
     "-DBAYSOR_WITH_TESTS=$WITH_TESTS"
-    "-DBAYSOR_WITH_CUDA=$WITH_CUDA"
-    "-DBAYSOR_WITH_REPORTING=$WITH_REPORTING"
     "-DBAYSOR_EXPORT_COMPILE_COMMANDS=$COMPILE_COMMANDS"
     "-DBAYSOR_WITH_COVERAGE=$WITH_COVERAGE"
 )
@@ -472,7 +462,7 @@ ${C_B}Baysor configured${C_0}
   build type  : $BUILD_TYPE
   generator   : $GENERATOR
   compiler    : ${summary_cxx:-(cmake default)}
-  tests       : $WITH_TESTS   coverage: $WITH_COVERAGE   cuda: $WITH_CUDA   reporting: $WITH_REPORTING
+  tests       : $WITH_TESTS   coverage: $WITH_COVERAGE
   prefix      : $PREFIX
 
 Next steps:

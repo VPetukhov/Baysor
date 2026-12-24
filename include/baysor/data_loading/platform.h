@@ -7,18 +7,17 @@
 
 namespace baysor {
 
-/// Vendor output bundles that `--xenium`, `--merscope` and `--cosmx` load
+/// Vendor output bundles that `--xenium`, `--atera`, `--merscope` and `--cosmx` load
 /// with one flag (docs: platforms.md).
 enum class Platform {
     Xenium,
     Merscope,
-    Cosmx
+    Cosmx,
+    Atera
 };
 
-/// "--xenium", "--merscope", "--cosmx".
+/// "--xenium", "--atera", "--merscope", "--cosmx".
 std::string platform_flag(Platform platform);
-/// "Xenium", "MERSCOPE", "CosMx".
-std::string platform_name(Platform platform);
 
 /// A stain image of the bundle for the HTML reports.
 struct PlatformImage {
@@ -30,7 +29,7 @@ struct PlatformImage {
 };
 
 /// What a platform flag detected in a bundle and the settings it applies.
-/// Every setting has an explicit flag; `explicit_args` lists them.
+/// `explicit_args` lists the equivalent flags, or explains native-only input.
 struct PlatformPreset {
     Platform platform = Platform::Xenium;
     std::string bundle_dir;
@@ -52,7 +51,8 @@ struct PlatformPreset {
     std::string coordinate_note;     ///< how coordinate_scale was chosen, for the log
     std::string exclude_genes;       ///< control / blank probes
     int min_molecules_per_gene = 10;
-    int min_molecules_per_cell = 50;
+    /// -m of the preset: `-m auto` (the run estimates it from the data).
+    int min_molecules_per_cell = kMinMoleculesAuto;
     double prior_segmentation_confidence = 0.5;
 
     // Vendor segmentation as a `:column` prior; empty column: none in the bundle.
@@ -68,13 +68,22 @@ struct PlatformPreset {
     std::string image_hint;
 };
 
+/// A Xenium manifest (`experiment.xenium`).
+bool is_xenium_manifest(const std::string& path);
+
+/// The transcript table of the bundle of a Xenium manifest: `transcripts.parquet`,
+/// `transcripts.csv.gz` or `transcripts.csv` beside it. Throws, naming the
+/// manifest, when there is none. Used for a manifest passed as the input and by
+/// the `--xenium` detection, so both find the same files.
+std::string xenium_transcripts_beside(const std::string& manifest);
+
 /// Inspect `path` (the bundle directory or its transcript table) and choose
 /// the transcript file, columns, units, filters and prior for its version.
 /// Reads only the manifest, file headers and small side files.
 /// Throws std::runtime_error with a user-facing message.
 PlatformPreset detect_platform_bundle(Platform platform, const std::string& path);
 
-/// Write the preset into `opts` (molecule columns, filters, -m, prior
+/// Write the preset into `opts` (molecule columns, filters, -m auto, prior
 /// confidence and the vendor prior). Explicit config keys and flags are
 /// applied on top of the result.
 void apply_platform_preset(const PlatformPreset& preset, RunOptions& opts);

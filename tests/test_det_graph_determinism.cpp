@@ -77,8 +77,6 @@ TEST(DetGraph, AdjacencyOrderStableUnderHeapPerturbation) {
     }
 }
 
-#if !defined(_WIN32) && defined(BAYSOR_CLI_PATH)
-
 // End to end: one thread, two output paths of different lengths.
 TEST(DetCli, SameAssignmentsForDifferentOutputPathLengthsAtOneThread) {
     baysor_test::TempDir tmp("det_runid_pathlen");
@@ -93,7 +91,7 @@ TEST(DetCli, SameAssignmentsForDifferentOutputPathLengthsAtOneThread) {
         csv << x << "," << y << "," << genes[idx % 4] << ","
             << (idx % 100 >= 5 ? ("cell" + std::to_string(c + 1)) : "0") << "\n";
     }
-    const std::string csv_path = baysor_test::cli::write_text(tmp, "mols.csv", csv.str());
+    const std::string csv_path = tmp.write("mols.csv", csv.str());
 
     std::vector<std::string> segmentations;
     for (const char* dir : {"o1", "o1_padding_16_chars_here"}) {
@@ -107,10 +105,3 @@ TEST(DetCli, SameAssignmentsForDifferentOutputPathLengthsAtOneThread) {
     EXPECT_EQ(segmentations[0], segmentations[1]) << "segmentation depends on the output path length at 1 thread";
 }
 
-#else
-
-TEST(DetCli, SameAssignmentsForDifferentOutputPathLengthsAtOneThread) {
-    GTEST_SKIP() << "CLI subprocess tests require POSIX and BAYSOR_CLI_PATH";
-}
-
-#endif

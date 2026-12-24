@@ -1,5 +1,6 @@
 #include "baysor/reporting/kernel_maps.h"
 
+#include "baysor/utils/general.h"
 #include "baysor/utils/thread_pool.h"
 
 #include <algorithm>
@@ -10,8 +11,6 @@
 namespace baysor {
 
 namespace {
-
-constexpr double kPi = 3.14159265358979323846;
 
 // Box widths of an n-pass box cascade approximating a Gaussian (Kovesi,
 // "Fast almost-Gaussian filtering", 2010).
@@ -29,17 +28,17 @@ std::array<int, 3> box_widths(double sigma) {
     return w;
 }
 
-// One box pass of width w (odd) along a strided line, zero outside.
-void box_line(const float* src, float* dst, int n, ptrdiff_t stride, int w) {
+// One box pass of width w (odd) along a line, zero outside.
+void box_line(const float* src, float* dst, int n, int w) {
     const int r = w / 2;
     double acc = 0.0;
-    for (int i = 0; i < std::min(r, n); ++i) acc += src[i * stride];
+    for (int i = 0; i < std::min(r, n); ++i) acc += src[i];
     const double inv = 1.0 / w;
     for (int i = 0; i < n; ++i) {
         const int add = i + r, sub = i - r - 1;
-        if (add < n) acc += src[add * stride];
-        if (sub >= 0) acc -= src[sub * stride];
-        dst[i * stride] = static_cast<float>(acc * inv);
+        if (add < n) acc += src[add];
+        if (sub >= 0) acc -= src[sub];
+        dst[i] = static_cast<float>(acc * inv);
     }
 }
 
@@ -53,7 +52,7 @@ void gaussian_blur(std::vector<float>& img, int width, int height, double sigma_
         std::vector<float> a(img.begin() + y * width, img.begin() + (y + 1) * width), b(width);
         for (int w : widths) {
             if (w <= 1) continue;
-            box_line(a.data(), b.data(), width, 1, w);
+            box_line(a.data(), b.data(), width, w);
             a.swap(b);
         }
         std::copy(a.begin(), a.end(), img.begin() + y * width);
@@ -67,7 +66,7 @@ void gaussian_blur(std::vector<float>& img, int width, int height, double sigma_
             for (int y = 0; y < height; ++y) a[y] = img[static_cast<size_t>(y) * width + x];
             for (int w : widths) {
                 if (w <= 1) continue;
-                box_line(a.data(), b.data(), height, 1, w);
+                box_line(a.data(), b.data(), height, w);
                 a.swap(b);
             }
             for (int y = 0; y < height; ++y) img[static_cast<size_t>(y) * width + x] = a[y];
@@ -75,62 +74,59 @@ void gaussian_blur(std::vector<float>& img, int width, int height, double sigma_
     });
 }
 
-void splat_points(const RasterWindow& win, const std::vector<double>& x, const std::vector<double>& y,
-                  const std::vector<float>* weights, const std::vector<uint8_t>* include,
-                  std::vector<float>& out) {
-    const int W = win.width, H = win.height;
-    const size_t n = x.size();
-    for (size_t i = 0; i < n; ++i) {
-        if (include && !(*include)[i]) continue;
-        const float wt = weights ? (*weights)[i] : 1.0f;
-        if (!std::isfinite(wt)) continue;
-        const double fx = (x[i] - win.x0) / win.um_per_px - 0.5;
-        const double fy = (y[i] - win.y0) / win.um_per_px - 0.5;
-        if (!(fx > -1.0 && fy > -1.0 && fx < W && fy < H)) continue;
-        const int ix = static_cast<int>(std::floor(fx)), iy = static_cast<int>(std::floor(fy));
-        const float tx = static_cast<float>(fx - ix), ty = static_cast<float>(fy - iy);
-        const float w00 = (1 - tx) * (1 - ty), w10 = tx * (1 - ty), w01 = (1 - tx) * ty, w11 = tx * ty;
-        auto put = [&](int xx, int yy, float f) {
-            if (xx >= 0 && yy >= 0 && xx < W && yy < H) out[static_cast<size_t>(yy) * W + xx] += wt * f;
-        };
-        put(ix, iy, w00);
-        put(ix + 1, iy, w10);
-        put(ix, iy + 1, w01);
-        put(ix + 1, iy + 1, w11);
+BlurredCounts blur_splats(const RasterWindow& win, SplatCounts counts, double h_um, bool with_n_eff) {
+    BlurredCounts b;
+    const size_t n_px = static_cast<size_t>(win.width) * win.height;
+    const double p = win.um_per_px, sigma = h_um / p;
+    const bool has_total = !counts.total.empty();
+    if (with_n_eff && has_total) {
+        std::vector<float> s2 = counts.total;
+        gaussian_blur(s2, win.width, win.height, sigma / std::sqrt(2.0));
+        gaussian_blur(counts.total, win.width, win.height, sigma);
+        b.n_eff.resize(n_px);
+        const double c = 4.0 * kPi * h_um * h_um / (p * p);
+        for (size_t k = 0; k < n_px; ++k) {
+            b.n_eff[k] = s2[k] > 1e-9f ? static_cast<float>(static_cast<double>(counts.total[k]) * counts.total[k] * c / s2[k]) : 0.0f;
+        }
+    } else if (has_total) {
+        gaussian_blur(counts.total, win.width, win.height, sigma);
     }
+    for (auto& ch : counts.channels) gaussian_blur(ch, win.width, win.height, sigma);
+    b.total = std::move(counts.total);
+    b.channels = std::move(counts.channels);
+    return b;
+}
+
+void channels_to_ratio(std::vector<std::vector<float>>& channels, const std::vector<float>& total) {
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    for (auto& ch : channels) {
+        for (size_t k = 0; k < ch.size(); ++k) ch[k] = total[k] > 1e-6f ? ch[k] / total[k] : nan;
+    }
+}
+
+void to_density(std::vector<float>& blurred, const RasterWindow& win) {
+    const float inv_area = static_cast<float>(1.0 / (win.um_per_px * win.um_per_px));
+    for (float& v : blurred) v *= inv_area;
 }
 
 KernelEstimate kernel_estimate(const RasterWindow& win, const std::vector<double>& x, const std::vector<double>& y,
                                const std::vector<float>* weights, const std::vector<uint8_t>* include,
-                               double h_um, bool with_n_eff) {
+                               double h_um) {
+    SplatCounts counts;
+    splat_rasters(win, x, y, weights ? 1 : 0, 0, [&](size_t i, float* w) {
+        if (include && !(*include)[i]) return -2;
+        if (weights) w[0] = (*weights)[i];
+        return -1;
+    }, counts);
+    BlurredCounts b = blur_splats(win, std::move(counts), h_um, true);
     KernelEstimate e;
-    const size_t n_px = static_cast<size_t>(win.width) * win.height;
-    const double p = win.um_per_px, sigma = h_um / p;
-    std::vector<float> count(n_px, 0.0f);
-    splat_points(win, x, y, nullptr, include, count);
-    std::vector<float> s1 = count;
-    gaussian_blur(s1, win.width, win.height, sigma);
-    if (with_n_eff) {
-        std::vector<float> s2 = count;
-        gaussian_blur(s2, win.width, win.height, sigma / std::sqrt(2.0));
-        e.n_eff.resize(n_px);
-        const double c = 4.0 * kPi * h_um * h_um / (p * p);
-        for (size_t k = 0; k < n_px; ++k) {
-            e.n_eff[k] = s2[k] > 1e-9f ? static_cast<float>(static_cast<double>(s1[k]) * s1[k] * c / s2[k]) : 0.0f;
-        }
-    }
+    e.n_eff = std::move(b.n_eff);
     if (weights) {
-        std::vector<float> sw(n_px, 0.0f);
-        splat_points(win, x, y, weights, include, sw);
-        gaussian_blur(sw, win.width, win.height, sigma);
-        e.value.resize(n_px);
-        for (size_t k = 0; k < n_px; ++k) {
-            e.value[k] = s1[k] > 1e-6f ? sw[k] / s1[k] : std::numeric_limits<float>::quiet_NaN();
-        }
+        channels_to_ratio(b.channels, b.total);
+        e.value = std::move(b.channels[0]);
     }
-    const float inv_area = static_cast<float>(1.0 / (p * p));
-    for (float& v : s1) v *= inv_area;
-    e.density = std::move(s1);
+    to_density(b.total, win);
+    e.density = std::move(b.total);
     return e;
 }
 
@@ -176,11 +172,6 @@ Image8 map_index_image(const std::vector<float>& values, const std::vector<uint8
     return img;
 }
 
-double map_index_value(int k, double lo, double hi) {
-    if (k < 0 || k >= kMapLevels) return std::numeric_limits<double>::quiet_NaN();
-    return lo + (hi - lo) * k / (kMapLevels - 1);
-}
-
 Image8 crop_image(const Image8& img, int x0, int y0, int w, int h) {
     Image8 out(w, h, img.channels, 0);
     for (int y = 0; y < h; ++y) {
@@ -211,7 +202,6 @@ Image8 downscale_index_image(const Image8& img, int factor, bool categorical) {
             uint8_t res;
             if (2 * n_val <= n) {
                 res = hist[kMapLowSupport] >= hist[kMapOutside] ? kMapLowSupport : kMapOutside;
-                if (hist[kMapLowSupport] == 0 && hist[kMapOutside] == 0) res = kMapOutside;
             } else if (categorical) {
                 int best = 0;
                 for (int k = 1; k < kMapLevels; ++k) if (hist[k] > hist[best]) best = k;

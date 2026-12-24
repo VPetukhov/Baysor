@@ -3,12 +3,17 @@
 // Stain images (DAPI, membrane, ...) shown under the molecules in the HTML
 // reports. Images are used only for display.
 //
-// A TIFF is read once, row by row (strips or tiles), and resampled on the
+// A TIFF is read once (whole strips or rows of tiles) and resampled on the
 // fly into a list of report windows: within a page every output pixel is the
 // mean of the image pixels whose centres fall into it (the nearest pixel when
 // the window is finer than the image), and pages are combined with a maximum
-// projection. Memory is two float buffers per window plus one image row (or
-// one row of tiles), so a stack is never held in memory.
+// projection. A window at least 2x coarser than the image reads the coarsest
+// reduced level of the TIFF pyramid that is no larger than its output pixels
+// (SubIFD levels, or reduced pages of the top-level chain); finer windows, and
+// images without a pyramid, read the full-resolution pages. Memory is two
+// float buffers per window plus one decoded strip (or one row of tiles), so a
+// stack is never held in memory and only the strips that intersect the
+// windows are decoded.
 
 #include "baysor/reporting/report_image.h"
 #include "baysor/reporting/report_raster.h"
@@ -40,7 +45,7 @@ std::pair<double, double> parse_image_origin(const std::string& value);
 struct StainImageInfo {
     int width = 0;
     int height = 0;
-    int n_pages = 0;          ///< pages of the main image size that were projected
+    int n_pages = 0;          ///< pages of the main image size that were projected (1 when only a pyramid level was read)
     int bits_per_sample = 0;
     int samples_per_pixel = 0;
     bool tiled = false;
@@ -50,15 +55,14 @@ struct StainImageInfo {
 /// row-major float buffer of width * height values per window; pixels
 /// outside the image are 0. Supported: 8/16/32-bit unsigned or signed
 /// integer and 32/64-bit float samples, any compression libtiff decodes,
-/// strips or tiles; several samples per pixel are averaged. Pages whose size
-/// differs from the first page (thumbnails, pyramid levels) are skipped.
-/// Throws std::runtime_error when the file cannot be read.
+/// strips or tiles; several samples per pixel are averaged. Throws
+/// std::runtime_error when the file cannot be read.
 std::vector<std::vector<float>> read_stain_windows(const StainImageSpec& spec,
                                                    const std::vector<RasterWindow>& windows,
                                                    StainImageInfo* info = nullptr);
 
-/// Display range of a stain: values at the lo_q and hi_q quantiles of the
-/// positive values.
+/// Display range of a stain: the lo_q and hi_q quantiles of the positive
+/// values (the report's quantile rule, finite_quantile).
 struct StainContrast {
     double lo = 0.0;
     double hi = 1.0;

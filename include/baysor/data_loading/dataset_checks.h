@@ -1,0 +1,69 @@
+#pragma once
+
+// The checks docs/run.md promises for a run's input, as functions of plain
+// numbers: the prior diagnostics and the prior-coverage error, and the
+// scale/unit and scale/parameter warnings. A run feeds them from its tables
+// pass and its per-section noise fits, so that every path warns about the same
+// mistakes.
+
+#include "baysor/data_loading/min_molecules.h"
+#include "baysor/utils/options.h"
+
+#include <cstdint>
+#include <string>
+#include <vector>
+
+namespace baysor {
+
+/// The molecules of a run that has a prior, as the checks see them: how many
+/// carry a prior label, how many distinct labels above 0 occur, and how many
+/// molecules the run has.
+struct PriorFigures {
+    std::int64_t labelled = 0;
+    std::int64_t segments = 0;
+    std::int64_t total = 0;
+};
+
+/// Counts the active prior labels of a chunk table (or any per-label count
+/// list): a label counts when it has at least `min_molecules_per_segment`
+/// stored molecules; index 0 is a label, not an unassigned slot. `total` is
+/// the number of molecules the run has. One implementation for the
+/// single-section and the per-section prior checks.
+PriorFigures count_active_prior_labels(const std::vector<std::int64_t>& per_label,
+                                       int min_molecules_per_segment,
+                                       std::int64_t total);
+
+/// The box of a set of molecules (any coordinates), for the prior diagnostics.
+struct MoleculeBox {
+    bool valid = false;
+    double x_min = 0, x_max = 0;
+    double y_min = 0, y_max = 0;
+    double z_min = 0, z_max = 0;
+};
+
+/// The text of the `molecule bbox ...` part of a `Prior diagnostics:` line,
+/// the same wording used by the prior diagnostics.
+std::string format_molecule_bbox(const MoleculeBox& box, bool include_z);
+
+/// The `Prior diagnostics:` line: the prior's type, its segments, the share of
+/// the molecules inside it and `extent` — the text after the percentage, e.g.
+/// ", molecule bbox x=[…], y=[…]"; empty when the run has no extent to report.
+void log_prior_diagnostics(PriorInputType type, const PriorFigures& figures,
+                           const std::string& extent);
+
+/// The prior-coverage error: a prior that covers less than 1 % of the molecules
+/// is a unit or origin mismatch, not a usable prior. Returns true when the
+/// coverage is that low. Throws InputValidationError, or warns with
+/// `ignore_input_errors`.
+bool check_prior_coverage(const PriorFigures& figures, double scale, bool ignore_input_errors);
+
+/// The scale/unit warning of docs/run.md: the scale against the median signal
+/// nearest-neighbour distance.
+void warn_about_scale(double scale, double median_signal_nn);
+
+/// The scale/parameter warning of docs/run.md: an explicit -m against
+/// 0.25 x N of the run's estimate (min_molecules.h), outside a factor of 3.
+/// Silent for -m auto (the run uses the estimate) and without an estimate.
+void warn_about_min_molecules(int min_molecules_per_cell, const MinMoleculesEstimate& estimate);
+
+} // namespace baysor

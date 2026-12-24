@@ -10,12 +10,14 @@
 
 #include <Eigen/Dense>
 
+#include <filesystem>
 #include <set>
 #include <string>
 #include <vector>
 
 #include "baysor/data_loading/data.h"
 #include "baysor/processing/data_processing/boundary_estimation.h"
+#include "baysor/processing/utils/convex_hull.h"
 #include "baysor/reporting/output.h"
 
 #include "test_cov_helpers.h"
@@ -25,6 +27,7 @@ namespace {
 using nlohmann::json;
 using baysor_test::csv_column;
 using baysor_test::read_text_file;
+namespace fs = std::filesystem;
 
 std::set<std::string> csv_assigned_cells(const std::string& path) {
     const auto cells = csv_column(path, "cell");
@@ -49,16 +52,27 @@ std::set<std::string> json_polygon_cells(const std::string& path) {
     return cells;
 }
 
-baysor::PolygonCollection triangle(const std::string& cell_name) {
-    Eigen::MatrixXd tri(2, 3);
-    tri << 0.0, 1.0, 0.0,
-           0.0, 0.0, 1.0;
-    return {{cell_name, tri}};
+/// The 9-molecule, 3-cell fixture of the #165 contract: a square, a
+/// collinear (degenerate) cell and a two-molecule cell.
+baysor::MoleculeData make_consistency_data() {
+    baysor::MoleculeData data;
+    data.x = {0.0, 10.0, 10.0, 0.0,
+              100.0, 105.0, 110.0,
+              200.0, 210.0};
+    data.y = {0.0, 0.0, 10.0, 10.0,
+              0.0, 0.0, 0.0,
+              0.0, 0.0};
+    data.gene.assign(data.x.size(), 1);
+    data.gene_names = {"G1"};
+    return data;
 }
+
+const std::vector<int> kAssignment = {1, 1, 1, 1, 2, 2, 2, 3, 3};
+const std::vector<std::string> kCellNames = {"cell_1", "cell_2", "cell_3"};
 
 }  // namespace
 
-TEST(Cov165PolygonFormat, ParsingIsCaseInsensitiveAndValidated) {
+TEST(PolygonFiles, ParsingIsCaseInsensitiveAndValidated) {
     using baysor::PolygonFormat;
     const std::pair<const char*, PolygonFormat> cases[] = {
         {"FeatureCollection", PolygonFormat::FeatureCollection},
@@ -74,31 +88,37 @@ TEST(Cov165PolygonFormat, ParsingIsCaseInsensitiveAndValidated) {
     EXPECT_THROW(baysor::parse_polygon_format(""), std::invalid_argument);
 }
 
-TEST(Cov165PolygonFormat, LegacyWritesIntegerCellIdsAndKeepsCellSetConsistent) {
+// The #165 contract on the in-memory writer, for every format and its
+// lower-case spelling: the polygon cell set equals the CSV's (TESTB3-2
+// merged test_xenium_consistency.cpp's all-formats test into this one).
+TEST(PolygonFiles, LegacyWritesIntegerCellIdsAndKeepsCellSetConsistent) {
     baysor_test::TempDir tmp("cov165_format");
-    baysor::MoleculeData data;
-    data.x = {0.0, 10.0, 10.0, 0.0,
-              100.0, 105.0, 110.0,
-              200.0, 210.0};
-    data.y = {0.0, 0.0, 10.0, 10.0,
-              0.0, 0.0, 0.0,
-              0.0, 0.0};
-    data.gene.assign(data.x.size(), 1);
-    data.gene_names = {"G1"};
-    const std::vector<int> assignment = {1, 1, 1, 1, 2, 2, 2, 3, 3};
-    const std::vector<std::string> cell_names = {"cell_1", "cell_2", "cell_3"};
+    const baysor::MoleculeData data = make_consistency_data();
+    const auto& assignment = kAssignment;
 
     const std::string csv_path = tmp.file("segmentation.csv");
-    baysor::save_segmented_df(data, assignment, data.gene_names, csv_path);
+    baysor_test::write_molecule_table(data, assignment, data.gene_names, baysor::OutputStyle::Legacy, csv_path);
     const auto csv_cells = csv_assigned_cells(csv_path);
+    ASSERT_EQ(csv_cells, std::set<std::string>(kCellNames.begin(), kCellNames.end()));
 
     const auto joined = baysor::boundary_polygons_auto(
-        data.position_matrix(), assignment, /*estimate_per_z=*/false, &cell_names, /*verbose=*/false).first;
+        data.position_matrix(), assignment, /*estimate_per_z=*/false,
+        baysor::PolygonStyle::Compact, {}).front().second;
 
-    for (const std::string format : {"FeatureCollection", "GeometryCollection", "GeometryCollectionLegacy"}) {
+    const std::vector<std::pair<std::string, std::string>> formats = {
+        {"FeatureCollection", "FeatureCollection"},
+        {"featurecollection", "FeatureCollection"},
+        {"GeometryCollection", "GeometryCollection"},
+        {"geometrycollection", "GeometryCollection"},
+        {"GeometryCollectionLegacy", "GeometryCollection"},
+        {"geometrycollectionlegacy", "GeometryCollection"},
+    };
+    for (const auto& [format, expected_type] : formats) {
         const std::string json_path = tmp.file(format + ".json");
-        baysor::save_polygons_geojson(joined, json_path, format);
+        baysor::save_polygons_geojson(joined, json_path, baysor::parse_polygon_format(format));
         EXPECT_EQ(json_polygon_cells(json_path), csv_cells) << "format=" << format;
+        EXPECT_EQ(json::parse(read_text_file(json_path)).at("type"), expected_type)
+            << "format=" << format;
     }
 
     // The legacy layout is a GeometryCollection with integer ids.
@@ -111,15 +131,104 @@ TEST(Cov165PolygonFormat, LegacyWritesIntegerCellIdsAndKeepsCellSetConsistent) {
     }
 }
 
-TEST(Cov165PolygonFormat, LegacyRejectsNonIntegerCellIds) {
+TEST(PolygonFiles, LegacyRejectsNonPositiveCellIds) {
     baysor_test::TempDir tmp("cov165_legacy_bad");
-    EXPECT_THROW_MSG(baysor::save_polygons_geojson(triangle("not_a_number"), tmp.file("bad.json"),
-                                                   "GeometryCollectionLegacy"),
-                     std::runtime_error, "GeometryCollectionLegacy requires integer cell ids, got: not_a_number");
+    EXPECT_THROW_MSG(baysor::save_polygons_geojson(baysor_test::triangle_polygon(0), tmp.file("bad.json"),
+                                                   baysor::PolygonFormat::GeometryCollectionLegacy),
+                     std::runtime_error, "GeometryCollectionLegacy requires positive cell ids, got: 0");
 }
 
-TEST(Cov165PolygonFormat, NoneFormatWritesNothingCaseInsensitively) {
-    baysor_test::TempDir tmp("cov165_none");
-    baysor::save_polygons_geojson(triangle("cell_1"), tmp.file("nothing.json"), "NONE");
-    EXPECT_FALSE(std::filesystem::exists(tmp.file("nothing.json")));
+
+// ============================================================================
+// Moved from test_xenium_consistency.cpp (TESTB3-2): the #165 contract's 3D
+// handoff, the degenerate-cell fallback and the shared cell names.
+// ============================================================================
+
+TEST(PolygonFiles, CsvAndPolygonsCellSetsMatchIn3D) {
+    baysor_test::TempDir tmp("cov165_3d");
+    baysor::MoleculeData data = make_consistency_data();
+    // Give every molecule a per-cell z so the input is 3D; the collinear cell
+    // stays collinear in the pooled 2D projection.
+    for (size_t i = 0; i < data.x.size(); ++i) data.z.push_back(i % 2 == 0 ? 0.0 : 5.0);
+
+    const std::string csv_path = tmp.file("segmentation.csv");
+    baysor_test::write_molecule_table(data, kAssignment, data.gene_names,
+                                      baysor::OutputStyle::Legacy, csv_path);
+    const auto csv_cells = csv_assigned_cells(csv_path);
+
+    auto stack = baysor::boundary_polygons_auto(
+        data.position_matrix(), kAssignment, /*estimate_per_z=*/true,
+        baysor::PolygonStyle::Compact, {});
+    const auto& joined = stack.front().second;
+
+    baysor::OutputPaths paths;
+    paths.polygons_2d = tmp.file("polygons_2d.json");
+    paths.polygons_3d = tmp.file("polygons_3d.json");
+    baysor::save_polygon_stack_geojson(stack, paths, baysor::PolygonFormat::FeatureCollection);
+
+    // The 2D handoff file must contain every assigned cell.
+    EXPECT_EQ(json_polygon_cells(paths.polygons_2d), csv_cells);
+    EXPECT_EQ(joined.size(), csv_cells.size());
+}
+
+TEST(PolygonFiles, DegenerateCellGetsFallbackPolygon) {
+    Eigen::MatrixXd pos(2, 5);
+    pos << 100.0, 105.0, 110.0, 115.0, 120.0,
+            0.0,   0.0,   0.0,   0.0,   0.0;
+    std::vector<int> labels(5, 1);
+
+    auto polys = baysor::boundary_polygons(pos, labels, 0.01, baysor::PolygonStyle::Compact);
+    const baysor::CellPolygon* cell1 = baysor_test::find_cell_polygon(polys, 1);
+    ASSERT_NE(cell1, nullptr);
+    EXPECT_GE(cell1->polygon.cols(), 3);
+    EXPECT_GT(baysor::polygon_area(cell1->polygon), 0.0);
+}
+
+TEST(PolygonFiles, PolygonFilesUseTheCsvCellNames) {
+    // Two separated 2x2 squares: the files name them `cell_<id>`, the same as
+    // the molecule table.
+    baysor_test::TempDir tmp("cov165_names");
+    Eigen::MatrixXd pos(2, 8);
+    pos << 0.0, 2.0, 2.0, 0.0, 10.0, 12.0, 12.0, 10.0,
+           0.0, 0.0, 2.0, 2.0,  0.0,  0.0,  2.0,  2.0;
+    std::vector<int> labels = {1, 1, 1, 1, 2, 2, 2, 2};
+
+    auto polys = baysor::boundary_polygons(pos, labels, 0.01, baysor::PolygonStyle::Compact);
+    ASSERT_EQ(polys.size(), 2u);
+    ASSERT_EQ(polys[0].cell, 1);
+    ASSERT_EQ(polys[1].cell, 2);
+    const std::string path = tmp.file("polygons.json");
+    baysor::save_polygons_geojson(polys, path, baysor::PolygonFormat::FeatureCollection);
+    EXPECT_EQ(json_polygon_cells(path), (std::set<std::string>{"cell_1", "cell_2"}));
+}
+
+// TESTB3-2: the contract Xenium Ranger needs on the path every run takes —
+// the chunk finalisation and the polygon merge — not only on the test-only
+// writers: a run cut into chunks keeps the CSV, polygon and cell-stats cell
+// sets equal, in the default format and in the integer-id legacy format.
+TEST(PolygonFilesCli, ChunkedRunHasOneCellSetInEveryFile) {
+    baysor_test::TempDir tmp("polygon_chunked_cellset");
+    const std::string field = baysor_test::write_checkerboard_field(tmp, "field.csv");
+    const std::string cfg = tmp.write("molecules2500.toml", "[chunks]\nmolecules = 2500\n");
+    int i = 0;
+    for (const std::string format : {"", " --polygon-format GeometryCollectionLegacy"}) {
+        SCOPED_TRACE(format);
+        const std::string out = tmp.file("out_" + std::to_string(i++));
+        const auto r = baysor_test::cli::run_cli(
+            tmp, "run '" + field + "' -m 10 -s 4 --iters 10 -t 2 --skip-ncv-color"
+                 " -c '" + cfg + "'" + format + " -o '" + out + "'");
+        ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
+        const auto info = nlohmann::json::parse(
+            baysor_test::read_text_file(fs::path(out) / "run_info.json"));
+        ASSERT_TRUE(info.contains("chunks"));
+        EXPECT_GE(info["chunks"]["sections"][0]["chunks"].size(), 2u) << info["chunks"].dump();
+
+        const auto cells = csv_assigned_cells((fs::path(out) / "segmentation.csv").string());
+        ASSERT_FALSE(cells.empty());
+        EXPECT_EQ(json_polygon_cells((fs::path(out) / "segmentation_polygons_2d.json").string()),
+                  cells);
+        const auto stats = baysor_test::csv_column(
+            fs::path(out) / "segmentation_cell_stats.csv", "cell");
+        EXPECT_EQ(std::set<std::string>(stats.begin(), stats.end()), cells);
+    }
 }

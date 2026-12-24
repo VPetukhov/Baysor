@@ -16,19 +16,24 @@
 
 namespace baysor {
 
+/// IndexT is the molecule-ID type of the neighbour indices (32- or 64-bit by
+/// data size, see molecule_index.h).
+template<class IndexT = std::int32_t>
 struct HeapKnnEntry {
     double dist;
     std::uint32_t seq;  // insertion order, breaks ties between equal distances
-    int idx;
+    IndexT idx;
 };
 
+template<class IndexT = std::int32_t>
 class HeapKnnResultSet {
 public:
     using DistanceType = double;
-    using IndexType = int;
+    using IndexType = IndexT;
+    using Entry = HeapKnnEntry<IndexT>;
 
     /// `buffer` must hold at least `capacity` entries and outlive the set.
-    HeapKnnResultSet(std::size_t capacity, HeapKnnEntry* buffer)
+    HeapKnnResultSet(std::size_t capacity, Entry* buffer)
         : heap_(buffer), capacity_(capacity) {}
 
     std::size_t size() const { return count_; }
@@ -38,13 +43,13 @@ public:
         return full() ? heap_[0].dist : std::numeric_limits<double>::max();
     }
 
-    bool addPoint(double dist, int idx) {
+    bool addPoint(double dist, IndexT idx) {
         if (full()) {
             if (!(dist < heap_[0].dist)) return true;
             std::pop_heap(heap_, heap_ + count_, WorseFirst{});
             --count_;
         }
-        heap_[count_++] = HeapKnnEntry{dist, seq_++, idx};
+        heap_[count_++] = Entry{dist, seq_++, idx};
         std::push_heap(heap_, heap_ + count_, WorseFirst{});
         return true;
     }
@@ -54,8 +59,8 @@ public:
 
     /// Writes the size() neighbours ordered by (distance, index). Destroys the
     /// heap order, so the set must not receive further points afterwards.
-    void extract_sorted(int* idx_out, double* dist_out) {
-        std::sort(heap_, heap_ + count_, [](const HeapKnnEntry& a, const HeapKnnEntry& b) {
+    void extract_sorted(IndexT* idx_out, double* dist_out) {
+        std::sort(heap_, heap_ + count_, [](const Entry& a, const Entry& b) {
             if (a.dist != b.dist) return a.dist < b.dist;
             return a.idx < b.idx;
         });
@@ -69,12 +74,12 @@ private:
     // Max-heap order: the top is the entry evicted first, i.e. the largest
     // distance and, among equal distances, the latest insertion.
     struct WorseFirst {
-        bool operator()(const HeapKnnEntry& a, const HeapKnnEntry& b) const {
+        bool operator()(const Entry& a, const Entry& b) const {
             return a.dist < b.dist || (a.dist == b.dist && a.seq < b.seq);
         }
     };
 
-    HeapKnnEntry* heap_;
+    Entry* heap_;
     std::size_t capacity_;
     std::size_t count_ = 0;
     std::uint32_t seq_ = 0;

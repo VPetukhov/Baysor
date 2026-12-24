@@ -11,6 +11,8 @@
 #include "baysor/utils/options.h"
 #include "baysor/utils/thread_pool.h"
 
+#include <nlohmann/json.hpp>
+
 #include <array>
 #include <cmath>
 #include <filesystem>
@@ -23,6 +25,7 @@
 #include <vector>
 
 #include "test_cov_helpers.h"
+#include "test_chunk_helpers.h"
 
 namespace {
 
@@ -33,6 +36,17 @@ using baysor_test::PoolSizeGuard;
 using baysor_test::TempDir;
 
 constexpr double kInf = std::numeric_limits<double>::infinity();
+
+/// Gene names and 1-based ids of `data` from one name per molecule: the unique
+/// names in alphabetical order, as the loader numbers them.
+void set_genes(MoleculeData& data, const std::vector<std::string>& genes) {
+    const std::set<std::string> names(genes.begin(), genes.end());
+    data.gene_names.assign(names.begin(), names.end());
+    data.gene.clear();
+    for (const std::string& g : genes) {
+        data.gene.push_back(static_cast<int>(std::distance(names.begin(), names.find(g))) + 1);
+    }
+}
 
 /// Two spatial domains (left / right half of a 60 x 60 square): 6 marker
 /// genes per domain, `n_uniform` (<= 900) genes spread uniformly and 3 genes
@@ -61,8 +75,48 @@ MoleculeData two_domain_data(unsigned seed = 7, int n_mols = 6000, int n_uniform
     for (int count : {3, 5, 9}) {
         for (int c = 0; c < count; ++c) genes[static_cast<size_t>(r++ * 7)] = "R" + std::to_string(count);
     }
-    baysor::encode_genes(data, genes);
+    set_genes(data, genes);
     return data;
+}
+
+/// What the filter reads of `data` as one tissue section in one block: the
+/// run builds the same from a chunk store. Prior cells are the distinct
+/// positive labels.
+baysor::GeneFilterInput filter_input(const MoleculeData& data) {
+    baysor::GeneFilterInput in;
+    in.gene_counts.assign(static_cast<size_t>(data.n_genes()), 0);
+    for (int g : data.gene)
+        if (g >= 1) ++in.gene_counts[static_cast<size_t>(g - 1)];
+    in.n_molecules = data.n_molecules();
+    const auto [min_x, max_x] = std::minmax_element(data.x.begin(), data.x.end());
+    const auto [min_y, max_y] = std::minmax_element(data.y.begin(), data.y.end());
+    in.area = (*max_x - *min_x) * (*max_y - *min_y);
+    std::set<int> cells;
+    for (int label : data.prior_segmentation)
+        if (label > 0) cells.insert(label);
+    in.prior_units = static_cast<int>(cells.size());
+    in.n_blocks = 1;
+    in.load_block = [x = data.x, y = data.y, genes = data.gene](int) {
+        baysor::GeneFilterBlock block;
+        block.x = x;
+        block.y = y;
+        block.genes = genes;
+        return block;
+    };
+    return in;
+}
+
+GeneFilterResult filter_of(const MoleculeData& data, double scale, const GeneFilterOptions& opts,
+                           bool has_gene_map = false) {
+    return baysor::compute_gene_filter(filter_input(data), scale, opts, has_gene_map);
+}
+
+/// The segmentation view of the result on `data`, as the run gives its chunks.
+void apply_filter(MoleculeData& data, const GeneFilterResult& result) {
+    const baysor::GeneView view = baysor::gene_filter_view(data.gene_names, result);
+    if (!view.active()) return;
+    data.model_gene = view.apply(data.gene);
+    data.model_gene_names = view.model_genes;
 }
 
 int gene_id(const MoleculeData& data, const std::string& name) {
@@ -132,7 +186,7 @@ TEST(GeneFilterOptions, ConfigKeysAndParamsDump) {
         "[molecules]\ngene_filter_per_cluster = 7\ngene_filter_top_n = 123\n"
         "gene_filter_min_molecules = 4\n"
         "gene_filter_cell_target = 30.5\ngene_filter_seed = 3\n");
-    const baysor::RunOptions o = baysor::load_config(cfg, /*strict=*/true);
+    const baysor::RunOptions o = baysor::load_config(cfg);
     EXPECT_EQ(o.molecules.gene_filter.per_cluster, 7);
     EXPECT_EQ(o.molecules.gene_filter.top_n, 123);
     EXPECT_EQ(o.molecules.gene_filter.min_molecules, 4);
@@ -142,17 +196,17 @@ TEST(GeneFilterOptions, ConfigKeysAndParamsDump) {
     EXPECT_NE(dump.find("gene_filter_per_cluster = 7"), std::string::npos) << dump;
     EXPECT_NE(dump.find("gene_filter_top_n = 123"), std::string::npos) << dump;
     // The dump reads back to the same options.
-    const baysor::RunOptions back = baysor::load_config(dir.write("d.toml", dump), true);
+    const baysor::RunOptions back = baysor::load_config(dir.write("d.toml", dump));
     EXPECT_EQ(back.molecules.gene_filter.per_cluster, 7);
     EXPECT_EQ(back.molecules.gene_filter.seed, 3);
     // `auto` is dumped as a string and reads back as auto; a quoted number works too.
     const std::string dump_auto = baysor::params_toml_string(baysor::RunOptions{}, "");
     EXPECT_NE(dump_auto.find("gene_filter_per_cluster = \"auto\""), std::string::npos) << dump_auto;
-    const baysor::RunOptions back_auto = baysor::load_config(dir.write("e.toml", dump_auto), true);
+    const baysor::RunOptions back_auto = baysor::load_config(dir.write("e.toml", dump_auto));
     EXPECT_EQ(back_auto.molecules.gene_filter.per_cluster,
               baysor::gene_filter_per_cluster_auto);
     const baysor::RunOptions quoted = baysor::load_config(
-        dir.write("f.toml", "[molecules]\ngene_filter_per_cluster = \"50\"\n"), true);
+        dir.write("f.toml", "[molecules]\ngene_filter_per_cluster = \"50\"\n"));
     EXPECT_EQ(quoted.molecules.gene_filter.per_cluster, 50);
 }
 
@@ -174,7 +228,7 @@ TEST(GeneFilterResolution, AutoDependsOnThePanelSizeAndAGeneMapTurnsBothOff) {
 
     const MoleculeData data = two_domain_data();
     GeneFilterOptions o;  // auto on a 45-gene panel -> both off
-    const GeneFilterResult r = baysor::compute_gene_filter(data, 2.0, o, false);
+    const GeneFilterResult r = filter_of(data, 2.0, o);
     EXPECT_FALSE(r.any_enabled());
     EXPECT_EQ(r.per_cluster, 0);
     EXPECT_EQ(r.top_n, 0);
@@ -182,13 +236,13 @@ TEST(GeneFilterResolution, AutoDependsOnThePanelSizeAndAGeneMapTurnsBothOff) {
     EXPECT_EQ(r.n_kept, data.n_genes());
     // An explicit top-n still runs on a small panel.
     o.top_n = 5;
-    const GeneFilterResult n = baysor::compute_gene_filter(data, 2.0, o, false);
+    const GeneFilterResult n = filter_of(data, 2.0, o);
     EXPECT_TRUE(n.top_n_filter.enabled);
     EXPECT_EQ(n.top_n, 5);
     // Both off explicitly.
     o = {};
     o.per_cluster = 0;
-    const GeneFilterResult off = baysor::compute_gene_filter(data, 2.0, o, false);
+    const GeneFilterResult off = filter_of(data, 2.0, o);
     EXPECT_FALSE(off.any_enabled());
     EXPECT_NE(off.off_reason.find("--gene-filter-per-cluster 0"), std::string::npos) << off.off_reason;
     EXPECT_NE(off.off_reason.find("--gene-filter-top-n 0"), std::string::npos) << off.off_reason;
@@ -196,7 +250,7 @@ TEST(GeneFilterResolution, AutoDependsOnThePanelSizeAndAGeneMapTurnsBothOff) {
     o = {};
     o.per_cluster = 100;
     o.top_n = 2000;
-    const GeneFilterResult m = baysor::compute_gene_filter(data, 2.0, o, /*has_gene_map=*/true);
+    const GeneFilterResult m = filter_of(data, 2.0, o, /*has_gene_map=*/true);
     EXPECT_FALSE(m.any_enabled());
     EXPECT_NE(m.off_reason.find("--gene-map"), std::string::npos);
 }
@@ -214,31 +268,21 @@ TEST(GeneFilterPieces, DepthCapIsClipped) {
 }
 
 TEST(GeneFilterPieces, DepthFromPriorUnitsOrDensity) {
-    MoleculeData d;
     // 400 molecules on a 10 x 10 square: density 4 per unit area.
-    for (int i = 0; i < 400; ++i) {
-        d.x.push_back(10.0 * (i % 20) / 19.0);
-        d.y.push_back(10.0 * (i / 20) / 19.0);
-    }
     const double dens = 400.0 / 100.0 * 3.14159265358979323846 * 2.0 * 2.0;
-    auto st = baysor::detail::gene_filter_depth(d, 2.0);
+    auto st = baysor::detail::gene_filter_depth(400, 100.0, /*prior_units=*/0, 2.0);
     EXPECT_EQ(st.source, "density");
     EXPECT_DOUBLE_EQ(st.molecules_per_cell, dens);
 
     // A prior with 8 units: 50 molecules per unit.
-    d.prior_segmentation.assign(400, 0);
-    for (int i = 0; i < 400; ++i) d.prior_segmentation[static_cast<size_t>(i)] = i % 8 + 1;
-    st = baysor::detail::gene_filter_depth(d, 2.0);
+    st = baysor::detail::gene_filter_depth(400, 100.0, 8, 2.0);
     EXPECT_EQ(st.source, "prior");
     EXPECT_EQ(st.prior_units, 8);
     EXPECT_DOUBLE_EQ(st.molecules_per_cell, 50.0);
-    // The raw unit count of a column prior wins over the filtered labels.
-    d.n_prior_units_input = 10;
-    st = baysor::detail::gene_filter_depth(d, 2.0);
+    st = baysor::detail::gene_filter_depth(400, 100.0, 10, 2.0);
     EXPECT_DOUBLE_EQ(st.molecules_per_cell, 40.0);
     // Units below 25 % of the density depth (nuclei) are ignored.
-    d.n_prior_units_input = 200;
-    st = baysor::detail::gene_filter_depth(d, 2.0);
+    st = baysor::detail::gene_filter_depth(400, 100.0, 200, 2.0);
     EXPECT_EQ(st.source, "density (prior units too small)");
     EXPECT_DOUBLE_EQ(st.molecules_per_cell, dens);
 }
@@ -300,10 +344,11 @@ TEST(GeneFilterPieces, KMeansSeparatesBlobsAndIsDeterministic) {
 
 TEST(GeneFilterPieces, FirstPassClustersFollowTheDomains) {
     const MoleculeData data = two_domain_data();
-    std::vector<int> g0;
-    for (int g : data.gene) g0.push_back(g - 1);
-    const auto labels = baysor::detail::first_pass_clusters(data.x, data.y, g0, data.n_genes(), 0,
-                                                            30, 30, 40000, 4);
+    std::vector<int> labels;
+    baysor::detail::first_pass_clusters(
+        filter_input(data), 0,
+        [&](const baysor::GeneFilterBlock&, const std::vector<int>& block) { labels = block; },
+        30, 30, 40000, 4);
     ASSERT_EQ(labels.size(), data.gene.size());
     // Clusters are almost pure in the domain (left / right), apart from the border.
     std::vector<std::array<int, 2>> by_cluster(4, {0, 0});
@@ -330,7 +375,7 @@ TEST(GeneFilterPerCluster, KeepsMarkersHidesTheFloorAndExplainsEveryGene) {
     GeneFilterOptions o;
     o.per_cluster = 6;
     o.cell_target = 1.0;  // cap 70 %: not bound here
-    const GeneFilterResult r = baysor::compute_gene_filter(data, 2.0, o, false);
+    const GeneFilterResult r = filter_of(data, 2.0, o);
     ASSERT_TRUE(r.per_cluster_filter.enabled);
     EXPECT_EQ(r.per_cluster, 6);
     EXPECT_FALSE(r.top_n_filter.enabled);
@@ -372,7 +417,7 @@ TEST(GeneFilterPerCluster, TheDepthCapUnhidesTheBestRankedSurvivors) {
     GeneFilterOptions o;
     o.per_cluster = 1;
     o.cell_target = 1e9;  // cap 10 %
-    const GeneFilterResult r = baysor::compute_gene_filter(data, 2.0, o, false);
+    const GeneFilterResult r = filter_of(data, 2.0, o);
     EXPECT_DOUBLE_EQ(r.cap, 0.10);
     EXPECT_TRUE(r.cap_bound);
     EXPECT_GT(r.uncapped_hidden_fraction, 0.10);
@@ -397,11 +442,11 @@ TEST(GeneFilterPerCluster, ResultsDoNotDependOnThreadCount) {
     GeneFilterResult ref;
     {
         PoolSizeGuard pool(1);
-        ref = baysor::compute_gene_filter(data, 2.0, o, false);
+        ref = filter_of(data, 2.0, o);
     }
     for (int threads : {3, 8}) {
         PoolSizeGuard pool(threads);
-        const GeneFilterResult r = baysor::compute_gene_filter(data, 2.0, o, false);
+        const GeneFilterResult r = filter_of(data, 2.0, o);
         SCOPED_TRACE(threads);
         EXPECT_EQ(r.keep, ref.keep);
         EXPECT_EQ(r.reason, ref.reason);
@@ -424,11 +469,11 @@ TEST(GeneFilterTopN, KeepsTheMostAbundantFloorSurvivors) {
         data.x.push_back(static_cast<double>(i));
         data.y.push_back(0.0);
     }
-    baysor::encode_genes(data, genes);
+    set_genes(data, genes);
     GeneFilterOptions o;
     o.per_cluster = 0;
     o.top_n = 2;
-    const GeneFilterResult r = baysor::compute_gene_filter(data, 1.0, o, false);
+    const GeneFilterResult r = filter_of(data, 1.0, o);
     ASSERT_TRUE(r.top_n_filter.enabled);
     EXPECT_FALSE(r.per_cluster_filter.enabled);
     // Tie B/C at 20: gene order keeps B.
@@ -439,7 +484,7 @@ TEST(GeneFilterTopN, KeepsTheMostAbundantFloorSurvivors) {
     EXPECT_TRUE(std::isnan(r.top_n_filter.score[4]));
     EXPECT_EQ(r.hidden_molecules, 41);
     o.top_n = 100;  // more than the survivors: only the floor is hidden
-    const GeneFilterResult all = baysor::compute_gene_filter(data, 1.0, o, false);
+    const GeneFilterResult all = filter_of(data, 1.0, o);
     EXPECT_EQ(all.keep, (std::vector<char>{1, 1, 1, 1, 0}));
 }
 
@@ -455,7 +500,7 @@ TEST(GeneFilterCombination, KeepsTheIntersectionAndUnionsTheHiddenGenes) {
     o.per_cluster = 6;
     o.cell_target = 1.0;  // cap 70 %: not bound here
     o.top_n = 50;
-    const GeneFilterResult r = baysor::compute_gene_filter(data, 2.0, o, false);
+    const GeneFilterResult r = filter_of(data, 2.0, o);
     ASSERT_TRUE(r.per_cluster_filter.enabled);
     ASSERT_TRUE(r.top_n_filter.enabled);
     ASSERT_EQ(r.per_cluster, 6);
@@ -526,7 +571,7 @@ TEST(GeneFilterCombination, FloorGenesAreHiddenWheneverAnyFilterIsOn) {
     GeneFilterOptions o;
     o.per_cluster = 0;
     o.top_n = 1000;  // keeps every floor survivor
-    const GeneFilterResult r = baysor::compute_gene_filter(data, 2.0, o, false);
+    const GeneFilterResult r = filter_of(data, 2.0, o);
     ASSERT_TRUE(r.top_n_filter.enabled);
     EXPECT_FALSE(r.per_cluster_filter.enabled);
     for (const char* name : {"R3", "R5", "R9"}) {
@@ -538,7 +583,7 @@ TEST(GeneFilterCombination, FloorGenesAreHiddenWheneverAnyFilterIsOn) {
     }
     // Without a floor the same filter keeps every gene.
     o.min_molecules = 0;
-    const GeneFilterResult all = baysor::compute_gene_filter(data, 2.0, o, false);
+    const GeneFilterResult all = filter_of(data, 2.0, o);
     EXPECT_TRUE(all.any_enabled());
     EXPECT_EQ(all.n_floor, 0);
     EXPECT_EQ(all.n_kept, data.n_genes());
@@ -552,7 +597,7 @@ TEST(GeneFilterView, MatchesAnEquivalentNaGeneMap) {
     MoleculeData data = two_domain_data();
     GeneFilterOptions o;
     o.per_cluster = 3;
-    const GeneFilterResult r = baysor::compute_gene_filter(data, 2.0, o, false);
+    const GeneFilterResult r = filter_of(data, 2.0, o);
     ASSERT_LT(r.n_kept, data.n_genes());
 
     std::string map_text = "gene\tmetagene\n";
@@ -562,7 +607,7 @@ TEST(GeneFilterView, MatchesAnEquivalentNaGeneMap) {
     }
     MoleculeData via_map = data;
     baysor::apply_gene_map(via_map, baysor::load_gene_map(dir.write("map.tsv", map_text)));
-    baysor::apply_gene_filter(data, r);
+    apply_filter(data, r);
     EXPECT_TRUE(data.has_gene_map());
     EXPECT_EQ(data.model_gene, via_map.model_gene);
     EXPECT_EQ(data.model_gene_names, via_map.model_gene_names);
@@ -570,7 +615,7 @@ TEST(GeneFilterView, MatchesAnEquivalentNaGeneMap) {
 
     // The table lists every gene in gene order.
     const std::string tsv = dir.file("gene_filter.tsv");
-    baysor::write_gene_filter_tsv(tsv, data.gene_names, r);
+    baysor::write_gene_filter_tsv(tsv, {{1, &data.gene_names, &r}}, /*section_column=*/false);
     std::ifstream f(tsv);
     std::string line;
     std::getline(f, line);
@@ -604,9 +649,9 @@ TEST(GeneFilterView, NothingHiddenLeavesTheOriginalView) {
     o.per_cluster = 0;
     o.min_molecules = 0;
     o.top_n = 1000;
-    const GeneFilterResult r = baysor::compute_gene_filter(data, 2.0, o, false);
+    const GeneFilterResult r = filter_of(data, 2.0, o);
     EXPECT_EQ(r.n_kept, data.n_genes());
-    baysor::apply_gene_filter(data, r);
+    apply_filter(data, r);
     EXPECT_FALSE(data.has_gene_map());
 }
 
@@ -683,5 +728,77 @@ TEST(GeneFilterCli, RunWritesTheTableAndRunInfo) {
     EXPECT_NE(r.exit_code, 0);
     r = baysor_test::cli::run_cli(dir, "run '" + in + "' -m 10 -s 2 --gene-filter-top-n=-1 -o '" + out + "'");
     EXPECT_NE(r.exit_code, 0);
+}
+
+// The filter of a cut section reads its chunks: the table, the kept genes and
+// the genes hidden per section are those of the one-chunk run.
+TEST(GeneFilterCli, CutSectionsGiveTheOneChunkTable) {
+    TempDir dir("gene_filter_cut");
+    const std::string input = baysor_test::write_typed_sections(dir, "molecules.csv");
+    for (const std::string filter : {"--gene-filter-top-n 6", "--gene-filter-per-cluster 2"}) {
+        SCOPED_TRACE(filter);
+        std::array<std::string, 2> tables;
+        for (const bool cut : {false, true}) {
+            const std::string out = dir.file((cut ? "cut" : "whole") + filter.substr(14, 3));
+            const auto r = baysor_test::cli::run_cli(
+                dir, "run '" + input + "' " + filter + " -m 10 -s 5 --iters 5 -t 1 -c '" +
+                         baysor_test::typed_sections_config(dir, cut) + "' -o '" + out + "'");
+            ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
+            tables[cut] = baysor_test::read_text_file(out + "/gene_filter.tsv");
+        }
+        EXPECT_EQ(tables[0], tables[1]);
+        EXPECT_EQ(tables[0].rfind("section\tgene\t", 0), 0u) << tables[0];
+        EXPECT_NE(tables[0].find("\n1\t"), std::string::npos) << tables[0];
+        EXPECT_NE(tables[0].find("\n2\t"), std::string::npos) << tables[0];
+        EXPECT_NE(tables[0].find("\tNA\t"), std::string::npos) << tables[0];
+    }
+}
+
+// A run with the filter is the run with the NA-only gene map of its hidden
+// genes, on a cut section.
+TEST(GeneFilterCli, TheFilterSegmentsLikeTheGeneMapOfItsHiddenGenes) {
+    TempDir dir("gene_filter_vs_map");
+    const std::string input = baysor_test::write_typed_sections(dir, "molecules.csv", 1);
+    const std::string config = baysor_test::typed_sections_config(dir, /*cut=*/true);
+    const std::string map = dir.write("map.tsv", "gene\tmetagene\nJ1\tNA\nJ2\tNA\n");
+    const std::string filtered = dir.file("filtered"), mapped = dir.file("mapped");
+    for (const auto& [extra, out] : {std::pair{std::string("--gene-filter-top-n 6"), filtered},
+                                     std::pair{"--gene-map '" + map + "'", mapped}}) {
+        const auto r = baysor_test::cli::run_cli(
+            dir, "run '" + input + "' " + extra + " -m 10 -s 5 --iters 20 -t 1 --n-clusters 3 -c '" +
+                     config + "' -o '" + out + "'");
+        ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
+    }
+    for (const char* column :
+         {"cell", "cluster", "confidence", "assignment_confidence", "ncv_color"}) {
+        EXPECT_EQ(baysor_test::csv_column(filtered + "/segmentation.csv", column),
+                  baysor_test::csv_column(mapped + "/segmentation.csv", column))
+            << column;
+    }
+}
+
+// The depth of the per-cluster rule counts every label of the prior column,
+// and the filter's options are part of the resume check.
+TEST(GeneFilterCli, DepthCountsEveryPriorLabelAndResumeChecksTheFilter) {
+    TempDir dir("gene_filter_resume");
+    const std::string input = baysor_test::write_typed_sections(dir, "molecules.csv", 1);
+    const std::vector<std::string> column = baysor_test::csv_column(input, "prior");
+    const std::size_t n_labels = std::set<std::string>(column.begin(), column.end()).size();
+    ASSERT_GT(n_labels, 64u);  // the lattice cells and the single-molecule labels
+    const std::string out = dir.file("out");
+    const std::string base = "run '" + input + "' :prior -m 10 -s 5 --iters 5 -t 1 -c '" +
+                             baysor_test::typed_sections_config(dir, /*cut=*/true) +
+                             "' --chunk-scratch '" + dir.file("scratch") + "' --keep-scratch -o '" +
+                             out + "'";
+    auto r = baysor_test::cli::run_cli(dir, base + " --gene-filter-per-cluster 2");
+    ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
+    const auto info = nlohmann::json::parse(baysor_test::read_text_file(out + "/run_info.json"));
+    EXPECT_EQ(info["gene_filter"]["per_cluster"]["prior_units"], n_labels) << info["gene_filter"];
+
+    r = baysor_test::cli::run_cli(dir, base + " --gene-filter-per-cluster 2 --resume");
+    ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
+    r = baysor_test::cli::run_cli(dir, base + " --gene-filter-per-cluster 3 --resume");
+    EXPECT_NE(r.exit_code, 0);
+    EXPECT_NE((r.out + r.err).find("gene_filter_per_cluster"), std::string::npos) << r.out << r.err;
 }
 #endif

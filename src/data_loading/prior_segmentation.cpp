@@ -1,9 +1,13 @@
 #include "baysor/data_loading/prior_segmentation.h"
 #include "baysor/processing/utils/utils.h"
 #include "baysor/utils/general.h"
+#include "baysor/processing/utils/stats.h"
+#include "baysor/utils/thread_pool.h"
 
 #include <algorithm>
 #include <cctype>
+#include <charconv>
+#include <cstdlib>
 #include <cmath>
 #include <limits>
 #include <set>
@@ -18,14 +22,6 @@ namespace baysor {
 
 namespace {
 
-std::string file_extension_lower(const std::string& path) {
-    auto dot = path.rfind('.');
-    if (dot == std::string::npos) return "";
-    std::string ext = path.substr(dot + 1);
-    std::transform(ext.begin(), ext.end(), ext.begin(), ::tolower);
-    return ext;
-}
-
 struct BoundaryPolygon {
     int label = 0;
     std::vector<double> xs;
@@ -37,38 +33,14 @@ struct BoundaryPolygon {
     double bbox_area = 0.0;
 };
 
-struct MoleculeBounds2D {
-    bool valid = false;
-    double min_x = 0.0;
-    double max_x = 0.0;
-    double min_y = 0.0;
-    double max_y = 0.0;
-};
-
-MoleculeBounds2D compute_molecule_bounds(
-    const std::vector<double>& mol_x,
-    const std::vector<double>& mol_y)
-{
-    MoleculeBounds2D bounds;
-    if (mol_x.empty() || mol_y.empty()) return bounds;
-    bounds.valid = true;
-    bounds.min_x = bounds.max_x = mol_x[0];
-    bounds.min_y = bounds.max_y = mol_y[0];
-    for (size_t i = 1; i < mol_x.size(); ++i) {
-        bounds.min_x = std::min(bounds.min_x, mol_x[i]);
-        bounds.max_x = std::max(bounds.max_x, mol_x[i]);
-        bounds.min_y = std::min(bounds.min_y, mol_y[i]);
-        bounds.max_y = std::max(bounds.max_y, mol_y[i]);
-    }
-    return bounds;
-}
-
+/// Drops the polygons whose box does not overlap the molecules' box.
 void filter_boundary_polygons_to_molecule_bounds(
     std::vector<BoundaryPolygon>& polygons,
-    const MoleculeBounds2D& bounds)
+    const PriorBounds& bounds,
+    bool log = true)
 {
     if (!bounds.valid || polygons.empty()) return;
-    size_t before = polygons.size();
+    const std::size_t before = polygons.size();
     polygons.erase(
         std::remove_if(
             polygons.begin(), polygons.end(),
@@ -77,17 +49,10 @@ void filter_boundary_polygons_to_molecule_bounds(
                        poly.max_y < bounds.min_y || poly.min_y > bounds.max_y;
             }),
         polygons.end());
-
-    if (polygons.size() != before) {
-        spdlog::info( // GCOVR_EXCL_LINE: gcov artifact
-            "Filtered boundary priors to {} polygons overlapping molecule bounds "
-            "[x=({:.2f}, {:.2f}), y=({:.2f}, {:.2f})] from {} total",
-            polygons.size(), bounds.min_x, bounds.max_x, bounds.min_y, bounds.max_y, before);
-    } else {
-        spdlog::info(
-            "All {} boundary polygons overlap molecule bounds "
-            "[x=({:.2f}, {:.2f}), y=({:.2f}, {:.2f})]",
-            before, bounds.min_x, bounds.max_x, bounds.min_y, bounds.max_y);
+    if (log) {
+        spdlog::info("{} of {} boundary polygons overlap the molecules' bounds "
+                     "[x=({:.2f}, {:.2f}), y=({:.2f}, {:.2f})]",
+                     polygons.size(), before, bounds.min_x, bounds.max_x, bounds.min_y, bounds.max_y);
     }
 }
 
@@ -105,18 +70,72 @@ bool point_in_polygon(const BoundaryPolygon& poly, double x, double y) {
     return inside;
 }
 
-std::vector<BoundaryPolygon> load_boundary_polygons(const std::string& path) {
-    std::vector<double> vx = read_double_column(path, "vertex_x");
-    std::vector<double> vy = read_double_column(path, "vertex_y");
-    std::vector<int> labels;
-
-    try {
-        auto label_d = read_double_column(path, "label_id");
-        labels.resize(label_d.size());
-        for (size_t i = 0; i < label_d.size(); ++i) labels[i] = static_cast<int>(std::llround(label_d[i]));
-    } catch (...) {
-        labels = encode_prior_labels(read_string_column(path, "cell_id"), "");
+/// Segment numbers 1..n of integer `label_id` values, in ascending order of
+/// the ids (the identity for dense ids 1..n); a null, empty or non-positive id
+/// is 0 (no segment). Ids are parsed exactly (MERSCOPE ids have 19 digits) and
+/// nothing is sized by their value.
+std::vector<int> number_label_ids(const std::vector<std::string>& text) {
+    std::vector<std::int64_t> ids(text.size(), 0);
+    for (std::size_t i = 0; i < text.size(); ++i) {
+        const std::string& t = text[i];
+        if (t.empty()) continue;
+        std::int64_t id = 0;
+        const auto [end, ec] = std::from_chars(t.data(), t.data() + t.size(), id);
+        if (ec != std::errc() || end != t.data() + t.size()) {
+            char* stop = nullptr;
+            const double d = std::strtod(t.c_str(), &stop);
+            if (stop != t.c_str() + t.size() || !std::isfinite(d) || d != std::round(d) ||
+                std::abs(d) > 9.0e18) {
+                throw std::runtime_error("Boundary table: label_id value '" + t + "' is not an integer id");
+            }
+            id = static_cast<std::int64_t>(d);
+        }
+        ids[i] = id;
     }
+    std::vector<std::int64_t> distinct;
+    for (std::int64_t id : ids) if (id > 0) distinct.push_back(id);
+    std::sort(distinct.begin(), distinct.end());
+    distinct.erase(std::unique(distinct.begin(), distinct.end()), distinct.end());
+    std::vector<int> labels(ids.size(), 0);
+    for (std::size_t i = 0; i < ids.size(); ++i) {
+        if (ids[i] <= 0) continue;
+        labels[i] = static_cast<int>(std::lower_bound(distinct.begin(), distinct.end(), ids[i]) - distinct.begin()) + 1;
+    }
+    return labels;
+}
+
+/// Text labels of a boundary table's `cell_id` column: the distinct non-empty
+/// (non-unassigned) texts in lexical order numbered 1..n, each vertex the rank
+/// of its text (0 = unassigned). A text twin of number_label_ids.
+std::vector<int> number_text_labels(const std::vector<std::string>& text) {
+    std::vector<std::string_view> distinct;
+    for (const auto& t : text) {
+        if (!is_unassigned_prior_value(t, "")) distinct.push_back(t);
+    }
+    std::sort(distinct.begin(), distinct.end());
+    distinct.erase(std::unique(distinct.begin(), distinct.end()), distinct.end());
+    std::vector<int> labels(text.size(), 0);
+    for (std::size_t i = 0; i < text.size(); ++i) {
+        if (is_unassigned_prior_value(text[i], "")) continue;
+        labels[i] = static_cast<int>(
+            std::lower_bound(distinct.begin(), distinct.end(), std::string_view(text[i])) -
+            distinct.begin()) + 1;
+    }
+    return labels;
+}
+
+std::vector<BoundaryPolygon> load_boundary_polygons(const std::string& path, bool log = true) {
+    /// `label_id` when the table has it, else the `cell_id` text.
+    const auto columns = peek_table_columns(path);
+    const bool has_label_id = std::any_of(columns.begin(), columns.end(),
+                                          [](const TableColumn& c) { return c.name == "label_id"; });
+    // One pass over the table, decoding only these three columns.
+    const auto arrays = read_table_columns(path, {"vertex_x", "vertex_y", has_label_id ? "label_id" : "cell_id"});
+    const std::vector<double> vx = column_numbers(arrays[0], "vertex_x");
+    const std::vector<double> vy = column_numbers(arrays[1], "vertex_y");
+    const std::vector<int> labels = has_label_id
+        ? number_label_ids(column_text(arrays[2]))
+        : number_text_labels(column_text(arrays[2]));
 
     if (vx.size() != vy.size() || vx.size() != labels.size()) {
         throw std::runtime_error("Boundary file columns have inconsistent lengths: " + path); // GCOVR_EXCL_LINE: unreachable
@@ -160,86 +179,96 @@ double choose_boundary_grid_size(const std::vector<BoundaryPolygon>& polygons) {
     for (const auto& poly : polygons) {
         dims.push_back(std::max(poly.max_x - poly.min_x, poly.max_y - poly.min_y));
     }
-    std::sort(dims.begin(), dims.end());
-    double median = dims[dims.size() / 2];
-    return std::max(10.0, median * 2.0);
+    return std::max(10.0, upper_median(std::move(dims)) * 2.0);
 }
 
 long long boundary_grid_key(int gx, int gy) {
     return (static_cast<long long>(gx) << 32) ^ static_cast<unsigned int>(gy);
 }
 
-std::vector<int> assign_molecules_to_boundaries(
-    const std::vector<double>& mol_x,
-    const std::vector<double>& mol_y,
-    const std::vector<BoundaryPolygon>& polygons,
-    int min_molecules_per_segment
-) {
-    double grid = choose_boundary_grid_size(polygons);
+/// The spatial index and point query of one boundary prior's polygons (the
+/// implementation used by the boundary tables and store passes).
+struct BoundaryQuery {
+    std::vector<BoundaryPolygon> polygons;
+    double grid = 50.0;
     std::unordered_map<long long, std::vector<int>> grid_index;
-    grid_index.reserve(polygons.size() * 2);
 
-    for (int pi = 0; pi < static_cast<int>(polygons.size()); ++pi) {
-        const auto& poly = polygons[pi];
-        int gx0 = static_cast<int>(std::floor(poly.min_x / grid));
-        int gx1 = static_cast<int>(std::floor(poly.max_x / grid));
-        int gy0 = static_cast<int>(std::floor(poly.min_y / grid));
-        int gy1 = static_cast<int>(std::floor(poly.max_y / grid));
-        for (int gx = gx0; gx <= gx1; ++gx) {
-            for (int gy = gy0; gy <= gy1; ++gy) {
-                grid_index[boundary_grid_key(gx, gy)].push_back(pi);
+    explicit BoundaryQuery(std::vector<BoundaryPolygon> polys)
+        : polygons(std::move(polys)) {
+        grid = choose_boundary_grid_size(polygons);
+        grid_index.reserve(polygons.size() * 2);
+        for (int pi = 0; pi < static_cast<int>(polygons.size()); ++pi) {
+            const auto& poly = polygons[static_cast<std::size_t>(pi)];
+            const int gx0 = static_cast<int>(std::floor(poly.min_x / grid));
+            const int gx1 = static_cast<int>(std::floor(poly.max_x / grid));
+            const int gy0 = static_cast<int>(std::floor(poly.min_y / grid));
+            const int gy1 = static_cast<int>(std::floor(poly.max_y / grid));
+            for (int gx = gx0; gx <= gx1; ++gx) {
+                for (int gy = gy0; gy <= gy1; ++gy) {
+                    grid_index[boundary_grid_key(gx, gy)].push_back(pi);
+                }
             }
         }
     }
 
-    std::vector<int> labels(mol_x.size(), 0);
-    for (int i = 0; i < static_cast<int>(mol_x.size()); ++i) {
-        int gx = static_cast<int>(std::floor(mol_x[i] / grid));
-        int gy = static_cast<int>(std::floor(mol_y[i] / grid));
-        auto it = grid_index.find(boundary_grid_key(gx, gy));
-        if (it == grid_index.end()) continue;
-
+    int label_at(double x, double y) const {
+        const int gx = static_cast<int>(std::floor(x / grid));
+        const int gy = static_cast<int>(std::floor(y / grid));
+        const auto it = grid_index.find(boundary_grid_key(gx, gy));
+        if (it == grid_index.end()) return 0;
         int best_label = 0;
         double best_area = std::numeric_limits<double>::infinity();
         for (int pi : it->second) {
-            const auto& poly = polygons[pi];
-            if (mol_x[i] < poly.min_x || mol_x[i] > poly.max_x ||
-                mol_y[i] < poly.min_y || mol_y[i] > poly.max_y) {
-                continue;
-            }
-            if (!point_in_polygon(poly, mol_x[i], mol_y[i])) continue;
+            const auto& poly = polygons[static_cast<std::size_t>(pi)];
+            if (x < poly.min_x || x > poly.max_x || y < poly.min_y || y > poly.max_y) continue;
+            if (!point_in_polygon(poly, x, y)) continue;
             if (poly.bbox_area < best_area) {
                 best_area = poly.bbox_area;
                 best_label = poly.label;
             }
         }
-        labels[i] = best_label;
+        return best_label;
     }
-
-    filter_segmentation_labels(labels, min_molecules_per_segment);
-    return labels;
-}
+};
 
 } // anonymous namespace
 
-// Without this, a NaN or `UNASSIGNED` column is silently read as one big prior
-// segment (pain-points A6).
-bool is_unassigned_prior_value(const std::string& value, const std::string& unassigned_label) {
+struct BoundaryPriorLabeler::Impl {
+    BoundaryQuery query;
+    explicit Impl(const std::string& path, const PriorBounds* bounds, bool log)
+        : query([&]() {
+              auto polygons = load_boundary_polygons(path, log);
+              if (bounds != nullptr && bounds->valid) {
+                  filter_boundary_polygons_to_molecule_bounds(polygons, *bounds, log);
+              }
+              return polygons;
+          }()) {}
+};
+
+BoundaryPriorLabeler::BoundaryPriorLabeler(const std::string& path, const PriorBounds* bounds,
+                                           bool log)
+    : impl_(std::make_unique<Impl>(path, bounds, log)) {}
+BoundaryPriorLabeler::~BoundaryPriorLabeler() = default;
+int BoundaryPriorLabeler::label(double x, double y) const { return impl_->query.label_at(x, y); }
+
+// A column of NaN/UNASSIGNED values would otherwise encode as one huge prior
+// segment instead of no assignment.
+bool is_unassigned_prior_value(std::string_view value, std::string_view unassigned_label) {
     if (value == unassigned_label || value.empty()) return true;
-    std::string lower = value;
-    std::transform(lower.begin(), lower.end(), lower.begin(),
-                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-    return lower == "unassigned" || lower == "nan" || lower == "na" ||
-           lower == "null" || lower == "none";
+    auto ci_equals = [value](std::string_view expected) {
+        if (value.size() != expected.size()) return false;
+        for (std::size_t i = 0; i < value.size(); ++i) {
+            if (std::tolower(static_cast<unsigned char>(value[i])) != expected[i]) return false;
+        }
+        return true;
+    };
+    return ci_equals("unassigned") || ci_equals("nan") || ci_equals("na") ||
+           ci_equals("null") || ci_equals("none");
 }
 
 // ============================================================================
-// Detect prior segmentation type
+// Parse the prior input spec
 // ============================================================================
-
-PriorInputType detect_prior_seg_type(const std::string& prior_seg_arg) {
-    return parse_prior_input_spec(prior_seg_arg).type;
-}
 
 PriorInputOptions parse_prior_input_spec(const std::string& prior_seg_arg) {
     PriorInputOptions opts;
@@ -249,13 +278,9 @@ PriorInputOptions parse_prior_input_spec(const std::string& prior_seg_arg) {
         opts.column_name = prior_seg_arg.substr(1);
         return opts;
     }
-    std::string ext = file_extension_lower(prior_seg_arg);
     opts.path = prior_seg_arg;
-    if (ext == "csv" || ext == "parquet" || ext == "pq") {
-        opts.type = PriorInputType::Boundary;
-    } else {
-        opts.type = PriorInputType::Image;
-    }
+    // Boundary tables come in the molecule tables' formats (.csv.gz, .tsv, .zst, ...).
+    opts.type = is_table_path(prior_seg_arg) ? PriorInputType::Boundary : PriorInputType::Image;
     return opts;
 }
 
@@ -266,178 +291,17 @@ void apply_prior_input_spec(PriorInputOptions& opts, const std::string& prior_se
     opts.column_name = parsed.column_name;
 }
 
-// ============================================================================
-// Filter segmentation labels
-// ============================================================================
-
-void filter_segmentation_labels(std::vector<int>& labels, int min_molecules_per_segment) {
-    if (min_molecules_per_segment <= 0) return;
-    if (labels.empty()) return;
-
-    int max_label = *std::max_element(labels.begin(), labels.end());
-    if (max_label <= 0) return;
-
-    // Count molecules per segment (1-based labels, index 0 -> label 1)
-    std::vector<int> counts(max_label, 0);
-    for (int lab : labels) {
-        if (lab > 0 && lab <= max_label) {
-            counts[lab - 1]++;
-        }
-    }
-
-    // Zero out labels for small segments
-    for (int& lab : labels) {
-        if (lab > 0 && counts[lab - 1] < min_molecules_per_segment) {
-            lab = 0;
-        }
-    }
-}
-
-// ============================================================================
-// Parse prior segmentation from a column
-// ============================================================================
-
-std::vector<int> encode_prior_labels(
-    const std::vector<std::string>& raw_values,
-    const std::string& unassigned_label,
-    int min_molecules_per_segment,
-    int* n_input_labels
-) {
-    int n = static_cast<int>(raw_values.size());
-
-    // Encode labels: collect unique non-unassigned values, sort, assign 1-based IDs
-    std::set<std::string> unique_labels;
-    for (const auto& v : raw_values) {
-        if (!is_unassigned_prior_value(v, unassigned_label)) {
-            unique_labels.insert(v);
-        }
-    }
-
-    std::vector<std::string> sorted_labels(unique_labels.begin(), unique_labels.end());
-    if (n_input_labels) *n_input_labels = static_cast<int>(sorted_labels.size());
-    std::unordered_map<std::string, int> label_map;
-    label_map.reserve(sorted_labels.size());
-    for (int i = 0; i < static_cast<int>(sorted_labels.size()); ++i) {
-        label_map[sorted_labels[i]] = i + 1;  // 1-based
-    }
-
-    // Map raw values to integer labels (0 = unassigned)
-    std::vector<int> result(n, 0);
-    int n_unassigned = 0;
-    for (int i = 0; i < n; ++i) {
-        if (is_unassigned_prior_value(raw_values[i], unassigned_label)) {
-            n_unassigned++;
-            continue;
-        }
-        auto it = label_map.find(raw_values[i]);
-        if (it != label_map.end()) {
-            result[i] = it->second;
-        }
-    }
-
-    if (n_unassigned == 0) {
-        spdlog::warn("No unassigned molecules found in the prior segmentation. "
-                      "Did you specify the unassigned label correctly ('{}')?",
-                      unassigned_label);
-    }
-
-    spdlog::info("Parsed {} prior segments ({} unassigned molecules)", // GCOVR_EXCL_LINE: gcov artifact
-                 sorted_labels.size(), n_unassigned);
-
-    // Filter small segments
-    filter_segmentation_labels(result, min_molecules_per_segment);
-
-    return result;
-}
-
-std::vector<int> parse_prior_from_column(
-    const std::string& molecule_path,
-    const std::string& col_name,
-    const std::string& unassigned_label,
-    int min_molecules_per_segment
-) {
-    auto raw_values = read_string_column(molecule_path, col_name);
-    return encode_prior_labels(raw_values, unassigned_label, min_molecules_per_segment);
-}
-
-// ============================================================================
-// Estimate scale from assignment (center-to-center distances)
-// ============================================================================
-
-std::pair<double, double> estimate_scale_from_assignment(
-    const Eigen::MatrixXd& pos_data,
-    const std::vector<int>& assignment,
-    int min_molecules_per_cell
-) {
-    int max_label = *std::max_element(assignment.begin(), assignment.end());
-    if (max_label <= 0) {
-        throw std::runtime_error("No assigned molecules found for scale estimation");
-    }
-
-    // Group molecule indices by assignment
-    auto groups = split_ids(assignment, max_label, /*drop_zero=*/true);
-
-    // Compute centers for groups that pass the size threshold
-    int n_dims = static_cast<int>(pos_data.rows());
-    std::vector<Eigen::VectorXd> centers;
-    centers.reserve(groups.size());
-
-    for (const auto& ids : groups) {
-        if (static_cast<int>(ids.size()) < min_molecules_per_cell) continue;
-
-        Eigen::VectorXd center = Eigen::VectorXd::Zero(n_dims);
-        for (int idx : ids) {
-            center += pos_data.col(idx);
-        }
-        center /= static_cast<double>(ids.size());
-        centers.push_back(std::move(center));
-    }
-
-    int n_centers = static_cast<int>(centers.size());
-    if (n_centers < 3) {
-        throw std::runtime_error(
-            "Not enough prior cells pass the min_molecules_per_cell threshold (" +
-            std::to_string(n_centers) + " < 3). Please specify scale manually.");
-    }
-
-    Eigen::MatrixXd center_mat(n_dims, n_centers);
-    for (int i = 0; i < n_centers; ++i) {
-        center_mat.col(i) = centers[i];
-    }
-
+std::pair<double, double> scale_from_centres(const Eigen::MatrixXd& centres) {
+    const int n_centers = static_cast<int>(centres.cols());
     // For each center, find distance to nearest neighbor, then take radius = dist / 2.
     // With k >= 3 the kNN rows always hold a non-self neighbour.
-    auto knn = knn_parallel(center_mat, center_mat, std::min(8, n_centers), true);
-    std::vector<double> radii(n_centers);
+    const auto knn = knn_parallel(centres, centres, std::min(8, n_centers));
+    std::vector<double> radii(static_cast<std::size_t>(n_centers));
     for (int i = 0; i < n_centers; ++i) {
         const int nn = (knn.idx_row(i)[0] == i) ? 1 : 0;  // first non-self neighbour
-        radii[i] = knn.dist_row(i)[nn] / 2.0;
+        radii[static_cast<std::size_t>(i)] = knn.dist_row(i)[nn] / 2.0;
     }
-
-    // Compute median and MAD (median absolute deviation, normalized)
-    std::sort(radii.begin(), radii.end());
-    double median_radius;
-    if (n_centers % 2 == 0) {
-        median_radius = (radii[n_centers / 2 - 1] + radii[n_centers / 2]) / 2.0;
-    } else {
-        median_radius = radii[n_centers / 2];
-    }
-
-    // MAD with normalization factor 1.4826 (for consistency with normal distribution)
-    std::vector<double> abs_devs(n_centers);
-    for (int i = 0; i < n_centers; ++i) {
-        abs_devs[i] = std::abs(radii[i] - median_radius);
-    }
-    std::sort(abs_devs.begin(), abs_devs.end());
-    double mad;
-    if (n_centers % 2 == 0) {
-        mad = (abs_devs[n_centers / 2 - 1] + abs_devs[n_centers / 2]) / 2.0;
-    } else {
-        mad = abs_devs[n_centers / 2];
-    }
-    mad *= 1.4826;  // normalize=true in Julia's mad()
-
-    return {median_radius, mad};
+    return median_and_mad(std::move(radii));
 }
 
 // ============================================================================
@@ -460,77 +324,13 @@ std::pair<double, double> estimate_scale_from_image_areas(
             "Not enough prior cells for scale estimation from image areas (" +
             std::to_string(n) + " < 3). Please specify scale manually.");
     }
-
-    std::sort(radii.begin(), radii.end());
-    double median_radius;
-    if (n % 2 == 0) {
-        median_radius = (radii[n / 2 - 1] + radii[n / 2]) / 2.0;
-    } else {
-        median_radius = radii[n / 2];
-    }
-
-    std::vector<double> abs_devs(n);
-    for (int i = 0; i < n; ++i) abs_devs[i] = std::abs(radii[i] - median_radius);
-    std::sort(abs_devs.begin(), abs_devs.end());
-    double mad;
-    if (n % 2 == 0) {
-        mad = (abs_devs[n / 2 - 1] + abs_devs[n / 2]) / 2.0;
-    } else {
-        mad = abs_devs[n / 2];
-    }
-    mad *= 1.4826;  // normalize to consistent with normal distribution
-
-    return {median_radius, mad};
+    return median_and_mad(std::move(radii));
 }
 
-static void filter_component_pixel_areas_by_molecules(
-    std::vector<size_t>& component_pixel_areas,
-    const std::vector<int>& segment_per_molecule,
-    int min_molecules_per_segment
-) {
-    if (min_molecules_per_segment <= 0 || component_pixel_areas.empty()) return;
-
-    std::vector<int> molecule_counts(component_pixel_areas.size(), 0);
-    for (int label : segment_per_molecule) {
-        if (label > 0 && label <= static_cast<int>(molecule_counts.size())) {
-            molecule_counts[label - 1]++;
-        }
-    }
-
-    for (size_t i = 0; i < component_pixel_areas.size(); ++i) {
-        if (molecule_counts[i] < min_molecules_per_segment) {
-            component_pixel_areas[i] = 0;
-        }
-    }
-}
 
 // ============================================================================
 // Image-based segmentation loading (TIFF label mask)
 // ============================================================================
-
-struct TiffWindow {
-    bool valid = false;
-    uint32_t full_width = 0;
-    uint32_t full_height = 0;
-    uint32_t row0 = 0;
-    uint32_t row1 = 0;
-    uint32_t col0 = 0;
-    uint32_t col1 = 0;
-
-    uint32_t width() const {
-        return (valid && row1 >= row0 && col1 >= col0) ? (col1 - col0 + 1) : 0;
-    }
-    uint32_t height() const {
-        return (valid && row1 >= row0 && col1 >= col0) ? (row1 - row0 + 1) : 0;
-    }
-    bool is_empty() const {
-        return width() == 0 || height() == 0;
-    }
-    bool is_full_image() const {
-        return row0 == 0 && col0 == 0 &&
-               row1 + 1 == full_height && col1 + 1 == full_width;
-    }
-};
 
 static std::tuple<TIFF*, uint32_t, uint32_t, uint16_t> open_tiff_with_metadata(
     const std::string& path)
@@ -549,465 +349,279 @@ static std::tuple<TIFF*, uint32_t, uint32_t, uint16_t> open_tiff_with_metadata(
         TIFFClose(tif);
         throw std::runtime_error("Only single-channel TIFF masks are supported");
     }
+    if (TIFFIsTiled(tif)) {
+        TIFFClose(tif);
+        throw std::runtime_error("Tiled TIFF masks are not supported (" + path + "); save the mask in "
+                                 "strips, e.g. with tifffile.imwrite(...) without tile=");
+    }
     return {tif, w, h, bps};
 }
 
-static TiffWindow compute_tiff_window_from_molecules(
-    const std::vector<double>& mol_x,
-    const std::vector<double>& mol_y,
-    uint32_t full_width,
-    uint32_t full_height)
-{
-    TiffWindow window;
-    window.full_width = full_width;
-    window.full_height = full_height;
-    if (full_width == 0 || full_height == 0 || mol_x.empty()) {
-        return window;
-    }
-
-    bool saw_in_bounds = false;
-    uint32_t min_row = full_height;
-    uint32_t max_row = 0;
-    uint32_t min_col = full_width;
-    uint32_t max_col = 0;
-
-    for (size_t i = 0; i < mol_x.size(); ++i) {
-        int col = static_cast<int>(std::round(mol_x[i])) - 1;
-        int row = static_cast<int>(std::round(mol_y[i])) - 1;
-        if (row < 0 || col < 0 ||
-            row >= static_cast<int>(full_height) ||
-            col >= static_cast<int>(full_width)) {
-            continue;
-        }
-        saw_in_bounds = true;
-        min_row = std::min(min_row, static_cast<uint32_t>(row));
-        max_row = std::max(max_row, static_cast<uint32_t>(row));
-        min_col = std::min(min_col, static_cast<uint32_t>(col));
-        max_col = std::max(max_col, static_cast<uint32_t>(col));
-    }
-
-    if (!saw_in_bounds) {
-        return window;
-    }
-
-    window.valid = true;
-    window.row0 = min_row;
-    window.row1 = max_row;
-    window.col0 = min_col;
-    window.col1 = max_col;
-    return window;
-}
-
-// Helper: read a TIFF window into a uint8 flat buffer (normalised: 0=bg, nonzero=foreground value)
-// while also detecting whether the selected region stores multiple distinct non-zero labels.
+// Read the window while it still looks binary: the normalised 0/1 mask grows
+// row by row, and a second distinct non-zero value stops the read with an
+// empty mask. A multi-label window is therefore never materialised (no
+// width x height transient) and is read again by the label branch below.
 static std::vector<uint8_t> read_tiff_mask_uint8_window(
     const std::string& path,
-    const TiffWindow& window,
+    const PriorImageWindow& window,
     uint16_t& out_bps,
-    bool& has_multiple_nonzero_values)
+    bool& has_multiple_nonzero_values,
+    bool log = true)
 {
     auto [tif, full_w, full_h, bps] = open_tiff_with_metadata(path);
     out_bps = bps;
     has_multiple_nonzero_values = false;
+    const auto is_full_image = [&window]() {
+        return window.row0 == 0 && window.col0 == 0 &&
+               window.row1 + 1 == window.full_height && window.col1 + 1 == window.full_width;
+    };
 
-    if (window.is_full_image()) {
+    if (log && is_full_image()) {
         spdlog::info("Loading TIFF mask: {}x{}, {} bits/sample", full_w, full_h, bps);
-    } else {
+    } else if (log) {
         spdlog::info( // GCOVR_EXCL_LINE: gcov artifact
             "Loading TIFF mask window: {}x{} from full {}x{} (rows {}:{}, cols {}:{}), {} bits/sample",
             window.width(), window.height(), full_w, full_h,
             window.row0, window.row1, window.col0, window.col1, bps);
     }
+    if (bps != 8 && bps != 16 && bps != 32) {
+        TIFFClose(tif);
+        throw std::runtime_error("Unsupported TIFF bits/sample: " + std::to_string(bps));
+    }
 
-    uint32_t w = window.width();
-    uint32_t h = window.height();
-    size_t total = static_cast<size_t>(h) * w;
-    std::vector<uint8_t> mask(total, 0);
-
+    const uint32_t w = window.width();
     tmsize_t scanline_size = TIFFScanlineSize(tif);
     std::vector<uint8_t> row_buf(scanline_size);
     uint32_t first_nonzero_value = 0;
     bool saw_nonzero_value = false;
+    std::vector<uint8_t> mask;
+    // Reserved, not touched: only the rows read count, and a binary window
+    // is not reallocated while it grows.
+    mask.reserve(checked_mul(static_cast<std::size_t>(w),
+                                 static_cast<std::size_t>(window.height()), "image pixels"));
 
     for (uint32_t row = window.row0; row <= window.row1; ++row) {
         if (TIFFReadScanline(tif, row_buf.data(), row, 0) < 0) {
             TIFFClose(tif);
             throw std::runtime_error("Error reading TIFF scanline " + std::to_string(row));
         }
+        mask.resize(checked_mul(static_cast<std::size_t>(row - window.row0) + 1, w,
+                               "image pixels"));
         uint8_t* dst = mask.data() + static_cast<size_t>(row - window.row0) * w;
-        if (bps == 8) {
-            for (uint32_t c = window.col0; c <= window.col1; ++c) {
-                uint32_t val = row_buf[c];
-                if (val > 0) {
-                    if (!saw_nonzero_value) {
-                        first_nonzero_value = val;
-                        saw_nonzero_value = true;
-                    } else if (val != first_nonzero_value) {
-                        has_multiple_nonzero_values = true;
-                    }
+        const auto* src16 = reinterpret_cast<const uint16_t*>(row_buf.data());
+        const auto* src32 = reinterpret_cast<const uint32_t*>(row_buf.data());
+        for (uint32_t c = window.col0; c <= window.col1; ++c) {
+            const uint32_t val = bps == 8 ? row_buf[c] : bps == 16 ? src16[c] : src32[c];
+            if (val > 0) {
+                if (!saw_nonzero_value) {
+                    first_nonzero_value = val;
+                    saw_nonzero_value = true;
+                } else if (val != first_nonzero_value) {
+                    has_multiple_nonzero_values = true;
+                    break;
                 }
-                dst[c - window.col0] = val ? 1 : 0;  // normalise to 0/1
             }
-        } else if (bps == 16) {
-            const uint16_t* src = reinterpret_cast<const uint16_t*>(row_buf.data());
-            for (uint32_t c = window.col0; c <= window.col1; ++c) {
-                uint32_t val = src[c];
-                if (val > 0) {
-                    if (!saw_nonzero_value) {
-                        first_nonzero_value = val;
-                        saw_nonzero_value = true;
-                    } else if (val != first_nonzero_value) {
-                        has_multiple_nonzero_values = true;
-                    }
-                }
-                dst[c - window.col0] = val ? 1 : 0;
-            }
-        } else if (bps == 32) {
-            const uint32_t* src = reinterpret_cast<const uint32_t*>(row_buf.data());
-            for (uint32_t c = window.col0; c <= window.col1; ++c) {
-                uint32_t val = src[c];
-                if (val > 0) {
-                    if (!saw_nonzero_value) {
-                        first_nonzero_value = val;
-                        saw_nonzero_value = true;
-                    } else if (val != first_nonzero_value) {
-                        has_multiple_nonzero_values = true;
-                    }
-                }
-                dst[c - window.col0] = val ? 1 : 0;
-            }
-        } else {
+            dst[c - window.col0] = val ? 1 : 0;   // normalise to 0/1
+        }
+        if (has_multiple_nonzero_values) {
             TIFFClose(tif);
-            throw std::runtime_error("Unsupported TIFF bits/sample: " + std::to_string(bps));
+            return {};
         }
     }
     TIFFClose(tif);
     return mask;
 }
 
-ImageSegResult load_prior_from_image(
-    const std::string& image_path,
-    const std::vector<double>& mol_x,
-    const std::vector<double>& mol_y,
-    int min_molecules_per_segment
-) {
-    auto [meta_tif, full_width, full_height, meta_bps] = open_tiff_with_metadata(image_path);
-    TIFFClose(meta_tif);
+struct ImagePriorLabeler::Impl {
+    std::string path;
+    std::uint32_t full_width = 0;
+    std::uint32_t full_height = 0;
+    std::uint16_t bps = 8;
+    PriorImageWindow window;
+    std::uint32_t width = 0;
+    std::uint32_t height = 0;
+    bool prepared = false;
+    bool empty_ = true;
+    bool multi = false;
+    // Binary mask: one connected-component id per window pixel and the
+    // component's area; component labels are assigned in first-seen order.
+    std::vector<int> cc;
+    std::vector<std::size_t> cc_area;
+    std::vector<int> cc_label;
+    std::vector<std::size_t> label_area;
+    int next_label = 0;
+    // Multi-label mask: the pixel's own label per window pixel and its area.
+    std::vector<int> values;
+    std::unordered_map<int, std::size_t> raw_area;
 
-    // Molecule bounding box next to the mask size, so a unit or origin
-    // mismatch (um molecules on a pixel mask) is visible before the run.
-    if (!mol_x.empty()) {
-        const auto [min_x, max_x] = std::minmax_element(mol_x.begin(), mol_x.end());
-        const auto [min_y, max_y] = std::minmax_element(mol_y.begin(), mol_y.end());
-        spdlog::info("Prior image '{}': mask {}x{} px; molecules span "
-                     "x=[{:.4g}, {:.4g}], y=[{:.4g}, {:.4g}]",
-                     image_path, full_width, full_height, *min_x, *max_x, *min_y, *max_y);
+    explicit Impl(const std::string& image_path) : path(image_path) {
+        auto [tif, w, h, bits] = open_tiff_with_metadata(path);
+        TIFFClose(tif);
+        full_width = w;
+        full_height = h;
+        bps = bits;
     }
 
-    TiffWindow window = compute_tiff_window_from_molecules(
-        mol_x, mol_y, full_width, full_height);
-    uint32_t width = window.width(), height = window.height(); uint16_t bps = meta_bps;
-    bool has_multiple_nonzero_values = false;
-    int n_mols = static_cast<int>(mol_x.size());
-    std::vector<int> segment_per_molecule(n_mols, 0);
-    if (window.is_empty()) {
-        return {segment_per_molecule, {}};
-    }
-
-    // Load the selected window of the mask: binary (0/1).
-    auto mask = read_tiff_mask_uint8_window(
-        image_path, window, bps, has_multiple_nonzero_values);
-
-    // Compute pixel indices for each molecule in the local window
-    auto mol_col = [&](int i) {
-        return static_cast<int>(std::round(mol_x[i])) - 1 - static_cast<int>(window.col0);
-    };
-    auto mol_row = [&](int i) {
-        return static_cast<int>(std::round(mol_y[i])) - 1 - static_cast<int>(window.row0);
-    };
-    auto in_bounds = [&](int r, int c) {
-        return r >= 0 && r < static_cast<int>(height) &&
-               c >= 0 && c < static_cast<int>(width);
-    };
-
-    // pixel area per CC label (1-based); only populated for binary masks
-    std::vector<size_t> pixel_areas;
-    bool already_filtered = false;
-
-    if (!has_multiple_nonzero_values) {
-        // ---------------------------------------------------------------
-        // Binary mask (all non-zero pixels share the same value, typically
-        // from a DAPI threshold).  Run 4-connected component labelling to
-        // assign each nucleus a unique integer label.
-        //
-        // Molecule-centric BFS: only the pixels actually containing molecules
-        // need explicit tracking; the BFS still floods the full nucleus area
-        // via the uint8 mask to merge molecules that share a nucleus.
-        // ---------------------------------------------------------------
-        spdlog::info("Binary TIFF mask detected; running connected-component labelling...");
-
-        // Build pixel-index → molecule-list map (only for molecules inside the mask)
-        std::unordered_map<size_t, std::vector<int>> pixel_to_mols;
-        int n_in_mask = 0;
-        for (int i = 0; i < n_mols; ++i) {
-            int c = mol_col(i), r = mol_row(i);
-            if (!in_bounds(r, c)) continue;
-            if (mask[static_cast<size_t>(r) * width + c] == 0) continue;
-            pixel_to_mols[static_cast<size_t>(r) * width + c].push_back(i);
-            ++n_in_mask;
+    void prepare(const PriorImageWindow& w, bool log) {
+        window = w;
+        prepared = true;
+        empty_ = true;
+        multi = false;
+        if (w.empty()) return;
+        width = w.width();
+        height = w.height();
+        std::uint16_t read_bps = bps;
+        bool has_multiple = false;
+        auto mask = read_tiff_mask_uint8_window(path, w, read_bps, has_multiple, log);
+        bps = read_bps;
+        if (has_multiple) {
+            multi = true;
+            load_multi_label_window(w, log);
+        } else {
+            build_binary_components(mask, log);
         }
-        spdlog::info("{}/{} molecules fall inside the binary mask", n_in_mask, n_mols);
+        empty_ = false;
+    }
 
-        // BFS flood-fill from each unlabelled molecule's pixel
-        // visited: separate uint8 array the same size as mask (1 byte/pixel)
-        std::vector<uint8_t> visited(mask.size(), 0);
-        int next_label = 1;
-        // pixel_areas (foreground pixel count per CC label, 1-based) declared at function scope
-
-        for (int i = 0; i < n_mols; ++i) {
-            if (segment_per_molecule[i] != 0) continue;  // already labelled by a previous BFS
-
-            int c0 = mol_col(i), r0 = mol_row(i);
-            if (!in_bounds(r0, c0)) continue;
-            size_t idx0 = static_cast<size_t>(r0) * width + c0;
-            if (mask[idx0] == 0 || visited[idx0]) continue;
-
-            // BFS
-            int cur_label = next_label++;
-            pixel_areas.push_back(0);  // slot for cur_label (1-based → index cur_label-1)
-            std::queue<size_t> q;
-            q.push(idx0);
-            visited[idx0] = 1;
-
+    void build_binary_components(const std::vector<std::uint8_t>& mask, bool log) {
+        if (log) spdlog::info("Binary TIFF mask detected; running connected-component labelling...");
+        const std::size_t total = static_cast<std::size_t>(width) * height;
+        cc.assign(total, 0);
+        cc_area.assign(1, 0);
+        std::queue<std::size_t> q;
+        int next_cc = 0;
+        for (std::size_t start = 0; start < total; ++start) {
+            if (mask[start] == 0 || cc[start] != 0) continue;
+            const int id = ++next_cc;
+            cc_area.push_back(0);
+            cc[start] = id;
+            q.push(start);
             while (!q.empty()) {
-                size_t px = q.front(); q.pop();
-                pixel_areas[cur_label - 1]++;  // count every foreground pixel in this CC
-
-                int pr = static_cast<int>(px / width);
-                int pc = static_cast<int>(px % width);
-
-                // Label any molecules at this pixel
-                auto it = pixel_to_mols.find(px);
-                if (it != pixel_to_mols.end()) {
-                    for (int mi : it->second) segment_per_molecule[mi] = cur_label;
-                }
-
-                // 4-connected neighbours
-                const int dr[4] = {-1, 1,  0, 0};
-                const int dc[4] = { 0, 0, -1, 1};
+                const std::size_t px = q.front();
+                q.pop();
+                ++cc_area[static_cast<std::size_t>(id)];
+                const int pr = static_cast<int>(px / width);
+                const int pc = static_cast<int>(px % width);
+                const int dr[4] = {-1, 1, 0, 0};
+                const int dc[4] = {0, 0, -1, 1};
                 for (int d = 0; d < 4; ++d) {
-                    int nr = pr + dr[d], nc = pc + dc[d];
-                    if (!in_bounds(nr, nc)) continue;
-                    size_t nidx = static_cast<size_t>(nr) * width + nc;
-                    if (mask[nidx] > 0 && !visited[nidx]) {
-                        visited[nidx] = 1;
+                    const int nr = pr + dr[d], nc = pc + dc[d];
+                    if (nr < 0 || nr >= static_cast<int>(height) ||
+                        nc < 0 || nc >= static_cast<int>(width)) continue;
+                    const std::size_t nidx = static_cast<std::size_t>(nr) * width + nc;
+                    if (mask[nidx] > 0 && cc[nidx] == 0) {
+                        cc[nidx] = id;
                         q.push(nidx);
                     }
                 }
             }
         }
+        cc_label.assign(static_cast<std::size_t>(next_cc) + 1, 0);
+        label_area.assign(1, 0);
+        next_label = 0;
+        if (log) spdlog::info("Connected-component labelling: {} nuclei found", next_cc);
+    }
 
-        int n_labels = next_label - 1;
-        spdlog::info("Connected-component labelling: {} nuclei found", n_labels);
-
-        // Match Julia: estimate scale only from components that survive
-        // the molecule-overlap filtering applied to the prior labels.
-        filter_component_pixel_areas_by_molecules(
-            pixel_areas, segment_per_molecule, min_molecules_per_segment);
-
-    } else {
-        // ---------------------------------------------------------------
-        // Multi-label mask: pixel values directly encode cell IDs.
-        // Preserve those labels and estimate scale from per-label pixel areas,
-        // matching Julia's labeled-mask path.
-        // ---------------------------------------------------------------
-        spdlog::info("Multi-label TIFF mask detected; preserving label values...");
-
-        auto [tif, tiff_width, tiff_height, tiff_bps] = open_tiff_with_metadata(image_path);
+    void load_multi_label_window(const PriorImageWindow& tw, bool log) {
+        if (log) spdlog::info("Multi-label TIFF mask detected; preserving label values...");
+        auto [tif, tiff_width, tiff_height, tiff_bps] = open_tiff_with_metadata(path);
         if (tiff_width != full_width || tiff_height != full_height) {
             TIFFClose(tif); // GCOVR_EXCL_LINE: unreachable
             throw std::runtime_error("TIFF dimensions changed between metadata and data reads"); // GCOVR_EXCL_LINE: unreachable
         }
         bps = tiff_bps;
-
-        tmsize_t scanline_size = TIFFScanlineSize(tif);
-        std::vector<uint8_t> row_buf(scanline_size);
-
-        // Build sorted molecule list by local row for efficient scanline matching
-        std::vector<std::pair<int,int>> mol_by_row;  // (row, mol_idx)
-        mol_by_row.reserve(n_mols);
-        for (int i = 0; i < n_mols; ++i) {
-            int local_row_i = mol_row(i);
-            int local_col_i = mol_col(i);
-            if (in_bounds(local_row_i, local_col_i)) {
-                mol_by_row.push_back({local_row_i, i});
-            }
-        }
-        std::sort(mol_by_row.begin(), mol_by_row.end());
-
-        std::unordered_map<uint32_t, size_t> pixel_areas_by_label;
-        int mol_ptr = 0;
-        for (uint32_t row = window.row0; row <= window.row1; ++row) {
+        const tmsize_t scanline_size = TIFFScanlineSize(tif);
+        std::vector<std::uint8_t> row_buf(scanline_size);
+        values.assign(static_cast<std::size_t>(width) * height, 0);
+        for (std::uint32_t row = tw.row0; row <= tw.row1; ++row) {
             if (TIFFReadScanline(tif, row_buf.data(), row, 0) < 0) {
                 TIFFClose(tif); // GCOVR_EXCL_LINE: unreachable
                 throw std::runtime_error("Error reading TIFF scanline " + std::to_string(row)); // GCOVR_EXCL_LINE: unreachable
             }
-            int local_row = static_cast<int>(row - window.row0);
-
-            if (bps == 8) {
-                for (uint32_t c = window.col0; c <= window.col1; ++c) {
-                    uint32_t val = row_buf[c];
-                    if (val > 0) pixel_areas_by_label[val]++;
+            const std::size_t local_row = static_cast<std::size_t>(row - tw.row0);
+            const auto pixel = [&](std::uint32_t c) -> std::uint32_t {
+                return bps == 8 ? row_buf[c]
+                     : bps == 16 ? reinterpret_cast<const std::uint16_t*>(row_buf.data())[c]
+                                 : reinterpret_cast<const std::uint32_t*>(row_buf.data())[c];
+            };
+            for (std::uint32_t c = tw.col0; c <= tw.col1; ++c) {
+                const std::uint32_t val = pixel(c);
+                if (bps == 32 && val > static_cast<std::uint32_t>(std::numeric_limits<int>::max())) {
+                    TIFFClose(tif);
+                    throw std::runtime_error(
+                        "Prior image label " + std::to_string(val) +
+                        " exceeds the 32-bit prior-label limit (2147483647)");
                 }
-            } else if (bps == 16) {
-                const uint16_t* src = reinterpret_cast<const uint16_t*>(row_buf.data());
-                for (uint32_t c = window.col0; c <= window.col1; ++c) {
-                    uint32_t val = src[c];
-                    if (val > 0) pixel_areas_by_label[val]++;
-                }
-            } else if (bps == 32) {
-                const uint32_t* src = reinterpret_cast<const uint32_t*>(row_buf.data());
-                for (uint32_t c = window.col0; c <= window.col1; ++c) {
-                    uint32_t val = src[c];
-                    if (val > 0) pixel_areas_by_label[val]++;
-                }
-            }
-
-            while (mol_ptr < static_cast<int>(mol_by_row.size()) &&
-                   mol_by_row[mol_ptr].first == local_row) {
-                int mi = mol_by_row[mol_ptr].second;
-                int c  = mol_col(mi);
-                if (in_bounds(local_row, c)) {
-                    uint32_t val = 0;
-                    uint32_t src_col = static_cast<uint32_t>(c) + window.col0;
-                    if (bps == 8)       val = row_buf[src_col];
-                    else if (bps == 16) val = reinterpret_cast<const uint16_t*>(row_buf.data())[src_col];
-                    else if (bps == 32) val = reinterpret_cast<const uint32_t*>(row_buf.data())[src_col];
-                    segment_per_molecule[mi] = static_cast<int>(val);
-                }
-                ++mol_ptr;
+                const std::size_t local_col = static_cast<std::size_t>(c - tw.col0);
+                const int label = static_cast<int>(val);
+                values[local_row * width + local_col] = label;
+                if (label > 0) ++raw_area[label];
             }
         }
         TIFFClose(tif);
-
-        int n_assigned = 0;
-        for (int v : segment_per_molecule) if (v > 0) ++n_assigned;
-        spdlog::info("{}/{} molecules overlap a prior segment", n_assigned, n_mols);
-
-        std::unordered_map<uint32_t, int> molecule_counts;
-        molecule_counts.reserve(pixel_areas_by_label.size());
-        for (int label : segment_per_molecule) {
-            if (label > 0) molecule_counts[static_cast<uint32_t>(label)]++;
-        }
-
-        for (int& label : segment_per_molecule) {
-            if (label <= 0) continue;
-            auto it = molecule_counts.find(static_cast<uint32_t>(label));
-            if ((it == molecule_counts.end()) || (it->second < min_molecules_per_segment)) {
-                label = 0;
-            }
-        }
-
-        pixel_areas.reserve(pixel_areas_by_label.size());
-        for (const auto& [label, area] : pixel_areas_by_label) {
-            auto it = molecule_counts.find(label);
-            if ((it != molecule_counts.end()) && (it->second >= min_molecules_per_segment)) {
-                pixel_areas.push_back(area);
-            }
-        }
-        already_filtered = true;
     }
 
-    if (!already_filtered) {
-        filter_segmentation_labels(segment_per_molecule, min_molecules_per_segment);
+    int label_at(double x, double y) {
+        if (!prepared || empty_) return 0;
+        std::uint32_t r = 0, c0 = 0;
+        if (!image_window_pixel(x, y, full_width, full_height, &r, &c0)) return 0;
+        if (r < window.row0 || c0 < window.col0) return 0;
+        const std::uint32_t row = r - window.row0, col = c0 - window.col0;
+        if (row >= height || col >= width) return 0;
+        const std::size_t px = static_cast<std::size_t>(row) * width + col;
+        if (multi) return values[px];
+        const int c = cc[px];
+        if (c <= 0) return 0;
+        if (cc_label[static_cast<std::size_t>(c)] == 0) {
+            const int lab = ++next_label;
+            cc_label[static_cast<std::size_t>(c)] = lab;
+            label_area.push_back(cc_area[static_cast<std::size_t>(c)]);
+        }
+        return cc_label[static_cast<std::size_t>(c)];
     }
-    return {segment_per_molecule, pixel_areas};
+};
+
+PriorImageWindow image_prior_window(const std::string& path) {
+    auto [tif, w, h, bps] = open_tiff_with_metadata(path);
+    (void)bps;
+    TIFFClose(tif);
+    PriorImageWindow window;
+    window.full_width = w;
+    window.full_height = h;
+    return window;
 }
 
-// ============================================================================
-// Top-level: load prior segmentation
-// ============================================================================
-
-std::pair<double, double> load_prior_segmentation(
-    MoleculeData& data,
-    const PriorInputOptions& prior_opts,
-    int min_molecules_per_cell
-) {
-    auto seg_type = prior_opts.type;
-
-    if (seg_type == PriorInputType::None) {
-        return {-1.0, -1.0};
-    }
-
-    double scale = -1.0, scale_std = -1.0;
-
-    if (seg_type == PriorInputType::Column) {
-        if (data.prior_segmentation.empty()) {
-            throw std::runtime_error(
-                "Prior segmentation column '" + prior_opts.column_name +
-                "' was requested, but no prior labels were loaded from the molecule file");
-        }
-
-        if (prior_opts.estimate_scale_from_prior) {
-            auto pos = data.position_matrix();
-            auto [s, s_std] = estimate_scale_from_assignment(
-                pos, data.prior_segmentation, min_molecules_per_cell);
-            scale = s;
-            scale_std = s_std;
-            spdlog::info("Estimated scale from prior segmentation: {:.2f} (std: {:.2f})",
-                         scale, scale_std);
-        }
-    } else if (seg_type == PriorInputType::Boundary) {
-        auto polygons = load_boundary_polygons(prior_opts.path);
-        filter_boundary_polygons_to_molecule_bounds(
-            polygons, compute_molecule_bounds(data.x, data.y));
-        data.prior_segmentation = assign_molecules_to_boundaries(
-            data.x, data.y, polygons, prior_opts.min_molecules_per_segment);
-
-        if (prior_opts.estimate_scale_from_prior) {
-            try {
-                auto pos = data.position_matrix();
-                auto [s, s_std] = estimate_scale_from_assignment(
-                    pos, data.prior_segmentation, min_molecules_per_cell);
-                scale = s;
-                scale_std = s_std;
-                spdlog::info("Estimated scale from prior segmentation: {:.2f} (std: {:.2f})",
-                             scale, scale_std);
-            } catch (const std::exception& e) {
-                spdlog::warn("Could not estimate scale from prior: {}", e.what());
-            }
-        }
-    } else {
-        // Image-based
-        auto result = load_prior_from_image(
-            prior_opts.path, data.x, data.y, prior_opts.min_molecules_per_segment);
-        data.prior_segmentation = std::move(result.segment_per_molecule);
-
-        if (prior_opts.estimate_scale_from_prior) {
-            try {
-                if (!result.component_pixel_areas.empty()) {
-                    // Image prior: use sqrt(area/π) radii for both binary and labeled masks,
-                    // matching Julia's image-prior path.
-                    auto [s, s_std] = estimate_scale_from_image_areas(result.component_pixel_areas);
-                    scale = s;
-                    scale_std = s_std;
-                } else {
-                    // Fallback when no label areas survive filtering.
-                    auto pos = data.position_matrix();
-                    auto [s, s_std] = estimate_scale_from_assignment( // GCOVR_EXCL_LINE: gcov artifact
-                        pos, data.prior_segmentation, min_molecules_per_cell);
-                    scale = s; // GCOVR_EXCL_LINE: unreachable
-                    scale_std = s_std; // GCOVR_EXCL_LINE: unreachable
-                }
-                spdlog::info("Estimated scale from prior segmentation: {:.2f} (std: {:.2f})",
-                             scale, scale_std);
-            } catch (const std::exception& e) {
-                spdlog::warn("Could not estimate scale from prior: {}", e.what());
-            }
-        }
-    }
-
-    return {scale, scale_std};
+bool image_window_pixel(double x, double y, std::uint32_t full_width,
+                        std::uint32_t full_height, std::uint32_t* row,
+                        std::uint32_t* col) {
+    if (full_width == 0 || full_height == 0) return false;
+    const int c = static_cast<int>(std::round(x)) - 1;
+    const int r = static_cast<int>(std::round(y)) - 1;
+    if (r < 0 || c < 0 || r >= static_cast<int>(full_height) ||
+        c >= static_cast<int>(full_width)) return false;
+    *row = static_cast<std::uint32_t>(r);
+    *col = static_cast<std::uint32_t>(c);
+    return true;
 }
+
+
+ImagePriorLabeler::ImagePriorLabeler(const std::string& path)
+    : impl_(std::make_unique<Impl>(path)) {}
+ImagePriorLabeler::~ImagePriorLabeler() = default;
+std::uint32_t ImagePriorLabeler::full_width() const { return impl_->full_width; }
+std::uint32_t ImagePriorLabeler::full_height() const { return impl_->full_height; }
+void ImagePriorLabeler::prepare(const PriorImageWindow& window, bool log) { impl_->prepare(window, log); }
+int ImagePriorLabeler::label(double x, double y) { return impl_->label_at(x, y); }
+std::size_t ImagePriorLabeler::area(int label) const {
+    if (!impl_->prepared || impl_->empty_) return 0;
+    if (impl_->multi) {
+        const auto it = impl_->raw_area.find(label);
+        return it == impl_->raw_area.end() ? 0 : it->second;
+    }
+    if (label <= 0 || static_cast<std::size_t>(label) >= impl_->label_area.size()) return 0;
+    return impl_->label_area[static_cast<std::size_t>(label)];
+}
+bool ImagePriorLabeler::multi_label() const { return impl_->multi; }
+bool ImagePriorLabeler::empty() const { return !impl_->prepared || impl_->empty_; }
 
 } // namespace baysor

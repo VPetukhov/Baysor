@@ -1,0 +1,190 @@
+#pragma once
+
+// One HTML report for a run whose tissue sections are cut into chunks.
+//
+// The report stage never loads a whole section. Every chunk leaves a small
+// report summary next to its scratch results (`chunk-<id>.report`): the core
+// molecules of a deterministic sample, exact counters and, for the report's
+// outlines, the `<store>/final/` sidecar (the cells are the finalisation's
+// `.cells` fragments). The
+// summaries are merged into the regular ReportInputs of
+// reports.h, with `molecule_weight` telling the report how many real molecules
+// one sampled row stands for. The convergence traces are per chunk, stored in
+// `chunk-<id>.conv`; the report sums them into the run's trace and documents
+// that choice.
+//
+// The report also carries the schematic of the tissue sections and chunks
+// (`sections.png`) and a short summary of the split: sections, chunks, the
+// shared parameters, the memory limit and the report sample.
+
+#include "baysor/chunked/chunk_fits.h"
+#include "baysor/chunked/chunk_runner.h"
+#include "baysor/chunked/chunks.h"
+#include "baysor/processing/bmm_algorithm/tracing.h"
+#include "baysor/reporting/qc_flags.h"
+#include "baysor/reporting/reports.h"
+
+#include <Eigen/Dense>
+
+#include <cstdint>
+#include <map>
+#include <string>
+#include <unordered_map>
+#include <utility>
+#include <vector>
+
+namespace baysor {
+
+/// One sampled core molecule of a chunk's report summary. The fields are
+/// ordered largest first and `padding` is the explicit tail padding, so the
+/// struct has no implicit padding and the sample is written as one block.
+struct ChunkReportMolecule {
+    double x = 0, y = 0, z = 0;
+    std::int32_t gene = 0;
+    std::int32_t cluster = 0;
+    std::int32_t prior = 0;
+    std::int32_t cell = 0;  ///< final cell id in the section (0 = noise)
+    float confidence = 0;
+    float assignment_confidence = 0;
+    std::uint32_t ncv_rgb = 0;  ///< packed 0xRRGGBB, 0 = no colour
+    std::uint32_t padding = 0;  ///< padding only: always 0
+};
+
+/// A chunk's convergence trace and end-of-run stability.
+struct ChunkReportTrace {
+    ComponentTrace n_components;
+    BmmStabilityStats stability;
+};
+
+/// A chunk's report summary, written during its finalisation: the run's sample
+/// of the chunk's core molecules, the distances the noise chart needs and the
+/// convergence trace.
+struct ChunkReportSummary {
+    std::int32_t chunk_id = 0;
+    std::int32_t section = 0;
+    bool is_3d = false;
+    std::int64_t n_core = 0;
+
+    std::vector<ChunkReportMolecule> molecules;  ///< the sample
+    std::vector<double> distances;  ///< sampled k-th neighbour distances
+
+    ChunkReportTrace trace;
+    bool has_trace = false;
+};
+
+/// `<store>/chunk-<id>.report` and `<store>/chunk-<id>.conv`.
+std::string chunk_report_summary_path(const std::string& dir, int chunk_id);
+std::string chunk_convergence_path(const std::string& dir, int chunk_id);
+
+/// One chunk's per-gene sums of the projected NCV vectors (`chunk-<id>.ncs`):
+/// what the whole-section gene manifold is built from. Core molecules only, so
+/// every molecule counts once across the chunks.
+struct ChunkNcvGeneSums {
+    int n_components = 0;
+    int n_genes = 0;
+    std::vector<std::int64_t> molecules;  ///< core molecules per gene
+    Eigen::MatrixXd sums;                 ///< n_components x n_genes
+};
+std::string chunk_ncv_gene_sums_path(const std::string& dir, int chunk_id);
+void write_chunk_ncv_gene_sums(const std::string& path, const Eigen::MatrixXd& sums,
+                               const std::vector<std::int64_t>& molecules);
+ChunkNcvGeneSums read_chunk_ncv_gene_sums(const std::string& path);
+
+/// `<store>/final/final-<id>.outline`: the chunk's kept-cell outlines, a small
+/// binary sidecar written by the finalisation for the report summary (the
+/// report never parses a whole section's GeoJSON).
+std::string chunk_outline_path(const std::string& dir, int chunk_id);
+void write_chunk_outlines(const std::string& path, const PolygonCollection& polygons);
+/// Read the outlines of `path` that intersect one of `windows` into `out`
+/// (named `cell_<id + cell_offset>`): the report's streaming outline path, so
+/// that a section with millions of cells never holds more than one polygon.
+/// Returns the number of outlines kept.
+std::size_t read_chunk_outlines_in_windows(const std::string& path,
+                                           const std::vector<BBox>& windows,
+                                           std::int64_t cell_offset, PolygonCollection* out);
+
+
+/// Write/read one chunk summary (`*.report`). The writer is atomic.
+void write_chunk_report_summary(const std::string& path, const ChunkReportSummary& summary);
+ChunkReportSummary read_chunk_report_summary(const std::string& path);
+
+/// Write/read the convergence sidecar of one chunk (`*.conv`).
+void write_chunk_convergence(const std::string& path, const ChunkReportTrace& trace);
+bool read_chunk_convergence(const std::string& path, ChunkReportTrace* trace);
+
+/// The options of `read_inset_molecules`.
+struct ChunkInsetMoleculeOptions {
+    /// Maps a chunk's 1-based gene of `section` to the report's 1-based gene
+    /// (0 when the report's table does not hold it); the store fallback.
+    std::function<int(int section, int gene)> gene_of;
+    /// Maps a gene name of a section's molecule table to the report's 1-based
+    /// gene (0 when the report's table does not hold it).
+    std::function<int(const std::string&)> gene_of_name;
+    int n_report_genes = 0;
+    int n_clusters = 0;          ///< molecule clusters of the report
+    bool want_ncv = false;       ///< fill `InsetMolecules::ncv_rgb`
+    bool want_clusters = false;  ///< fill `InsetMolecules::cluster_rgb`
+    std::int64_t window_cap = kInsetWindowMoleculeCap;
+};
+
+/// Fill `out` with every molecule inside the inset windows of a sampled
+/// report: the run's molecule table (`molecules`), read with the row groups
+/// whose x/y statistics meet a window, or the chunk store's rows (`.mol`,
+/// `.seg`, `.fin`) of `sections` when the table is not a parquet file. `drawn`
+/// is each window widened by the raster's disc radius; rows in a widened
+/// window are kept for the raster, while `windows` (the exact windows) is
+/// counted for the caption. At most `window_cap` exact rows of one window are
+/// kept (`InsetWindowStats::drawn` says how many), so a pathological window
+/// cannot grow the block without bound. Returns the rows kept
+/// (`out->x.size()`); `out->windows` gets one entry per window.
+std::size_t read_inset_molecules(const ChunkStore& store,
+                                 const std::string& molecules,
+                                 const std::vector<int>& sections,
+                                 const std::vector<BBox>& windows,
+                                 const std::vector<BBox>& drawn,
+                                 const ChunkInsetMoleculeOptions& options,
+                                 InsetMolecules* out);
+
+/// One section's merged output files the report builder needs.
+struct ChunkReportSectionOutputs {
+    int section = 0;
+    std::int64_t cell_offset = 0;
+    QcFlagSummary qc;         ///< the section's QC summary (exact)
+};
+
+struct ChunkedReportInputs {
+    std::string scratch_dir;
+    std::string output_dir;  ///< where sections.png lives
+    std::vector<ChunkReportSectionOutputs> sections;
+    std::vector<ChunkSectionFit> fits;  ///< noise model, NCV model, clustering trace
+    std::string input_path;
+    std::string command;
+    /// The run's one molecule table (top-level; the same file for every section).
+    std::string molecules;
+    std::vector<StainImageSpec> stains;
+    double scale = -1.0;
+    int min_molecules_per_cell = 3;
+    /// The -m auto estimate (null for an explicit -m): the Summary states it.
+    const MinMoleculesEstimate* m_estimate = nullptr;
+    int confidence_nn_id = 0;
+    std::int64_t memory_limit = 0;
+    /// The run's true process peak (the report states it; 0 = unknown).
+    std::int64_t peak_rss_bytes = 0;
+    std::vector<std::string> notes;
+};
+
+struct ChunkedReport {
+    std::string html;  ///< the run's one tabbed report
+    double seconds = 0.0;
+    std::size_t sample_rows = 0;
+    std::int64_t total_molecules = 0;
+    double molecule_weight = 1.0;
+};
+
+/// Build the whole-run report from the per-chunk summaries: the ui-v2 page
+/// with a *Split run* section (the sections/chunks schematic and table), the
+/// whole-section gene manifold accumulated over the chunks, and the shared MRF
+/// fit's quantile stop chart.
+ChunkedReport generate_chunked_report(const ChunkedReportInputs& inputs);
+
+}  // namespace baysor

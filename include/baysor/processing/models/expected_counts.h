@@ -3,7 +3,8 @@
 #include <Eigen/Sparse>
 
 #include <cstdint>
-#include <unordered_map>
+#include <limits>
+#include <variant>
 #include <vector>
 
 namespace baysor {
@@ -21,31 +22,27 @@ namespace baysor {
 /// add_* calls for different molecules may run concurrently (the E-step works
 /// on disjoint molecules); calls for the same molecule must not.
 ///
-/// Checkpoints: the accumulator is not saved. BMM checkpoints are never
-/// written inside the history window (the last `assignment_history_depth`
-/// iterations), so a run resumed from one rebuilds
-/// it from scratch like the history itself. The post-segmentation checkpoint
-/// stores the final expected-count matrix instead (SegmentationResult).
+/// The accumulator lives only inside the history window (the last
+/// `assignment_history_depth` iterations); the final expected-count matrix
+/// is stored in the chunk result file (SegmentationResult).
 class ExpectedCountsAccumulator {
 public:
     static constexpr int kSlots = 4;
 
     /// Allocate and zero the slots of n molecules.
-    void reset(int n);
-    void clear() { guid_.clear(); sum_.clear(); noise_.clear(); }
-    bool empty() const { return noise_.empty(); }
-    int size() const { return static_cast<int>(noise_.size()); }
+    void reset(std::int64_t n);
+    std::int64_t size() const { return static_cast<std::int64_t>(noise_.size()); }
 
-    void add_noise(int mol, float p) { noise_[mol] += p; }
-    void add_component(int mol, std::int32_t guid, float p);
+    void add_noise(std::int64_t mol, float p) { noise_[static_cast<size_t>(mol)] += p; }
+    void add_component(std::int64_t mol, std::int32_t guid, float p);
 
-    /// Add all sums of `other` (same size) into this accumulator, slot rules
-    /// as in add_component.
-    void merge(const ExpectedCountsAccumulator& other);
-
-    float noise_sum(int mol) const { return noise_[mol]; }
-    std::int32_t slot_guid(int mol, int k) const { return guid_[static_cast<size_t>(mol) * kSlots + k]; }
-    float slot_sum(int mol, int k) const { return sum_[static_cast<size_t>(mol) * kSlots + k]; }
+    float noise_sum(std::int64_t mol) const { return noise_[static_cast<size_t>(mol)]; }
+    std::int32_t slot_guid(std::int64_t mol, int k) const {
+        return guid_[static_cast<size_t>(mol) * kSlots + k];
+    }
+    float slot_sum(std::int64_t mol, int k) const {
+        return sum_[static_cast<size_t>(mol) * kSlots + k];
+    }
 
     /// Bytes held by the accumulator.
     size_t memory_bytes() const {
@@ -66,27 +63,49 @@ struct ExpectedCountsParams {
 };
 
 /// Final weights of one molecule: (1-based final cell or 0 = noise, weight),
-/// summing to 1. Normalised over the surviving cells (`guid_to_cell`, GUID ->
-/// 1-based cell) and noise; mass of GUIDs that no longer exist is dropped.
+/// summing to 1. Normalised over the surviving cells (`cell_of_guid`: GUID ->
+/// 1-based cell, 0 or out of range: none; BmmData::cell_of_guid) and noise; mass of GUIDs that no longer exist is dropped.
 /// Cell weights below prune_below are removed and the rest renormalised; if
 /// nothing positive is left, the molecule gets its largest candidate. Without
 /// any recorded mass the molecule gets its hard assignment. With hard_prior a
 /// molecule with a prior segment gets a point mass on its hard assignment
 /// (the segment owner enforced by the hard prior).
-void expected_molecule_weights(const ExpectedCountsAccumulator& acc, int mol,
-                               const std::unordered_map<int, int>& guid_to_cell,
+void expected_molecule_weights(const ExpectedCountsAccumulator& acc, std::int64_t mol,
+                               const std::vector<int>& cell_of_guid,
                                int hard_cell, bool has_prior_segment,
                                const ExpectedCountsParams& params,
                                std::vector<std::pair<int, float>>& out);
+
+/// Count matrix with a signed 64-bit sparse index, for matrices above 2^31 - 1
+/// non-zeros (4 bytes more per non-zero than the 32-bit layout).
+using CountMatrix = Eigen::SparseMatrix<float, Eigen::RowMajor, std::int64_t>;
+/// The same matrix with the default 32-bit index, used whenever the non-zero
+/// count fits.
+using CountMatrix32 = Eigen::SparseMatrix<float, Eigen::RowMajor, std::int32_t>;
+
+/// A count matrix of either index width. The type is chosen once, from the
+/// number of non-zeros (see count_matrix_index_fits_int32).
+using AnyCountMatrix = std::variant<CountMatrix32, CountMatrix>;
+
+/// True when a count matrix with `nnz` non-zeros uses 32-bit sparse indices.
+inline bool count_matrix_index_fits_int32(std::int64_t nnz) {
+    return nnz <= static_cast<std::int64_t>(std::numeric_limits<std::int32_t>::max());
+}
+
+/// Non-zeros of either matrix type.
+inline std::int64_t count_matrix_nnz(const AnyCountMatrix& m) {
+    return std::visit([](const auto& x) { return static_cast<std::int64_t>(x.nonZeros()); }, m);
+}
 
 /// Expected cell x gene matrix (n_cells x n_genes, row-major): the sum of the
 /// final weights of all molecules over cells; noise mass is not counted.
 /// `assignment` is the final hard assignment (1-based, 0 = noise), `genes`
 /// the 0-based gene per molecule (< 0: none), `segment` the prior segment per
-/// molecule (empty without a prior).
-Eigen::SparseMatrix<float, Eigen::RowMajor> expected_count_matrix(
-    const ExpectedCountsAccumulator& acc,
-    const std::unordered_map<int, int>& guid_to_cell,
+/// molecule (empty without a prior). `acc` is released once it is read, so
+/// that it is not alive next to the sort and the matrix.
+AnyCountMatrix expected_count_matrix(
+    ExpectedCountsAccumulator& acc,
+    const std::vector<int>& cell_of_guid,
     const std::vector<int>& assignment, const std::vector<int>& genes,
     const std::vector<int>& segment, int n_cells, int n_genes,
     const ExpectedCountsParams& params);

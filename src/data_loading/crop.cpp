@@ -1,13 +1,14 @@
 #include "baysor/data_loading/crop.h"
 
 #include "baysor/data_loading/data.h"
+#include "baysor/utils/general.h"
 #include "baysor/utils/resource_estimate.h"
+#include "baysor/utils/strings.h"
 
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <limits>
-#include <map>
 #include <sstream>
 #include <stdexcept>
 #include <unordered_map>
@@ -25,14 +26,11 @@ struct Window {
     std::int64_t ky = 1;
     std::int64_t kz = 1;
     std::int64_t n = 0;
-    bool operator==(const Window& o) const {
-        return ix == o.ix && iy == o.iy && iz == o.iz && kx == o.kx && ky == o.ky && kz == o.kz;
-    }
 };
 
 /// Fixed histogram grid over the data bounding box. Bin edges are multiples of
-/// `bin`, which is a power of ten, so the reported bounds are exact decimal
-/// numbers.
+/// `bin` (1, 2 or 5 times a power of ten), so the reported bounds are exact
+/// decimal numbers.
 struct Grid {
     double origin_x = 0, origin_y = 0, origin_z = 0;
     double bin = 1;
@@ -48,9 +46,9 @@ struct Grid {
         std::int64_t i = static_cast<std::int64_t>(std::floor((v - origin) / bin));
         return std::min(std::max<std::int64_t>(i, 0), count - 1);
     }
-    double edge_x(std::int64_t i) const { return origin_x + static_cast<double>(i) * bin; }
-    double edge_y(std::int64_t i) const { return origin_y + static_cast<double>(i) * bin; }
-    double edge_z(std::int64_t i) const { return origin_z + static_cast<double>(i) * bin; }
+    double edge(std::int64_t i, double origin) const {
+        return origin + static_cast<double>(i) * bin;
+    }
 };
 
 double power_of_ten_below(double value) {
@@ -58,26 +56,12 @@ double power_of_ten_below(double value) {
     return std::pow(10.0, std::floor(std::log10(value)));
 }
 
-std::string fmt_number(double v) {
-    // Six significant digits keep the log readable; the parameter dump keeps
-    // more digits for reproducibility.
-    std::ostringstream os;
-    os.precision(6);
-    os << v;
-    return os.str();
-}
-
 } // namespace
 
 AutoCropRequest parse_crop_spec(const std::string& spec, std::int64_t default_target) {
-    std::string s = spec;
-    // Trim ASCII whitespace.
-    const auto b = s.find_first_not_of(" \t\r\n");
-    const auto e = s.find_last_not_of(" \t\r\n");
-    if (b == std::string::npos) throw std::runtime_error("--crop requires a value: 'auto' or 'auto:N'");
-    s = s.substr(b, e - b + 1);
-    std::string lower = s;
-    std::transform(lower.begin(), lower.end(), lower.begin(), ::tolower);
+    const std::string s = strip(spec);
+    if (s.empty()) throw std::runtime_error("--crop requires a value: 'auto' or 'auto:N'");
+    const std::string lower = to_lower(s);
 
     AutoCropRequest request;
     request.target_molecules = default_target;
@@ -112,6 +96,9 @@ AutoCropResult select_auto_crop(const std::string& path, const MoleculeInputOpti
         throw std::runtime_error("--crop auto requires a positive target molecule count");
     }
 
+    MoleculeTable table(path, opts);
+    const bool table_has_z = table.has_z();
+
     // ---- Pass 1: bounding box, molecule count and gene frequencies --------
     double min_x = std::numeric_limits<double>::infinity();
     double max_x = -std::numeric_limits<double>::infinity();
@@ -120,24 +107,27 @@ AutoCropResult select_auto_crop(const std::string& path, const MoleculeInputOpti
     double min_z = std::numeric_limits<double>::infinity();
     double max_z = -std::numeric_limits<double>::infinity();
     std::int64_t n_total = 0;
-    bool any_z = false;
-    std::unordered_map<std::string, std::int64_t> gene_counts;
+    const bool any_z = table_has_z;
+    std::vector<std::int64_t> gene_counts;  // by table gene index
 
-    scan_dataset(path, opts, [&](const ScannedRow& row) {
+    table.for_each_row(ScanColumns{}, [&](const TableRow& row) {
         min_x = std::min(min_x, row.x);
         max_x = std::max(max_x, row.x);
         min_y = std::min(min_y, row.y);
         max_y = std::max(max_y, row.y);
-        if (row.has_z) {
-            any_z = true;
+        if (any_z) {
             min_z = std::min(min_z, row.z);
             max_z = std::max(max_z, row.z);
         }
         ++n_total;
-        if (!row.gene.empty()) gene_counts[row.gene]++;
+        if (static_cast<std::size_t>(row.gene) >= gene_counts.size()) {
+            gene_counts.resize(static_cast<std::size_t>(row.gene) + 1, 0);
+        }
+        ++gene_counts[static_cast<std::size_t>(row.gene)];
     });
 
     AutoCropResult result;
+    table.check_input(false);  // too many invalid rows stop here; the loader reports the few
     if (n_total == 0) {
         throw std::runtime_error("--crop auto: no molecules pass the input filters");
     }
@@ -145,18 +135,20 @@ AutoCropResult select_auto_crop(const std::string& path, const MoleculeInputOpti
     result.target_molecules = request.target_molecules;
     result.is_3d = any_z && (max_z > min_z);
 
+    /// The window of the result; z is kept only for 3D data.
+    const auto set_window = [&result](double x0, double x1, double y0, double y1,
+                                      double z0, double z1) {
+        result.x_min = x0; result.x_max = x1;
+        result.y_min = y0; result.y_max = y1;
+        result.z_min = result.is_3d ? z0 : 0.0;
+        result.z_max = result.is_3d ? z1 : 0.0;
+    };
+
     if (n_total <= request.target_molecules) {
         // Nothing to crop: the whole dataset is already at most the target.
         result.cropped = false;
-        result.x_min = min_x;
-        result.x_max = max_x;
-        result.y_min = min_y;
-        result.y_max = max_y;
         result.n_molecules = n_total;
-        result.z_min = result.is_3d ? min_z : 0.0;
-        result.z_max = result.is_3d ? max_z : 0.0;
-        result.window_area = (max_x - min_x) * (max_y - min_y) *
-                             (result.is_3d ? (max_z - min_z) : 1.0);
+        set_window(min_x, max_x, min_y, max_y, min_z, max_z);
         return result;
     }
 
@@ -171,9 +163,13 @@ AutoCropResult select_auto_crop(const std::string& path, const MoleculeInputOpti
 
     // ---- Grid resolution --------------------------------------------------
     // Start at ~16 bins across the initial window (8 in 3D), then coarsen
-    // until the whole grid fits the memory guard. Bin sizes are powers of ten.
-    double bin = power_of_ten_below(initial_side / (result.is_3d ? 8.0 : 16.0));
-    if (!(bin > 0)) bin = 1.0; // GCOVR_EXCL_LINE: gcov artifact
+    // until the whole grid fits the memory guard.
+    double decade = power_of_ten_below(initial_side / (result.is_3d ? 8.0 : 16.0));
+    // Coarsen along the 1-2-5 sequence (1, 2, 5, 10, 20, 50, ... times the
+    // decade): a plain x10 step divides the bin count by 100 in 2D and collapses
+    // the ~16 bins across the window to 2-4.
+    double bin = decade;
+    int step = 0;
 
     auto make_grid = [&](double bin_size) {
         Grid g;
@@ -195,31 +191,37 @@ AutoCropResult select_auto_crop(const std::string& path, const MoleculeInputOpti
 
     Grid grid = make_grid(bin);
     while (grid.n_bins() > request.max_bins) {
-        bin *= 10.0;
+        ++step;
+        const int mantissa = step % 3;
+        if (mantissa == 0) decade *= 10.0;
+        bin = decade * (mantissa == 1 ? 2.0 : mantissa == 2 ? 5.0 : 1.0);
         grid = make_grid(bin);
     }
 
     // ---- Top genes for the composition check ------------------------------
-    std::vector<std::pair<std::string, std::int64_t>> genes(gene_counts.begin(), gene_counts.end());
-    std::sort(genes.begin(), genes.end(), [](const auto& a, const auto& b) {
+    const std::vector<std::string>& names = table.gene_names();
+    std::vector<std::pair<int, std::int64_t>> genes;  // table gene index, count
+    for (std::size_t g = 0; g < gene_counts.size(); ++g) {
+        if (gene_counts[g] > 0) genes.emplace_back(static_cast<int>(g), gene_counts[g]);
+    }
+    std::sort(genes.begin(), genes.end(), [&](const auto& a, const auto& b) {
         if (a.second != b.second) return a.second > b.second;
-        return a.first < b.first;
+        return names[static_cast<std::size_t>(a.first)] < names[static_cast<std::size_t>(b.first)];
     });
     const int n_channels = static_cast<int>(
         std::min<std::size_t>(genes.size(), static_cast<std::size_t>(
             std::max(request.composition_genes, 1)))) + 1;   // + "other"
-    std::unordered_map<std::string, int> top_gene_channel;
+    // The channel of every table gene: a top gene's own, "other" for the rest.
+    std::vector<int> top_gene_channel(gene_counts.size(), n_channels - 1);
     for (int i = 0; i + 1 < n_channels; ++i) {
-        top_gene_channel.emplace(genes[static_cast<std::size_t>(i)].first, i);
+        top_gene_channel[static_cast<std::size_t>(genes[static_cast<std::size_t>(i)].first)] = i;
     }
     std::vector<double> global_freq(static_cast<std::size_t>(n_channels), 0.0);
     std::int64_t top_total = 0;
     for (int i = 0; i + 1 < n_channels; ++i) {
-        top_total += genes[static_cast<std::size_t>(i)].second;
-    }
-    for (int i = 0; i + 1 < n_channels; ++i) {
-        global_freq[static_cast<std::size_t>(i)] =
-            static_cast<double>(genes[static_cast<std::size_t>(i)].second) / n_total;
+        const std::int64_t count = genes[static_cast<std::size_t>(i)].second;
+        top_total += count;
+        global_freq[static_cast<std::size_t>(i)] = static_cast<double>(count) / n_total;
     }
     global_freq[static_cast<std::size_t>(n_channels - 1)] =
         static_cast<double>(n_total - top_total) / n_total;
@@ -230,17 +232,14 @@ AutoCropResult select_auto_crop(const std::string& path, const MoleculeInputOpti
     std::vector<std::int32_t> gene_bins(
         static_cast<std::size_t>(n_bins * n_channels), 0);
 
-    scan_dataset(path, opts, [&](const ScannedRow& row) {
+    table.for_each_row(ScanColumns{}, [&](const TableRow& row) {
         const std::int64_t ix = grid.bin_of(row.x, grid.origin_x, grid.nx);
         const std::int64_t iy = grid.bin_of(row.y, grid.origin_y, grid.ny);
         const std::int64_t iz = grid.is_3d ? grid.bin_of(row.z, grid.origin_z, grid.nz) : 0;
         const std::int64_t b = grid.index(ix, iy, iz);
         counts[static_cast<std::size_t>(b)]++;
-        int channel = n_channels - 1;
-        if (!row.gene.empty()) {
-            auto it = top_gene_channel.find(row.gene);
-            if (it != top_gene_channel.end()) channel = it->second;
-        }
+        const int channel = static_cast<std::size_t>(row.gene) < top_gene_channel.size()
+            ? top_gene_channel[static_cast<std::size_t>(row.gene)] : n_channels - 1;
         gene_bins[static_cast<std::size_t>(b * n_channels + channel)]++;
     });
 
@@ -354,13 +353,6 @@ AutoCropResult select_auto_crop(const std::string& path, const MoleculeInputOpti
     const std::int64_t accept_cap = std::max<std::int64_t>(
         request.target_molecules + request.target_molecules / 4, 1);
     double side = std::min(initial_side, std::max(frame_x, std::max(frame_y, result.is_3d ? frame_z : 0.0)));
-    std::vector<Window> candidates;
-    auto add_candidate = [&](const Window& w) {
-        if (w.n <= 0) return;
-        if (std::find(candidates.begin(), candidates.end(), w) == candidates.end()) {
-            candidates.push_back(w);
-        }
-    };
 
     constexpr int kMaxRounds = 16;
     // The refit loop settles on a window side; the alternatives at that side are
@@ -385,14 +377,10 @@ AutoCropResult select_auto_crop(const std::string& path, const MoleculeInputOpti
     }
     // Near-dense alternatives at the chosen side, so the composition check can
     // pick a window whose gene frequencies match the whole dataset best.
-    for (const Window& w : dense_windows(static_cast<double>(chosen.kx) * grid.bin,
-                                         request.max_alternatives)) {
-        add_candidate(w);
-    }
-
-    if (candidates.empty()) { // GCOVR_EXCL_LINE: a non-empty dataset always yields one
-        throw std::runtime_error("--crop auto: could not find a window"); // GCOVR_EXCL_LINE
-    }
+    // `dense_windows` returns distinct windows (the alternatives are half a
+    // window apart in each dimension), so no de-duplication is needed.
+    const auto candidates = dense_windows(static_cast<double>(chosen.kx) * grid.bin,
+                                          request.max_alternatives);
 
     // ---- Evaluate the candidates: composition and occupancy --------------
     struct Scored {
@@ -467,27 +455,16 @@ AutoCropResult select_auto_crop(const std::string& path, const MoleculeInputOpti
             if (s.distance < best->distance) best = &s;
         }
     }
-    if (best == nullptr) best = &scored.front();
 
     const Window& w = best->w;
     result.cropped = true;
     result.candidates = static_cast<int>(scored.size());
-    result.x_min = grid.edge_x(w.ix);
-    result.x_max = grid.edge_x(w.ix + w.kx);
-    result.y_min = grid.edge_y(w.iy);
-    result.y_max = grid.edge_y(w.iy + w.ky);
-    if (result.is_3d) {
-        result.z_min = grid.edge_z(w.iz);
-        result.z_max = grid.edge_z(w.iz + w.kz);
-    } else {
-        result.z_min = 0.0;
-        result.z_max = 0.0;
-    }
+    set_window(grid.edge(w.ix, grid.origin_x), grid.edge(w.ix + w.kx, grid.origin_x),
+               grid.edge(w.iy, grid.origin_y), grid.edge(w.iy + w.ky, grid.origin_y),
+               grid.edge(w.iz, grid.origin_z), grid.edge(w.iz + w.kz, grid.origin_z));
     result.n_molecules = w.n;
     result.gene_correlation = best->correlation;
     result.occupancy = best->occupancy;
-    result.window_area = (result.x_max - result.x_min) * (result.y_max - result.y_min) *
-                         (result.is_3d ? (result.z_max - result.z_min) : 1.0);
     return result;
 }
 
@@ -498,31 +475,25 @@ std::string format_auto_crop(const AutoCropResult& crop) {
            << " molecules, not more than the target, so no crop is applied";
         return os.str();
     }
-    os << "auto crop: x [" << fmt_number(crop.x_min) << ", " << fmt_number(crop.x_max)
-       << "], y [" << fmt_number(crop.y_min) << ", " << fmt_number(crop.y_max);
+    os << "auto crop: x [" << format_number(crop.x_min, 6) << ", " << format_number(crop.x_max, 6)
+       << "], y [" << format_number(crop.y_min, 6) << ", " << format_number(crop.y_max, 6);
     if (crop.is_3d) {
-        os << "], z [" << fmt_number(crop.z_min) << ", " << fmt_number(crop.z_max);
+        os << "], z [" << format_number(crop.z_min, 6) << ", " << format_number(crop.z_max, 6);
     }
     os << "] -> " << format_count(crop.n_molecules) << " molecules (target "
        << format_count(crop.target_molecules) << ", " << format_count(crop.n_total)
        << " in the input), gene-composition r = "
-       << fmt_number(crop.gene_correlation) << ", tissue occupancy "
-       << fmt_number(crop.occupancy) << " (" << crop.candidates << " candidates)";
+       << format_number(crop.gene_correlation, 6) << ", tissue occupancy "
+       << format_number(crop.occupancy, 6) << " (" << crop.candidates << " candidates)";
     return os.str();
 }
 
 std::string auto_crop_bounds_args(const AutoCropResult& crop) {
-    auto num = [](double v) {
-        std::ostringstream os;
-        os.precision(10);
-        os << v;
-        return os.str();
-    };
     std::ostringstream os;
-    os << "--x-min " << num(crop.x_min) << " --x-max " << num(crop.x_max)
-       << " --y-min " << num(crop.y_min) << " --y-max " << num(crop.y_max);
+    os << "--x-min " << format_number(crop.x_min, 10) << " --x-max " << format_number(crop.x_max, 10)
+       << " --y-min " << format_number(crop.y_min, 10) << " --y-max " << format_number(crop.y_max, 10);
     if (crop.is_3d) {
-        os << " --z-min " << num(crop.z_min) << " --z-max " << num(crop.z_max);
+        os << " --z-min " << format_number(crop.z_min, 10) << " --z-max " << format_number(crop.z_max, 10);
     }
     return os.str();
 }

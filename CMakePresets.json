@@ -69,7 +69,6 @@
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Release",
         "BAYSOR_WITH_TESTS": "OFF",
-        "BAYSOR_WITH_CUDA": "OFF",
         "BAYSOR_INSTALL_RUNTIME": "ON",
         "CMAKE_TOOLCHAIN_FILE": "$env{VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake",
         "VCPKG_INSTALLED_DIR": "${sourceDir}/build/${presetName}/vcpkg_installed",

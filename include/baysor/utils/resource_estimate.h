@@ -2,90 +2,17 @@
 
 #include <cstdint>
 #include <string>
+#include <vector>
+
 
 namespace baysor {
 
-/// Inputs of the resource model. All counts are post-filter values, i.e. what
-/// Baysor will actually load, not the raw file size.
-struct ResourceEstimateInputs {
-    std::int64_t n_molecules = 0;
-    int n_genes = 0;
-    int n_dims = 2;              ///< 3 when the input has a real z column
-    int threads = 1;             ///< worker threads the run will use
-    bool ncv_colors = true;      ///< neighbourhood-composition colour embedding (on unless --skip-ncv-color)
-    bool plot = false;           ///< -p / --plot (HTML diagnostic report)
-    bool expected_counts = false;  ///< expected-count matrix (on unless --no-expected-counts)
-};
-
-/// Predicted resource use of a full `baysor run` and its uncertainty band.
-///
-/// The model is documented on the Resources page ("Large datasets and
-/// resources")
-/// and in notes/usability/estimate-autocrop.md of the baysor-workspace; it was
-/// fitted to the cpp-0.9.0 measurements in docs/performance/.
-struct ResourceEstimate {
-    ResourceEstimateInputs inputs;
-    double peak_rss_bytes = 0;
-    double cpu_seconds = 0;
-    double wall_seconds = 0;
-    // Multiplicative uncertainty band around each prediction.
-    double rss_band_low = 0.6;
-    double rss_band_high = 1.5;
-    double cpu_band_low = 0.55;
-    double cpu_band_high = 1.8;
-    double wall_band_low = 0.5;
-    double wall_band_high = 2.0;
-};
-
-/// Constants of the fitted model. Exposed for the docs, the tests and so that
-/// the notes report the same numbers the binary uses.
-struct ResourceModelConstants {
-    // Peak RSS: base + n_molecules * per_molecule + gene term.
-    double rss_base_bytes = 115.0 * 1048576.0;
-    double rss_per_molecule_bytes = 517.0;
-    double rss_per_molecule_z_bytes = 8.0;  ///< extra per molecule for a z coordinate in 3D
-    /// Dense gene x gene ICA co-occurrence matrices (3 copies), only below
-    /// `dense_ica_max_genes`; above it the sparse truncated solver is used.
-    double dense_ica_bytes_per_gene_squared = 24.0;
-    double sparse_ica_bytes_per_gene_squared = 0.012;
-    int dense_ica_max_genes = 3000;
-    double gene_term_bytes_per_gene_squared = 2.5;
-    double rss_ncv_color_factor = 1.09;   ///< NCV colour embedding overhead
-    double rss_plot_factor = 1.05;        ///< -p diagnostic report overhead
-    /// Expected-count accumulator during the segmentation: 4 (GUID, sum)
-    /// slots and a noise sum per molecule.
-    double rss_expected_counts_bytes_per_molecule = 36.0;
-
-    // CPU time: fixed startup + per-molecule terms + NCV colour embedding.
-    double cpu_fixed_seconds = 20.0;
-    double cpu_panel_minutes_per_million = 3.2;      ///< gene-panel part at 1,000 genes
-    double cpu_panel_exponent = 0.55;
-    double cpu_size_minutes_per_million = 4.4;       ///< super-linear part (clustering)
-    double cpu_size_exponent = 0.47;
-    double cpu_ncv_fixed_seconds = 13.0;
-    double cpu_ncv_seconds_per_million = 75.0;
-
-    // Wall time: cpu * (serial + (1 - serial) / threads).
-    double wall_serial_floor = 0.07;
-    double wall_serial_amplitude = 0.5;
-    double wall_serial_scale_molecules = 200000.0;
-};
-
-const ResourceModelConstants& resource_model_constants();
-
-/// Expected-count accumulator bytes per molecule (0 when the layer is off).
-double expected_counts_bytes_per_molecule(const ResourceEstimateInputs& inputs);
-
-/// Predict peak RSS, CPU time and wall time for the given inputs.
-ResourceEstimate estimate_resources(const ResourceEstimateInputs& inputs);
-
 /// Parse `/proc/meminfo` text; returns MemAvailable in bytes or -1 if absent.
 double parse_meminfo_mem_available(const std::string& text);
-/// Parse a cgroup v2 `memory.max` file; returns bytes, -1 for "max", -2 for
-/// something unparsable.
-double parse_cgroup_memory_max(const std::string& text);
-/// Parse a cgroup v2 `memory.current` file; returns bytes or -1.
-double parse_cgroup_memory_current(const std::string& text);
+/// Parse a cgroup v2 `memory.max` or `memory.current` file; returns bytes.
+/// The text "max" (an unset limit, `memory.max` only) is -1, unparsable text
+/// is `invalid`: -2 for a limit, where -1 means "no limit", and -1 for a usage.
+double parse_cgroup_bytes(const std::string& text, double invalid);
 
 /// Memory the process may still allocate without swapping.
 struct MemoryBudget {
@@ -104,17 +31,113 @@ MemoryBudget query_memory_budget(const std::string& meminfo_path,
                                  const std::string& cgroup_max_path,
                                  const std::string& cgroup_current_path);
 
-/// "1,299,709" (thousands separators for readability).
-std::string format_count(std::int64_t n);
-/// "517 B", "1.2 MiB", "1.06 GiB".
-std::string format_bytes(double bytes);
-/// "42 s", "16 min", "2.4 h".
-std::string format_duration(double seconds);
+/// The process's high-water RSS (`VmHWM` of /proc/self/status) in bytes, 0
+/// when it cannot be read.
+std::int64_t process_high_water_rss_bytes();
 
-/// One-line estimate, used by every normal run after loading.
-std::string format_estimate_summary(const ResourceEstimate& estimate);
-/// Multi-line report printed by `baysor run --dry-run` (verbosity adds the
-/// model breakdown and the memory budget verdict).
-std::string format_estimate_report(const ResourceEstimate& estimate);
+/// The largest RSS this process reached since it started, in bytes: the maximum
+/// of `VmHWM` and every value it held before a `MemoryStage` reset it. This is
+/// the run's true peak, the number `/usr/bin/time` would print without the
+/// trace. 0 only when /proc is unreadable.
+std::int64_t process_peak_rss_bytes();
+
+/// Reset `VmHWM` to the current RSS (Linux >= 4.0), keeping the peak for
+/// `process_peak_rss_bytes()`. Returns false when /proc/self/clear_refs cannot
+/// be written.
+bool reset_process_high_water_rss();
+
+/// The stage memory trace of a chunked run (`BAYSOR_CHUNK_MEM_TRACE=1`): a
+/// stage resets the process's high-water RSS when it starts
+/// (`/proc/self/clear_refs`) and logs it when it ends, so every stage of the
+/// run gets its own peak:
+///
+///     Memory stage '<name>' (section <p>, chunk <c>, <rows> rows): peak RSS <bytes> B
+///     (...), start RSS <bytes> B, peak before the stage <bytes> B
+///
+/// (the start RSS is the high-water mark right after the reset, i.e. the RSS
+/// the stage starts from; the peak before the stage is the high-water mark the
+/// reset cleared, so the work between two stages is not lost from the run's
+/// peak).
+/// The stages are sequential (a stage ends before the next starts). Without
+/// the variable this does nothing; with it, a VmHWM read elsewhere is the peak
+/// since the last stage started.
+class MemoryStage {
+public:
+    MemoryStage(std::string name, int section, int chunk, std::int64_t rows);
+    ~MemoryStage();
+    MemoryStage(const MemoryStage&) = delete;
+    MemoryStage& operator=(const MemoryStage&) = delete;
+    /// Log the stage now (the destructor then does nothing).
+    void end();
+    static bool enabled();
+
+private:
+    std::string name_;
+    int section_ = 0;
+    int chunk_ = 0;
+    std::int64_t rows_ = 0;
+    std::int64_t start_rss_ = 0;
+    std::int64_t gap_peak_ = 0;
+    bool open_ = false;
+};
+
+/// The "Chunk verdict ..." lines of the dry-run report: `peak_bytes` is the
+/// chunk plan's predicted peak of the run (the largest chunk or a section-wide
+/// stage) against `--memory-limit` (`limit_bytes` > 0) and `budget`'s available
+/// memory. Empty when the available memory is unknown and no limit applies.
+std::string format_chunk_verdict(double peak_bytes, double limit_bytes,
+                                 const MemoryBudget& budget);
+
+/// The dense float32 payload of a Loom count matrix file: `n_genes x n_cells`
+/// floats for `/matrix`, and the same for `/layers/expected` when
+/// `expected_counts` is on.
+std::int64_t loom_dense_bytes(std::int64_t n_genes, std::int64_t n_cells,
+                              bool expected_counts);
+
+/// What `baysor run --dry-run` knows about the Loom count matrix it would
+/// write: the kept molecules and genes, the plan's initial cells (not the
+/// final cells), the tissue the detection found, the resolved cell scale and
+/// the per-gene molecule counts of the scan pass (nullptr without them).
+struct LoomSizeInputs {
+    std::int64_t n_genes = 0;
+    std::int64_t n_molecules = 0;    ///< kept molecules (the gene_counts sum)
+    double plan_cells = 0;           ///< the chunk plan's initial cells
+    double tissue_molecules = 0;     ///< molecules in the detected tissue bins
+    double tissue_area = 0;          ///< tissue bins' area, coordinate units^2
+    double scale_um = -1;            ///< the resolved cell scale, <= 0 unknown
+    bool expected_counts = true;
+    bool multi_section = false;      ///< the run writes /col_attrs/section
+    const std::vector<std::int64_t>* gene_counts = nullptr;  ///< per kept gene
+};
+
+/// The final cells the Loom estimate assumes: the geometric blend of the
+/// plan's initial cells and `n_molecules / m` with the molecules per cell
+/// `m = 20 x tissue density x pi x scale^2`, capped at the plan's cells.
+/// Falls back to the plan's cells when the density or the scale is unknown.
+double loom_estimated_cells(const LoomSizeInputs& in);
+
+/// The predicted on-disk (deflated) size in bytes of `segmentation_counts.loom`
+/// at the given cell count: the shuffle+deflate chunks of `/matrix` and
+/// `/layers/expected`, the column and row attributes and the HDF5 metadata.
+/// The size grows with the cell count.
+std::int64_t loom_compressed_bytes_at_cells(const LoomSizeInputs& in, double cells);
+/// The predicted on-disk size at `loom_estimated_cells(in)` (the point
+/// estimate the dry run's low end is half of).
+std::int64_t loom_compressed_bytes(const LoomSizeInputs& in);
+
+/// The dry run's Loom output line: the predicted size of
+/// `segmentation_counts.loom` as a low-high range of the compressed file,
+/// with the estimated cells and the dense float32 payload it comes from.
+/// The final cells are unknown before segmentation (the plan's initial cells
+/// run 1.1-33x the final ones and the density x scale estimate 0.1-11x), so
+/// the point estimate is reported as a range: `low = point / 2` (the
+/// validated over-prediction never exceeded 1.5x) to
+/// `high = min(5 x point, 2 x the same model at the plan's cells)` (the plan
+/// cells bound the file from above because the final cells never exceed the
+/// initial ones, times 2 for the model's own bias; the 5x covers the
+/// measured under-prediction, worst 3.4x).
+/// Above about 50 GiB at the high end it warns naming `--output-style
+/// parquet`. Ends with a newline.
+std::string format_loom_dry_run(const LoomSizeInputs& in);
 
 } // namespace baysor

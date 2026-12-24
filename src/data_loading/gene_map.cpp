@@ -285,50 +285,46 @@ GeneLabels build_gene_labels(const std::vector<std::string>& gene_names, const G
     return out;
 }
 
-GeneMapSummary apply_gene_map(MoleculeData& data, const GeneMap& map) {
-    GeneMapSummary summary;
-    summary.n_map_rows = static_cast<int>(map.size());
-    summary.n_original_genes = data.n_genes();
-
-    // 1. Segmentation label name per original gene ("" = NA), IDs 1..L sorted,
-    // as encode_genes does for the original genes, so that the alphabet does
-    // not depend on the row order of the map.
-    const GeneLabels labels = build_gene_labels(data.gene_names, map);
-    summary.n_model_labels = static_cast<int>(labels.labels.size());
-    summary.n_na_genes = labels.n_na_genes;
-    summary.n_unlisted_genes = labels.n_unlisted_genes;
-    summary.n_absent_map_genes = labels.n_absent_map_genes;
-
-    data.model_gene_names = labels.labels;
+GeneView gene_map_view(const std::vector<std::string>& gene_names,
+                       const std::vector<std::int64_t>& gene_counts, const GeneMap& map,
+                       GeneMapSummary* summary) {
+    // Segmentation label name per original gene ("" = NA), IDs 1..L sorted, as
+    // encode_genes does for the original genes, so that the alphabet does not
+    // depend on the row order of the map.
+    const GeneLabels labels = build_gene_labels(gene_names, map);
+    GeneView view;
+    view.model_genes = labels.labels;
     std::unordered_map<std::string, int> label_id;
-    label_id.reserve(data.model_gene_names.size());
-    for (int i = 0; i < summary.n_model_labels; ++i) {
-        label_id[data.model_gene_names[static_cast<std::size_t>(i)]] = i + 1;
+    label_id.reserve(view.model_genes.size());
+    for (std::size_t i = 0; i < view.model_genes.size(); ++i) {
+        label_id[view.model_genes[i]] = static_cast<int>(i) + 1;
     }
-
-    // 2. Per-molecule labels. Molecules never move: only the label changes,
-    // so density, shape, priors and every output stay as they were.
-    data.model_gene.assign(static_cast<std::size_t>(data.n_molecules()), 0);
-    for (int i = 0; i < data.n_molecules(); ++i) {
-        const int g = data.gene[static_cast<std::size_t>(i)];
-        int model_id = 0;
-        if (g > 0 && g <= data.n_genes()) {
-            const std::string& metagene = labels.label_of_gene[static_cast<std::size_t>(g - 1)];
-            if (!metagene.empty()) {
-                auto it = label_id.find(metagene);
-                if (it != label_id.end()) model_id = it->second;
-            }
+    view.model_of_gene.assign(gene_names.size() + 1, 0);
+    for (std::size_t g = 0; g < gene_names.size(); ++g) {
+        const std::string& metagene = labels.label_of_gene[g];
+        if (metagene.empty()) continue;
+        const auto it = label_id.find(metagene);
+        if (it != label_id.end()) view.model_of_gene[g + 1] = it->second;
+    }
+    if (summary) {
+        *summary = GeneMapSummary{};
+        summary->n_map_rows = static_cast<int>(map.size());
+        summary->n_original_genes = static_cast<int>(gene_names.size());
+        summary->n_model_labels = static_cast<int>(labels.labels.size());
+        summary->n_na_genes = labels.n_na_genes;
+        summary->n_unlisted_genes = labels.n_unlisted_genes;
+        summary->n_absent_map_genes = labels.n_absent_map_genes;
+        for (std::size_t g = 0; g < gene_counts.size() && g < gene_names.size(); ++g) {
+            if (view.model_of_gene[g + 1] == 0) summary->n_na_molecules += gene_counts[g];
         }
-        data.model_gene[static_cast<std::size_t>(i)] = model_id;
-        if (model_id == 0) ++summary.n_na_molecules;
     }
+    return view;
+}
 
-    data.gene_map.path = map.path;
-    data.gene_map.sha256 = map.sha256;
-    data.gene_map.summary = summary;
-
-    const double hidden_frac = data.n_molecules() > 0
-        ? static_cast<double>(summary.n_na_molecules) / static_cast<double>(data.n_molecules())
+void log_gene_map_summary(const GeneMap& map, const GeneMapSummary& summary,
+                          std::int64_t n_molecules) {
+    const double hidden_frac = n_molecules > 0
+        ? static_cast<double>(summary.n_na_molecules) / static_cast<double>(n_molecules)
         : 0.0;
     spdlog::info(
         "Gene map '{}' (sha256 {}): {} rows; {} original genes -> {} segmentation labels; "
@@ -336,14 +332,29 @@ GeneMapSummary apply_gene_map(MoleculeData& data, const GeneMap& map) {
         "not in the data; {}/{} molecules hidden ({:.2f}%).",
         map.path, map.sha256.substr(0, 12), summary.n_map_rows, summary.n_original_genes,
         summary.n_model_labels, summary.n_na_genes, summary.n_unlisted_genes,
-        summary.n_absent_map_genes, summary.n_na_molecules, data.n_molecules(),
+        summary.n_absent_map_genes, summary.n_na_molecules, n_molecules,
         100.0 * hidden_frac);
-    if (summary.n_model_labels == 0 && data.n_molecules() > 0) {
+    if (summary.n_model_labels == 0 && n_molecules > 0) {
         spdlog::warn(
             "The gene map hides every gene: the run continues as a geometry-only segmentation. "
             "No composition, molecule-clustering or NCV evidence is used and count matrices are "
             "reported for the original genes as usual.");
     }
+}
+
+GeneMapSummary apply_gene_map(MoleculeData& data, const GeneMap& map) {
+    std::vector<std::int64_t> counts(static_cast<std::size_t>(data.n_genes()), 0);
+    for (int g : data.gene) {
+        if (g > 0 && g <= data.n_genes()) ++counts[static_cast<std::size_t>(g - 1)];
+    }
+    GeneMapSummary summary;
+    const GeneView view = gene_map_view(data.gene_names, counts, map, &summary);
+    // Molecules never move: only the label changes, so density, shape, priors
+    // and every output stay as they were.
+    data.model_gene = view.apply(data.gene);
+    data.model_gene_names = view.model_genes;
+    data.gene_map = GeneMapInfo{map.path, map.sha256, summary};
+    log_gene_map_summary(map, summary, data.n_molecules());
     return summary;
 }
 

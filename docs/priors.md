@@ -68,7 +68,9 @@ baysor run -m 30 --prior-segmentation-confidence 0.5 \
 ```
 
 Use a single-channel integer-labeled mask, or a binary mask with one connected
-foreground component per segment. Zero is background. Molecule x/y positions
+foreground component per segment, stored in strips: tiled TIFFs (QuPath and
+OME-TIFF exports often are) are refused with a message; re-save them without
+tiles, for example with `tifffile.imwrite` without `tile=`. Zero is background. Molecule x/y positions
 must use the mask's pixel coordinate system. Non-segmented staining images
 must be segmented first, for example with watershed in ImageJ or Cellpose.
 
@@ -79,7 +81,9 @@ baysor run -m 30 --prior-segmentation-confidence 0.5 \
   -o out molecules.csv cell_boundaries.parquet
 ```
 
-Use a long-format table with one row per polygon vertex:
+A boundary table may be in any format of a molecule table (CSV or TSV, plain,
+`.gz` or `.zst`, or Parquet); any other file is read as a TIFF mask. Use a
+long-format table with one row per polygon vertex:
 
 | Column | Type | Meaning |
 | --- | --- | --- |

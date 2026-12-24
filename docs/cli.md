@@ -19,17 +19,19 @@ Xenium `experiment.xenium` manifest, or one platform flag instead. See
 
 | Option | Default | Meaning |
 | --- | --- | --- |
-| `--xenium` | — | Xenium output bundle (directory with `experiment.xenium`, or its transcript file): columns, `qv >= 20`, control filters, `-m 50`, prior `:cell_id`. Replaces the coordinates argument; for `run` the only positional argument is then the prior (`none`: no prior). |
+| `--xenium` | — | Xenium output bundle (directory with `experiment.xenium`, or its transcript file): columns, `qv >= 20`, control filters, prior `:cell_id` (`-m` is estimated, as without a preset). Replaces the coordinates argument; for `run` the only positional argument is then the prior (`none`: no prior). |
+| `--atera` | — | 10x Atera bundle directory, `experiment.spatial` manifest or `transcripts.zarr.zip`: native Zarr input, control filtering and packed `cell_id` prior. Replaces the coordinates argument; for `run` the only positional argument is then the prior (`none`: no prior). |
 | `--cosmx` | — | CosMx flat-file directory or `*_tx_file.csv[.gz]`: columns, pixel size, control filters, prior `:cell_ID` per FOV. |
 | `--merscope` | — | MERSCOPE region directory or `detected_transcripts.csv`: columns, `Blank-*` filter, prior `:cell_id`. |
-| `--coordinate-scale` | `1` | Micrometres per x/y unit of the input (e.g. pixel size); coordinate bounds and the scale are in micrometres. |
-| `--z-coordinate-scale` | `1` (or preset spacing) | Multiplier for z only, before bounds/crop; CosMx 0.8 µm and MERSCOPE 1.5 µm per plane. Use `1` for already-micron z. |
+
+The coordinate scales are config keys only: set `[molecules] coordinate_scale`
+and `z_coordinate_scale` in a config file. The platform flags set them to the
+vendor values; see [z coordinates](platforms.md#z-coordinates-in-micrometres).
 
 | Option | Default | Meaning |
 | --- | --- | --- |
-| `-c, --config` | — | TOML file; use the space-separated form `-c config.toml`. |
-| `--strict-config` | off | Treat unknown config sections and keys as an error instead of a warning (see [Configuration](configuration.md#unknown-sections-and-keys)). |
-| `-m, --min-molecules-per-cell` | — | Minimum molecules expected in a real cell. Must be positive (CLI or config); drives derived defaults. |
+| `-c, --config` | — | TOML file; `-c config.toml`, `-cconfig.toml`, `--config config.toml` and `--config=config.toml` all work. |
+| `-m, --min-molecules-per-cell` | `auto` | Minimum molecules expected in a real cell: a positive number, or `auto` to estimate it from the data once the scale is known (see [Choose `-m` and scale](run.md#choose-m-and-scale)); drives derived defaults. `-m auto` needs the scale: `preview` and `segfree` take it from `-s`. |
 | `-x, --x-column` | `x` | x-coordinate column. |
 | `-y, --y-column` | `y` | y-coordinate column. |
 | `-z, --z-column` | `z` | Optional z-coordinate column. |
@@ -41,7 +43,7 @@ Xenium `experiment.xenium` manifest, or one platform flag instead. See
 | `--x-min`, `--x-max` | −∞, +∞ | Keep molecules within this x range. |
 | `--y-min`, `--y-max` | −∞, +∞ | Keep molecules within this y range. |
 | `--z-min`, `--z-max` | −∞, +∞ | Keep molecules within this z range. |
-| `-t, --threads` | auto | Worker threads; `OMP_NUM_THREADS`, then physical CPU cores. |
+| `-t, --threads` | auto | Worker threads; `OMP_NUM_THREADS`, then the physical CPU cores the process may run on. |
 
 ### Stain images (`run`, `preview`)
 
@@ -50,7 +52,7 @@ Images shown in the [HTML reports](reports.md#stain-images) (`run --plot`,
 
 | Option | Default | Meaning |
 | --- | --- | --- |
-| `--image` | — | `NAME=PATH` of a TIFF stain image; repeat for several images. Multi-page stacks are max-projected. Replaces the images of the config. |
+| `--image` | — | `NAME=PATH` of a TIFF stain image; repeat for several images. Multi-page stacks are max-projected. Images are CLI-only: there is no config section for them. |
 | `--image-pixel-size` | — | Image pixel size in micrometres; required with images. |
 | `--image-origin` | `0,0` | Molecule coordinates `X,Y` of the image corner (pixel 0,0). Use `--image-origin=-1,-2` for negative values. |
 
@@ -70,10 +72,10 @@ flag it is the only positional argument.
 | `--min-molecules-per-gene` | `1` | Drop genes with fewer molecules. |
 | `--exclude-genes` | empty | Comma-separated gene names or glob patterns (`*`, `?`); quote patterns, e.g. `--exclude-genes 'Blank*,MALAT1'`. |
 | `--gene-map` | — | **Experimental.** TSV/CSV table with the columns `gene` and `metagene` (`.gz` allowed) that relabels genes for the segmentation only: shared metagenes are summed, `NA` or an empty metagene hides the gene from every model part while its molecules stay. All outputs keep the original genes. See [gene maps](inputs.md#experimental-gene-maps). |
-| `--gene-filter-per-cluster` | `auto` | Built-in gene filter 1/2 (algo-v2): keep a gene that is among this many most enriched genes of some first-pass molecule cluster, with a depth cap. `0` turns it off; `auto` = `100` for panels of ≥ 1 000 loaded genes, off otherwise. Off with `--gene-map`. See [built-in gene filter](inputs.md#built-in-gene-filter). |
+| `--gene-filter-per-cluster` | `auto` | Built-in gene filter 1/2: keep a gene that is among this many most enriched genes of some first-pass molecule cluster, with a depth cap. `0` turns it off; `auto` = `100` for panels of ≥ 1 000 loaded genes, off otherwise. Off with `--gene-map`. See [built-in gene filter](inputs.md#built-in-gene-filter). |
 | `--gene-filter-min-molecules` | `10` | Floor of both filters: genes with fewer molecules are `NA` (never un-hidden). |
 | `--gene-filter-cell-target` | `50` | `per-cluster` depth cap: at most `clip(1 − target / m_cell, 10 %, 70 %)` of the molecules are hidden, *m_cell* the molecules per prior unit (or density × π·scale²). |
-| `--gene-filter-top-n` | `0` | Built-in gene filter 2/2 (algo-v2): keep this many floor survivors with the most molecules; `0` turns it off. Off with `--gene-map`. Both filters enabled keep only the genes that both keep. Writes `gene_filter.tsv`. |
+| `--gene-filter-top-n` | `0` | Built-in gene filter 2/2: keep this many floor survivors with the most molecules; `0` turns it off. Off with `--gene-map`. Both filters enabled keep only the genes that both keep. Writes `gene_filter.tsv`. |
 | `--gene-filter-seed` | `0` | `per-cluster`: seed of the first-pass molecule clustering. |
 
 These flags are `run`-only. The corresponding [config keys](configuration.md#molecules-data)
@@ -92,10 +94,11 @@ also apply to `preview` and `segfree`.
 
 | Option | Default | Meaning |
 | --- | --- | --- |
-| `--crop` | off | `auto` or `auto:N` (N target molecules, default `150000`): choose a dense, representative window and record it in the params dump. `run` and `preview`. |
-| `--dry-run` | off | Predict peak memory, CPU and wall time for these inputs and exit without segmenting. `run` only. |
-
-See [Large datasets and resources](resources.md).
+| `--crop` | off | `auto` or `auto:N` (approximate target, default `150000`): choose a window for `run` or `preview`; `run` records the bounds in the params dump. See [crop selection and limits](resources.md#choosing-a-crop-automatically-crop-auto). |
+| `--dry-run` | off | Predict peak memory for these inputs and print the [chunk plan](resources.md#chunks) of the run that will execute: the counts and options, memory available, the tissue sections, each chunk's predicted initial cells, its predicted peak and the stage that binds it, the once-per-section stages' predicted peaks, the scratch space and the run's single `Predicted peak RSS` with its binding stage and `Chunk verdict`, then exit without segmenting (nothing is written). It exits with `1` when the plan is refused (no plan fits the options), like the run itself. CPU-time and wall-time predictions are not part of the model. `run` only. |
+| `--no-independent-sections` | off | Do not look for [disconnected tissue sections](resources.md#tissue-sections): the whole dataset is one tissue section planned by `--memory-limit` like any other (cut into chunks if above the cap), with no `sections.png` / `sections.json`; `run_info.json` is the one-section record. `run` only. |
+| `--memory-limit` | `6G` | Memory limit of one [chunk](resources.md#chunks): a chunk's core + halo is predicted to run within it in every enabled per-chunk stage (floor + gene/prior blocks + bytes per row x rows + bytes per initial cell x cells), and the chunk row cap, the core cap and the report sample are derived from it; the once-per-section stages are checked in the run/plan peak, the warnings and the minimum workable limit. A plain number is GiB; suffixes `B`, `K`, `M`, `G`, `T` (optionally `iB`) are accepted. A limit below the smallest workable limit — the larger of the per-chunk one-row floor (114 MiB, the `.seg` write stage with the default fast colours) and the section-wide stages' peaks of the section (about 200 MiB on the 130 k crop, the NCV fit stage) — stops the run or dry run with an error naming the smallest workable limit and its stage. The run warns when the machine has less memory available than the limit, when the predicted peak is above the available memory, and when it is above the limit. With a limit the automatic in-memory/file choice of the fits is deterministic: it follows the limit and the model, so the same plan behaves the same on every machine. `run` only. |
+See [Large datasets and resources](resources.md), including [how automatic crop selection works](resources.md#choosing-a-crop-automatically-crop-auto).
 
 ### Clustering
 
@@ -107,7 +110,7 @@ See [Large datasets and resources](resources.md).
 | `--cluster-graph-k` | `15` | NCV neighbors for graph clustering and NCV UMAPs. |
 | `--cluster-n-dims` | `20` | NCV dimensions used by graph methods. |
 | `--cluster-basis-sample-size` | `100000` | Maximum NCV basis anchors for graph methods. |
-| `--mrf-weight` | `1` | `mrf` only (algo-v2): floor of the MRF neighbour weight. The weight is always `max(mrf-weight, K / d̄)`, *K* `--n-clusters`, *d̄* the mean confidence-weighted neighbour weight of the molecule graph (logged), and the mean-field E-step is damped with `p = 0.5 p_prev + 0.5 p_E`. See [MRF molecule clustering](#mrf-molecule-clustering). |
+| `--mrf-weight` | `1` | `mrf` only: floor of the MRF neighbour weight. The weight is always `max(mrf-weight, K / d̄)`, *K* `--n-clusters`, *d̄* the mean confidence-weighted neighbour weight of the molecule graph (logged), and the mean-field E-step is damped with `p = 0.5 p_prev + 0.5 p_E`. See [MRF molecule clustering](#mrf-molecule-clustering). |
 
 #### MRF molecule clustering
 
@@ -117,9 +120,8 @@ molecules of the summed confidence-weighted edge weights and `K` is
 `--n-clusters`. At the fixed weight 1 the neighbour term is too weak for
 `K ≳ 10` types and the profiles drift. The stronger weight needs the damped
 synchronous update, `p = δ p_prev + (1 − δ) p_E` with a fixed `δ = 0.5`,
-without which the update oscillates up to the iteration cap. Both are the only
-MRF behaviour since algo-v2; the tuning switches for the per-K factor and the
-damping are gone. At the default `K = 4` the formula is
+without which the update oscillates up to the iteration cap. The factor per
+cluster and the damping are fixed; `--mrf-weight` only raises the floor. At the default `K = 4` the formula is
 inert (`K / d̄ ≈ 1` for the usual `d̄ ≈ 3.5–4.9`), so the extra work is the
 damping: about 27 % more MRF iterations.
 
@@ -139,32 +141,25 @@ damping: about 27 % more MRF iterations.
 | `--output-style` | `legacy` | `legacy` or `parquet`; see [Outputs](outputs.md). |
 | `--polygon-format` | `FeatureCollection` | `FeatureCollection`, `GeometryCollection`, `GeometryCollectionLegacy` or `none` (case-insensitive). Legacy output only. |
 | `--count-matrix-format` | `loom` | `loom` or `tsv`. Legacy output only. |
-| `-p, --plot` | off | Write the [HTML reports](reports.md) `dataset_report.html` and `segmentation_report.html`. |
-| `--skip-ncv-color` | off | Skip NCV color embedding; omits `ncv_color` from the molecule table. |
+| `-p, --plot` | off | Write one offline [HTML report](reports.md), `report.html`, with Segmentation Statistics, Dataset Report and QC maps tabs. The report molecule sample is sized by the report's own model (its per-sample-row and per-cell costs against `--memory-limit`), the cell table and the cell outlines are streamed (only the inset windows' outlines are loaded), and the whole-section gene manifold is accumulated from every chunk's NCV sums. The report states the run's true process peak. |
+| `--ncv-method` | `fast` | [NCV colours](reports.md#ncv-colours) of the molecule table (`ncv_color`) and the reports: `fast` (gene colours averaged over the molecule graph), `full` (per-molecule NCVs and a molecule UMAP; slower) or `no` (no colours, no `ncv_color` column). Overrides `[plotting] ncv_method`. Each [section](resources.md#chunks) uses the same method, applied chunk by chunk with one section-wide colour model. |
+| `--skip-ncv-color` | off | Same as `--ncv-method no`; an error together with `--ncv-method fast` or `full`. |
 | `--no-expected-counts` | off | Do not write the [expected-count matrix](outputs.md#expected-counts) (Loom layer `expected`, `feature_matrix_expected.h5` or `segmentation_counts_expected.tsv`). Same as `[segmentation] expected_counts = false`. Part of the `--resume` parameter check. |
 
-### Checkpoints
+### Resume and scratch
 
-See [Checkpoints and resume](checkpoints.md).
+See [Resume and scratch](resume.md).
 
 | Option | Default | Meaning |
 | --- | --- | --- |
-| `--resume` | off | Continue an interrupted run from its checkpoint; start from the beginning if there is none. |
-| `--checkpoint-interval` | `30m` | Time between checkpoints during the segmentation iterations (`90s`, `30m`, `1h30m`; a bare number means minutes); `0` keeps only the checkpoints after clustering and after the segmentation. |
-| `--checkpoint-dir` | `<output>/checkpoint` | Checkpoint directory. |
-| `--keep-checkpoints` | off | Keep the checkpoint after a successful run. |
-| `--no-checkpoints` | off | Write no checkpoints; incompatible with `--resume`. |
+| `--resume` | off | Continue an interrupted run from its chunk scratch; start from the beginning if there is none (with a warning). |
+| `--chunk-scratch` | `<output>/chunks` | Scratch directory of the run. |
+| `--keep-scratch` | off | Keep the chunk scratch after a successful run. |
 
 `run` exits with `0` on success, `1` on errors (including invalid input and a
 segmentation with 0 cells), `3` when the core outputs are written but NCV
 colors, polygons or an HTML report failed, and `130` / `143` when interrupted
-by SIGINT / SIGTERM. See [exit codes](checkpoints.md#exit-codes-and-partial-results).
-
-### Not implemented
-
-`--nuclei-genes` and `--cyto-genes` accept comma-separated compartment-specific
-genes (default empty), but compartment segmentation is not implemented in
-C++. Setting either option makes `run` exit with an error.
+by SIGINT / SIGTERM. See [exit codes](resume.md#exit-codes-and-partial-results).
 
 ## Dataset preview (`preview`)
 
@@ -172,7 +167,9 @@ In addition to the [shared options](#input-and-threads-all-subcommands):
 
 | Option | Default | Meaning |
 | --- | --- | --- |
-| `--crop` | off | `auto` or `auto:N`: preview a representative window instead of the whole dataset. |
+| `--crop` | off | `auto` or `auto:N` (approximate target, default `150000`): preview the selected window instead of the whole dataset. See [crop selection](resources.md#choosing-a-crop-automatically-crop-auto). |
+| `--ncv-method` | `fast` | [NCV colours](reports.md#ncv-colours): `fast`, `full` or `no`, as for `run`. |
+| `-s, --scale` | — | Approximate cell radius; used only to estimate `-m` (`-m auto`). Not needed with a prior (a platform flag, or `[prior]` in the config): the scale is then estimated from it as in `run`. |
 | `-o, --output` | `preview.html` | Output HTML file, not a directory. |
 
 ## Segmentation-free analysis (`segfree`)
@@ -181,5 +178,6 @@ In addition to the [shared options](#input-and-threads-all-subcommands):
 
 | Option | Default | Meaning |
 | --- | --- | --- |
-| `-k, --k-neighbors` | auto | Neighbors per NCV; `max(n_genes / 10, min_molecules_per_cell, 3)` with integer division. |
+| `-s, --scale` | — | Approximate cell radius; used only to estimate `-m` (`-m auto`). Not needed with a prior (a platform flag, or `[prior]` in the config): the scale is then estimated from it as in `run`. |
+| `-k, --k-neighbors` | auto | Neighbors per NCV; `max(min(n_genes / 10, 400), min_molecules_per_cell, 3)` with integer division. |
 | `-o, --output` | `ncvs.loom` | Output Loom file, not a directory. |

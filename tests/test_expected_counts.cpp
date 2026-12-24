@@ -25,6 +25,7 @@
 #include <vector>
 
 #include "test_cov_helpers.h"
+#include "test_h5_helpers.h"
 
 using baysor::ExpectedCountsAccumulator;
 using baysor::ExpectedCountsParams;
@@ -42,11 +43,7 @@ float total(const std::vector<std::pair<int, float>>& w) {
     return s;
 }
 
-struct PoolSizeGuard {
-    explicit PoolSizeGuard(int n) { baysor::set_thread_pool_size(n); }
-    ~PoolSizeGuard() { baysor::set_thread_pool_size(old); }
-    int old = baysor::thread_pool_size();
-};
+using baysor_test::PoolSizeGuard;
 
 // Three overlapping blobs, two genes, chain edges across blob borders and
 // partial noise confidence, so that molecules have several candidates.
@@ -72,28 +69,26 @@ baysor::BmmData<2> make_overlapping_blobs(int n_per_blob) {
         Eigen::Vector2d center;
         center << 3.0 * b, 0.0;
         baysor::MvNormal<2> pos(center, Eigen::Matrix2d::Identity());
-        baysor::CategoricalSmoothed comp(2, 1.0);
-        comp.set_dense_counts({b == 0 ? 3.0f : 1.0f, b == 0 ? 1.0f : 3.0f});
+        baysor::CategoricalSmoothed comp(2);
+        baysor_test::set_dense_counts(comp, {b == 0 ? 3.0f : 1.0f, b == 0 ? 1.0f : 3.0f});
         baysor::Component<2> c(pos, comp, std::nullopt, b + 1);
         c.prior_probability = 1.0;
         c.n_samples = n_per_blob;
-        c.confidence = 1.0;
         data.components.push_back(c);
     }
     const std::vector<double> wt(src.size(), 1.0);
-    data.adj_list = baysor::AdjList::from_edge_list(src.data(), dst.data(), wt.data(),
-                                                    static_cast<int>(src.size()), n);
-    data.max_component_guid = 3;
+    data.adj_list = baysor_test::as_graph(baysor::AdjList<>::from_edge_list(src.data(), dst.data(), wt.data(),
+                                                    static_cast<int>(src.size()), n));
     data.noise_density = 1e-3;
     return data;
 }
 
 void run_bmm(baysor::BmmData<2>& data) {
-    baysor::bmm(data, /*min_molecules_drop=*/2, /*n_iters=*/9,
-                /*assignment_history_depth=*/4, /*verbose=*/false,
-                /*component_split_step=*/3, /*refine=*/true,
-                /*freeze_composition=*/false, /*freeze_position=*/false,
-                /*freeze_components=*/false);
+    baysor::BmmOptions opts;
+    opts.n_iters = 9;
+    opts.assignment_history_depth = 4;
+    opts.verbose = false;
+    baysor::bmm(data, opts);
 }
 
 } // namespace
@@ -101,7 +96,6 @@ void run_bmm(baysor::BmmData<2>& data) {
 TEST(ExpectedCounts, SlotsAccumulateFillAndEvictTheSmallest) {
     ExpectedCountsAccumulator acc;
     acc.reset(2);
-    EXPECT_EQ(acc.memory_bytes(), 2u * (4 * 8 + 4));
     acc.add_component(0, 11, 0.5f);
     acc.add_component(0, 11, 0.25f);          // same GUID: summed
     acc.add_component(0, 12, 0.1f);
@@ -122,18 +116,6 @@ TEST(ExpectedCounts, SlotsAccumulateFillAndEvictTheSmallest) {
     // molecule 1 untouched
     EXPECT_FLOAT_EQ(acc.noise_sum(1), 0.0f);
     EXPECT_EQ(acc.slot_guid(1, 0), 0);
-
-    ExpectedCountsAccumulator other;
-    other.reset(2);
-    other.add_component(1, 21, 1.0f);
-    other.add_noise(0, 0.5f);
-    other.add_component(0, 11, 0.25f);
-    acc.merge(other);
-    EXPECT_FLOAT_EQ(acc.noise_sum(0), 0.7f);
-    EXPECT_FLOAT_EQ(acc.slot_guid(1, 0), 21);
-    float s11 = 0.0f;
-    for (int k = 0; k < 4; ++k) if (acc.slot_guid(0, k) == 11) s11 = acc.slot_sum(0, k);
-    EXPECT_FLOAT_EQ(s11, 1.0f);
 }
 
 TEST(ExpectedCounts, WeightsNormaliseOverSurvivorsAndPruneSmallCells) {
@@ -146,7 +128,8 @@ TEST(ExpectedCounts, WeightsNormaliseOverSurvivorsAndPruneSmallCells) {
     acc.add_component(0, 9, 0.5f);
     acc.add_component(0, 99, 0.5f);
     acc.add_noise(0, 0.5f);
-    const std::unordered_map<int, int> g2c = {{7, 1}, {8, 2}, {9, 3}};
+    std::vector<int> g2c(10, 0);  // GUID -> cell
+    g2c[7] = 1; g2c[8] = 2; g2c[9] = 3;
     std::vector<std::pair<int, float>> w;
 
     ExpectedCountsParams no_prune;
@@ -180,7 +163,7 @@ TEST(ExpectedCounts, FallbacksAndHardPrior) {
     // molecule 2: split, but has a prior segment
     acc.add_component(2, 1, 0.6f);
     acc.add_component(2, 2, 0.4f);
-    const std::unordered_map<int, int> g2c = {{1, 1}, {2, 2}, {3, 3}, {4, 4}};
+    const std::vector<int> g2c = {0, 1, 2, 3, 4};  // GUID -> cell
     std::vector<std::pair<int, float>> w;
     ExpectedCountsParams params;
     params.prune_below = 0.3;
@@ -207,67 +190,67 @@ TEST(ExpectedCounts, FallbacksAndHardPrior) {
 }
 
 TEST(ExpectedCounts, MatrixSumsCellWeightsPerGeneAndSkipsNoise) {
+    baysor_test::ScopedEnv narrow("BAYSOR_FORCE_WIDE_INDICES", nullptr);   // asserts CountMatrix32
     ExpectedCountsAccumulator acc;
     acc.reset(4);
     acc.add_component(0, 1, 0.7f); acc.add_component(0, 2, 0.3f);   // gene 0
     acc.add_component(1, 1, 1.0f);                                  // gene 1
     acc.add_noise(2, 1.0f);                                         // gene 0, noise
     acc.add_component(3, 2, 0.5f); acc.add_noise(3, 0.5f);          // no gene
-    const std::unordered_map<int, int> g2c = {{1, 1}, {2, 2}};
+    const std::vector<int> g2c = {0, 1, 2};  // GUID -> cell
     const std::vector<int> assignment = {1, 1, 0, 2};
     const std::vector<int> genes = {0, 1, 0, -1};
-    const auto m = baysor::expected_count_matrix(acc, g2c, assignment, genes, {}, 2, 2,
-                                                 ExpectedCountsParams{});
-    ASSERT_EQ(m.rows(), 2);
-    ASSERT_EQ(m.cols(), 2);
-    EXPECT_NEAR(m.coeff(0, 0), 0.7, 1e-6);
-    EXPECT_NEAR(m.coeff(0, 1), 1.0, 1e-6);
-    EXPECT_NEAR(m.coeff(1, 0), 0.3, 1e-6);
-    EXPECT_NEAR(m.coeff(1, 1), 0.0, 1e-6);
-    EXPECT_NEAR(m.sum(), 2.0, 1e-6);
+    const auto any = baysor::expected_count_matrix(acc, g2c, assignment, genes, {}, 2, 2,
+                                                   ExpectedCountsParams{});
+    // A handful of non-zeros: the 32-bit layout, i.e. no cost below 2^31.
+    const auto* m = std::get_if<baysor::CountMatrix32>(&any);
+    ASSERT_NE(m, nullptr);
+    ASSERT_EQ(m->rows(), 2);
+    ASSERT_EQ(m->cols(), 2);
+    EXPECT_NEAR(m->coeff(0, 0), 0.7, 1e-6);
+    EXPECT_NEAR(m->coeff(0, 1), 1.0, 1e-6);
+    EXPECT_NEAR(m->coeff(1, 0), 0.3, 1e-6);
+    EXPECT_NEAR(m->coeff(1, 1), 0.0, 1e-6);
+    EXPECT_NEAR(m->sum(), 2.0, 1e-6);
 }
 
 TEST(ExpectedCounts, BmmAccumulationDoesNotChangeTheSegmentation) {
     PoolSizeGuard guard(3);
-    {
-        auto plain = make_overlapping_blobs(400);
-        run_bmm(plain);
+    auto plain = make_overlapping_blobs(400);
+    run_bmm(plain);
 
-        auto with = make_overlapping_blobs(400);
-        ExpectedCountsAccumulator acc;
-        with.expected_counts = &acc;
-        run_bmm(with);
+    auto with = make_overlapping_blobs(400);
+    ExpectedCountsAccumulator acc;
+    with.expected_counts = &acc;
+    run_bmm(with);
 
-        EXPECT_EQ(with.assignment, plain.assignment);
-        EXPECT_EQ(with.assignment_confidence, plain.assignment_confidence);
-        EXPECT_FALSE(with.expected_counts_active);
-        ASSERT_EQ(acc.size(), with.n_molecules());
-        // Every window iteration adds one normalised vector per molecule:
-        // the sums are the window length (4 iterations; nothing is evicted
-        // with <= 3 candidates).
-        bool split = false;
-        for (int i = 0; i < acc.size(); ++i) {
-            double s = acc.noise_sum(i);
-            int n_slots = 0;
-            for (int k = 0; k < ExpectedCountsAccumulator::kSlots; ++k) {
-                s += acc.slot_sum(i, k);
-                n_slots += acc.slot_guid(i, k) != 0;
-            }
-            EXPECT_NEAR(s, 4.0, 1e-4);
-            split |= n_slots > 1;
+    EXPECT_EQ(with.assignment, plain.assignment);
+    EXPECT_EQ(with.assignment_confidence, plain.assignment_confidence);
+    ASSERT_EQ(acc.size(), with.n_molecules());
+    // Every window iteration adds one normalised vector per molecule:
+    // the sums are the window length (4 iterations; nothing is evicted
+    // with <= 3 candidates).
+    bool split = false;
+    for (int i = 0; i < acc.size(); ++i) {
+        double s = acc.noise_sum(i);
+        int n_slots = 0;
+        for (int k = 0; k < ExpectedCountsAccumulator::kSlots; ++k) {
+            s += acc.slot_sum(i, k);
+            n_slots += acc.slot_guid(i, k) != 0;
         }
-        EXPECT_TRUE(split);
-
-        std::unordered_map<int, int> g2c;
-        for (int c = 0; c < with.n_components(); ++c) g2c[with.components[c].guid] = c + 1;
-        const auto m = baysor::expected_count_matrix(acc, g2c, with.assignment, with.composition_data,
-                                                     {}, with.n_components(), 2, ExpectedCountsParams{});
-        // Expected cell mass is close to the hard cell mass
-        int n_hard = 0;
-        for (int a : with.assignment) n_hard += a > 0;
-        EXPECT_GT(m.sum(), 0.8 * n_hard);
-        EXPECT_LT(m.sum(), 1.2 * n_hard);
+        EXPECT_NEAR(s, 4.0, 1e-4);
+        split |= n_slots > 1;
     }
+    EXPECT_TRUE(split);
+
+    const auto any = baysor::expected_count_matrix(acc, with.cell_of_guid(), with.assignment, with.composition_data,
+                                                   {}, with.n_components(), 2, ExpectedCountsParams{});
+    // Expected cell mass is close to the hard cell mass
+    int n_hard = 0;
+    for (int a : with.assignment) n_hard += a > 0;
+    const double sum = std::visit([](const auto& m) { return m.sum(); }, any);
+    EXPECT_GT(sum, 0.8 * n_hard);
+    EXPECT_LT(sum, 1.2 * n_hard);
 }
 
 TEST(ExpectedCounts, LoomLayerAndFloat10xH5) {
@@ -279,24 +262,23 @@ TEST(ExpectedCounts, LoomLayerAndFloat10xH5) {
 
     const std::string with_layer = (dir.path / "with.loom").string();
     const std::string without = (dir.path / "without.loom").string();
-    baysor::save_matrix_to_loom(hard, genes, cells, with_layer, {}, {{"expected", &exp}});
-    baysor::save_matrix_to_loom(hard, genes, cells, without);
+    {
+        baysor_test::MatrixCountRows<decltype(hard)> hard_rows(hard);
+        baysor_test::MatrixCountRows<decltype(exp)> exp_rows(exp);
+        baysor::LoomLayerRows layers{{"expected", &exp_rows}};
+        baysor::save_matrix_rows_to_loom(hard_rows, layers, hard.rows(),
+                                         static_cast<int>(hard.cols()), genes, cells, with_layer);
+    }
+    {
+        baysor_test::MatrixCountRows<decltype(hard)> hard_rows(hard);
+        baysor::save_matrix_rows_to_loom(hard_rows, {}, hard.rows(),
+                                         static_cast<int>(hard.cols()), genes, cells, without);
+    }
 
     auto read_2d = [](const std::string& path, const char* ds_name) {
-        std::vector<float> v;
-        hid_t f = H5Fopen(path.c_str(), H5F_ACC_RDONLY, H5P_DEFAULT);
-        EXPECT_GE(f, 0);
-        if (H5Lexists(f, "layers", H5P_DEFAULT) <= 0 && std::string(ds_name).rfind("/layers", 0) == 0) {
-            H5Fclose(f);
-            return v;
-        }
-        hid_t ds = H5Dopen2(f, ds_name, H5P_DEFAULT);
-        EXPECT_GE(ds, 0) << ds_name;
-        v.assign(6, -1.0f);
-        H5Dread(ds, H5T_NATIVE_FLOAT, H5S_ALL, H5S_ALL, H5P_DEFAULT, v.data());
-        H5Dclose(ds);
-        H5Fclose(f);
-        return v;
+        const auto f = baysor_test::h5_open(path);
+        EXPECT_GE(f.id, 0);
+        return baysor_test::h5_numbers<float>(f, ds_name);
     };
     // genes x cells on disk
     EXPECT_EQ(read_2d(with_layer, "/matrix"), (std::vector<float>{2, 0, 0, 0, 0, 1}));
@@ -305,23 +287,28 @@ TEST(ExpectedCounts, LoomLayerAndFloat10xH5) {
     EXPECT_TRUE(read_2d(without, "/layers/expected").empty());   // no /layers group
 
     Eigen::SparseMatrix<float, Eigen::RowMajor> bad(3, 3);
-    EXPECT_THROW(baysor::save_matrix_to_loom(hard, genes, cells, without, {}, {{"expected", &bad}}),
-                 std::runtime_error);
+    {
+        baysor_test::MatrixCountRows<decltype(hard)> hard_rows(hard);
+        baysor_test::MatrixCountRows<decltype(bad)> bad_rows(bad);
+        baysor::LoomLayerRows layers{{"expected", &bad_rows}};
+        EXPECT_THROW(baysor::save_matrix_rows_to_loom(hard_rows, layers, hard.rows(),
+                                                      static_cast<int>(hard.cols()), genes, cells,
+                                                      without),
+                     std::runtime_error);
+    }
 
     const std::string h5 = (dir.path / "expected.h5").string();
-    Eigen::SparseMatrix<float> exp_cm(exp);
-    baysor::save_matrix_to_10x_h5(exp_cm, genes, cells, h5, /*integer_values=*/false);
-    hid_t f = H5Fopen(h5.c_str(), H5F_ACC_RDONLY, H5P_DEFAULT);
-    ASSERT_GE(f, 0);
-    hid_t ds = H5Dopen2(f, "/matrix/data", H5P_DEFAULT);
-    hid_t type = H5Dget_type(ds);
-    EXPECT_EQ(H5Tget_class(type), H5T_FLOAT);
-    std::vector<float> data(3);
-    H5Dread(ds, H5T_NATIVE_FLOAT, H5S_ALL, H5S_ALL, H5P_DEFAULT, data.data());
-    EXPECT_EQ(data, (std::vector<float>{1.75f, 0.25f, 0.5f}));   // column (cell) major
-    H5Tclose(type);
-    H5Dclose(ds);
-    H5Fclose(f);
+    {
+        baysor_test::MatrixCountRows<decltype(exp)> exp_rows(exp);
+        baysor::save_matrix_rows_to_10x_h5(exp_rows, exp.nonZeros(), exp.rows(),
+                                           static_cast<int>(exp.cols()), genes, cells, h5,
+                                           /*integer_values=*/false);
+    }
+    const auto f = baysor_test::h5_open(h5);
+    ASSERT_GE(f.id, 0);
+    EXPECT_EQ(baysor_test::h5_type_class(f, "/matrix/data"), H5T_FLOAT);
+    EXPECT_EQ(baysor_test::h5_numbers<float>(f, "/matrix/data"),
+              (std::vector<float>{1.75f, 0.25f, 0.5f}));   // column (cell) major
 
     const auto p = baysor::get_output_paths("out", baysor::OutputStyle::Parquet, "loom");
     EXPECT_EQ(p.counts_expected, "out/feature_matrix_expected.h5");
@@ -339,8 +326,7 @@ TEST(ExpectedCounts, ConfigKeyAndParamsDump) {
     auto dump_of = [&](const baysor::RunOptions& o) {
         const std::string path = (dir.path / "dump.toml").string();
         baysor::save_params_toml(o, "baysor run", path);
-        std::ifstream in(path);
-        return std::string(std::istreambuf_iterator<char>(in), {});
+        return baysor_test::read_text_file(path);
     };
     // Default: the key is not written (dumps stay as in cpp-0.9.0)
     EXPECT_EQ(dump_of(baysor::RunOptions{}).find("expected_counts"), std::string::npos);

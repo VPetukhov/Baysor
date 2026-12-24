@@ -29,75 +29,20 @@ double MvNormal<N>::log_pdf(const double* x) const {
 }
 
 template<int N>
-void MvNormal<N>::maximize(const double* pos_data, int n_points, int stride,
-                            const double* center_probs,
-                            const ShapePrior<N>* shape_prior,
-                            int n_samples) {
-    if (n_points == 0) return;
-
-    // ---- Weighted mean ----
-    mu.setZero();
-    double sum_w = 0.0;
-
-    for (int i = 0; i < n_points; ++i) {
-        double w = (center_probs != nullptr) ? std::max(center_probs[i], 0.01) : 1.0;
-        for (int j = 0; j < N; ++j) {
-            mu[j] += pos_data[i * stride + j] * w;
-        }
-        sum_w += w;
-    }
-    mu /= sum_w;
-
-    // ---- Covariance (requires > N points) ----
-    if (n_points <= N) {
-        // Not enough points to estimate covariance; keep existing sigma, update cache
-        update_cache();
-        return;
-    }
-
-    // Unweighted sample covariance (matches Julia's estimate_sample_cov!)
-    sigma.setZero();
-    for (int i = 0; i < n_points; ++i) {
-        for (int r = 0; r < N; ++r) {
-            double dr = pos_data[i * stride + r] - mu[r];
-            for (int c = 0; c < N; ++c) {
-                double dc = pos_data[i * stride + c] - mu[c];
-                sigma(r, c) += dr * dc;
-            }
-        }
-    }
-    sigma /= static_cast<double>(n_points);
-
-    if (shape_prior != nullptr) {
-        int ns = (n_samples >= 0) ? n_samples : n_points;
-        adjust_cov_by_prior<N>(sigma, *shape_prior, ns);
-    } else {
-        // Even without shape prior, ensure positive definiteness
-        adjust_cov_matrix<N>(sigma);
-    }
-
-    update_cache();
-}
-
-template<int N>
-void MvNormal<N>::maximize_indexed(const Eigen::MatrixXd& pos_data, const int* ids, int n_points,
-                                   const std::vector<double>* center_probs,
-                                   const ShapePrior<N>* shape_prior,
-                                   int n_samples) {
+template<class IdxT>
+void MvNormal<N>::maximize_indexed(const Eigen::MatrixXd& pos_data, const IdxT* ids,
+                                   std::int64_t n_points,
+                                   const ShapePrior<N>* shape_prior) {
     if (n_points == 0) return;
 
     mu.setZero();
-    double sum_w = 0.0;
-
-    for (int i = 0; i < n_points; ++i) {
-        int mol_id = ids[i];
-        double w = (center_probs != nullptr) ? std::max((*center_probs)[mol_id], 0.01) : 1.0;
+    for (std::int64_t i = 0; i < n_points; ++i) {
+        const std::size_t mol_id = static_cast<std::size_t>(ids[i]);
         for (int j = 0; j < N; ++j) {
-            mu[j] += pos_data(j, mol_id) * w;
+            mu[j] += pos_data(j, mol_id);
         }
-        sum_w += w;
     }
-    mu /= sum_w;
+    mu /= static_cast<double>(n_points);
 
     if (n_points <= N) {
         update_cache();
@@ -105,8 +50,8 @@ void MvNormal<N>::maximize_indexed(const Eigen::MatrixXd& pos_data, const int* i
     }
 
     sigma.setZero();
-    for (int i = 0; i < n_points; ++i) {
-        int mol_id = ids[i];
+    for (std::int64_t i = 0; i < n_points; ++i) {
+        const std::size_t mol_id = static_cast<std::size_t>(ids[i]);
         for (int r = 0; r < N; ++r) {
             double dr = pos_data(r, mol_id) - mu[r];
             for (int c = 0; c < N; ++c) {
@@ -118,8 +63,7 @@ void MvNormal<N>::maximize_indexed(const Eigen::MatrixXd& pos_data, const int* i
     sigma /= static_cast<double>(n_points);
 
     if (shape_prior != nullptr) {
-        int ns = (n_samples >= 0) ? n_samples : n_points;
-        adjust_cov_by_prior<N>(sigma, *shape_prior, ns);
+        adjust_cov_by_prior<N>(sigma, *shape_prior, n_points);
     } else {
         adjust_cov_matrix<N>(sigma);
     }
@@ -132,15 +76,17 @@ void MvNormal<N>::maximize_indexed(const Eigen::MatrixXd& pos_data, const int* i
 // ============================================================================
 
 template<int N>
-void adjust_cov_matrix(Eigen::Matrix<double, N, N>& sigma, double cov_modifier, double tolerance) {
+void adjust_cov_matrix(Eigen::Matrix<double, N, N>& sigma) {
     using Mat = Eigen::Matrix<double, N, N>;
+    constexpr double kTolerance = 1e-10;
+    double cov_modifier = 1e-4;
 
     // Symmetrize
     sigma = (sigma + sigma.transpose()) * 0.5;
 
     for (int iter = 0; iter < 100; ++iter) {
         Eigen::LLT<Mat> llt(sigma);
-        if (llt.info() == Eigen::Success && sigma.determinant() > tolerance) return;
+        if (llt.info() == Eigen::Success && sigma.determinant() > kTolerance) return;
         for (int i = 0; i < N; ++i) sigma(i, i) += cov_modifier;
         cov_modifier *= 1.5;
     }
@@ -164,7 +110,8 @@ static double var_posterior(double prior_std, double prior_std_std, double eigen
 }
 
 template<int N>
-void adjust_cov_by_prior(Eigen::Matrix<double, N, N>& sigma, const ShapePrior<N>& prior, int n_samples) {
+void adjust_cov_by_prior(Eigen::Matrix<double, N, N>& sigma, const ShapePrior<N>& prior,
+                         std::int64_t n_samples) {
     using Mat = Eigen::Matrix<double, N, N>;
 
     // Match Julia's current temporary fix exactly. It checks the signed ratio,
@@ -201,9 +148,17 @@ void adjust_cov_by_prior(Eigen::Matrix<double, N, N>& sigma, const ShapePrior<N>
 // Explicit instantiations
 template struct MvNormal<2>;
 template struct MvNormal<3>;
-template void adjust_cov_matrix<2>(Eigen::Matrix2d&, double, double);
-template void adjust_cov_matrix<3>(Eigen::Matrix3d&, double, double);
-template void adjust_cov_by_prior<2>(Eigen::Matrix2d&, const ShapePrior<2>&, int);
-template void adjust_cov_by_prior<3>(Eigen::Matrix3d&, const ShapePrior<3>&, int);
+template void adjust_cov_matrix<2>(Eigen::Matrix2d&);
+template void adjust_cov_matrix<3>(Eigen::Matrix3d&);
+template void adjust_cov_by_prior<2>(Eigen::Matrix2d&, const ShapePrior<2>&, std::int64_t);
+template void adjust_cov_by_prior<3>(Eigen::Matrix3d&, const ShapePrior<3>&, std::int64_t);
+template void MvNormal<2>::maximize_indexed<std::int32_t>(
+    const Eigen::MatrixXd&, const std::int32_t*, std::int64_t, const ShapePrior<2>*);
+template void MvNormal<2>::maximize_indexed<std::int64_t>(
+    const Eigen::MatrixXd&, const std::int64_t*, std::int64_t, const ShapePrior<2>*);
+template void MvNormal<3>::maximize_indexed<std::int32_t>(
+    const Eigen::MatrixXd&, const std::int32_t*, std::int64_t, const ShapePrior<3>*);
+template void MvNormal<3>::maximize_indexed<std::int64_t>(
+    const Eigen::MatrixXd&, const std::int64_t*, std::int64_t, const ShapePrior<3>*);
 
 } // namespace baysor

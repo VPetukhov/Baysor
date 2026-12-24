@@ -3,39 +3,45 @@
 Check the data before choosing parameters for a full segmentation:
 
 ```bash
-baysor preview -m 30 -o preview.html molecules.csv
+baysor preview -s 8 -o preview.html molecules.csv
 ```
 
-Open `preview.html` in a browser. It is the [dataset report](reports.md#dataset-report):
-a pan/zoom overview of the whole dataset coloured by local gene composition
-(NCV colours), zoomed insets of the different tissue regions, density,
-confidence and z views that reveal artifacts such as tile seams, gene maps,
-the noise model and gene structure — without assigning molecules to cells.
-`-m` must be positive (CLI or config); no scale or prior is needed. The file is
-self-contained and works offline.
+Open `preview.html` in a browser. It uses the same [tabbed report](reports.md)
+as `run -p`, showing only tabs with content: **Segmentation Statistics**
+(noise-model/confidence distributions and artifact profiles) and **Dataset
+Report** (pan/zoom NCV overview with tissue insets, gene frequencies, maps and
+gene structure). There is no QC maps tab without a segmentation. The shared
+Summary is folded; all other sections start open and can be folded.
+`-m` is estimated as `run` estimates it (`-m auto`, the default; see
+[Choose `-m` and scale](run.md#choose-m-and-scale)). With a prior (the vendor
+cells of a platform flag, or a `[prior]` in the config) and no `-s`, the scale
+comes from the prior as in `run`, which reads the input twice more for it
+(the tissue sections and the prior labels). Without a prior, `-s` / `--scale`
+(the cell radius) is needed for the estimate. With an explicit `-m`, e.g.
+`-m 30`, no scale is needed. The file is self-contained and works offline.
 
 Add stain images to see the molecules over DAPI or membrane stains
 (see [Stain images](reports.md#stain-images)):
 
 ```bash
-baysor preview -m 30 -o preview.html molecules.csv \
+baysor preview -s 8 -o preview.html molecules.csv \
   --image dapi=dapi.tif --image-pixel-size 0.108 --image-origin 0,0
 ```
 
 For a large dataset, preview a representative crop instead of the whole slide:
 
 ```bash
-baysor preview -m 30 --crop auto molecules.csv -o preview.html  # ~150,000 molecules
-baysor preview -m 30 --crop auto:40000 molecules.csv -o preview.html
+baysor preview -s 8 --crop auto molecules.csv -o preview.html  # ~150,000 molecules
+baysor preview -s 8 --crop auto:40000 molecules.csv -o preview.html
 ```
 
-`--crop auto[:N]` picks a dense window inside tissue whose gene composition is
-close to the whole dataset, and logs the chosen bounds; see
-[Large datasets and resources](resources.md#automatic-crop-crop-auto). Explicit
-bounds work too, in input coordinate units:
+`--crop auto[:N]` previews the automatically selected window; it does not run
+segmentation. For the selection method, reproducing the bounds and the limits
+of a crop, see [Choosing a crop automatically](resources.md#choosing-a-crop-automatically-crop-auto).
+Explicit bounds work too, in input coordinate units:
 
 ```bash
-baysor preview -m 30 --x-min 0 --x-max 2000 --y-min 0 --y-max 2000 \
+baysor preview -s 8 --x-min 0 --x-max 2000 --y-min 0 --y-max 2000 \
   -o preview.html molecules.csv
 ```
 

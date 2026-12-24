@@ -4,345 +4,91 @@ All notable changes to the C++ line of Baysor are documented here.
 
 ## [Unreleased]
 
-### algo-v2 (algorithm version 2; changes default segmentations)
-
-- **MRF molecule clustering: per-K neighbour weight and a damped E-step, the
-  only MRF mode.** With `--cluster-method mrf` the neighbour weight is always
-  `w = max(--mrf-weight, K / d̄)` (*d̄* the mean over molecules of the summed
-  confidence-weighted edge weights, logged with the effective weight) and the
-  mean-field update is always damped, `p = 0.5 p_prev + 0.5 p_E`. At the old
-  fixed weight 1 the neighbour term is too weak for K ≳ 10 types and the
-  profiles drift; the stronger weight needs the damping, without which the
-  synchronous update oscillates up to the iteration cap. The tuning switches
-  `--mrf-weight-per-k` / `--mrf-damping` (config `[segmentation]
-  mrf_weight_per_k` / `mrf_damping`) are removed: there is no way back to the
-  fixed weight or the undamped E-step. `--mrf-weight` (config `mrf_weight`,
-  default `1`) sets the floor. At the default `K = 4` the formula is inert
-  (`K / d̄ ≈ 1`) and the damping costs about 27 % more MRF iterations.
-- **Neighbourhood composition vectors count hidden (`NA`) molecules as one
-  extra gene.** With the built-in gene filter or `--gene-map`, molecules whose
-  gene is hidden used to be skipped in NCVs while still occupying kNN slots.
-  They are now one extra category appended to the model labels in every NCV
-  code path: the neighbourhood counts, the randomized-indexing gene vectors,
-  the NCV colours, Louvain/Leiden molecule clustering and `segfree`. The
-  default NCV neighborhood `k` is derived from the model label count including
-  that category and the value is logged; `segfree` writes the loom `NA` row
-  only when hidden molecules exist. Only NCVs change: the BMM composition, the
-  noise term, ICA co-occurrence, MRF profiles and the cluster-penalty votes
-  still treat `NA` as missing. Without hidden molecules nothing changes.
-- **Gene map** (`--gene-map`, experimental, merged from GR-1): see Added.
-- **Built-in gene filter: two combinable flags, per-cluster on by default for
-  large panels.** The filters hide genes from the segmentation model as `NA`,
-  with the gene-map semantics (outputs keep every gene):
-  - `--gene-filter-per-cluster N|auto` (config `[molecules]
-    gene_filter_per_cluster`) is the per-cluster marker selection, a port of
-    the benchmark rule `perclust100-dcap`: a < 10-molecule floor
-    (`--gene-filter-min-molecules`), the `N` most enriched genes of each of 30
-    first-pass molecule clusters, and a depth cap `clip(1 − 50 / m_cell,
-    10 %, 70 %)` of hidden molecules (`--gene-filter-cell-target`). `N = 0`
-    turns it off; `auto` (default) is `100` for panels of ≥ 1 000 loaded genes
-    and off otherwise.
-  - `--gene-filter-top-n N` (config `gene_filter_top_n`, default `0` = off)
-    keeps the `N` floor survivors with the most molecules.
-
-  Each enabled filter is computed independently on all genes and a gene is
-  kept only if every enabled filter keeps it (hidden genes are the union of
-  the filters' hidden genes); floor genes are hidden whenever any filter is
-  on. Both default filters are always on/off exactly as before; each single
-  filter gives byte-identical results to the previous single-mode
-  `--gene-filter`.
-  `gene_filter.tsv` gets one column per filter (`kept` / `hidden` / `off`
-  plus each filter's score), the final `status` and the joined `reason`; the
-  log and `run_info.json` report genes and molecules hidden per filter and in
-  total. A `--gene-map` turns both filters off.
-
-  The branch is unpublished, so the single `--gene-filter
-  auto|none|per-cluster|top-n` switch and `--gene-filter-top-per-cluster` are
-  removed without a compatibility shim: use `--gene-filter-per-cluster 0
-  --gene-filter-top-n 0` for the old `none`, `--gene-filter-per-cluster 100
-  --gene-filter-top-n 0` for `per-cluster` and `--gene-filter-per-cluster 0
-  --gene-filter-top-n 2000` for `top-n`.
-  `--gene-filter-per-cluster 0 --gene-filter-top-n 0` with the previous
-  binary reproduces the previous default segmentation; the MRF weight and
-  damping have no off switch.
-
-### Changed default outputs
-
-- **`--iters auto` is now the default**, capped at **500** iterations. The
-  plateau rule runs the final 50-iteration vote window after the plateau;
-  without a plateau it runs to the cap. An explicit `--iters N` still runs
-  exactly *N* iterations; `--iters auto:N` sets the automatic cap. Config
-  `iters` accepts the same forms and defaults to `"auto"`.
-- Default segmentations deliberately change. Validation on 23 simulations
-  and 5 real crops with 5 input orders each found accuracy/admixture unchanged
-  within run-to-run noise. Real data had about **2-3 % more cells**, almost
-  all fragments below `min_molecules_per_cell`; whole-run CPU fell **15-37 %**
-  on the release suite and large slides. To reproduce the previous default
-  segmentation, use **`--iters 500`** (config `iters = 500`). Benchmark
-  identity and noise-floor baselines are refreshed for the new default.
-- Removed `--tol` and the `[segmentation] tol` key, including their special
-  checkpoint and doubled expected-count-memory paths. The flag fails with a
-  migration hint; the config key warns (errors with `--strict-config`) and
-  suggests `iters = "auto"`. There is no exact replacement for its old stop.
-  See the [migration guide](https://kharchenkolab.github.io/Baysor/latest/migrating/#iteration-default).
-- `--dry-run` keeps the 500-iteration calibration: it assumes the full default
-  cap, not a typical plateau stop, and is not adjusted for other iteration
-  counts. Checkpoint format **v5** reflects the changed stored parameters;
-  older checkpoints must be resumed with their original binary or restarted.
-
 ### Added
 
-- **Experimental `--gene-map FILE`** (config `gene_map`): a TSV/CSV table with
-  the columns `gene` and `metagene` that relabels genes for the segmentation
-  only. Genes may share a metagene, and `NA` (or an empty metagene) hides a
-  gene from every model part — its molecules are never deleted, so density,
-  cell shape, priors and the spatial graph keep them, but they contribute no
-  composition, no molecule-clustering profile, no NCV count and no cell-type
-  compatibility vote. Every output (molecule table, count matrices including
-  the `expected` layer, reports) still reports the original genes. This makes
-  gene-reduction and gene-screening experiments possible without the density
-  confound of `--min-molecules-per-gene`. Without the flag nothing changes.
-  Hidden genes now also use a noise density without the composition factor,
-  which is the only default-output change and only affects data with
-  missing-gene molecules. The map path and SHA-256 are recorded in
-  `run_info.json`. See [gene maps](https://kharchenkolab.github.io/Baysor/latest/inputs/#experimental-gene-maps).
-- Platform presets v2: CosMx z-slice indices are converted with 0.8 µm per
-  slice and MERSCOPE plane indices with 1.5 µm per plane. This deliberately
-  changes 3D preset results; ordinary inputs and Xenium coordinates are
-  unchanged. `--z-coordinate-scale` / `[molecules] z_coordinate_scale`
-  overrides the spacing (`1` for already-micron z); explicit unit-bearing
-  columns and fractional sampled z values avoid double scaling. See
-  Platforms for sources and the integer-only ambiguity.
-- Streaming, column-projected CSV loading, including gzip/zstd: crop, quality,
-  control-gene filters and input validation run batch by batch. Cropping a
-  whole slide no longer loads the full table into memory. Parquet continues
-  to stream projected row groups. CSV row order, gene encoding and prior
-  filtering/encoding order are preserved.
-- OpenJPEG is now a required build dependency (conda, vcpkg/releases and
-  system builds). JPEG 2000 tiled TIFF stains, including Xenium 2.0+ DAPI,
-  are decoded directly from raw tiles even when libtiff lacks that codec.
-  Only tiles intersecting report windows are decoded; no TIFF conversion
-  is needed.
-- Platform flags `--xenium`, `--cosmx` and `--merscope` for `run`, `preview`
-  and `segfree`: one flag takes the output bundle (or its transcript file),
-  detects the software / export version and sets the columns, units, control
-  probe filters, the quality filter (Xenium `qv >= 20`), `-m 50`,
-  `--min-molecules-per-gene 10`, prior confidence `0.5` and the vendor cell
-  assignment as the prior with the version's unassigned label. Supported:
-  Xenium Onboard Analysis 1.x-3.x and Xenium Ranger bundles, CosMx AtoMx and
-  pre-AtoMx flat files and micron tables, MERSCOPE `detected_transcripts.csv`
-  with or without `cell_id`. The log names what was detected and the
-  equivalent explicit arguments; `-c` and explicit flags override the preset.
-  With a platform flag the only positional argument of `run` is the prior
-  (`none`: no prior). `run -p` and `preview` show the Xenium DAPI focus image
-  when the build can decode it. See the new Platforms page.
-- `--coordinate-scale` (config `[molecules] coordinate_scale`): micrometres
-  per x/y unit of the input, applied on loading; coordinate bounds are in
-  micrometres. Used for CosMx pixel tables.
-- `--prior-fov-column` (config `[prior] fov_column`): makes the ids of a
-  column prior unique per field of view (CosMx `cell_ID`).
-- `--iters auto` (config `iters = "auto"`): the segmentation loop
-  stops at its plateau — the change fraction averaged over 48-iteration
-  windows no longer falls by more than 1 % and the cell count changed by at
-  most 2 % over 99 iterations, checked every 3rd iteration from 150 on — then
-  runs the 50-iteration vote window and stops, with the result of the fixed
-  `--iters` of that length. The cap is 500 iterations (`auto:N`: *N*); without
-  a plateau the result is the fixed run at the cap. The stop is logged and
-  shown in the report. Checkpoints and `--resume` work as for fixed `--iters`.
-- An end-of-run stability line for the segmentation loop, in the log and in
-  the report's convergence panel: the per-iteration reassignment (sampling
-  noise of the stochastic E-step, averaged over whole 3-iteration split
-  periods) and the cell-count drift over the last 100 iterations, with a note
-  that more iterations change the result but are not expected to improve it.
-- Checkpoints, on by default: `baysor run` saves its state after molecule
-  clustering, every 30 minutes during the segmentation iterations and after
-  the segmentation, in one compressed file (about 5 bytes per molecule) that
-  is removed after a successful run. `--resume` continues an interrupted or
-  failed run with results identical to an uninterrupted run, also with
-  another thread count; it refuses a checkpoint whose parameters, input or
-  version differ. New options `--resume`, `--checkpoint-interval`,
-  `--checkpoint-dir`, `--keep-checkpoints` and `--no-checkpoints`.
-- SIGINT / SIGTERM during the segmentation iterations save a checkpoint and
-  exit with 130 / 143; a second signal exits at once. A stopped or failed
-  run logs the command to resume it.
-- Stain images in the reports: `--image NAME=PATH` (repeatable),
-  `--image-pixel-size` and `--image-origin` for `run` and `preview`, and the
-  `[plotting] image_pixel_size`, `image_origin_x`, `image_origin_y` keys and
-  the `[plotting.images]` section. Multi-page TIFF stacks are max-projected
-  and read row by row with bounded memory. The images are not part of the
-  `--resume` parameter check, so a resumed run may add or change them.
-- Input validation at load time: null, `NaN`/`inf`, unparsable and empty gene
-  values are detected in every column Baysor uses, for CSV and Parquet. A few
-  broken rows are dropped with a warning naming the columns, counts and example
-  rows; more than `max(10 rows, 0.1 % of rows)` stops the run before
-  segmentation with an actionable error.
-- `--ignore-input-errors` (and the `ignore_input_errors` config key) drops the
-  broken rows and continues with a warning.
-- A prior that covers less than 1 % of the molecules now stops with a
-  unit/coordinate-mismatch message; the check also runs when `--scale` is
-  given, so a prior is never ignored silently.
-- A run that ends with 0 cells stops with a clear error before writing any
-  output, instead of crashing in HDF5 with partial files.
-- `baysor run --dry-run` predicts peak memory and CPU/wall time for the same
-  arguments without segmenting, and compares the prediction with the available
-  memory (it applies `--min-qv`, the coordinate bounds and the gene filters
-  cheaply, from the Parquet footer and one streaming pass for CSV). Every run
-  logs the same estimate after loading and warns, with remedies, when the
-  predicted peak exceeds `MemAvailable` or the remaining cgroup v2 memory.
-- `--crop auto` / `--crop auto:N` for `run` and `preview` chooses a
-  deterministic representative window (dense, in tissue, gene composition
-  close to the whole dataset) in 2D or 3D and records the chosen bounds in
-  `segmentation_params.dump.toml`, so the run can be reproduced with explicit
-  `--x-min/...`. With `--resume` the bounds of the checkpoint are reused
-  instead of choosing the window again.
-- A "Large datasets and resources" documentation page with the fitted resource
-  model, its measured error band and crop examples.
-- Per-cell `qc_flags` column in cell stats (`segmentation_cell_stats.csv`,
-  `cells.parquet`) and in `/col_attrs/qc_flags` of `segmentation_counts.loom`.
-  It names the likely error type of a cell: fragment-type flags
-  `fragment_prior` (the smaller piece of a split prior cell) and
-  `fragment_unstable` (`avg_assignment_confidence < 0.7`), and merge /
-  contamination-type flags `merged_prior` (two or more prior cells joined)
-  and `admixed` (a second molecule cluster supplies at least 30 % and 10
-  molecules of the cell). Flags are joined with the `[qc] separator`
-  (default `;`); unflagged cells get an empty value. Cell size is not a flag;
-  filter on `n_transcripts` directly. Thresholds are configurable in a new
-  `[qc]` config section; see [Output file formats](docs/output_files.md#qc-flags).
-  Segmentation and all existing output columns are unchanged. The
-  segmentation report summary shows the number of cells with each flag. The
-  `[qc]` thresholds are not part of the `--resume` parameter check.
-- Expected-count matrix next to the integer count matrix: Loom layer
-  `/layers/expected` (legacy output), `segmentation_counts_expected.tsv`
-  (`--count-matrix-format tsv`) or `feature_matrix_expected.h5` (Parquet
-  output). Each molecule is shared between its candidate cells in proportion
-  to its E-step posterior, averaged over the final 50-iteration vote window;
-  shares below 0.2 are dropped. In simulations the per-cell profiles are closer
-  to the truth than with integer counts, and the admixture on real Xenium
-  crops does not increase. The integer matrix and all other outputs are
-  unchanged. On by default; `--no-expected-counts` or
-  `[segmentation] expected_counts = false` turns it off. Costs 36 bytes of
-  memory per molecule during segmentation, which the
-  `--dry-run` estimate includes. A resumed run writes the same expected
-  counts: the checkpoint after the segmentation stores the matrix, and the
-  option is part of the `--resume` parameter check.
-- Provenance record `run_info.json` in the output directory: Baysor version,
-  git commit, full command, thread count and input (and prior) file sizes. It
-  is written at the start, so a failed run keeps it, and it is separate from
-  the parameter dump so default dumps stay byte-identical. The version and
-  commit are also logged at startup.
-- `--strict-config` turns an unknown config section or key into an error. By
-  default they are reported on stderr and in the log with a did-you-mean
-  suggestion (`[segmentationx]` → `[segmentation]`, dashed
-  `min-molecules-per-cell` → `min_molecules_per_cell`).
-- `.csv.gz` / `.tsv.gz` (and `.zst`) molecule tables are decompressed on the
-  fly with Arrow's streaming codec, fixing the Xenium-manifest fallback to
-  `transcripts.csv.gz`.
-- A `Prior diagnostics:` log line on every run with a prior: prior type,
-  number of retained segments, share of molecules inside the prior and the
-  molecule bounding box (next to the mask size for image priors). Null / empty
-  prior values and the spellings `UNASSIGNED`, `NaN`, `NA`, `null` and `none`
-  are always treated as unassigned, so a `NaN` or `UNASSIGNED` column is no
-  longer read as one giant prior segment.
+- Large datasets under a memory limit (default 6 GiB). Disconnected tissue sections run
+  one at a time; larger sections are cut into chunks, with cells stitched across seams.
+  With enough memory, each section runs whole; `louvain` and `leiden` always run whole.
+  Outputs include `sections.json`, `sections.png` and one merged set of results.
+  `--no-independent-sections` treats the data as one section, without these two files. See [Large datasets and resources](https://kharchenkolab.github.io/Baysor/latest/resources/).
+- `--dry-run` prints the chunk plan, predicted peak memory and the predicted compressed
+  on-disk size of the Loom count matrix as a low-high range (`Loom output`, with the
+  estimated final cells) without segmenting. It exits with code 1 if no plan fits
+  `--memory-limit`.
+- `--resume` continues interrupted or failed runs from scratch files in `<output>/chunks`
+  (`--chunk-scratch` changes the path). Every run needs scratch space; successful runs
+  remove it unless `--keep-scratch` is set. Resume points are between chunks, not within
+  segmentation. Output-only changes can reuse the segmentation. See [Resume and scratch](https://kharchenkolab.github.io/Baysor/latest/resume/).
+- `--crop auto` / `--crop auto:N` picks a representative window for `run` and `preview`.
+- Built-in gene filter, **on by default for panels of 1,000 genes or more**: genes that carry
+  little cell-type signal are hidden from the segmentation model; every output keeps all genes.
+  `--gene-filter-per-cluster 0 --gene-filter-top-n 0` turns it off. `gene_filter.tsv` lists the
+  decision per gene. See [Built-in gene filter](https://kharchenkolab.github.io/Baysor/latest/inputs/#built-in-gene-filter).
+- Experimental `--gene-map FILE` relabels, merges or hides (`NA`) genes for the segmentation only.
+  See [Gene maps](https://kharchenkolab.github.io/Baysor/latest/inputs/#experimental-gene-maps).
+- `--xenium`, `--cosmx`, `--merscope` and `--atera` read vendor bundles with their columns,
+  units, control-gene filters and vendor cells as the prior. Atera input needs no conversion;
+  it has no default quality cutoff (`--min-qv 20` matches 10x high-quality counts). See [Platforms](https://kharchenkolab.github.io/Baysor/latest/platforms/).
+- Report stains: `--image NAME=PATH`, `--image-pixel-size`, `--image-origin`; Xenium DAPI
+  is attached automatically. TIFF stacks are max-projected; JPEG 2000 TIFFs work directly.
+- One offline `report.html` with Segmentation Statistics, Dataset Report and QC maps tabs,
+  interactive charts, cell outlines and per-cell `qc_flags`. The NCV manifold adds gene points. See [Reports](https://kharchenkolab.github.io/Baysor/latest/reports/).
+- Expected-count matrices (Loom layer `expected`, also TSV/HDF5) are on by default; `--no-expected-counts` disables them and reduces memory.
+- Input validation reports bad rows with examples; a few are dropped, more stop the run.
+  `--ignore-input-errors` drops them all and continues. Priors covering less than 1 % of
+  molecules stop with a unit hint. See [Inputs](https://kharchenkolab.github.io/Baysor/latest/inputs/).
+- `--prior-fov-column` distinguishes prior cell IDs by field of view; `--unassigned-prior-label`
+  sets the unassigned value. `[molecules] coordinate_scale` and `z_coordinate_scale` convert units to micrometres.
+- `run_info.json` records version, command, threads, inputs and peak memory, even on failure.
+  Progress bars replace iteration logs (`BAYSOR_NO_PROGRESS=1` disables them).
 
 ### Changed
 
-- `configs/xenium.toml` also excludes the `UnassignedCodeword*`,
-  `DeprecatedCodeword*` (7.5 % of the molecules of the Xenium 5K bundle
-  tested) and `Intergenic_Region*` control codewords. Runs with this file on
-  Xenium Onboard Analysis 2.0+ data change accordingly.
-- A `[prior]` config section without a `type` key keeps the prior set by a
-  platform flag; without a platform flag it means no prior, as before.
-- Messages (Julia-flag hints, the stability line, the `--dry-run` model line)
-  and the HTML reports link to the published documentation at
-  https://kharchenkolab.github.io/Baysor/latest/ instead of Markdown files in
-  the repository.
-
-- The segmentation checkpoint also stores the per-iteration change fractions
-  (needed by `--iters auto`). Checkpoints of earlier format versions are
-  refused with the version message.
-- The final assignment is now a majority vote over a fixed 50-iteration vote
-  window (or all iterations when `--iters` is smaller), independent of
-  `--iters`. Explicit `--iters 500` keeps the historical window of 50 and
-  its segmentation is unchanged; other `--iters` values now give a different, not
-  more converged, result. The expected-count accumulator, checkpoints and the
-  `lifespan` column follow the same window.
-- A failure in NCV colors, polygons or the HTML reports no longer loses the
-  results: the molecule table, cell statistics and count matrix are written
-  and the run exits with code 3. Errors name the step, including out of
-  memory.
-- The output directory, the log file and the parameter dump are created
-  before the data are loaded, so early errors are logged too. A resumed run
-  appends to the log. `run --dry-run` checks the options and writes nothing.
-- New HTML reports, offline and self-contained (no CDN; charts are inline SVG),
-  with sizes bounded by fixed pixel budgets instead of the number of molecules
-  (see "HTML reports" in the docs):
-  - `run --plot` writes `dataset_report.html` and `segmentation_report.html`
-    instead of `segmentation_plot.html` and `diagnostic_report.html`;
-    `preview` writes the dataset report.
-  - Dataset report: pan/zoom whole-dataset overview coloured by NCV (and by
-    cluster, density, confidence, mean z), zoomed insets of the different
-    tissue regions with cell outlines, density profiles with tile-seam
-    detection, z distribution, noise model, per-gene and per-cluster maps.
-  - Segmentation QC report: summary with automatic warnings, spatial QC maps
-    (noise, assignment confidence, purity, molecules per cell, cell density,
-    area, prior agreement, dominant cluster), a gallery of the worst and
-    random spots, distributions and convergence.
-  - Spatial maps are Gaussian kernel estimates on a fine raster (pixel = h/2,
-    h = cell scale for molecule maps, ~10 cells in the kernel for cell maps)
-    with tap/hover read-out of the value and its support, instead of hard bins.
-  - The reports work on phones: fluid layout, touch pan / pinch zoom /
-    double-tap reset, tap read-outs, lazily decoded images.
-  - Cells and molecules are coloured by cluster or NCV instead of cell id.
-  - Views use the image orientation (y grows downwards).
-- `[plotting] max_plot_size` is accepted but no longer used.
-- Missing coordinates (`null`, empty or `NaN`) are no longer read as 0: the
-  affected rows are dropped (or the run stops when there are many), matching
-  the treatment of the other invalid values.
-- The `Either provide prior_segmentation or set --scale` error was replaced by
-  a message that names the prior when one was provided but scale estimation
-  failed.
-- Algorithm iterations are no longer written to the log or to non-interactive
-  output. On a terminal, the segmentation and molecule-clustering loops show an
-  in-place progress bar on stderr (stage, k/N, percent, elapsed, ETA, cells and
-  noise / cluster statistics). The log keeps one line per stage start and end.
-  Set `BAYSOR_LOG_LEVEL=debug` to restore the per-iteration `Iter k/N: …`
-  lines for development, and `BAYSOR_NO_PROGRESS=1` to disable the bar.
-- The parameter dump writes finite coordinate bounds with enough digits to
-  reproduce them exactly (previously six significant digits). Infinite bounds
-  are unchanged.
-- Warnings and errors also go to **stderr** (stdout and the log file keep
-  them), so pipelines that keep stderr see why a run failed. The 0-cell and
-  invalid-input errors keep their stderr-only behavior.
-- After the noise model, a scale/unit check warns when `scale` is more than
-  about 30× or less than about 0.3× the median signal nearest-neighbour
-  distance, and when the scale and molecule density imply an expected
-  molecules-per-cell far from `-m`. Both usually mean µm/pixel confusion.
-- Julia-era flags print a one-line migration hint: `--save-polygons` →
-  `--polygon-format`, `--no-ncv-estimation` → `--skip-ncv-color`, `-i` →
-  `--iters`, `-n` → `--n-clusters`, and dotted `--config.*` overrides. `run -o`
-  warns when the value looks like a file (`.csv`, `.json`, …), and a set
-  `JULIA_NUM_THREADS` warns when neither `-t` nor `OMP_NUM_THREADS` is given.
-- The "must be positive" error for `min_molecules_per_cell` names `-m` /
-  `--min-molecules-per-cell` and the config key.
+- Segmentations of large panels change by default because of the gene filter. Molecule clustering
+  (`mrf`) changes for every dataset: the neighbour weight grows with `--n-clusters`
+  (`--mrf-weight` is now its lower bound) and the updates are damped.
+- Molecules of hidden genes are counted as one extra gene in neighbourhood compositions (NCV
+  colours, `louvain`/`leiden`, `segfree`), and nowhere else.
+- `-m` defaults to `auto`: `max(2, round(0.25 N))`, with `N` the molecules of a cell of radius `scale`
+  from the prior segments (or the molecule density), estimated once per run after the scale, which
+  `-m auto` does not change; the platform presets no longer set `-m 50`, and an explicit `-m` overrides it. See [Choose -m and scale](https://kharchenkolab.github.io/Baysor/latest/run/#choose-m-and-scale).
+- Cell polygons form a non-overlapping partition: `[plotting] polygon_style` is `compact`
+  (default) or `strict`. Files are larger and written in cell order. See [Polygons](https://kharchenkolab.github.io/Baysor/latest/output_files/#how-the-polygons-are-drawn).
+- `--iters auto` stops at a plateau, capped at 500; `--iters auto:N` changes the cap.
+  `--iters N` still runs exactly N iterations, but does not restore cpp-0.9.0 results.
+- `--ncv-method fast` is the default for NCV colours; `full` is the previous method and
+  `no` skips them. Colours change, segmentation does not; the NCV manifold needs `full`.
+- Results differ from cpp-0.9.0: spatial processing order, a new MRF stopping rule and fixes
+  for near-duplicate coordinates and noise fits change results. Thread counts no longer do.
+  `preview` fits the noise model like `run`. Automatic NCV neighbourhoods are capped at 400
+  above 4,000 genes (unless `min_molecules_per_cell` is larger), changing colours and
+  Louvain/Leiden clusters; explicitly set neighbourhoods are not capped.
+- Faster with lower peak memory: a whole Atera kidney slide (1.08 billion molecules) runs
+  in about 20 hours with `--memory-limit 32G`. Runs support more than 2³¹ molecules, graph
+  edges or count-matrix non-zero entries. CSV/TSV, including `.gz` and `.zst`, load in batches.
+- Default threads follow the CPU affinity mask (SLURM, containers, `taskset`).
+- Failed colour, polygon or report steps keep the molecule table, cell statistics and count
+  matrix, and exit with code 3. Failed sections are omitted; other sections finish, with code 3.
+- Unknown config sections and keys are errors with spelling suggestions.
+- CosMx and MERSCOPE z-plane indices are converted to micrometres; `configs/xenium.toml`
+  excludes more control codewords. Molecule table columns are consistent (`transcript_id`
+  is kept, `is_noise` is `true`/`false`). Source builds need c-blosc2 (Atera) and OpenJPEG (JPEG 2000 stains).
 
 ### Fixed
 
-- The HTML reports of 3D runs compute the cell outlines from the molecules
-  projected onto x/y, exactly as for a 2D run with the same assignment, and
-  never draw the per-layer polygons of `segmentation_polygons_3d.json` (one
-  outline per cell instead). The polygon output files and all other results
-  are unchanged.
-- `--dry-run`, `--crop auto` and the resource estimate failed on CSV tables
-  whose integer coordinates turn into exponent notation after the first
-  8 MB (the CosMx WTx export writes `1e+05`): integer-inferred columns of the
-  streaming scan are now read as floating point.
-- A non-numeric `transcript_id` column is no longer read as molecule ids:
-  MERSCOPE stores the gene's transcript (`ENST...`) there, which gave the
-  same meaningless id to every molecule in `segmentation.csv`.
-- A full disk or exceeded quota while writing an output file was not
-  detected (the run reported success with a truncated file). Every write is
-  now checked, and output files are written under a temporary name and
-  renamed when complete.
+- Text `transcript_id`, `cluster` or `confidence` columns no longer stop MERSCOPE runs (#189).
+- Missing coordinates are not read as zero; empty or `NA` prior labels are unassigned.
+- Runs with no cells give a clear error; a tissue section without a confident molecule
+  is skipped with a warning (its molecules are noise) instead of crashing the run.
+- Full disks are detected; files are renamed into place only when complete.
+- 3D reports show one projected outline per cell; stains larger than the molecule area and
+  section links work. Warnings appear once; stain overviews use TIFF pyramids to reduce decoding.
+
+### Removed
+
+- `nuclei_probs`, `--nuclei-genes`, `--cyto-genes`, `--tol`, `--strict-config`, and config keys
+  `nuclei_genes`, `cyto_genes`, `tol`, `strict_config`, `min_pixels_per_cell`, `max_plot_size`.
+  See [Migrating](https://kharchenkolab.github.io/Baysor/latest/migrating/) for errors and migration hints.
 
 ## [cpp-0.9.0] — 2026-10-02
 
@@ -472,7 +218,7 @@ All notable changes to the C++ line of Baysor are documented here.
 ### Fixed
 
 - Reduced clustering memory by removing the per-thread dense gene-by-gene correlation matrix.
-- Reduced segmentation memory by switching persistent component gene counts away from dense `double` storage.
+- Reduced segmentation memory by switching persistent section gene counts away from dense `double` storage.
 - Reduced NCV memory by removing global all-molecule neighborhood materialization and the full all-molecule high-dimensional NCV matrix from the `run` and `preview` paths.
 - Reduced Loom write time and memory by avoiding an extra sparse-matrix conversion during output.
 - Fixed NCV color / report embedding consistency when `cluster_method=louvain` or `leiden`, so report UMAP geometry no longer depends on an unintended clustering-only NCV neighborhood.

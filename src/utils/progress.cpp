@@ -1,13 +1,12 @@
 #include "baysor/utils/progress.h"
+#include "baysor/utils/general.h"
 
 #include <spdlog/sinks/base_sink.h>
 #include <spdlog/spdlog.h>
 
 #include <algorithm>
-#include <cctype>
 #include <cmath>
 #include <cstdio>
-#include <cstdlib>
 #include <functional>
 #include <mutex>
 #include <utility>
@@ -30,16 +29,6 @@ namespace {
 // between still forces a frame, so the bar never goes stale for long.
 constexpr auto kMinRedrawInterval = std::chrono::milliseconds(200);
 constexpr int kBarWidth = 20;
-
-bool env_truthy(const char* name) {
-    const char* raw = std::getenv(name);
-    if (raw == nullptr || *raw == '\0') return false;
-    std::string value(raw);
-    for (char& c : value) {
-        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-    }
-    return value == "1" || value == "true" || value == "yes" || value == "on";
-}
 
 // State shared between the bar and the log guard sink. The mutex also
 // serializes terminal writes, so a log message cannot interleave with a frame.
@@ -72,27 +61,62 @@ void clear_line_locked(SharedState& state) {
     state.width = 0;
 }
 
-std::string format_duration(double seconds) {
-    if (!std::isfinite(seconds) || seconds < 0.0) return "--:--";
-    long total = static_cast<long>(seconds + 0.5);
-    long hours = total / 3600;
-    long minutes = (total % 3600) / 60;
-    long secs = total % 60;
-    char buffer[32];
-    if (hours > 0) {
-        std::snprintf(buffer, sizeof(buffer), "%ld:%02ld:%02ld", hours, minutes, secs);
-    } else {
-        std::snprintf(buffer, sizeof(buffer), "%02ld:%02ld", minutes, secs);
+// Draws `line` over the previous frame, padded to its width; `newline` closes
+// the line and releases the width. Must be called with `state.mutex` held.
+void draw_locked(SharedState& state, const std::string& line, bool newline) {
+    std::string out = "\r" + line;
+    const int width = static_cast<int>(line.size());
+    if (width < state.width) {
+        out.append(static_cast<size_t>(state.width - width), ' ');
     }
-    return buffer;
+    if (newline) out += '\n';
+    write_stderr(out);
+    state.width = newline ? 0 : width;
 }
 
-// Log sink that keeps the active bar line intact: before a message it clears
-// the frame, then lets the wrapped console sink print, then redraws.
-class GuardSink final : public spdlog::sinks::base_sink<std::mutex> {
+// Log sink that hands every message to another sink: the two sinks below add
+// one behaviour each to it.
+class ForwardingSink : public spdlog::sinks::base_sink<std::mutex> {
 public:
-    explicit GuardSink(std::shared_ptr<spdlog::sinks::sink> inner)
+    explicit ForwardingSink(std::shared_ptr<spdlog::sinks::sink> inner)
         : inner_(std::move(inner)) {}
+
+protected:
+    void flush_() override { inner_->flush(); }
+
+    void set_pattern_(const std::string& pattern) override {
+        inner_->set_pattern(pattern);
+    }
+
+    void set_formatter_(std::unique_ptr<spdlog::formatter> formatter) override {
+        inner_->set_formatter(std::move(formatter));
+    }
+
+    std::shared_ptr<spdlog::sinks::sink> inner_;
+};
+
+// Forwards only messages at or below `max_level`. Used to keep warnings and
+// errors on stderr only: the stdout sink shows info and below, the stderr sink
+// warnings and above, and no message is printed twice.
+class MaxLevelSink final : public ForwardingSink {
+public:
+    MaxLevelSink(std::shared_ptr<spdlog::sinks::sink> inner, spdlog::level::level_enum max_level)
+        : ForwardingSink(std::move(inner)), max_level_(max_level) {}
+
+protected:
+    void sink_it_(const spdlog::details::log_msg& msg) override {
+        if (msg.level <= max_level_) inner_->log(msg);
+    }
+
+private:
+    spdlog::level::level_enum max_level_;
+};
+
+// Keeps the active bar line intact: before a message it clears the frame, then
+// lets the wrapped console sink print, then redraws.
+class GuardSink final : public ForwardingSink {
+public:
+    using ForwardingSink::ForwardingSink;
 
 protected:
     void sink_it_(const spdlog::details::log_msg& msg) override {
@@ -104,34 +128,24 @@ protected:
             state.redraw();
         }
     }
-
-    void flush_() override { inner_->flush(); }
-
-    void set_pattern_(const std::string& pattern) override {
-        inner_->set_pattern(pattern);
-    }
-
-    void set_formatter_(std::unique_ptr<spdlog::formatter> formatter) override {
-        inner_->set_formatter(std::move(formatter));
-    }
-
-private:
-    std::shared_ptr<spdlog::sinks::sink> inner_;
 };
 
 }  // namespace
 
 bool interactive() {
-    static const bool enabled = [] {
-        if (env_truthy("BAYSOR_NO_PROGRESS")) return false;
-        return BAYSOR_ISATTY(BAYSOR_FILENO(stderr)) != 0;
-    }();
+    static const bool enabled =
+        !env_flag("BAYSOR_NO_PROGRESS") && BAYSOR_ISATTY(BAYSOR_FILENO(stderr)) != 0;
     return enabled;
 }
 
 std::shared_ptr<spdlog::sinks::sink> guard_sink(
     std::shared_ptr<spdlog::sinks::sink> console_sink) {
     return std::make_shared<GuardSink>(std::move(console_sink));
+}
+
+std::shared_ptr<spdlog::sinks::sink> max_level_sink(
+    std::shared_ptr<spdlog::sinks::sink> sink, spdlog::level::level_enum max_level) {
+    return std::make_shared<MaxLevelSink>(std::move(sink), max_level);
 }
 
 void clear_for_exit() {
@@ -161,13 +175,13 @@ std::string format_bar(const std::string& stage, int completed, int total,
 
     std::string out = stage + " [" + bar + "] " + std::to_string(done) + "/" +
                       std::to_string(total_safe) + " " + percent + " " +
-                      format_duration(elapsed_seconds);
+                      format_clock_duration(elapsed_seconds);
 
     // ETA: only meaningful once work started and before the last iteration.
     const int done_now = done - std::min(std::max(initial, 0), done);
     if (done_now > 0 && done < total_safe && elapsed_seconds > 0.0) {
         double eta = elapsed_seconds * (total_safe - done) / done_now;
-        out += "<" + format_duration(eta);
+        out += "<" + format_clock_duration(eta);
     }
     if (!values.empty()) {
         out += " " + values;
@@ -199,15 +213,17 @@ Bar::~Bar() {
     release_terminal(std::chrono::duration<double>(std::chrono::steady_clock::now() - start_).count());
 }
 
+// The members a redraw reads are written under `shared().mutex`: a log line
+// from another thread redraws the bar through the guard sink.
 void Bar::set_values(std::string values) {
+    std::lock_guard<std::mutex> lock(shared().mutex);
     values_ = std::move(values);
 }
 
 void Bar::update(int completed) {
     if (!interactive_ || finished_) return;
+    std::lock_guard<std::mutex> lock(shared().mutex);
     completed_ = completed;
-    SharedState& state = shared();
-    std::lock_guard<std::mutex> lock(state.mutex);
     render_locked(false);
 }
 
@@ -225,28 +241,24 @@ void Bar::render_locked(bool force) {
     last_draw_ = now;
 
     const double elapsed = std::chrono::duration<double>(now - start_).count();
-    const std::string line = format_bar(stage_, completed_, total_, elapsed, values_, initial_);
-    std::string out = "\r" + line;
-    const int width = static_cast<int>(line.size());
-    if (width < state.width) {
-        out.append(static_cast<size_t>(state.width - width), ' ');
-    }
-    state.width = width;
-    write_stderr(out);
+    draw_locked(state, format_bar(stage_, completed_, total_, elapsed, values_, initial_), false);
 }
 
 void Bar::finish(int completed, std::string values) {
     if (finished_) return;
     finished_ = true;
-    completed_ = std::min(std::max(completed, 0), total_);
-    if (!values.empty()) values_ = std::move(values);
+    {
+        std::lock_guard<std::mutex> lock(shared().mutex);
+        completed_ = std::min(std::max(completed, 0), total_);
+        if (!values.empty()) values_ = std::move(values);
+    }
     const double elapsed =
         std::chrono::duration<double>(std::chrono::steady_clock::now() - start_).count();
 
     // Log the stage summary (both console and log file). The guard sink clears
     // the active frame first, so the terminal stays readable.
     spdlog::info("{} finished: {}/{} iterations in {}; {}", stage_, completed_, total_,
-                 format_duration(elapsed), values_);
+                 format_clock_duration(elapsed), values_);
 
     release_terminal(elapsed);
 }
@@ -256,15 +268,7 @@ void Bar::release_terminal(double elapsed) {
     SharedState& state = shared();
     std::lock_guard<std::mutex> lock(state.mutex);
     // Final frame with a newline, then release the terminal.
-    const std::string line = format_bar(stage_, completed_, total_, elapsed, values_, initial_);
-    std::string out = "\r" + line;
-    const int width = static_cast<int>(line.size());
-    if (width < state.width) {
-        out.append(static_cast<size_t>(state.width - width), ' ');
-    }
-    out += '\n';
-    write_stderr(out);
-    state.width = 0;
+    draw_locked(state, format_bar(stage_, completed_, total_, elapsed, values_, initial_), true);
     state.active = false;
     state.redraw = nullptr;
 }

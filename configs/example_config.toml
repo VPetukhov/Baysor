@@ -13,11 +13,23 @@ min_qv = -1.0 # Drop molecules with a quality score below this value. Negative: 
 force_2d = false # Ignore the z column even if it is present
 min_molecules_per_gene = 1 # Drop genes with fewer molecules
 exclude_genes = "" # Comma-separated gene names or wildcards to ignore. Example: "Blank*,MALAT1"
-min_molecules_per_cell = 0 # Required, here or with -m: minimal number of molecules of a real cell. Several defaults below are derived from it
+min_molecules_per_cell = "auto" # Minimal number of molecules of a real cell: a number, or "auto" (0 too) to estimate it from the data once the scale is known. Several defaults below are derived from it
 confidence_nn_id = 0 # Number of nearest neighbors used for the noise (confidence) estimate. 0: max(min_molecules_per_cell / 2 + 1, 5)
+ignore_input_errors = false # Drop unreadable input rows instead of stopping when more than max(10 rows, 0.1 % of the rows) are broken
+x_min = -inf # Coordinate bounds in micrometres (after coordinate_scale); unset means no bound
+x_max = inf
+y_min = -inf
+y_max = inf
+z_min = -inf
+z_max = inf
+min_molecules_per_segment = 0 # Prior cells with fewer molecules are ignored. 0: max(min_molecules_per_cell / 4, 2)
 coordinate_scale = 1.0 # Micrometres per x/y unit of the input, e.g. the CosMx pixel size; coordinate bounds are in micrometres
+z_coordinate_scale = 1.0 # Multiplier for the z column only, before the bounds and the crop
 
 [prior]
+type = "none" # none, column, image or boundary. Without this key the prior of a platform flag is kept
+path = "" # TIFF mask or boundary-table path (image and boundary priors)
+column_name = "" # Column prior: the column to read, without the ":" prefix
 unassigned_label = "0" # Prior label of molecules outside any prior cell (transcript-level prior column)
 fov_column = "" # Column prior only: a column that makes the cell ids unique, for ids numbered per field of view (CosMx fov)
 min_molecules_per_segment = 0 # Prior cells with fewer molecules are ignored. 0: max(min_molecules_per_cell / 4, 2)
@@ -29,6 +41,7 @@ scale_std = "25%" # Standard deviation of the scale across cells: a number, or a
 prior_segmentation_confidence = 0.2 # Confidence of the prior segmentation, from 0 to 1
 iters = "auto" # Stop at a plateau, cap 500. "auto:N": cap N; integer N: fixed N iterations
 n_cells_init = 0 # Initial number of cells. 0: estimated from the number of molecules, min_molecules_per_cell and the prior
+expected_counts = true # Also write the expected-count matrix (--no-expected-counts sets false)
 
 cluster_method = "mrf" # Molecule clustering used as the cell-type prior: mrf, louvain, leiden or none
 n_clusters = 0 # Number of molecule clusters. 0: 4 for mrf, 10 for louvain/leiden
@@ -38,6 +51,20 @@ cluster_n_dims = 20 # louvain/leiden: number of NCV dimensions
 cluster_basis_sample_size = 100000 # louvain/leiden: maximal number of anchor molecules
 
 [plotting]
-gene_composition_neigborhood = 0 # Neighborhood size for the neighborhood composition vectors (NCVs). 0: max(n_genes / 10, min_molecules_per_cell, 3)
-max_plot_size = 3000 # Longer side of the molecule plots of the HTML reports, in pixels
+gene_composition_neighborhood = 0 # Neighborhood size for the neighborhood composition vectors (NCVs). 0: max(min(n_genes / 10, 400), min_molecules_per_cell, 3)
 max_z_slices = 10 # Number of z-layers used for 3D polygons; more distinct z values are binned into this many layers
+polygon_style = "compact" # Polygons: compact (default) or strict
+ncv_method = "fast" # NCV colours: fast, full or no
+image_pixel_size = 0.0 # Pixel size of the stain images, micrometres; required with --image
+image_origin_x = 0.0 # Molecule coordinates of the stain image's corner (pixel 0,0)
+image_origin_y = 0.0
+
+[sections]
+independent = true # Find disconnected tissue sections before loading and segment them one at a time (--no-independent-sections sets false)
+gap = 150.0 # Sections whose tissue comes closer than this (coordinate units) are one section; config key only
+
+[chunks]
+memory_limit = "6G" # Memory limit of one chunk; a plain number is GiB, B/K/M/G/T suffixes are accepted
+molecules = 0 # Molecules in a chunk core; 0 derives it from memory_limit; config key only (overrides the derived size)
+keep_scratch = false # Keep the chunk scratch after a successful run
+halo = -1.0 # Halo size in micrometres; negative means 6 x scale

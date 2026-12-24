@@ -1,0 +1,1054 @@
+#include "baysor/chunked/chunk_stitch.h"
+
+#include "baysor/chunked/chunk_runner.h"
+#include "baysor/chunked/chunks.h"
+#include "baysor/utils/file_io.h"
+#include "baysor/utils/general.h"
+#include "baysor/utils/thread_pool.h"
+
+#include <nlohmann/json.hpp>
+#include <spdlog/spdlog.h>
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <limits>
+#include <memory>
+#include <queue>
+#include <stdexcept>
+#include <unordered_map>
+
+namespace baysor {
+
+namespace {
+
+namespace fs = std::filesystem;
+
+/// The stitch format (the `.fin`/`.map` layout and the rules): bump when the
+/// bytes or the semantics change, so that --resume does not keep old results.
+constexpr std::int32_t kStitchVersion = 1;
+
+// ============================================================================
+// Label files (.fin, .map)
+// ============================================================================
+
+constexpr std::int64_t kLabelHeaderBytes = sizeof(ScratchPrefix) + 2 * sizeof(std::int64_t);
+
+/// The payload of a `.fin`/`.map` header after the 16-byte scratch prefix.
+struct LabelHeader {
+    std::int64_t count = 0;
+    std::uint64_t fingerprint = 0;
+};
+static_assert(std::is_trivially_copyable_v<LabelHeader>, "the label header is a POD block");
+static_assert(sizeof(LabelHeader) == 2 * 8, "the label header has no padding");
+
+/// Reads a header (the one place that parses it). False, with `why`, on a
+/// truncated file, a foreign magic or another version.
+bool read_label_header(std::istream& in, ScratchKind kind, LabelHeader* h, std::string* why) {
+    try {
+        read_scratch_prefix(in, kind, "label file");
+    } catch (const std::exception& e) {
+        if (why) *why = e.what();
+        return false;
+    }
+    in.read(reinterpret_cast<char*>(h), static_cast<std::streamsize>(sizeof(*h)));
+    if (!in) {
+        if (why) *why = "truncated";
+        return false;
+    }
+    return true;
+}
+
+/// Checks a label file's header and size without reading its values: the
+/// stitch's resume check (whole `.fin` files are 4 B per molecule of the
+/// section, 4.5 GB on the kidney).
+bool check_label_file(const std::string& path, ScratchKind kind, std::int64_t expected_count,
+                      std::uint64_t expected_fingerprint, std::string* why) {
+    std::ifstream in(path, std::ios::binary);
+    if (!in) {
+        if (why) *why = "missing";
+        return false;
+    }
+    LabelHeader h;
+    if (!read_label_header(in, kind, &h, why)) return false;
+    if (h.count != expected_count) {
+        if (why) *why = "another row count";
+        return false;
+    }
+    if (expected_fingerprint != 0 && h.fingerprint != expected_fingerprint) {
+        if (why) *why = "another stitch";
+        return false;
+    }
+    std::error_code ec;
+    const std::int64_t file_bytes = static_cast<std::int64_t>(fs::file_size(path, ec));
+    if (ec || file_bytes != kLabelHeaderBytes + expected_count * 4) {
+        if (why) *why = "truncated";
+        return false;
+    }
+    return true;
+}
+
+/// Reads a label file whole (the finalisation).
+bool read_label_file(const std::string& path, ScratchKind kind, std::int64_t expected_count,
+                     std::uint64_t expected_fingerprint, std::vector<std::int32_t>* values,
+                     std::string* why) {
+    if (!check_label_file(path, kind, expected_count, expected_fingerprint, why)) return false;
+    values->assign(static_cast<std::size_t>(expected_count), 0);
+    if (expected_count > 0) {
+        std::ifstream in(path, std::ios::binary);
+        in.seekg(kLabelHeaderBytes);
+        in.read(reinterpret_cast<char*>(values->data()),
+                static_cast<std::streamsize>(values->size() * sizeof(std::int32_t)));
+        if (!in) {
+            if (why) *why = "truncated";
+            values->clear();
+            return false;
+        }
+    }
+    return true;
+}
+
+/// Writes a label file whole (the `.map` of a chunk).
+void write_label_file(const std::string& path, ScratchKind kind, std::int64_t count,
+                      std::uint64_t fingerprint, const std::vector<std::int32_t>& values) {
+    if (static_cast<std::int64_t>(values.size()) != count) {
+        throw std::runtime_error("chunk stitch: the label file's value count does not match");
+    }
+    LabelHeader h;
+    h.count = count;
+    h.fingerprint = fingerprint;
+    ScratchWriter out(path, std::size_t{1} << 20);
+    out.header(kind, h);
+    out.put_vector(values);
+    out.set_expected_bytes(kLabelHeaderBytes + count * 4);
+    out.commit();
+}
+
+/// A streaming `.fin` writer: the pass writes the rows of every chunk in the
+/// chunk's own order, so one buffered writer per chunk needs no whole array.
+/// The header holds the count the caller knows from the store.
+class LabelWriter {
+public:
+    LabelWriter(const std::string& path, std::int64_t count, std::uint64_t fingerprint)
+        : out_(path, std::size_t{1} << 16), count_expected_(count) {
+        LabelHeader h;
+        h.count = count;
+        h.fingerprint = fingerprint;
+        out_.header(ScratchKind::ChunkFin, h);
+        out_.set_expected_bytes(kLabelHeaderBytes + count * 4);
+        buffer_.reserve(1 << 16);
+    }
+
+    void append(std::int32_t value) {
+        buffer_.push_back(value);
+        if (buffer_.size() >= (1u << 16)) flush();
+    }
+
+    void finish() {
+        flush();
+        if (count_ != count_expected_) {
+            throw std::runtime_error("chunk stitch: '" + out_.path() + "' got " +
+                                     std::to_string(count_) + " values, expected " +
+                                     std::to_string(count_expected_));
+        }
+        out_.commit();
+    }
+
+private:
+    void flush() {
+        if (buffer_.empty()) return;
+        out_.write(buffer_.data(), buffer_.size() * sizeof(std::int32_t));
+        count_ += static_cast<std::int64_t>(buffer_.size());
+        buffer_.clear();
+    }
+
+    ScratchWriter out_;
+    std::vector<std::int32_t> buffer_;
+    std::int64_t count_ = 0;
+    std::int64_t count_expected_ = 0;
+};
+
+// ============================================================================
+// The merge of the chunks' rows
+// ============================================================================
+
+/// The rows of every chunk of a section merged by input row: the store writes the
+/// rows of a chunk in input row order, so one buffered stream per chunk is a
+/// k-way merge. Every molecule appears once per chunk that processed it, with
+/// exactly one core row (its owner); it is the stitch's molecule source.
+class ChunkRowMerger : public StitchMoleculeSource {
+public:
+    ChunkRowMerger(std::string dir, std::vector<int> chunk_ids)
+        : dir_(std::move(dir)), chunk_ids_(std::move(chunk_ids)) {
+        open();
+    }
+
+    void restart() override {
+        streams_.clear();
+        heap_ = decltype(heap_)();
+        open();
+    }
+
+private:
+    void open() {
+        store_ = std::make_unique<ChunkStore>(dir_);
+        streams_.reserve(chunk_ids_.size());
+        for (std::size_t c = 0; c < chunk_ids_.size(); ++c) {
+            const int id = chunk_ids_[c];
+            Stream s;
+            s.dense = static_cast<int>(c);
+            s.rows = std::make_unique<ChunkRowStream>(*store_, id);
+            // Collecting the rows synchronises the two streams; the .seg blocks
+            // are small (128 KiB) because every chunk of the section is open.
+            s.seg = std::make_unique<ChunkSegMoleculeStream>(chunk_seg_path(dir_, id), 4096);
+            if (s.rows->rows() != s.seg->rows()) {
+                throw std::runtime_error(
+                    "chunk stitch: chunk " + std::to_string(id) + " has " +
+                    std::to_string(s.rows->rows()) + " store rows but " +
+                    std::to_string(s.seg->rows()) + " rows in its .seg file; run the chunked "
+                    "segmentation again (without --resume)");
+            }
+            if (!s.rows->next()) continue;
+            if (!s.seg->next()) throw std::runtime_error("chunk stitch: an empty .seg file");
+            check_core(s, id);
+            heap_.push(HeapItem{s.rows->row().input_row, s.dense});
+            streams_.push_back(std::move(s));
+        }
+    }
+
+public:
+    /// The next molecule in input row order; false at the end.
+    bool next(StitchMolecule* molecule) override {
+        if (heap_.empty()) return false;
+        molecule->key = heap_.top().key;
+        molecule->n = 0;
+        molecule->owner = -1;
+        while (!heap_.empty() && heap_.top().key == molecule->key) {
+            const int c = heap_.top().dense;
+            heap_.pop();
+            Stream& s = streams_[static_cast<std::size_t>(c)];
+            if (molecule->n >= kMaxMembers) {
+                throw std::runtime_error("chunk stitch: a molecule is processed by more than " +
+                                         std::to_string(kMaxMembers) + " chunks");
+            }
+            const bool core = s.rows->row().core;
+            molecule->members[static_cast<std::size_t>(molecule->n)] =
+                std::pair<int, int>{c, s.seg->row().local_cell};
+            ++molecule->n;
+            if (core) {
+                if (molecule->owner >= 0) {
+                    throw std::runtime_error("chunk stitch: molecule " +
+                                             std::to_string(molecule->key) +
+                                             " is a core row of two chunks");
+                }
+                molecule->owner = c;
+            }
+            advance(s);
+        }
+        if (molecule->owner < 0) {
+            throw std::runtime_error("chunk stitch: molecule " + std::to_string(molecule->key) +
+                                     " is a core row of no chunk");
+        }
+        // Members in chunk order: the rescue's tie-break follows the chunks.
+        std::sort(molecule->members.begin(), molecule->members.begin() + molecule->n);
+        return true;
+    }
+
+private:
+    struct Stream {
+        int dense = 0;
+        std::unique_ptr<ChunkRowStream> rows;
+        std::unique_ptr<ChunkSegMoleculeStream> seg;
+    };
+    struct HeapItem {
+        std::int64_t key = 0;
+        int dense = 0;
+        bool operator>(const HeapItem& o) const { return key > o.key; }
+    };
+
+    static void check_core(Stream& s, int id) {
+        if (s.rows->row().core != (s.seg->row().core != 0)) {
+            throw std::runtime_error("chunk stitch: chunk " + std::to_string(id) +
+                                     " disagrees with its .seg file about a core row");
+        }
+    }
+
+    void advance(Stream& s) {
+        if (!s.rows->next()) return;
+        if (!s.seg->next()) throw std::runtime_error("chunk stitch: a .seg file is truncated");
+        check_core(s, s.rows->chunk_id());
+        heap_.push(HeapItem{s.rows->row().input_row, s.dense});
+    }
+
+    std::string dir_;
+    std::vector<int> chunk_ids_;
+    std::unique_ptr<ChunkStore> store_;
+    std::vector<Stream> streams_;
+    std::priority_queue<HeapItem, std::vector<HeapItem>, std::greater<HeapItem>> heap_;
+};
+
+// ============================================================================
+// stitch.json
+// ============================================================================
+
+constexpr const char* kStitchJsonFormat = "baysor-chunk-stitch";
+
+nlohmann::json empty_stitch_json() {
+    return nlohmann::json{{"format", kStitchJsonFormat}, {"version", 1},
+                          {"sections", nlohmann::json::object()}};
+}
+
+nlohmann::json read_stitch_json(const std::string& dir) {
+    std::ifstream in(chunk_stitch_json_path(dir));
+    if (!in) return empty_stitch_json();
+    nlohmann::json j;
+    try {
+        in >> j;
+    } catch (const std::exception&) {
+        return empty_stitch_json();
+    }
+    if (!j.is_object() || j.value("format", "") != kStitchJsonFormat) return empty_stitch_json();
+    if (!j.contains("sections") || !j["sections"].is_object()) {
+        j["sections"] = nlohmann::json::object();
+    }
+    return j;
+}
+
+nlohmann::json stitch_record_json(const ChunkStitchResult& r) {
+    const StitchDiagnostics& d = r.diag;
+    return nlohmann::json{
+        {"fingerprint", r.fingerprint},
+        {"n_chunks", r.n_chunks},
+        {"n_cells", r.n_cells},
+        {"molecules", r.molecules},
+        {"diagnostics", {{"versions", d.versions}, {"groups", d.groups},
+                         {"matched_versions", d.matched_versions},
+                         {"matched_pairs", d.matched_pairs},
+                         {"groups_with_two_cells_of_one_chunk", d.groups_with_two_cells_of_one_chunk},
+                         {"kept_cells", d.kept_cells},
+                         {"unmatched_versions", d.unmatched_versions},
+                         {"noise_molecules", d.noise_molecules},
+                         {"translated_molecules", d.translated_molecules},
+                         {"orphaned_molecules", d.orphaned_molecules},
+                         {"rescued_molecules", d.rescued_molecules},
+                         {"far_molecules", d.far_molecules},
+                         {"empty_cells", d.empty_cells}}},
+    };
+}
+
+ChunkStitchResult result_from_json(int section, const nlohmann::json& j) {
+    ChunkStitchResult r;
+    r.section = section;
+    r.fingerprint = j.value("fingerprint", std::uint64_t{0});
+    r.n_chunks = j.value("n_chunks", 0);
+    r.n_cells = j.value("n_cells", 0);
+    r.molecules = j.value("molecules", std::int64_t{0});
+    if (j.contains("diagnostics")) {
+        const auto& d = j["diagnostics"];
+        r.diag.versions = d.value("versions", std::int64_t{0});
+        r.diag.groups = d.value("groups", std::int64_t{0});
+        r.diag.matched_versions = d.value("matched_versions", std::int64_t{0});
+        r.diag.matched_pairs = d.value("matched_pairs", std::int64_t{0});
+        r.diag.groups_with_two_cells_of_one_chunk =
+            d.value("groups_with_two_cells_of_one_chunk", std::int64_t{0});
+        r.diag.kept_cells = d.value("kept_cells", std::int64_t{0});
+        r.diag.unmatched_versions = d.value("unmatched_versions", std::int64_t{0});
+        r.diag.noise_molecules = d.value("noise_molecules", std::int64_t{0});
+        r.diag.translated_molecules = d.value("translated_molecules", std::int64_t{0});
+        r.diag.orphaned_molecules = d.value("orphaned_molecules", std::int64_t{0});
+        r.diag.rescued_molecules = d.value("rescued_molecules", std::int64_t{0});
+        r.diag.far_molecules = d.value("far_molecules", std::int64_t{0});
+        r.diag.empty_cells = d.value("empty_cells", std::int64_t{0});
+    }
+    return r;
+}
+
+}  // namespace
+
+// ============================================================================
+// The pure stitch rules
+// ============================================================================
+
+StitchLabeling stitch_labeling(
+    const std::vector<StitchVersion>& versions,
+    int n_chunks,
+    StitchMoleculeSource& molecules,
+    const std::function<int(double, double)>& chunk_of,
+    const StitchRules& rules
+) {
+    const std::int64_t total = static_cast<std::int64_t>(versions.size());
+    StitchLabeling out;
+    out.version_final.assign(static_cast<std::size_t>(total), 0);
+    out.version_global.assign(static_cast<std::size_t>(total), 0);
+    out.version_rep.assign(static_cast<std::size_t>(total), -1);
+    out.diag.versions = total;
+
+    // Version index -> chunk, local cell, home and size. The index is
+    // chunk-major (chunk order, then local order).
+    std::vector<int> chunk_cells(static_cast<std::size_t>(n_chunks), 0);
+    for (const auto& v : versions) {
+        if (v.chunk < 0 || v.chunk >= n_chunks) {
+            throw std::runtime_error("chunk stitch: a version without a chunk");
+        }
+        if (v.cell <= 0) throw std::runtime_error("chunk stitch: a version without a cell");
+        chunk_cells[static_cast<std::size_t>(v.chunk)] =
+            std::max(chunk_cells[static_cast<std::size_t>(v.chunk)], v.cell);
+    }
+    std::vector<std::int64_t> version_offsets(static_cast<std::size_t>(n_chunks) + 1, 0);
+    for (int c = 0; c < n_chunks; ++c) {
+        version_offsets[static_cast<std::size_t>(c) + 1] =
+            version_offsets[static_cast<std::size_t>(c)] + chunk_cells[static_cast<std::size_t>(c)];
+    }
+    if (version_offsets.back() != total) {
+        throw std::runtime_error("chunk stitch: the version table is incomplete");
+    }
+    out.version_offsets = version_offsets;
+    std::vector<int> chunk_of_version(static_cast<std::size_t>(total), 0);
+    std::vector<int> home(static_cast<std::size_t>(total), -1);
+    std::vector<std::int64_t> size(static_cast<std::size_t>(total), 0);
+    std::vector<double> cx(static_cast<std::size_t>(total), 0.0);
+    std::vector<double> cy(static_cast<std::size_t>(total), 0.0);
+    std::vector<std::uint8_t> has_core(static_cast<std::size_t>(total), 0);
+    for (const auto& v : versions) {
+        const std::int64_t idx =
+            version_offsets[static_cast<std::size_t>(v.chunk)] + (v.cell - 1);
+        chunk_of_version[static_cast<std::size_t>(idx)] = v.chunk;
+        size[static_cast<std::size_t>(idx)] = v.size;
+        cx[static_cast<std::size_t>(idx)] = v.x;
+        cy[static_cast<std::size_t>(idx)] = v.y;
+        // A centroid in no chunk of the section (a hole in the tissue, a bin of another section)
+        // has no home: the version is kept by the run that produced it.
+        const int home_chunk = chunk_of(v.x, v.y);
+        home[static_cast<std::size_t>(idx)] =
+            home_chunk >= 0 && home_chunk < n_chunks ? home_chunk : v.chunk;
+    }
+
+    // --- Pass A: the molecules the two runs of a chunk pair both processed ---
+    // inter[(v, w)]  = molecules assigned to both versions (v < w);
+    // touch[(v, b)]  = molecules of version v processed by chunk b.
+    std::unordered_map<std::uint64_t, std::int32_t> inter;
+    std::unordered_map<std::uint64_t, std::int32_t> touch;
+    const auto version_key = [](std::int64_t v, int chunk) {
+        return (static_cast<std::uint64_t>(v) << 20) | static_cast<std::uint64_t>(chunk);
+    };
+    const auto pair_key = [](std::int64_t a, std::int64_t b) {
+        if (a > b) std::swap(a, b);
+        return (static_cast<std::uint64_t>(a) << 32) | static_cast<std::uint64_t>(b);
+    };
+    {
+        StitchMolecule m;
+        while (molecules.next(&m)) {
+            ++out.diag.molecules;
+            // The version of the chunk whose core holds the molecule has a core
+            // molecule (the .seg cell table no longer counts them per cell).
+            for (int i = 0; i < m.n; ++i) {
+                const auto& member = m.members[static_cast<std::size_t>(i)];
+                if (member.first == m.owner && member.second > 0) {
+                    has_core[static_cast<std::size_t>(
+                        version_offsets[static_cast<std::size_t>(m.owner)] + (member.second - 1))] = 1;
+                    break;
+                }
+            }
+            if (m.n < 2) continue;
+            std::array<std::int64_t, kMaxMembers> idx{};
+            std::array<int, kMaxMembers> chunk{};
+            for (int i = 0; i < m.n; ++i) {
+                const auto& member = m.members[static_cast<std::size_t>(i)];
+                chunk[static_cast<std::size_t>(i)] = member.first;
+                idx[static_cast<std::size_t>(i)] =
+                    version_offsets[static_cast<std::size_t>(member.first)] + (member.second - 1);
+            }
+            for (int i = 0; i < m.n; ++i) {
+                if (m.members[static_cast<std::size_t>(i)].second <= 0) continue;
+                for (int j = 0; j < m.n; ++j) {
+                    if (i == j) continue;
+                    ++touch[version_key(idx[static_cast<std::size_t>(i)],
+                                        chunk[static_cast<std::size_t>(j)])];
+                }
+                for (int j = i + 1; j < m.n; ++j) {
+                    if (m.members[static_cast<std::size_t>(j)].second <= 0) continue;
+                    ++inter[pair_key(idx[static_cast<std::size_t>(i)],
+                                     idx[static_cast<std::size_t>(j)])];
+                }
+            }
+        }
+    }
+
+    // --- The best partner of every version in every other chunk -------------
+    struct InterPair { std::int64_t a; std::int64_t b; std::int32_t n; };
+    std::vector<InterPair> pairs;
+    pairs.reserve(inter.size());
+    for (const auto& [key, n] : inter) {
+        pairs.push_back(InterPair{static_cast<std::int64_t>(key >> 32),
+                                  static_cast<std::int64_t>(key & 0xffffffffULL), n});
+    }
+    std::sort(pairs.begin(), pairs.end(), [](const InterPair& x, const InterPair& y) {
+        return x.a != y.a ? x.a < y.a : x.b < y.b;
+    });
+    // (version, other chunk) -> (best Jaccard, best version in that chunk).
+    std::unordered_map<std::uint64_t, std::pair<double, std::int64_t>> best;
+    for (const InterPair& p : pairs) {
+        const int ca = chunk_of_version[static_cast<std::size_t>(p.a)];
+        const int cb = chunk_of_version[static_cast<std::size_t>(p.b)];
+        const auto ta = touch.find(version_key(p.a, cb));
+        const auto tb = touch.find(version_key(p.b, ca));
+        if (ta == touch.end() || tb == touch.end()) continue;
+        const double denom = static_cast<double>(ta->second) + static_cast<double>(tb->second) -
+                             static_cast<double>(p.n);
+        if (!(denom > 0)) continue;
+        const double jac = static_cast<double>(p.n) / denom;
+        auto improve = [&](std::int64_t v, int other_chunk, std::int64_t other) {
+            const std::uint64_t key = version_key(v, other_chunk);
+            auto it = best.find(key);
+            if (it == best.end()) {
+                best.emplace(key, std::make_pair(jac, other));
+            } else if (jac > it->second.first ||
+                       (jac == it->second.first && other < it->second.second)) {
+                it->second = std::make_pair(jac, other);
+            }
+        };
+        improve(p.a, cb, p.b);
+        improve(p.b, ca, p.a);
+    }
+
+    // --- Union-find over the mutual best pairs -------------------------------
+    std::vector<std::int32_t> parent(static_cast<std::size_t>(total));
+    for (std::int64_t i = 0; i < total; ++i) {
+        parent[static_cast<std::size_t>(i)] = static_cast<std::int32_t>(i);
+    }
+    const auto find = [&parent](std::int32_t i) {
+        while (parent[static_cast<std::size_t>(i)] != i) {
+            parent[static_cast<std::size_t>(i)] =
+                parent[static_cast<std::size_t>(parent[static_cast<std::size_t>(i)])];
+            i = parent[static_cast<std::size_t>(i)];
+        }
+        return i;
+    };
+    // The mutual check needs each version's best in the other's chunk; iterate
+    // the best map (the result does not depend on the order).
+    std::int64_t unions = 0;
+    for (const auto& [key, b] : best) {
+        if (b.first < rules.min_jaccard) continue;
+        const std::int64_t v = static_cast<std::int64_t>(key >> 20);
+        const std::int64_t w = b.second;
+        if (w < 0 || w >= total) continue;
+        const int own_chunk = chunk_of_version[static_cast<std::size_t>(v)];
+        const auto reverse = best.find(version_key(w, own_chunk));
+        if (reverse == best.end() || reverse->second.second != v) continue;
+        const std::int32_t rv = find(static_cast<std::int32_t>(v));
+        const std::int32_t rw = find(static_cast<std::int32_t>(w));
+        if (rv != rw) {
+            parent[static_cast<std::size_t>(rv)] = rw;
+            ++unions;
+        }
+    }
+    out.diag.matched_pairs = unions;
+
+    // --- Groups, the kept version and the global ids -------------------------
+    // The members of a group are its versions in ascending index order, from
+    // one counting pass and one placement pass. The per-group work below then runs
+    // over independent groups in parallel; every group's result depends only
+    // on its own (ascending) members and the chunk map.
+    std::vector<std::int32_t> root(static_cast<std::size_t>(total));
+    std::vector<std::int64_t> group_start(static_cast<std::size_t>(total) + 1, 0);
+    for (std::int64_t i = 0; i < total; ++i) {
+        root[static_cast<std::size_t>(i)] = find(static_cast<std::int32_t>(i));
+        ++group_start[static_cast<std::size_t>(root[static_cast<std::size_t>(i)]) + 1];
+    }
+    for (std::int64_t i = 0; i < total; ++i) {
+        group_start[static_cast<std::size_t>(i) + 1] += group_start[static_cast<std::size_t>(i)];
+    }
+    std::vector<std::int64_t> members(static_cast<std::size_t>(total));
+    {
+        std::vector<std::int64_t> write(group_start.begin(), group_start.end() - 1);
+        for (std::int64_t i = 0; i < total; ++i) {
+            members[static_cast<std::size_t>(write[static_cast<std::size_t>(
+                root[static_cast<std::size_t>(i)])]++)] = i;
+        }
+    }
+    std::vector<std::int64_t> roots;
+    roots.reserve(static_cast<std::size_t>(total));
+    for (std::int64_t r = 0; r < total; ++r) {
+        if (root[static_cast<std::size_t>(r)] == r) roots.push_back(r);
+    }
+    const std::int64_t n_groups = static_cast<std::int64_t>(roots.size());
+    std::vector<std::int32_t> keep(static_cast<std::size_t>(total), 0);
+    struct GroupTally {
+        std::int64_t unmatched = 0;
+        std::int64_t matched = 0;
+        std::int64_t repeat_chunk = 0;
+    };
+    const GroupTally tally = parallel_reduce<GroupTally>(0, n_groups, 4096, GroupTally{},
+        [&](std::int64_t begin_g, std::int64_t end_g, GroupTally& acc) {
+            for (std::int64_t g = begin_g; g < end_g; ++g) {
+                const std::int64_t r = roots[static_cast<std::size_t>(g)];
+                const std::int64_t begin = group_start[static_cast<std::size_t>(r)];
+                const std::int64_t end = group_start[static_cast<std::size_t>(r) + 1];
+                const std::int64_t n = end - begin;
+                std::int64_t rep = -1;
+                if (n == 1) {
+                    if (home[static_cast<std::size_t>(r)] ==
+                        chunk_of_version[static_cast<std::size_t>(r)]) {
+                        rep = r;
+                    } else {
+                        ++acc.unmatched;
+                    }
+                } else {
+                    acc.matched += n;
+                    // Members are in ascending version index (chunk-major), so
+                    // two cells of one chunk are adjacent.
+                    bool repeat_chunk = false;
+                    for (std::int64_t i = begin; i + 1 < end; ++i) {
+                        if (chunk_of_version[static_cast<std::size_t>(members[static_cast<std::size_t>(i)])] ==
+                            chunk_of_version[static_cast<std::size_t>(members[static_cast<std::size_t>(i + 1)])]) {
+                            repeat_chunk = true;
+                            break;
+                        }
+                    }
+                    if (repeat_chunk) ++acc.repeat_chunk;
+                    double mx = 0, my = 0;
+                    for (std::int64_t i = begin; i < end; ++i) {
+                        const std::int64_t m = members[static_cast<std::size_t>(i)];
+                        mx += cx[static_cast<std::size_t>(m)];
+                        my += cy[static_cast<std::size_t>(m)];
+                    }
+                    mx /= static_cast<double>(n);
+                    my /= static_cast<double>(n);
+                    const int g_home = chunk_of(mx, my);
+                    for (std::int64_t i = begin; i < end; ++i) {
+                        const std::int64_t m = members[static_cast<std::size_t>(i)];
+                        if (chunk_of_version[static_cast<std::size_t>(m)] == g_home) {
+                            rep = m;
+                            break;
+                        }
+                    }
+                    if (rep < 0) {
+                        std::int64_t best_size = -1;
+                        for (std::int64_t i = begin; i < end; ++i) {
+                            const std::int64_t m = members[static_cast<std::size_t>(i)];
+                            if (size[static_cast<std::size_t>(m)] > best_size) {
+                                best_size = size[static_cast<std::size_t>(m)];
+                                rep = m;
+                            }
+                        }
+                    }
+                }
+                for (std::int64_t i = begin; i < end; ++i) {
+                    const std::int64_t m = members[static_cast<std::size_t>(i)];
+                    out.version_rep[static_cast<std::size_t>(m)] = static_cast<std::int32_t>(rep);
+                }
+                if (rep >= 0) keep[static_cast<std::size_t>(rep)] = 1;
+            }
+        },
+        [](GroupTally a, const GroupTally& b) {
+            a.unmatched += b.unmatched;
+            a.matched += b.matched;
+            a.repeat_chunk += b.repeat_chunk;
+            return a;
+        });
+    out.diag.unmatched_versions = tally.unmatched;
+    out.diag.matched_versions = tally.matched;
+    out.diag.groups_with_two_cells_of_one_chunk = tally.repeat_chunk;
+    out.diag.groups = n_groups;
+
+    // Ids: chunk order, then local order (the version index is chunk-major).
+    const auto number_kept_versions = [&]() {
+        out.global_size.clear();
+        out.global_chunk.clear();
+        std::int32_t next_id = 0;
+        for (std::int64_t i = 0; i < total; ++i) {
+            out.version_global[static_cast<std::size_t>(i)] = 0;
+            if (!keep[static_cast<std::size_t>(i)]) continue;
+            out.version_global[static_cast<std::size_t>(i)] = ++next_id;
+            out.global_size.push_back(size[static_cast<std::size_t>(i)]);
+            out.global_chunk.push_back(chunk_of_version[static_cast<std::size_t>(i)]);
+        }
+        out.n_cells = next_id;
+        out.diag.kept_cells = next_id;
+        for (std::int64_t i = 0; i < total; ++i) {
+            const std::int32_t rep = out.version_rep[static_cast<std::size_t>(i)];
+            out.version_final[static_cast<std::size_t>(i)] =
+                rep >= 0 ? out.version_global[static_cast<std::size_t>(rep)] : 0;
+        }
+    };
+    number_kept_versions();
+
+    // A kept version that ends with no molecule its keeper's run processed
+    // gets no number: the cell tables would hold a row without molecules. A
+    // version with a core molecule of its own chunk always has one; for the
+    // others the molecules are counted by the labels just given.
+    bool maybe_empty = false;
+    for (std::int64_t i = 0; i < total && !maybe_empty; ++i) {
+        maybe_empty = keep[static_cast<std::size_t>(i)] && !has_core[static_cast<std::size_t>(i)];
+    }
+    if (maybe_empty) {
+        std::vector<std::int64_t> seen(static_cast<std::size_t>(out.n_cells), 0);
+        molecules.restart();
+        StitchMolecule m;
+        while (molecules.next(&m)) {
+            const std::int32_t label = stitch_molecule_label(out, m);
+            if (label <= 0) continue;
+            const int keeper = out.global_chunk[static_cast<std::size_t>(label - 1)];
+            for (int i = 0; i < m.n; ++i) {
+                if (m.members[static_cast<std::size_t>(i)].first == keeper) {
+                    ++seen[static_cast<std::size_t>(label - 1)];
+                    break;
+                }
+            }
+        }
+        std::int64_t dropped = 0;
+        for (std::int64_t i = 0; i < total; ++i) {
+            if (!keep[static_cast<std::size_t>(i)] || has_core[static_cast<std::size_t>(i)]) continue;
+            if (seen[static_cast<std::size_t>(out.version_global[static_cast<std::size_t>(i)] - 1)] > 0) continue;
+            keep[static_cast<std::size_t>(i)] = 0;
+            ++dropped;
+        }
+        if (dropped > 0) number_kept_versions();
+        out.diag.empty_cells = dropped;
+    }
+    return out;
+}
+
+std::int32_t stitch_molecule_label(const StitchLabeling& labeling,
+                                   const StitchMolecule& molecule,
+                                   std::int64_t* owner_version) {
+    if (owner_version) *owner_version = -1;
+    if (molecule.owner < 0) return 0;
+    int owner_cell = 0;
+    for (int i = 0; i < molecule.n; ++i) {
+        if (molecule.members[static_cast<std::size_t>(i)].first == molecule.owner) {
+            owner_cell = molecule.members[static_cast<std::size_t>(i)].second;
+            break;
+        }
+    }
+    if (owner_cell <= 0) return 0;
+    const std::int64_t own =
+        labeling.version_offsets[static_cast<std::size_t>(molecule.owner)] + (owner_cell - 1);
+    if (owner_version) *owner_version = own;
+    const std::int32_t label = labeling.version_final[static_cast<std::size_t>(own)];
+    if (label != 0) return label;
+    // The fallback: the kept (or translated) cell another run gave it, the
+    // largest if several (ties: the earlier chunk, as the members are sorted).
+    std::int64_t best_size = -1;
+    std::int32_t best_label = 0;
+    for (int i = 0; i < molecule.n; ++i) {
+        const auto& member = molecule.members[static_cast<std::size_t>(i)];
+        if (member.first == molecule.owner || member.second <= 0) continue;
+        const std::int64_t v =
+            labeling.version_offsets[static_cast<std::size_t>(member.first)] + (member.second - 1);
+        const std::int32_t candidate = labeling.version_final[static_cast<std::size_t>(v)];
+        if (candidate <= 0) continue;
+        const std::int64_t size = labeling.global_size[static_cast<std::size_t>(candidate - 1)];
+        if (size > best_size) {
+            best_size = size;
+            best_label = candidate;
+        }
+    }
+    return best_label;
+}
+
+// ============================================================================
+// Stitching a store
+// ============================================================================
+
+std::string chunk_fin_path(const std::string& dir, int chunk_id) {
+    return scratch_path(dir, ScratchKind::ChunkFin, chunk_id);
+}
+std::string chunk_map_path(const std::string& dir, int chunk_id) {
+    return scratch_path(dir, ScratchKind::ChunkMap, chunk_id);
+}
+std::string chunk_stitch_json_path(const std::string& dir) {
+    return scratch_path(dir, ScratchKind::StitchJson);
+}
+
+std::vector<std::int32_t> read_chunk_fin(const std::string& dir, int chunk_id,
+                                         std::int64_t rows, std::uint64_t fingerprint) {
+    std::vector<std::int32_t> values;
+    std::string why;
+    if (!read_label_file(chunk_fin_path(dir, chunk_id), ScratchKind::ChunkFin, rows, fingerprint,
+                         &values, &why)) {
+        throw std::runtime_error("chunk stitch: '" + chunk_fin_path(dir, chunk_id) + "' is " + why);
+    }
+    return values;
+}
+
+std::vector<std::int32_t> read_chunk_map(const std::string& dir, int chunk_id, int n_cells,
+                                         std::uint64_t fingerprint) {
+    std::vector<std::int32_t> values;
+    std::string why;
+    if (!read_label_file(chunk_map_path(dir, chunk_id), ScratchKind::ChunkMap, n_cells,
+                         fingerprint, &values, &why)) {
+        throw std::runtime_error("chunk stitch: '" + chunk_map_path(dir, chunk_id) + "' is " + why);
+    }
+    return values;
+}
+
+ChunkFinStream::ChunkFinStream(const std::string& path, std::uint64_t fingerprint) {
+    in_.open(path, std::ios::binary);
+    if (!in_) throw std::runtime_error("chunk stitch: no '" + path + "'");
+    LabelHeader h;
+    std::string why;
+    if (!read_label_header(in_, ScratchKind::ChunkFin, &h, &why)) {
+        throw std::runtime_error("chunk stitch: '" + path + "' is " + why);
+    }
+    if (h.count < 0) {
+        throw std::runtime_error("chunk stitch: '" + path + "' has a negative row count");
+    }
+    if (fingerprint != 0 && h.fingerprint != fingerprint) {
+        throw std::runtime_error("chunk stitch: '" + path + "' belongs to another stitch");
+    }
+    rows_ = h.count;
+    fingerprint_ = h.fingerprint;
+    buffer_.resize(kBlock);
+}
+
+std::int32_t ChunkFinStream::next() {
+    if (at_ >= size_) fill();
+    return buffer_[at_++];
+}
+
+void ChunkFinStream::fill() {
+    in_.read(reinterpret_cast<char*>(buffer_.data()),
+             static_cast<std::streamsize>(buffer_.size() * sizeof(std::int32_t)));
+    size_ = static_cast<std::size_t>(in_.gcount()) / sizeof(std::int32_t);
+    at_ = 0;
+    if (size_ == 0) throw std::runtime_error("chunk stitch: a .fin file is truncated");
+}
+
+ChunkStitchResult stitch_chunks(const std::string& dir, int section,
+                                const ChunkStitchOptions& options) {
+    const auto t0 = std::chrono::steady_clock::now();
+    ChunkStore store(dir);
+    const ChunkStoreMeta& meta = store.meta();
+    std::vector<ChunkStoreChunk> chunks;
+    for (const auto& c : meta.chunks) {
+        if (c.section == section) chunks.push_back(c);
+    }
+    if (chunks.empty()) {
+        throw std::runtime_error("chunk stitch: the store has no chunk of tissue section " +
+                                 std::to_string(section));
+    }
+    std::sort(chunks.begin(), chunks.end(),
+              [](const ChunkStoreChunk& a, const ChunkStoreChunk& b) { return a.id < b.id; });
+
+    ChunkStitchResult result;
+    result.section = section;
+    result.n_chunks = static_cast<int>(chunks.size());
+    std::vector<int> chunk_ids;
+    std::vector<std::int64_t> chunk_rows;
+    chunk_ids.reserve(chunks.size());
+    chunk_rows.reserve(chunks.size());
+
+    // The cell tables of the section become the version table.
+    std::vector<StitchVersion> versions;
+    for (std::size_t c = 0; c < chunks.size(); ++c) {
+        const int id = chunks[c].id;
+        ChunkSegMeta seg_meta;
+        std::vector<ChunkSegCell> cells;
+        read_chunk_seg_cells(chunk_seg_path(dir, id), &seg_meta, &cells);
+        if (seg_meta.section != section) {
+            throw std::runtime_error("chunk stitch: chunk " + std::to_string(id) +
+                                     " belongs to another tissue section");
+        }
+        if (seg_meta.n_rows != chunks[c].core_rows + chunks[c].halo_rows) {
+            throw std::runtime_error("chunk stitch: chunk " + std::to_string(id) +
+                                     " has " + std::to_string(seg_meta.n_rows) +
+                                     " segmented rows but the store records " +
+                                     std::to_string(chunks[c].core_rows + chunks[c].halo_rows));
+        }
+        ChunkStitchChunk info;
+        info.chunk_id = id;
+        info.rows = seg_meta.n_rows;
+        info.n_cells = seg_meta.n_cells;
+        info.seg_fingerprint = seg_meta.fingerprint;
+        result.chunks.push_back(info);
+        chunk_ids.push_back(id);
+        chunk_rows.push_back(seg_meta.n_rows);
+        for (int ci = 0; ci < seg_meta.n_cells; ++ci) {
+            const ChunkSegCell& cell = cells[static_cast<std::size_t>(ci)];
+            StitchVersion v;
+            v.chunk = static_cast<int>(c);
+            v.cell = ci + 1;
+            v.x = cell.x;
+            v.y = cell.y;
+            v.size = cell.n_transcripts;
+            versions.push_back(v);
+        }
+    }
+    // Chunk ids of the store -> dense indices (the map returns store ids).
+    int max_chunk_id = 0;
+    for (const auto& c : meta.chunks) max_chunk_id = std::max(max_chunk_id, c.id);
+    std::vector<int> dense_of_chunk(static_cast<std::size_t>(max_chunk_id) + 1, -1);
+    for (std::size_t c = 0; c < chunks.size(); ++c) {
+        dense_of_chunk[static_cast<std::size_t>(chunks[c].id)] = static_cast<int>(c);
+    }
+    const ChunkMap& map = meta.map;
+    const auto chunk_of = [&map, &dense_of_chunk](double x, double y) {
+        const int id = map.chunk_of(x, y);
+        if (id <= 0 || static_cast<std::size_t>(id) >= dense_of_chunk.size()) return -1;
+        return dense_of_chunk[static_cast<std::size_t>(id)];  // -1: a bin of another section
+    };
+
+    // The fingerprint of the inputs and the options.
+    Hasher64 hasher;
+    hasher.update_string("baysor-chunk-stitch");
+    hasher.update(&kStitchVersion, sizeof(kStitchVersion));
+    {
+        const std::int32_t c32 = section;
+        hasher.update(&c32, sizeof(c32));
+        hasher.update_string(map.to_json());
+        const double min_jaccard = options.rules.min_jaccard;
+        hasher.update(&min_jaccard, sizeof(min_jaccard));
+    }
+    for (const auto& info : result.chunks) {
+        hasher.update(&info.chunk_id, sizeof(info.chunk_id));
+        hasher.update(&info.rows, sizeof(info.rows));
+        hasher.update(&info.n_cells, sizeof(info.n_cells));
+        hasher.update(&info.seg_fingerprint, sizeof(info.seg_fingerprint));
+    }
+    result.fingerprint = hasher.digest();
+
+    // Resume: a complete, matching stitch of this section.
+    const nlohmann::json stitch_json = read_stitch_json(dir);
+    if (options.resume) {
+        const std::string key = std::to_string(section);
+        if (stitch_json["sections"].contains(key)) {
+            const auto& record = stitch_json["sections"][key];
+            if (record.value("fingerprint", std::uint64_t{0}) == result.fingerprint) {
+                bool complete = true;
+                std::string why;
+                for (const auto& info : result.chunks) {
+                    // Headers and sizes only: a whole .fin is 4 B per row.
+                    if (!check_label_file(chunk_fin_path(dir, info.chunk_id),
+                                          ScratchKind::ChunkFin, info.rows, result.fingerprint,
+                                          &why) ||
+                        !check_label_file(chunk_map_path(dir, info.chunk_id),
+                                          ScratchKind::ChunkMap, info.n_cells, result.fingerprint,
+                                          &why)) {
+                        complete = false;
+                        break;
+                    }
+                }
+                if (complete) {
+                    ChunkStitchResult kept = result_from_json(section, record);
+                    kept.skipped = true;
+                    kept.seconds = std::chrono::duration<double>(
+                        std::chrono::steady_clock::now() - t0).count();
+                    if (options.verbose) {
+                        spdlog::info("Chunks of section {}: stitched by an earlier run ({} cells), "
+                                     "kept.", section, kept.n_cells);
+                    }
+                    return kept;
+                }
+                if (options.verbose) {
+                    spdlog::warn("Chunks of section {}: the stitch record matches but its files are "
+                                 "incomplete ({}); stitching again.", section, why);
+                }
+            } else if (options.verbose) {
+                spdlog::info("Chunks of section {}: the chunk results changed; stitching again.",
+                             section);
+            }
+        }
+    }
+
+    // Pass A: the matching statistics over the molecules the runs share.
+    StitchLabeling labeling;
+    {
+        ChunkRowMerger merger(dir, chunk_ids);
+        labeling = stitch_labeling(versions, static_cast<int>(chunks.size()), merger, chunk_of,
+                                   options.rules);
+        result.molecules = labeling.diag.molecules;
+    }
+    result.n_cells = labeling.n_cells;
+    result.diag = labeling.diag;
+    if (options.verbose &&
+        (labeling.diag.groups_with_two_cells_of_one_chunk > 0 || chunks.size() > 1)) {
+        spdlog::info("Chunks of section {}: {} matched group(s) hold two cells of one chunk.",
+                     section, labeling.diag.groups_with_two_cells_of_one_chunk);
+    }
+    if (options.verbose && labeling.diag.empty_cells > 0) {
+        spdlog::info("Chunks of section {}: {} kept cell(s) hold no molecule of their chunk after the "
+                     "stitch and get no number.", section, labeling.diag.empty_cells);
+    }
+    // Pass B: the final label of every row, written per chunk. The labels of
+    // the rows are those of their molecule (the same in every chunk's row).
+    {
+        std::vector<std::unique_ptr<LabelWriter>> fin_writers(chunks.size());
+        for (std::size_t c = 0; c < chunks.size(); ++c) {
+            fin_writers[c] = std::make_unique<LabelWriter>(chunk_fin_path(dir, chunks[c].id),
+                                                           chunk_rows[c], result.fingerprint);
+        }
+        ChunkRowMerger merger(dir, chunk_ids);
+        StitchMolecule molecule;
+        std::int64_t n_noise = 0, n_translated = 0, n_orphaned = 0, n_rescued = 0;
+        std::int64_t n_far = 0;
+        while (merger.next(&molecule)) {
+            std::int64_t owner_version = -1;
+            const std::int32_t label = stitch_molecule_label(labeling, molecule, &owner_version);
+            if (owner_version >= 0) {
+                if (labeling.version_final[static_cast<std::size_t>(owner_version)] == 0) {
+                    ++n_orphaned;
+                    if (label != 0) ++n_rescued;
+                } else if (label != labeling.version_global[static_cast<std::size_t>(owner_version)]) {
+                    ++n_translated;
+                }
+            }
+            if (label == 0) ++n_noise;
+            if (label > 0) {
+                const int keeper = labeling.global_chunk[static_cast<std::size_t>(label - 1)];
+                bool present = false;
+                for (int i = 0; i < molecule.n; ++i) {
+                    if (molecule.members[static_cast<std::size_t>(i)].first == keeper) {
+                        present = true;
+                        break;
+                    }
+                }
+                if (!present) ++n_far;
+            }
+            for (int i = 0; i < molecule.n; ++i) {
+                fin_writers[static_cast<std::size_t>(
+                    molecule.members[static_cast<std::size_t>(i)].first)]->append(label);
+            }
+        }
+        // Every row of a chunk is in exactly one group: the writers must have
+        // the chunk's row count.
+        for (std::size_t c = 0; c < chunks.size(); ++c) {
+            fin_writers[c]->finish();
+            std::vector<std::int32_t> map_values(
+                static_cast<std::size_t>(result.chunks[c].n_cells), 0);
+            for (int ci = 0; ci < result.chunks[c].n_cells; ++ci) {
+                map_values[static_cast<std::size_t>(ci)] =
+                    labeling.version_global[static_cast<std::size_t>(
+                        labeling.version_offsets[c] + ci)];
+            }
+            write_label_file(chunk_map_path(dir, chunks[c].id), ScratchKind::ChunkMap,
+                             result.chunks[c].n_cells, result.fingerprint, map_values);
+        }
+        result.diag.noise_molecules = n_noise;
+        result.diag.translated_molecules = n_translated;
+        result.diag.orphaned_molecules = n_orphaned;
+        result.diag.rescued_molecules = n_rescued;
+        result.diag.far_molecules = n_far;
+    }
+    result.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+
+    // stitch.json: this section's record (the others are kept).
+    nlohmann::json j = stitch_json;
+    j["sections"][std::to_string(section)] = stitch_record_json(result);
+    write_text_file_atomically(chunk_stitch_json_path(dir), j.dump(2) + "\n");
+    return result;
+}
+
+std::optional<ChunkStitchResult> read_stitch_record(const std::string& dir, int section) {
+    const nlohmann::json j = read_stitch_json(dir);
+    const std::string key = std::to_string(section);
+    if (!j["sections"].contains(key)) return std::nullopt;
+    return result_from_json(section, j["sections"][key]);
+}
+
+
+
+}  // namespace baysor

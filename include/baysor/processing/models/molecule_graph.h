@@ -1,0 +1,746 @@
+#pragma once
+
+// Compact molecule graph.
+//
+// The graph is a function of the sorted, unique edge list: every row holds its
+// neighbours in the canonical order (larger neighbours ascending, then smaller
+// ones ascending), and a row is stored as one 16-bit entry word per neighbour.
+// The low bit of an entry word says that the edge weight is exactly 1.0; the
+// other 15 bits are the signed neighbour delta (neighbour - row index) and
+// -16384 escapes to an int64 delta in the four following words.
+//
+// A weight slot exists once per undirected edge, in the row of the smaller
+// molecule. A short row is [entry words][back-offset words]: one back-offset q
+// follows the entries for every smaller neighbour whose weight has a slot, and
+// the weight is weights[first slot of the row - q]. A long row stores the
+// back-offset after its entry, and 65535 escapes to a uint64 offset in the
+// four following words.
+//
+// The fits' cache files store each slot as an index into the chunk's table of
+// distinct weights; their reader expands the indices back to the doubles, so
+// every sum keeps its bits.
+//
+// Rows are grouped in blocks of 16. A block record holds the word and weight
+// bases of the block, then per row the number of words, the number of entries
+// (with a long-row flag) and the number of weight slots. Weights different from
+// 1.0 are appended row by row; slot 0 holds 1.0, so a unit weight has no slot.
+// Small graphs (or graphs whose rows do not fit the byte counts) use 32-bit
+// counts in a 208-byte record instead of the 64-byte one.
+//
+// The class is not a template: the compact form stores no molecule ID, the
+// neighbour ids of the readers are 64-bit, and the edge buffers' ID type is a
+// parameter of the builders. AdjList is the reference the tests compare the
+// rows with (to_adj_list()).
+
+#include "baysor/processing/models/adj_list.h"
+#include "baysor/processing/models/molecule_index.h"
+#include "baysor/utils/general.h"
+
+#include <algorithm>
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include <limits>
+#include <stdexcept>
+#include <string>
+#include <type_traits>
+#include <utility>
+#include <vector>
+
+#if defined(__SSE2__)
+#include <emmintrin.h>
+#endif
+
+// MSVC has no __builtin_expect; GCC and Clang keep the branch hint.
+#if defined(__GNUC__) || defined(__clang__)
+#define BAYSOR_EXPECT(cond, likely) __builtin_expect((cond), (likely))
+#else
+#define BAYSOR_EXPECT(cond, likely) (cond)
+#endif
+
+namespace baysor {
+
+namespace detail {
+
+/// One byte per row that promotes itself to 32 bits when a count outgrows the
+/// byte. The builder's six counters therefore cost 6 B/molecule on ordinary
+/// graphs (the rows of a 3D kNN or 2D Delaunay graph are far below 255).
+class RowCounter {
+public:
+    explicit RowCounter(std::int64_t n) : bytes_(static_cast<std::size_t>(n), 0) {}
+
+    bool wide() const { return !words_.empty(); }
+    std::uint64_t get(std::int64_t i) const {
+        return wide() ? words_[static_cast<std::size_t>(i)]
+                      : bytes_[static_cast<std::size_t>(i)];
+    }
+    void set(std::int64_t i, std::uint64_t v) {
+        if (wide()) {
+            if (v > std::numeric_limits<std::uint32_t>::max())
+                throw std::length_error("MoleculeGraph: per-row count does not fit 32 bits");
+            words_[static_cast<std::size_t>(i)] = static_cast<std::uint32_t>(v);
+        } else if (v <= 255) {
+            bytes_[static_cast<std::size_t>(i)] = static_cast<std::uint8_t>(v);
+        } else {
+            promote();
+            set(i, v);
+        }
+    }
+    void inc(std::int64_t i, std::uint64_t by = 1) {
+        if (BAYSOR_EXPECT(!wide(), 1)) {
+            const std::uint64_t next = bytes_[static_cast<std::size_t>(i)] + by;
+            if (BAYSOR_EXPECT(next <= 255, 1)) {
+                bytes_[static_cast<std::size_t>(i)] = static_cast<std::uint8_t>(next);
+                return;
+            }
+            promote();
+            words_[static_cast<std::size_t>(i)] = static_cast<std::uint32_t>(next);
+            return;
+        }
+        const std::uint64_t next = words_[static_cast<std::size_t>(i)] + by;
+        if (BAYSOR_EXPECT(next <= std::numeric_limits<std::uint32_t>::max(), 1)) {
+            words_[static_cast<std::size_t>(i)] = static_cast<std::uint32_t>(next);
+            return;
+        }
+        throw std::length_error("MoleculeGraph: per-row count does not fit 32 bits");
+    }
+    void promote() {
+        if (wide()) return;
+        words_.assign(bytes_.begin(), bytes_.end());
+        std::vector<std::uint8_t>().swap(bytes_);
+    }
+    void reset() {
+        if (wide()) std::fill(words_.begin(), words_.end(), 0u);
+        else std::fill(bytes_.begin(), bytes_.end(), std::uint8_t{0});
+    }
+
+private:
+    std::vector<std::uint8_t> bytes_;
+    std::vector<std::uint32_t> words_;
+};
+
+} // namespace detail
+
+/// The compact form's arrays. A fit cache reads its file's sections straight
+/// into these vectors and hands them to `MoleculeGraph::from_arrays()`, which
+/// adopts them without a copy. Before the next read, `take_arrays()` moves
+/// them back out, so a fit that streams the same chunk every iteration reads
+/// into the same buffers.
+struct GraphArrays {
+    std::int64_t n = 0;
+    std::int64_t nnz = 0;
+    std::int64_t max_degree = 0;
+    bool wide_counts = false;
+    std::vector<std::uint8_t> records;
+    std::vector<std::uint16_t> words;
+    std::vector<double> weights;
+};
+
+class MoleculeGraph {
+public:
+    struct Cursor {
+        std::uint64_t word = 0;
+        std::uint64_t slot = 0;
+    };
+
+    MoleculeGraph() = default;
+
+    /// Build from an undirected edge list (src < dst, sorted by (src, dst),
+    /// no duplicates). `weight_of(i)` is the weight of edge i; it is called
+    /// once per pass and must be pure. `IdxT` is the molecule-ID type of the
+    /// edge buffers; a graph with no vertices is empty.
+    template<class IdxT, class WeightOf>
+    static MoleculeGraph from_sorted_edges(const IdxT* src, const IdxT* dst,
+                                           const WeightOf& weight_of,
+                                           std::int64_t n_edges, std::int64_t n_verts) {
+        static_assert(std::is_integral<IdxT>::value && std::is_signed<IdxT>::value,
+                      "IdxT must be a signed integer type");
+        check_edge_list<IdxT>(src, dst, &weight_of, n_edges, n_verts,
+                              "MoleculeGraph::from_sorted_edges");
+        if (n_verts == 0) return MoleculeGraph();
+
+        detail::RowCounter up(n_verts), low(n_verts), slots(n_verts);
+        // `far_words`, not `far`: windows.h defines `far` as an empty macro.
+        detail::RowCounter far_words(n_verts), far_src(n_verts);
+
+        IdxT prev_s = 0, prev_d = 0;
+        for (std::int64_t e = 0; e < n_edges; ++e) {
+            const std::int64_t s = src[e];
+            const std::int64_t d = dst[e];
+            if (s < 0 || d < 0 || d >= n_verts)
+                throw std::invalid_argument("MoleculeGraph::from_sorted_edges: edge endpoint out of range");
+            if (s >= d)
+                throw std::invalid_argument("MoleculeGraph::from_sorted_edges: edges must have src < dst");
+            if (e > 0 && !(prev_s < src[e] || (prev_s == src[e] && prev_d < dst[e])))
+                throw std::invalid_argument("MoleculeGraph::from_sorted_edges: edges must be sorted and unique");
+            prev_s = src[e];
+            prev_d = dst[e];
+
+            const bool unit = weight_of(e) == 1.0;
+            up.inc(s);
+            low.inc(d);
+            if (!unit) slots.inc(s);
+            if (d - s > kDeltaMax) {
+                far_words.inc(s);
+                far_words.inc(d);
+                far_src.inc(s);
+            }
+        }
+
+        std::int64_t total_slots = 0;
+        for (std::int64_t i = 0; i < n_verts; ++i)
+            total_slots = checked_add_i64(total_slots, static_cast<std::int64_t>(slots.get(i)),
+                                          "slots");
+
+        // Slot starts are needed twice: to find a back-offset and to count
+        // the escaped ones. The graph's weight vector is large enough to hold
+        // one uint64 prefix per row in every real graph, so it doubles as that
+        // scratch until the words are written. Small all-unit graphs use a
+        // separate vector instead.
+        MoleculeGraph g;
+        const bool prefix_in_weights = n_verts <= total_slots + 2;
+        std::vector<std::uint64_t> slot_prefix;
+        if (prefix_in_weights) {
+            g.weights_.assign(static_cast<std::size_t>(total_slots + 2), 0.0);
+        } else {
+            slot_prefix.resize(static_cast<std::size_t>(n_verts));
+        }
+        std::uint64_t slot_acc = 1;   // slot 0 holds 1.0
+        for (std::int64_t i = 0; i < n_verts; ++i) {
+            if (prefix_in_weights) {
+                std::memcpy(&g.weights_[static_cast<std::size_t>(i)], &slot_acc,
+                            sizeof(slot_acc));
+            } else {
+                slot_prefix[static_cast<std::size_t>(i)] = slot_acc;
+            }
+            slot_acc += slots.get(i);
+        }
+        auto prefix_at = [&](std::int64_t i) -> std::uint64_t {
+            if (prefix_in_weights) {
+                std::uint64_t v = 0;
+                std::memcpy(&v, &g.weights_[static_cast<std::size_t>(i)], sizeof(v));
+                return v;
+            }
+            return slot_prefix[static_cast<std::size_t>(i)];
+        };
+
+        // Second pass: count the words of every row and mark the rows whose
+        // back-offset needs the uint64 escape. A non-unit edge contributes one
+        // slot to row s and one back-offset word to row d.
+        detail::RowCounter words(n_verts);
+        std::int64_t cur_src = -1;
+        std::uint64_t src_start = 0, src_slot = 0;
+        for (std::int64_t e = 0; e < n_edges; ++e) {
+            const std::int64_t s = src[e];
+            const std::int64_t d = dst[e];
+            if (s != cur_src) {
+                cur_src = s;
+                src_start = prefix_at(s);
+                src_slot = 0;
+            }
+            const bool unit = weight_of(e) == 1.0;
+            const bool esc = d - s > kDeltaMax;
+            const std::uint64_t entry_words = esc ? 5 : 1;
+            words.inc(s, entry_words);
+            std::uint64_t lower_words = entry_words;
+            if (!unit) {
+                const std::uint64_t q = prefix_at(d) - (src_start + src_slot);
+                ++src_slot;
+                ++lower_words;
+                if (q >= kQEsc) {
+                    lower_words += 4;
+                    far_words.inc(d);
+                }
+            }
+            words.inc(d, lower_words);
+        }
+
+        bool wide_counts = force_wide_indices();
+        std::int64_t max_degree = 0;
+        for (std::int64_t i = 0; i < n_verts; ++i) {
+            const std::uint64_t entries = up.get(i) + low.get(i);
+            const std::uint64_t row_words = words.get(i);
+            const std::uint64_t row_slots = slots.get(i);
+            max_degree = std::max<std::int64_t>(max_degree, static_cast<std::int64_t>(entries));
+            if (entries > 127 || row_words > 255 || row_slots > 255)
+                wide_counts = true;
+        }
+        if (wide_counts) {
+            up.promote(); low.promote(); slots.promote();
+            far_words.promote(); far_src.promote(); words.promote();
+        }
+
+        std::int64_t n_blocks = (n_verts + kBlockRows - 1) / kBlockRows;
+        const std::int64_t record_size = wide_counts ? kWideRecordSize : kByteRecordSize;
+        std::int64_t total_words = 0;
+        for (std::int64_t i = 0; i < n_verts; ++i)
+            total_words = checked_add_i64(total_words, static_cast<std::int64_t>(words.get(i)),
+                                          "words");
+
+        // The graph's own size: the records, twice the words (16-bit) and
+        // one double per slot plus slot 0.
+        const std::int64_t nnz = csr_directed_edges(n_edges);
+
+        g.n_ = n_verts;
+        g.nnz_ = nnz;
+        g.max_degree_ = max_degree;
+        g.wide_counts_ = wide_counts;
+        g.records_.assign(static_cast<std::size_t>(checked_mul_i64(n_blocks, record_size, "records")), 0);
+        g.words_.assign(static_cast<std::size_t>(total_words + 8), 0);
+        if (!prefix_in_weights)
+            g.weights_.assign(static_cast<std::size_t>(total_slots + 2), 0.0);
+
+        std::uint64_t word_pos = 0, slot_pos = 1;
+        for (std::int64_t i = 0; i < n_verts; ++i) {
+            const std::int64_t block = i >> kBlockShift;
+            std::uint8_t* rec = g.record(block);
+            if ((i & kBlockMask) == 0) {
+                store_u64(rec, 0, word_pos);
+                store_u64(rec, 8, slot_pos);
+            }
+            const std::uint64_t entries = up.get(i) + low.get(i);
+            const std::uint64_t row_words = words.get(i);
+            const std::uint64_t row_slots = slots.get(i);
+            const bool long_row = far_words.get(i) > 0 || entries > 127;
+            g.store_count(rec, static_cast<unsigned>(i & kBlockMask), 0, row_words);
+            g.store_count(rec, static_cast<unsigned>(i & kBlockMask), 1,
+                          entries | (long_row ? g.long_flag() : 0));
+            g.store_count(rec, static_cast<unsigned>(i & kBlockMask), 2, row_slots);
+            word_pos += row_words;
+            slot_pos += row_slots;
+        }
+
+        // Third pass, words. The larger-neighbour part of a row is written
+        // while its src is current; the smaller-neighbour part is appended in
+        // source order. Short rows put all entries first and all back-offsets
+        // after them; long rows interleave the back-offset with its entry.
+        low.reset();
+        words.reset();
+        for (std::int64_t i = 0; i < n_verts; ++i)
+            far_words.set(i, up.get(i) + 4 * far_src.get(i));
+        cur_src = -1;
+        Cursor cs;
+        std::uint64_t src_word = 0;
+        src_start = 0;
+        src_slot = 0;
+        for (std::int64_t e = 0; e < n_edges; ++e) {
+            const std::int64_t s = src[e];
+            const std::int64_t d = dst[e];
+            if (s != cur_src) {
+                cur_src = s;
+                cs = g.cursor(s);
+                src_word = 0;
+                src_start = prefix_at(s);
+                src_slot = 0;
+            }
+            const bool unit = weight_of(e) == 1.0;
+            const bool esc = d - s > kDeltaMax;
+            const std::uint64_t entry_words = esc ? 5 : 1;
+            g.write_entry(cs.word + src_word, d - s, unit);
+            src_word += entry_words;
+
+            std::uint64_t q = 0;
+            if (!unit) {
+                q = prefix_at(d) - (src_start + src_slot);
+                ++src_slot;
+            }
+
+            const Cursor cd = g.cursor(d);
+            if (g.row_is_long(d)) {
+                std::uint64_t pos = far_words.get(d);
+                g.write_entry(cd.word + pos, s - d, unit);
+                pos += entry_words;
+                if (!unit) pos += encode_back_offset(g.words_.data() + cd.word + pos, q);
+                far_words.set(d, pos);
+            } else {
+                const std::uint64_t entries = g.entry_count_raw(d);
+                const std::uint64_t pos = up.get(d) + low.get(d);
+                g.write_entry(cd.word + pos, s - d, unit);
+                low.inc(d);
+                // A short row has no escaped back-offset: one word each.
+                if (!unit)
+                    words.inc(d, encode_back_offset(
+                                     g.words_.data() + cd.word + entries + words.get(d), q));
+            }
+        }
+
+        // Fourth pass, weights: one double per non-unit edge, at the slot of
+        // its smaller end. The prefix scratch is no longer needed.
+        std::fill(g.weights_.begin(), g.weights_.end(), 0.0);
+        g.weights_[0] = 1.0;
+        cur_src = -1;
+        std::int64_t scanned = 0;
+        std::uint64_t wstart = 1;   // slot 0 holds 1.0
+        src_slot = 0;
+        for (std::int64_t e = 0; e < n_edges; ++e) {
+            const std::int64_t s = src[e];
+            if (s != cur_src) {
+                for (; scanned < s; ++scanned) wstart += slots.get(scanned);
+                cur_src = s;
+                src_slot = 0;
+            }
+            const double w = weight_of(e);
+            if (!(w == 1.0))
+                g.weights_[static_cast<std::size_t>(wstart + src_slot++)] = w;
+        }
+        return g;
+    }
+
+    template<class IdxT>
+    static MoleculeGraph from_sorted_edges_with_distances(
+        const IdxT* src, const IdxT* dst, const double* edge_dists,
+        double min_edge_length, std::int64_t n_edges, std::int64_t n_verts) {
+        static_assert(std::is_integral<IdxT>::value && std::is_signed<IdxT>::value,
+                      "IdxT must be a signed integer type");
+        check_edge_list<IdxT>(src, dst, edge_dists, n_edges, n_verts,
+                              "MoleculeGraph::from_sorted_edges");
+        auto weight_of = [edge_dists, min_edge_length](std::int64_t i) {
+            return edge_weight_from_length(edge_dists[i], min_edge_length);
+        };
+        return from_sorted_edges(src, dst, weight_of, n_edges, n_verts);
+    }
+
+    std::int64_t n_molecules() const { return n_; }
+    std::int64_t nnz() const { return nnz_; }
+    std::int64_t max_degree() const { return max_degree_; }
+    std::int64_t neighbor_count(std::int64_t i) const {
+        return static_cast<std::int64_t>(entry_count_raw(i));
+    }
+
+    Cursor cursor(std::int64_t i) const {
+        Cursor c;
+        const std::int64_t block = i >> kBlockShift;
+        const std::uint8_t* rec = record(block);
+        c.word = load_u64(rec, 0);
+        c.slot = load_u64(rec, 8);
+        const unsigned row = static_cast<unsigned>(i & kBlockMask);
+        if (wide_counts_) {
+            c.word += prefix_counts(rec + 16, row);
+            c.slot += prefix_counts(rec + 16 + 128, row);
+        } else {
+            c.word += prefix_bytes(rec + 16, row);
+            c.slot += prefix_bytes(rec + 48, row);
+        }
+        return c;
+    }
+
+    void advance(Cursor& c, std::int64_t i) const {
+        c.word += count_at(i, 0);
+        c.slot += count_at(i, 2);
+    }
+
+    template<class F>
+    void for_each_neighbor(std::int64_t i, const Cursor& c, F&& f) const {
+        const std::uint64_t raw = entry_count_raw(i);
+        if (row_is_long(i)) {
+            for_each_neighbor_slow(i, c, f);
+            return;
+        }
+        const unsigned n = static_cast<unsigned>(raw);
+        const std::uint16_t* p = words_.data() + c.word;
+        const std::uint16_t* const pq = p + n;
+        const double* const wall = weights_.data();
+        std::uint64_t slot = c.slot;
+        std::uint64_t q_index = 0;
+        for (unsigned k = 0; k < n; ++k) {
+            const std::int64_t v = static_cast<std::int16_t>(p[k]);
+            const std::int64_t d = v >> 1;
+            const std::uint64_t has_slot = (static_cast<std::uint64_t>(v) ^ 1u) & 1u;
+            const std::uint64_t lower = static_cast<std::uint64_t>(d >> 63);
+            const std::uint64_t q = pq[q_index];
+            const std::uint64_t idx =
+                (((c.slot - q) & lower) | (slot & ~lower)) & (0 - has_slot);
+            q_index += has_slot & lower;
+            slot += has_slot & ~lower;
+            f(i + d, wall[idx]);
+        }
+    }
+
+    template<class F>
+    void for_each_neighbor_id(std::int64_t i, const Cursor& c, F&& f) const {
+        if (row_is_long(i)) {
+            for_each_neighbor_id_slow(i, c, f);
+            return;
+        }
+        const unsigned n = static_cast<unsigned>(entry_count_raw(i));
+        const std::uint16_t* p = words_.data() + c.word;
+        for (unsigned k = 0; k < n; ++k) {
+            f(i + (static_cast<std::int16_t>(p[k]) >> 1));
+        }
+    }
+
+    /// The rows of the graph as a CSR list (tests). `IdxT` is the neighbour-ID
+    /// type of the list, the pipeline's molecule-ID type.
+    template<class IdxT>
+    AdjList<IdxT> to_adj_list() const {
+        static_assert(std::is_integral<IdxT>::value && std::is_signed<IdxT>::value,
+                      "IdxT must be a signed integer type");
+        AdjList<IdxT> out;
+        out.indptr.resize(static_cast<std::size_t>(n_ + 1));
+        out.indices.reserve(static_cast<std::size_t>(nnz()));
+        out.weights.reserve(static_cast<std::size_t>(nnz()));
+        Cursor c = n_ > 0 ? cursor(0) : Cursor{};
+        for (std::int64_t i = 0; i < n_; ++i) {
+            out.indptr[static_cast<std::size_t>(i)] = static_cast<std::int64_t>(out.indices.size());
+            for_each_neighbor(i, c, [&](std::int64_t nb, double w) {
+                out.indices.push_back(static_cast<IdxT>(nb));
+                out.weights.push_back(w);
+            });
+            advance(c, i);
+        }
+        out.indptr[static_cast<std::size_t>(n_)] = static_cast<std::int64_t>(out.indices.size());
+        return out;
+    }
+
+    std::size_t memory_bytes() const {
+        return records_.capacity() + words_.capacity() * sizeof(std::uint16_t) +
+               weights_.capacity() * sizeof(double);
+    }
+
+    /// True when the builder chose the 32-bit count record (tests and logs).
+    bool wide_counts() const { return wide_counts_; }
+
+    /// The graph of a compact form's arrays, which it takes without copying.
+    /// The counts and the record width are checked against the arrays' sizes.
+    static MoleculeGraph from_arrays(GraphArrays&& arrays) {
+        if (arrays.n <= 0 || arrays.nnz < 0 || arrays.max_degree < 0)
+            throw std::runtime_error("MoleculeGraph: bad graph arrays");
+        const std::int64_t blocks = (arrays.n + kBlockRows - 1) / kBlockRows;
+        const std::uint64_t record_size =
+            arrays.wide_counts ? static_cast<std::uint64_t>(kWideRecordSize)
+                               : static_cast<std::uint64_t>(kByteRecordSize);
+        const std::uint64_t expected_records = static_cast<std::uint64_t>(blocks) * record_size;
+        if (arrays.records.size() != expected_records || arrays.words.empty() ||
+            arrays.weights.empty()) {
+            throw std::runtime_error("MoleculeGraph: graph arrays of inconsistent sizes");
+        }
+        MoleculeGraph g;
+        g.n_ = arrays.n;
+        g.nnz_ = arrays.nnz;
+        g.max_degree_ = arrays.max_degree;
+        g.wide_counts_ = arrays.wide_counts;
+        g.records_ = std::move(arrays.records);
+        g.words_ = std::move(arrays.words);
+        g.weights_ = std::move(arrays.weights);
+        return g;
+    }
+
+    /// The compact form's arrays, moved out for a cache reader to fill again.
+    GraphArrays take_arrays() {
+        GraphArrays arrays;
+        arrays.n = n_;
+        arrays.nnz = nnz_;
+        arrays.max_degree = max_degree_;
+        arrays.wide_counts = wide_counts_;
+        arrays.records = std::move(records_);
+        arrays.words = std::move(words_);
+        arrays.weights = std::move(weights_);
+        *this = MoleculeGraph();
+        return arrays;
+    }
+
+    static constexpr std::int64_t kDeltaMax = 16383;
+    static constexpr std::int64_t kDeltaEsc = -16384;
+    static constexpr std::uint64_t kQEsc = 65535;
+    static constexpr std::int64_t kByteRecordSize = 64;
+    static constexpr std::int64_t kWideRecordSize = 208;
+    static constexpr std::uint64_t kLongFlag = 0x80;
+
+    /// Entry codec, exposed for the long-delta unit test. Writes 1 word for a
+    /// short delta or 5 for an escape and returns the number of words.
+    static std::size_t encode_entry(std::uint16_t* out, std::int64_t delta, bool unit) {
+        const bool esc = delta > kDeltaMax || delta < -kDeltaMax;
+        const std::int64_t field = esc ? kDeltaEsc : delta;
+        out[0] = static_cast<std::uint16_t>(
+            static_cast<std::int16_t>(field * 2 + (unit ? 1 : 0)));
+        if (!esc) return 1;
+        const std::uint64_t raw = static_cast<std::uint64_t>(delta);
+        for (int k = 0; k < 4; ++k)
+            out[1 + static_cast<std::size_t>(k)] = static_cast<std::uint16_t>(raw >> (16 * k));
+        return 5;
+    }
+
+    /// Reads one entry written by encode_entry(); returns the words consumed.
+    static std::size_t decode_entry(const std::uint16_t* in, std::int64_t& delta, bool& unit) {
+        const std::int16_t v = static_cast<std::int16_t>(in[0]);
+        delta = v >> 1;
+        unit = (v & 1) != 0;
+        if (delta != kDeltaEsc) return 1;
+        std::uint64_t raw = 0;
+        for (int k = 0; k < 4; ++k)
+            raw |= static_cast<std::uint64_t>(in[1 + static_cast<std::size_t>(k)]) << (16 * k);
+        std::memcpy(&delta, &raw, sizeof(delta));
+        return 5;
+    }
+
+    /// Back-offset codec: 1 word below the escape, 5 words (65535 and a
+    /// little-endian uint64) from 65535 on.
+    static std::size_t encode_back_offset(std::uint16_t* out, std::uint64_t q) {
+        out[0] = static_cast<std::uint16_t>(q < kQEsc ? q : kQEsc);
+        if (q < kQEsc) return 1;
+        for (int k = 0; k < 4; ++k)
+            out[1 + static_cast<std::size_t>(k)] =
+                static_cast<std::uint16_t>(q >> (16 * k));
+        return 5;
+    }
+
+    static std::size_t decode_back_offset(const std::uint16_t* in, std::uint64_t& q) {
+        q = in[0];
+        if (q != kQEsc) return 1;
+        q = 0;
+        for (int k = 0; k < 4; ++k)
+            q |= static_cast<std::uint64_t>(in[1 + static_cast<std::size_t>(k)]) << (16 * k);
+        return 5;
+    }
+
+    /// Sum of the first r (< 16) bytes at p, the byte counts before row r of
+    /// a block record: SSE2 where available, else the portable loop (MSVC
+    /// and arm64 builds). Both are public for the test that compares them.
+    static std::uint64_t prefix_bytes(const std::uint8_t* p, unsigned r) {
+#if defined(__SSE2__)
+        alignas(16) static const std::uint8_t mask[32] = {
+            255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+        const __m128i v = _mm_loadu_si128(reinterpret_cast<const __m128i*>(p));
+        const __m128i m = _mm_loadu_si128(reinterpret_cast<const __m128i*>(mask + 16 - r));
+        const __m128i sad = _mm_sad_epu8(_mm_and_si128(v, m), _mm_setzero_si128());
+        return static_cast<std::uint64_t>(_mm_cvtsi128_si64(sad)) +
+               static_cast<std::uint64_t>(_mm_cvtsi128_si64(_mm_srli_si128(sad, 8)));
+#else
+        return prefix_bytes_scalar(p, r);
+#endif
+    }
+
+    static std::uint64_t prefix_bytes_scalar(const std::uint8_t* p, unsigned r) {
+        std::uint64_t s = 0;
+        for (unsigned k = 0; k < r; ++k) s += p[k];
+        return s;
+    }
+
+private:
+    static constexpr int kBlockShift = 4;
+    static constexpr std::int64_t kBlockRows = 1 << kBlockShift;
+    static constexpr std::int64_t kBlockMask = kBlockRows - 1;
+
+    std::vector<std::uint8_t> records_;
+    std::vector<std::uint16_t> words_;
+    std::vector<double> weights_;
+    std::int64_t n_ = 0;
+    std::int64_t nnz_ = 0;
+    std::int64_t max_degree_ = 0;
+    bool wide_counts_ = false;
+
+    static void store_u64(std::uint8_t* p, std::size_t off, std::uint64_t v) {
+        std::memcpy(p + off, &v, sizeof(v));
+    }
+    static std::uint64_t load_u64(const std::uint8_t* p, std::size_t off) {
+        std::uint64_t v = 0;
+        std::memcpy(&v, p + off, sizeof(v));
+        return v;
+    }
+    std::size_t record_size() const { return wide_counts_ ? kWideRecordSize : kByteRecordSize; }
+    std::uint8_t* record(std::int64_t block) {
+        return records_.data() + static_cast<std::size_t>(block) * record_size();
+    }
+    const std::uint8_t* record(std::int64_t block) const {
+        return records_.data() + static_cast<std::size_t>(block) * record_size();
+    }
+
+    static std::uint64_t prefix_counts(const std::uint8_t* p, unsigned r) {
+        std::uint64_t s = 0;
+        for (unsigned k = 0; k < kBlockRows; ++k) {
+            if (k < r) {
+                std::uint32_t v = 0;
+                std::memcpy(&v, p + 4 * k, sizeof(v));
+                s += v;
+            }
+        }
+        return s;
+    }
+
+    std::uint64_t load_count(const std::uint8_t* rec, unsigned row, int which) const {
+        if (wide_counts_) {
+            const std::size_t off = 16 + static_cast<std::size_t>(which) * 64 +
+                                    4 * static_cast<std::size_t>(row);
+            std::uint32_t v = 0;
+            std::memcpy(&v, rec + off, sizeof(v));
+            return v;
+        }
+        return rec[16 + static_cast<std::size_t>(which) * 16 + row];
+    }
+    void store_count(std::uint8_t* rec, unsigned row, int which, std::uint64_t v) const {
+        if (wide_counts_) {
+            const std::size_t off = 16 + static_cast<std::size_t>(which) * 64 +
+                                    4 * static_cast<std::size_t>(row);
+            const std::uint32_t v32 = static_cast<std::uint32_t>(v);
+            std::memcpy(rec + off, &v32, sizeof(v32));
+        } else {
+            rec[16 + static_cast<std::size_t>(which) * 16 + row] = static_cast<std::uint8_t>(v);
+        }
+    }
+    std::uint64_t count_at(std::int64_t i, int which) const {
+        return load_count(record(i >> kBlockShift), static_cast<unsigned>(i & kBlockMask), which);
+    }
+    std::uint64_t entry_count_raw(std::int64_t i) const {
+        const std::uint64_t raw = count_at(i, 1);
+        return wide_counts_ ? (raw & ~static_cast<std::uint64_t>(0x80000000u)) : (raw & 0x7fu);
+    }
+    bool row_is_long(std::int64_t i) const {
+        const std::uint64_t raw = count_at(i, 1);
+        return wide_counts_ ? (raw & 0x80000000u) != 0 : (raw & 0x80u) != 0;
+    }
+    std::uint64_t long_flag() const { return wide_counts_ ? 0x80000000u : kLongFlag; }
+
+    void write_entry(std::uint64_t word_pos, std::int64_t delta, bool unit) {
+        encode_entry(words_.data() + word_pos, delta, unit);
+    }
+
+    template<class F>
+#if defined(__GNUC__)
+    __attribute__((noinline))
+#endif
+    void for_each_neighbor_slow(std::int64_t i, const Cursor& c, F&& f) const {
+        const std::uint16_t* p = words_.data() + c.word;
+        const std::uint16_t* const end = p + count_at(i, 0);
+        std::uint64_t slot = c.slot;
+        while (p < end) {
+            std::int64_t d = 0;
+            bool unit = false;
+            p += decode_entry(p, d, unit);
+            double w = 1.0;
+            if (!unit) {
+                if (d < 0) {
+                    std::uint64_t q = 0;
+                    p += decode_back_offset(p, q);
+                    w = weights_[static_cast<std::size_t>(c.slot - q)];
+                } else {
+                    w = weights_[static_cast<std::size_t>(slot++)];
+                }
+            }
+            f(i + d, w);
+        }
+    }
+
+    template<class F>
+#if defined(__GNUC__)
+    __attribute__((noinline))
+#endif
+    void for_each_neighbor_id_slow(std::int64_t i, const Cursor& c, F&& f) const {
+        const std::uint16_t* p = words_.data() + c.word;
+        const std::uint16_t* const end = p + count_at(i, 0);
+        while (p < end) {
+            std::int64_t d = 0;
+            bool unit = false;
+            p += decode_entry(p, d, unit);
+            if (d < 0 && !unit) {
+                std::uint64_t q = 0;
+                p += decode_back_offset(p, q);
+            }
+            f(i + d);
+        }
+    }
+};
+
+} // namespace baysor
+
+#undef BAYSOR_EXPECT

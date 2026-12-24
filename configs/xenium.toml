@@ -9,7 +9,6 @@ gene = "feature_name"
 qv = "qv"
 min_molecules_per_gene = 10
 exclude_genes = "NegControl*,BLANK_*,antisense_*,UnassignedCodeword*,DeprecatedCodeword*,Intergenic_Region*"
-min_molecules_per_cell = 50
 
 [prior]
 unassigned_label = "UNASSIGNED"

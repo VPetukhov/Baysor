@@ -13,8 +13,8 @@ default `latest` docs version).
    release workflow fails if either differs from the tag):
    - `CMakeLists.txt`: `project(baysor VERSION X.Y.Z LANGUAGES C CXX)`
    - `vcpkg.json`: `"version-string": "X.Y.Z"`
-2. In `CHANGELOG.md`, rename `## Unreleased` to
-   `## [cpp-X.Y.Z] — YYYY-MM-DD`. Start a new `## Unreleased` section above it
+2. In `CHANGELOG.md`, rename `## [Unreleased]` to
+   `## [cpp-X.Y.Z] — YYYY-MM-DD`. Start a new `## [Unreleased]` section above it
    in the next commit that changes behaviour.
 3. Check the tag you are going to use:
 
@@ -22,9 +22,18 @@ default `latest` docs version).
    packaging/release_version.sh cpp-X.Y.Z    # prints X.Y.Z or explains the mismatch
    ```
 
-4. Optionally build and test the Linux binary locally (see
+4. Replace the previous release's tag and version in the download and config
+   links of `README.md` and `docs/` (install commands, archive names, Docker
+   tags, `cpp-<tag>` links and `configs/` links):
+
+   ```bash
+   grep -rln -E 'cpp-0\.9\.0|0\.9\.0' README.md docs \
+       | xargs sed -i -E 's/cpp-0\.9\.0/cpp-X.Y.Z/g; s/0\.9\.0/X.Y.Z/g'
+   ```
+
+5. Optionally build and test the Linux binary locally (see
    [Reproducing the Linux build](#reproducing-the-linux-build)).
-5. Commit, merge into the release branch (`cpp`) and push.
+6. Commit, merge into the release branch (`cpp`) and push.
 
 ## 2. Tag and publish
 
@@ -252,7 +261,7 @@ compiled for the architecture baseline (the triplets in
 `packaging/vcpkg-triplets/` set `-march=x86-64 -mtune=generic` for Linux and
 build Arrow with `ARROW_SIMD_LEVEL=NONE`); faster code paths in Arrow, zstd,
 OpenSSL, libjpeg-turbo and GMP (built with `--enable-fat`) are selected at run
-time from the CPU's capabilities. CUDA is off in release builds.
+time from the CPU's capabilities.
 
 To change a platform's floor, keep these in sync: the Dockerfile base image
 and `GLIBC_FLOOR` in `check_binary.py` (Linux); `MACOS_DEPLOYMENT_TARGET` in

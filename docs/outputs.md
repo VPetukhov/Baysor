@@ -21,27 +21,40 @@ baysor run -m 30 -s 8 --output-style parquet -o out molecules.csv
 | Provenance record | `run_info.json` | `run_info.json` |
 | [Gene filter](inputs.md#built-in-gene-filter) (when it hides genes) | `gene_filter.tsv` | `gene_filter.tsv` |
 | Log | `segmentation_log.log` | `run.log` |
+| [Tissue sections](resources.md#tissue-sections): map and table | `sections.png`, `sections.json` | `sections.png`, `sections.json` |
 
-While a run is in progress, the directory also holds the run's checkpoint in
-`checkpoint/` (removed after a successful run, see
-[Checkpoints and resume](checkpoints.md)), and files being written carry a
+While a run is in progress, the directory also holds the run's chunk scratch
+in `chunks/` (removed after a successful run unless `--keep-scratch`, see
+[Resume and scratch](resume.md)), and files being written carry a
 `.tmp` suffix until they are complete. Of the molecule table, cell statistics
 and count matrix, the count matrix is written last.
 
+When the dataset has several disconnected tissue sections, every section goes
+through the chunk store and the run writes one set of outputs directly: the
+molecule table, cell statistics, polygons, count matrices and report carry a
+`section` column or per-section numbering, cells are renumbered to be unique
+over the dataset, and `cluster` / `ncv_color` are per section. There are no
+per-section `sections/<id>/` directories or logs; scratch space of about the
+input size is used while the run is in progress (see
+[Split runs](resources.md#split-runs) and
+[the formats](output_files.md#split-runs)).
+
 For 3D data, joined polygons pool each cell's molecules across the z-stack.
+Polygons of different cells do not overlap: the default `[plotting]
+polygon_style = "compact"` and `"strict"` both draw one partition of the
+slice (see [how the polygons are drawn](output_files.md#how-the-polygons-are-drawn)).
 In molecule tables, cell `0` means noise / unassigned; other cells are named
 `cell_1`, `cell_2`, etc. Cell statistics include a `qc_flags` column that
 names likely fragments (`fragment_*`) and merged or admixed cells
 (`merged_prior`, `admixed`) — see [QC flags](output_files.md#qc-flags). See
 [Output file formats](output_files.md) for columns and storage layouts.
 
-Add `-p` / `--plot` for two self-contained, offline browser reports in either
-style (see [HTML reports](reports.md)):
-
-- `dataset_report.html` — the whole dataset: pan/zoom NCV overview, insets
-  with cell outlines and optional stain images, artifact views, gene maps
-- `segmentation_report.html` — segmentation QC: summary with warnings, spatial
-  QC maps, gallery of worst and random spots, distributions, convergence
+Add `-p` / `--plot` for one self-contained, offline **`report.html`** in either
+style (see [HTML report](reports.md)). Its tabs are **Segmentation Statistics**
+(distributions, convergence, artifacts), **Dataset Report** (overview with
+stain/outline insets, molecule clusters, genes/maps and NCV manifold), and
+**QC maps** (no insets). A merged Summary above the tabs is folded by default;
+all other sections are foldable and initially open.
 
 ## Expected counts
 
@@ -79,11 +92,10 @@ Turn it off with `--no-expected-counts` or `[segmentation] expected_counts = fal
 It needs 36 bytes of memory per molecule during segmentation.
 
 A run resumed with `--resume` writes the same expected counts as an
-uninterrupted run: the checkpoint after the segmentation stores the matrix,
-and a run resumed from a checkpoint during the iterations sums the posterior
-again (checkpoints are never written inside the window). The option is part of
-the [resume check](checkpoints.md#resume): a checkpoint written with
-`--no-expected-counts` is resumed only with it, and the reverse.
+uninterrupted run: the chunk scratch stores the segmentation result and the
+expected-count entries, and a resumed run reuses the finished chunks. The
+option is part of the [resume check](resume.md#resume): a scratch written
+with `--no-expected-counts` is resumed only with it, and the reverse.
 
 Scanpy, from the Loom file (`h5py` + AnnData; `sc.read_loom` also works
 when `loompy` is installed and puts the layer into `adata.layers`):
@@ -137,8 +149,9 @@ estimates get fallback rectangles.
 ## Parquet output
 
 Use Parquet / GeoParquet tables and the 10x-style HDF5 matrix for downstream
-Python, R or DuckDB analysis. Transcript IDs are not included in this bundle;
-use legacy output for Xenium Ranger.
+Python, R or DuckDB analysis. The molecule table keeps the transcript IDs when
+the input has them, as the legacy table does; use legacy output for Xenium
+Ranger.
 
 `--polygon-format` and `--count-matrix-format` are legacy-only and ignored for
 Parquet output.

@@ -55,7 +55,7 @@ public:
         return static_cast<double>(next_uint64() >> 11) * 0x1.0p-53;
     }
 
-    /// Raw generator state, for checkpoints.
+    /// Raw generator state.
     std::array<std::uint64_t, 4> state() const {
         return {state_[0], state_[1], state_[2], state_[3]};
     }

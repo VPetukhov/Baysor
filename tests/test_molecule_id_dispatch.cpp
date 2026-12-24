@@ -1,0 +1,412 @@
+// The molecule-ID type dispatch: 32-bit IDs up to 2^31 - 1 molecules, 64-bit
+// above or with BAYSOR_FORCE_WIDE_INDICES=1 (see molecule_index.h).
+//
+// The wide instantiation is always compared against the narrow one on small
+// data, so the 64-bit path is tested without a >2^31-molecule input. The
+// arithmetic tests cover the sizes above 2^31 without allocating them.
+
+#include <gtest/gtest.h>
+
+#include "baysor/data_loading/data.h"
+#include "baysor/processing/bmm_algorithm/bmm_algorithm.h"
+#include "baysor/processing/bmm_algorithm/segmentation_stage.h"
+#include "baysor/processing/data_processing/initialization.h"
+#include "baysor/processing/data_processing/neighborhood_composition.h"
+#include "baysor/processing/data_processing/triangulation.h"
+#include "baysor/processing/models/adj_list.h"
+#include "baysor/processing/models/bmm_data.h"
+#include "baysor/processing/models/bmm_workspace.h"
+#include "baysor/processing/models/expected_counts.h"
+#include "baysor/processing/models/molecule_index.h"
+#include "baysor/processing/utils/utils.h"
+#include "baysor/processing/color_utils.h"
+#include "baysor/reporting/output.h"
+
+#include "test_cov_helpers.h"
+#include "test_h5_helpers.h"
+
+#include <Eigen/Dense>
+#include <hdf5.h>
+
+#include <algorithm>
+#include <cstdlib>
+#include <type_traits>
+#include <limits>
+#include <string>
+#include <vector>
+
+namespace {
+
+using baysor::NarrowMoleculeIndex;
+using baysor::TypeTag;
+using baysor::WideMoleculeIndex;
+
+/// The same count matrix with sparse index width SI (copies entries, order and
+/// values) — test oracle for the narrow/wide writers.
+template<class SI>
+Eigen::SparseMatrix<float, Eigen::RowMajor, SI> as_count_matrix(
+    const baysor::AnyCountMatrix& m) {
+    const auto copy_from = [](const auto& src) {
+        Eigen::SparseMatrix<float, Eigen::RowMajor, SI> dst(src.rows(), src.cols());
+        dst.resizeNonZeros(static_cast<SI>(src.nonZeros()));
+        std::copy(src.outerIndexPtr(), src.outerIndexPtr() + src.outerSize() + 1,
+                  dst.outerIndexPtr());
+        std::copy(src.innerIndexPtr(), src.innerIndexPtr() + src.nonZeros(),
+                  dst.innerIndexPtr());
+        std::copy(src.valuePtr(), src.valuePtr() + src.nonZeros(), dst.valuePtr());
+        dst.makeCompressed();
+        return dst;
+    };
+    return std::visit(copy_from, m);
+}
+
+// A 20x20 jittered grid: enough points for a non-trivial Delaunay graph.
+Eigen::MatrixXd grid_points(int side) {
+    Eigen::MatrixXd pts(2, side * side);
+    for (int y = 0; y < side; ++y) {
+        for (int x = 0; x < side; ++x) {
+            const int i = y * side + x;
+            pts(0, i) = x + 0.1 * ((i * 37) % 7) / 7.0;
+            pts(1, i) = y + 0.1 * ((i * 53) % 5) / 5.0;
+        }
+    }
+    return pts;
+}
+
+/// Minimal BmmData with two well separated blobs and a path graph, the same
+/// fixture shape as the other BMM tests.
+template<class IdxT>
+baysor::BmmData<2, IdxT> make_blob_data() {
+    baysor::BmmData<2, IdxT> data;
+    constexpr int n = 12;
+    data.position_data.resize(2, n);
+    data.composition_data.assign(n, 0);
+    data.confidence.assign(n, 1.0);
+
+    std::vector<IdxT> src, dst;
+    std::vector<double> wt;
+    for (int i = 0; i < n; ++i) {
+        const double blob = (i < n / 2) ? 0.0 : 5.0;
+        data.position_data(0, i) = blob + 0.1 * (i % (n / 2));
+        data.position_data(1, i) = 0.05 * (i % 3);
+        data.composition_data[static_cast<std::size_t>(i)] = (i % 2);
+        if (i + 1 < n) {
+            src.push_back(static_cast<IdxT>(i));
+            dst.push_back(static_cast<IdxT>(i + 1));
+            wt.push_back(1.0);
+        }
+        if (i + 2 < n) {
+            src.push_back(static_cast<IdxT>(i));
+            dst.push_back(static_cast<IdxT>(i + 2));
+            wt.push_back(0.5);
+        }
+    }
+    data.adj_list = baysor_test::as_graph(baysor::AdjList<IdxT>::from_edge_list(
+        src.data(), dst.data(), wt.data(), static_cast<std::int64_t>(src.size()), n));
+    data.assignment.assign(n, 1);
+    data.noise_position_density = 1e-6;
+    data.noise_density = 1e-6;
+    data.prior_seg_confidence = 0.5;
+
+    baysor::ShapePrior<2> prior;
+    prior.std_values << 0.5, 0.5;
+    prior.std_value_stds << 0.1, 0.1;
+    prior.n_samples = 3;
+    const Eigen::Vector2d center(2.0, 0.1);
+    baysor::MvNormal<2> pos(center, Eigen::Matrix2d::Identity() * 0.25);
+    baysor::CategoricalSmoothed comp(2);
+    data.components.emplace_back(pos, comp, prior, 1);
+    return data;
+}
+
+} // namespace
+
+// ============================================================================
+// Dispatch threshold and hidden switch
+// ============================================================================
+
+TEST(MoleculeIdDispatch, ThresholdIsInt32Max) {
+    baysor_test::ScopedEnv guard("BAYSOR_FORCE_WIDE_INDICES", nullptr);
+    EXPECT_FALSE(baysor::use_wide_molecule_ids(0));
+    EXPECT_FALSE(baysor::use_wide_molecule_ids(1000));
+    EXPECT_FALSE(baysor::use_wide_molecule_ids(baysor::kMaxNarrowMolecules));
+    // The largest narrow ID (n - 1) must fit int32.
+    EXPECT_EQ(baysor::kMaxNarrowMolecules,
+              static_cast<std::int64_t>(std::numeric_limits<NarrowMoleculeIndex>::max()));
+    EXPECT_EQ(baysor::kMaxNarrowMolecules, 2147483647LL);
+    // One past it, and the Atera CRC slide, are wide.
+    EXPECT_TRUE(baysor::use_wide_molecule_ids(baysor::kMaxNarrowMolecules + 1));
+    EXPECT_TRUE(baysor::use_wide_molecule_ids(3220000000LL));
+}
+
+TEST(MoleculeIdDispatch, ForceSwitchSelectsWide) {
+    {
+        baysor_test::ScopedEnv guard("BAYSOR_FORCE_WIDE_INDICES", "1");
+        EXPECT_TRUE(baysor::force_wide_indices());
+        EXPECT_TRUE(baysor::use_wide_molecule_ids(0));
+        EXPECT_TRUE(baysor::use_wide_molecule_ids(1000));
+    }
+    {
+        baysor_test::ScopedEnv guard("BAYSOR_FORCE_WIDE_INDICES", "0");
+        EXPECT_FALSE(baysor::force_wide_indices());
+        EXPECT_FALSE(baysor::use_wide_molecule_ids(1000));
+    }
+    {
+        baysor_test::ScopedEnv guard("BAYSOR_FORCE_WIDE_INDICES", nullptr);
+        EXPECT_FALSE(baysor::force_wide_indices());
+    }
+}
+
+// ============================================================================
+// Whole pipeline: identical segmentation with 64-bit molecule IDs
+// ============================================================================
+
+TEST(MoleculeIdDispatch, BmmMatchesNarrow) {
+    // The per-chunk streams make the loop independent of the thread count,
+    // including at one thread.
+    baysor_test::PoolSizeGuard pool(1);
+    auto narrow = make_blob_data<NarrowMoleculeIndex>();
+    auto wide = make_blob_data<WideMoleculeIndex>();
+
+    // Split into two cells first, then run the same loop on both.
+    baysor::expect_dirichlet_spatial<2, NarrowMoleculeIndex>(narrow, true, 1);
+    baysor::expect_dirichlet_spatial<2, WideMoleculeIndex>(wide, true, 1);
+    EXPECT_EQ(narrow.assignment, wide.assignment);
+
+    baysor::BmmOptions opts;
+    opts.n_iters = 6;
+    opts.assignment_history_depth = 3;
+    opts.verbose = false;
+    const auto narrow_summary = baysor::bmm(narrow, opts);
+    const auto wide_summary = baysor::bmm(wide, opts);
+
+    EXPECT_EQ(narrow.assignment, wide.assignment);
+    EXPECT_EQ(narrow.assignment_confidence, wide.assignment_confidence);
+    EXPECT_EQ(narrow.n_components(), wide.n_components());
+    // Everything bmm() derives from the vote window (released by now).
+    EXPECT_EQ(narrow_summary.cell_lifespan, wide_summary.cell_lifespan);
+    EXPECT_EQ(narrow_summary.stability.history_window, wide_summary.stability.history_window);
+    EXPECT_EQ(narrow_summary.stability.change_iters, wide_summary.stability.change_iters);
+    EXPECT_EQ(narrow_summary.stability.drift_iters, wide_summary.stability.drift_iters);
+    EXPECT_EQ(narrow_summary.stability.n_cells_end, wide_summary.stability.n_cells_end);
+    // NaN when the window is too short to estimate them: NaN equals NaN here.
+    EXPECT_EQ(narrow_summary.stability.change_frac == wide_summary.stability.change_frac,
+              !std::isnan(narrow_summary.stability.change_frac))
+        << narrow_summary.stability.change_frac << " vs " << wide_summary.stability.change_frac;
+    EXPECT_EQ(narrow_summary.stability.cell_drift == wide_summary.stability.cell_drift,
+              !std::isnan(narrow_summary.stability.cell_drift))
+        << narrow_summary.stability.cell_drift << " vs " << wide_summary.stability.cell_drift;
+    EXPECT_EQ(narrow.change_frac_trace, wide.change_frac_trace);
+    EXPECT_EQ(narrow.components[0].guid, wide.components[0].guid);
+
+    const auto narrow_result = baysor::make_segmentation_result(narrow, narrow_summary.cell_lifespan);
+    const auto wide_result = baysor::make_segmentation_result(wide, wide_summary.cell_lifespan);
+    EXPECT_EQ(narrow_result.assignment, wide_result.assignment);
+    EXPECT_EQ(narrow_result.n_cells, wide_result.n_cells);
+    EXPECT_EQ(narrow_result.cell_lifespan, wide_result.cell_lifespan);
+}
+
+// The per-cell grouping and the per-molecule scratch of the loop store
+// molecule IDs: their element type must follow the molecule-ID type.
+static_assert(sizeof(decltype(baysor::IdsByComponent<NarrowMoleculeIndex>::ids)::value_type) == 4,
+              "narrow grouping must stay 32-bit");
+static_assert(sizeof(decltype(baysor::IdsByComponent<WideMoleculeIndex>::ids)::value_type) == 8,
+              "wide grouping must be 64-bit");
+static_assert(std::is_same_v<decltype(baysor::BmmData<2, NarrowMoleculeIndex>::assignment_history),
+                             decltype(baysor::BmmData<2, WideMoleculeIndex>::assignment_history)>,
+              "the assignment history (vote table) stores no molecule IDs");
+
+// ============================================================================
+// Size arithmetic above 2^31 (nothing is allocated)
+// ============================================================================
+
+
+static_assert(std::is_same<baysor::CountMatrix::StorageIndex, std::int64_t>::value,
+              "the count matrix must use 64-bit sparse indices");
+
+
+// ============================================================================
+// Counting sort with narrow histograms (relative write positions)
+// ============================================================================
+
+TEST(MoleculeIdDispatch, RelativeCountingSortFitsNarrowHistogram) {
+    // 40 blocks x 3 groups, 1000 elements per block: 40000 elements in total
+    // (above INT16_MAX) while every group stays far below it. The absolute
+    // write positions do not fit an int16 histogram; the relative positions of
+    // counting_sort_positions do, which is what lets the BMM loop keep its
+    // per-block histogram 32-bit at whole-slide scale (and int64 in the dense
+    // prior-segmentation pass without a second buffer).
+    constexpr int n_blocks = 40;
+    constexpr int n_groups = 3;
+    constexpr int per_block = 1000;
+
+    // Elements per block and their groups; the element id encodes the block.
+    std::vector<std::vector<int>> elems(n_blocks);
+    std::vector<std::vector<int>> group_of(n_blocks);
+    for (int blk = 0; blk < n_blocks; ++blk) {
+        for (int k = 0; k < per_block; ++k) {
+            elems[blk].push_back(blk * per_block + k);
+            group_of[blk].push_back((blk + k) % n_groups);
+        }
+    }
+
+    // Reference: per group, the elements of blocks in index order, then of the
+    // block in insertion order (a stable counting sort).
+    std::vector<std::vector<int>> reference(n_groups);
+    for (int blk = 0; blk < n_blocks; ++blk) {
+        for (int k = 0; k < per_block; ++k) {
+            reference[group_of[blk][k]].push_back(elems[blk][k]);
+        }
+    }
+
+    // Runs the production offset computation and the scatter convention
+    // `out[offsets[c] + hist[blk * n_groups + c]++] = element` with hist type H.
+    auto sort_with = [&](auto hist_type_tag) {
+        using H = typename decltype(hist_type_tag)::type;
+        std::vector<H> hist(static_cast<std::size_t>(n_blocks) * n_groups, H{0});
+        for (int blk = 0; blk < n_blocks; ++blk) {
+            for (int k = 0; k < per_block; ++k) {
+                hist[static_cast<std::size_t>(blk) * n_groups + group_of[blk][k]]++;
+            }
+        }
+        std::vector<std::int64_t> offsets(n_groups + 1);
+        baysor::counting_sort_positions<H>(hist.data(), n_blocks, n_groups, 0, n_groups, offsets.data() + 1);
+        for (int c = 0; c < n_groups; ++c) offsets[c + 1] += offsets[c];
+        std::vector<int> out(static_cast<std::size_t>(offsets[n_groups]), -1);
+        for (int blk = 0; blk < n_blocks; ++blk) {
+            for (int k = 0; k < per_block; ++k) {
+                const int c = group_of[blk][k];
+                const std::size_t pos = static_cast<std::size_t>(
+                    offsets[c] + hist[static_cast<std::size_t>(blk) * n_groups + c]++);
+                out[pos] = elems[blk][k];
+            }
+        }
+        return out;
+    };
+
+    const std::vector<int> narrow =
+        sort_with(baysor::TypeTag<std::int16_t>{});
+    const std::vector<int> wide =
+        sort_with(baysor::TypeTag<std::int64_t>{});
+    ASSERT_EQ(narrow.size(), static_cast<std::size_t>(n_blocks * per_block));
+    ASSERT_EQ(wide.size(), narrow.size());
+
+    std::vector<int> flat_reference;
+    for (const auto& g : reference) flat_reference.insert(flat_reference.end(), g.begin(), g.end());
+    EXPECT_EQ(wide, flat_reference);
+    EXPECT_EQ(narrow, flat_reference);   // int16 histogram gives the same order
+}
+
+// ============================================================================
+// Count-matrix writers and the NCV path: both index widths agree
+// ============================================================================
+
+TEST(MoleculeIdDispatch, Int64CountMatrixWritersMatchInt32) {
+    baysor_test::TempDir dir("count_matrix_widths");
+    const std::vector<std::string> genes = {"G1", "G2", "G3"};
+    const std::vector<std::string> cells = {"cell_1", "cell_2"};
+
+    auto fill = [&](auto si_tag) {
+        using SI = typename decltype(si_tag)::type;
+        Eigen::SparseMatrix<float, Eigen::RowMajor, SI> m(2, 3);
+        m.insert(0, 0) = 2.0f;
+        m.insert(0, 2) = 5.0f;
+        m.insert(1, 1) = 7.0f;
+        m.makeCompressed();
+        return m;
+    };
+    const auto m32 = fill(TypeTag<std::int32_t>{});
+    const auto m64 = fill(TypeTag<std::int64_t>{});
+
+    // Loom (+ an expected layer), 10x HDF5 and TSV: same values, same order.
+    const std::string loom32 = dir.file("a.loom"), loom64 = dir.file("b.loom");
+    {
+        baysor_test::MatrixCountRows<decltype(m32)> rows32(m32), expected32(m32);
+        baysor_test::MatrixCountRows<decltype(m64)> rows64(m64), expected64(m64);
+        baysor::LoomLayerRows layers32{{"expected", &expected32}};
+        baysor::LoomLayerRows layers64{{"expected", &expected64}};
+        baysor::save_matrix_rows_to_loom(rows32, layers32, m32.rows(),
+                                         static_cast<int>(m32.cols()), genes, cells, loom32);
+        baysor::save_matrix_rows_to_loom(rows64, layers64, m64.rows(),
+                                         static_cast<int>(m64.cols()), genes, cells, loom64);
+    }
+    auto read_floats = [](const std::string& p, const char* name) {
+        const auto f = baysor_test::h5_open(p);
+        EXPECT_GE(f.id, 0) << p;
+        return baysor_test::h5_numbers<float>(f, name);
+    };
+    EXPECT_EQ(read_floats(loom32, "/matrix"), read_floats(loom64, "/matrix"));
+    EXPECT_EQ(read_floats(loom32, "/layers/expected"), read_floats(loom64, "/layers/expected"));
+    EXPECT_FALSE(read_floats(loom64, "/matrix").empty());
+
+    const std::string h5_32 = dir.file("a.h5"), h5_64 = dir.file("b.h5");
+    {
+        baysor_test::MatrixCountRows<decltype(m32)> rows32(m32);
+        baysor_test::MatrixCountRows<decltype(m64)> rows64(m64);
+        baysor::save_matrix_rows_to_10x_h5(rows32, m32.nonZeros(), m32.rows(),
+                                           static_cast<int>(m32.cols()), genes, cells, h5_32,
+                                           /*integer_values=*/false);
+        baysor::save_matrix_rows_to_10x_h5(rows64, m64.nonZeros(), m64.rows(),
+                                           static_cast<int>(m64.cols()), genes, cells, h5_64,
+                                           /*integer_values=*/false);
+    }
+    EXPECT_EQ(read_floats(h5_32, "/matrix/data"), read_floats(h5_64, "/matrix/data"));
+
+    const std::string tsv32 = dir.file("a.tsv"), tsv64 = dir.file("b.tsv");
+    {
+        baysor_test::MatrixCountRows<decltype(m32)> rows32(m32);
+        baysor_test::MatrixCountRows<decltype(m64)> rows64(m64);
+        baysor::save_matrix_rows_to_tsv(rows32, m32.rows(), static_cast<int>(m32.cols()),
+                                        genes, cells, tsv32);
+        baysor::save_matrix_rows_to_tsv(rows64, m64.rows(), static_cast<int>(m64.cols()),
+                                        genes, cells, tsv64);
+    }
+    EXPECT_EQ(baysor_test::read_text_file(tsv32), baysor_test::read_text_file(tsv64));
+
+    // as_count_matrix: promoting the narrow matrix keeps every entry.
+    baysor::AnyCountMatrix any = m32;
+    const auto promoted = as_count_matrix<std::int64_t>(any);
+    ASSERT_EQ(promoted.nonZeros(), m32.nonZeros());
+    for (int r = 0; r < m32.rows(); ++r) {
+        for (int c = 0; c < m32.cols(); ++c) {
+            EXPECT_EQ(promoted.coeff(r, c), m32.coeff(r, c)) << r << "," << c;
+        }
+    }
+}
+
+TEST(MoleculeIdDispatch, WideNcvMatchesNarrow) {
+    // The NCV colour step is part of every default run. Its forced-wide
+    // instantiation must give the same neighbours and colours.
+    const Eigen::MatrixXd pts = grid_points(12);
+    const std::vector<int> genes = [] {
+        std::vector<int> g(144);
+        for (int i = 0; i < 144; ++i) g[static_cast<std::size_t>(i)] = (i % 5) + 1;
+        return g;
+    }();
+    const auto narrow_cm = baysor::neighborhood_count_matrix_subset<NarrowMoleculeIndex>(
+        pts, genes, std::vector<std::int64_t>{0, 5, 130}, 6, 5);
+    const auto narrow_floor = baysor::sampled_distance_floor<NarrowMoleculeIndex>(pts);
+    const auto narrow_vecs = baysor::project_neighborhood_vectors<NarrowMoleculeIndex>(
+        pts, genes, 6, Eigen::MatrixXf::Constant(3, 5, 0.5f), 5, nullptr, narrow_floor);
+
+    const auto wide_cm = baysor::neighborhood_count_matrix_subset<WideMoleculeIndex>(
+        pts, genes, std::vector<std::int64_t>{0, 5, 130}, 6, 5);
+    const auto wide_floor = baysor::sampled_distance_floor<WideMoleculeIndex>(pts);
+    const auto wide_vecs = baysor::project_neighborhood_vectors<WideMoleculeIndex>(
+        pts, genes, 6, Eigen::MatrixXf::Constant(3, 5, 0.5f), 5, nullptr, wide_floor);
+
+    ASSERT_EQ(narrow_cm.rows(), wide_cm.rows());
+    ASSERT_EQ(narrow_cm.cols(), wide_cm.cols());
+    for (int c = 0; c < narrow_cm.cols(); ++c) {
+        for (int r = 0; r < narrow_cm.rows(); ++r) {
+            EXPECT_EQ(narrow_cm.coeff(r, c), wide_cm.coeff(r, c)) << r << "," << c;
+        }
+    }
+    EXPECT_EQ(narrow_floor, wide_floor);
+    ASSERT_EQ(narrow_vecs.rows(), wide_vecs.rows());
+    ASSERT_EQ(narrow_vecs.cols(), wide_vecs.cols());
+    for (int i = 0; i < narrow_vecs.size(); ++i) {
+        EXPECT_EQ(narrow_vecs.data()[i], wide_vecs.data()[i]) << i;
+    }
+}
+

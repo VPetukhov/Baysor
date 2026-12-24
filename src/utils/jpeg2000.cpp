@@ -1,11 +1,12 @@
 #include "baysor/utils/jpeg2000.h"
 
+#include "baysor/utils/general.h"
+
 #include <openjpeg.h>
 #include <tiffio.h>
 
 #include <algorithm>
 #include <cstring>
-#include <limits>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -57,10 +58,8 @@ void decode_jpeg2000(const std::vector<uint8_t>& encoded, std::vector<uint8_t>& 
         (sample_format != SAMPLEFORMAT_UINT && sample_format != SAMPLEFORMAT_INT)) {
         fail("unsupported TIFF sample layout");
     }
-    const size_t stride = static_cast<size_t>(width) * samples * (bits / 8);
-    if (stride / width / samples != bits / 8 || height > std::numeric_limits<size_t>::max() / stride) {
-        fail("tile size overflow");
-    }
+    const std::size_t stride =
+        checked_mul(checked_mul(width, samples, "JPEG 2000 tile"), bits / 8, "JPEG 2000 tile");
     Input input{&encoded};
     std::unique_ptr<opj_stream_t, decltype(&opj_stream_destroy)> stream(
         opj_stream_create(65536, OPJ_TRUE), opj_stream_destroy);
@@ -98,7 +97,7 @@ void decode_jpeg2000(const std::vector<uint8_t>& encoded, std::vector<uint8_t>& 
     if (!opj_decode(codec.get(), stream.get(), image.get()) || !opj_end_decompress(codec.get(), stream.get())) {
         fail("cannot decode tile: " + error);
     }
-    decoded.assign(stride * height, 0);
+    decoded.assign(checked_mul(stride, height, "JPEG 2000 tile"), 0);
     for (uint16_t k = 0; k < samples; ++k) {
         const auto& c = image->comps[k];
         for (uint32_t y = 0; y < c.h; ++y) for (uint32_t x = 0; x < c.w; ++x) {

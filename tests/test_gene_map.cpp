@@ -17,16 +17,22 @@
 
 #include <Eigen/Dense>
 
+#include <nlohmann/json.hpp>
+
+#include <algorithm>
 #include <fstream>
+#include <set>
 #include <memory>
 #include <string>
 #include <vector>
 
 #include "test_cov_helpers.h"
+#include "test_h5_helpers.h"
+#include "test_chunk_helpers.h"
 
 namespace {
 
-using baysor::AdjList;
+using AdjList = baysor::AdjList<>;
 using baysor::BmmData;
 using baysor::CategoricalSmoothed;
 using baysor::MvNormal;
@@ -324,16 +330,15 @@ BmmData<2> make_noise_probe_data(int probe_gene) {
     const int edge_src[] = {0};
     const int edge_dst[] = {1};
     const double edge_wt[] = {1.0};
-    data.adj_list = AdjList::from_edge_list(edge_src, edge_dst, edge_wt, 1, 2);
+    data.adj_list = baysor_test::as_graph(AdjList::from_edge_list(edge_src, edge_dst, edge_wt, 1, 2));
 
     Eigen::Vector2d mu = Eigen::Vector2d::Zero();
-    CategoricalSmoothed comp_params(1, 1.0);
-    comp_params.set_dense_counts({1.0f});
+    CategoricalSmoothed comp_params(1);
+    baysor_test::set_dense_counts(comp_params, {1.0f});
     data.components.emplace_back(MvNormal<2>(mu, Eigen::Matrix2d::Identity() * 0.25),
                                  comp_params, std::nullopt, 1);
 
     data.assignment = {1, 1};
-    data.max_component_guid = 1;
     // Deliberately contradictory: the composition factor is huge, the
     // position-only density is negligible.
     data.noise_position_density = 1e-30;
@@ -377,19 +382,18 @@ BmmData<2> make_cluster_penalty_data(int probe_gene, int cluster_of_a) {
     const int edge_src[] = {0, 0};
     const int edge_dst[] = {1, 2};
     const double edge_wt[] = {1.0, 1.0};
-    data.adj_list = AdjList::from_edge_list(edge_src, edge_dst, edge_wt, 2, 3);
+    data.adj_list = baysor_test::as_graph(AdjList::from_edge_list(edge_src, edge_dst, edge_wt, 2, 3));
 
     Eigen::Vector2d mu_a, mu_b;
     mu_a << 0.05, 0.0;
     mu_b << -0.1, 0.0;
     const Eigen::Matrix2d sigma = Eigen::Matrix2d::Identity() * 0.09;
-    CategoricalSmoothed comp_params(2, 1.0);
-    comp_params.set_dense_counts({1.0f, 1.0f});   // identical for both cells
+    CategoricalSmoothed comp_params(2);
+    baysor_test::set_dense_counts(comp_params, {1.0f, 1.0f});   // identical for both cells
     data.components.emplace_back(MvNormal<2>(mu_a, sigma), comp_params, std::nullopt, 1);
     data.components.emplace_back(MvNormal<2>(mu_b, sigma), comp_params, std::nullopt, 2);
 
     data.assignment = {1, 1, 2};
-    data.max_component_guid = 2;
     // Molecule cluster 1 for all three: that is B's cell mode, so B always
     // matches the probe; A matches only when cluster_of_a == 1.
     data.cluster_per_molecule = {1, 1, 1};
@@ -437,11 +441,11 @@ TEST(GeneMapNaSemantics, MissingGenesDoNotVoteForTheCellClusterMode) {
     const int edge_src[] = {0, 1};
     const int edge_dst[] = {1, 2};
     const double edge_wt[] = {1.0, 1.0};
-    data.adj_list = AdjList::from_edge_list(edge_src, edge_dst, edge_wt, 2, 3);
+    data.adj_list = baysor_test::as_graph(AdjList::from_edge_list(edge_src, edge_dst, edge_wt, 2, 3));
 
     Eigen::Vector2d mu = Eigen::Vector2d(0.1, 0.0);
-    CategoricalSmoothed comp_params(1, 1.0);
-    comp_params.set_dense_counts({1.0f});
+    CategoricalSmoothed comp_params(1);
+    baysor_test::set_dense_counts(comp_params, {1.0f});
     data.components.emplace_back(MvNormal<2>(mu, Eigen::Matrix2d::Identity() * 0.25),
                                  comp_params, std::nullopt, 1);
     data.assignment = {1, 1, 1};
@@ -450,7 +454,7 @@ TEST(GeneMapNaSemantics, MissingGenesDoNotVoteForTheCellClusterMode) {
     data.noise_density = 1e-12;
     data.use_gene_smoothing = true;
 
-    baysor::maximize(data, /*freeze_composition=*/false, /*freeze_position=*/false);
+    baysor::maximize(data);
 
     // Only molecule 2 (cluster 2) votes; the two missing-gene molecules (1)
     // do not.
@@ -461,9 +465,167 @@ TEST(GeneMapNaSemantics, MissingGenesDoNotVoteForTheCellClusterMode) {
     BmmData<2> all_missing = data;
     all_missing.composition_data = {-1, -1, -1};
     all_missing.cluster_per_cell.clear();
-    baysor::maximize(all_missing, /*freeze_composition=*/false, /*freeze_position=*/false);
+    baysor::maximize(all_missing);
     ASSERT_EQ(all_missing.cluster_per_cell.size(), 1u);
     EXPECT_EQ(all_missing.cluster_per_cell[0], baysor::kNoClusterVote);
 }
 
 }  // namespace
+
+// ---------------------------------------------------------------------------
+// The chunked pipeline
+// ---------------------------------------------------------------------------
+
+#if !defined(_WIN32) && defined(BAYSOR_CLI_PATH)
+namespace {
+
+const std::string kRunOptions = " -m 10 -s 5 --iters 20 -t 1 --n-clusters 3";
+
+/// The per-molecule columns that depend on the segmentation.
+const std::vector<std::string> kSegColumns = {"cell", "cluster", "confidence",
+                                              "assignment_confidence", "ncv_color"};
+
+/// `run <input> <extra> -c <config> -o <out>` with kRunOptions; returns the log.
+std::string run_ok(const TempDir& dir, const std::string& input, const std::string& extra,
+                   const std::string& config, const std::string& out) {
+    const auto r = baysor_test::cli::run_cli(
+        dir, "run '" + input + "' " + extra + kRunOptions + " -c '" + config + "' -o '" + out + "'");
+    EXPECT_EQ(r.exit_code, 0) << r.out << r.err;
+    return r.exit_code == 0 ? baysor_test::read_text_file(out + "/segmentation_log.log") : "";
+}
+
+nlohmann::json run_info_of(const std::string& out) {
+    return nlohmann::json::parse(baysor_test::read_text_file(out + "/run_info.json"));
+}
+
+/// The gene (row) names of the count matrix.
+std::vector<std::string> loom_genes(const std::string& out) {
+    const auto f = baysor_test::h5_open(out + "/segmentation_counts.loom");
+    EXPECT_GE(f.id, 0);
+    return baysor_test::h5_strings(f, "/row_attrs/Name");
+}
+
+}  // namespace
+
+// Every stage of the run reads the model genes: a map that merges genes gives
+// the segmentation of the renamed molecules, while the outputs keep the
+// original genes. Two sections whose gene ids differ, whole and cut.
+TEST(GeneMapCli, AMergingMapEqualsRenamedGenesOnWholeAndCutSections) {
+    TempDir dir("gene_map_pipeline");
+    const std::string original = baysor_test::write_typed_sections(dir, "original.csv");
+    const std::string renamed = baysor_test::write_typed_sections(
+        dir, "renamed.csv", 2, {{"A2", "A1"}, {"A3", "A1"}, {"B2", "B1"}});
+    const std::string map =
+        dir.write("map.tsv", "gene\tmetagene\nA2\tA1\nA3\tA1\nB2\tB1\n");
+    for (const bool cut : {false, true}) {
+        SCOPED_TRACE(cut ? "cut sections" : "whole sections");
+        const std::string config = baysor_test::typed_sections_config(dir, cut);
+        const std::string a = dir.file(cut ? "map_cut" : "map_whole");
+        const std::string b = dir.file(cut ? "renamed_cut" : "renamed_whole");
+        run_ok(dir, original, "--gene-map '" + map + "'", config, a);
+        run_ok(dir, renamed, "", config, b);
+        ASSERT_FALSE(HasFailure());
+        for (const std::string& column : kSegColumns) {
+            EXPECT_EQ(baysor_test::csv_column(a + "/segmentation.csv", column),
+                      baysor_test::csv_column(b + "/segmentation.csv", column))
+                << column;
+        }
+        EXPECT_EQ(baysor_test::read_text_file(a + "/segmentation_polygons_2d.json"),
+                  baysor_test::read_text_file(b + "/segmentation_polygons_2d.json"));
+        // The outputs are over the original genes.
+        EXPECT_EQ(baysor_test::csv_column(a + "/segmentation.csv", "gene"),
+                  baysor_test::csv_column(original, "gene"));
+        EXPECT_EQ(loom_genes(a), (std::vector<std::string>{"A0", "A1", "A2", "A3", "B1", "B2",
+                                                           "B3", "J1", "J2"}));
+        const auto info = run_info_of(a);
+        EXPECT_EQ(info["gene_map"]["sha256"], baysor::sha256_file(map));
+        ASSERT_EQ(info["chunks"]["sections"].size(), 2u);
+        for (const auto& section : info["chunks"]["sections"]) {
+            EXPECT_EQ(section["chunks"].size() > 1, cut) << section["chunks"].size();
+        }
+    }
+}
+
+// Hidden genes count as one NCV gene, with both NCV methods, and stay in the
+// outputs.
+TEST(GeneMapCli, HiddenGenesAreOneNcvCategoryWithBothNcvMethods) {
+    TempDir dir("gene_map_ncv");
+    const std::string input = baysor_test::write_typed_sections(dir, "molecules.csv");
+    const std::string map = dir.write("map.tsv", "gene\tmetagene\nJ1\tNA\nJ2\tNA\n");
+    const std::string config = baysor_test::typed_sections_config(dir, /*cut=*/true);
+    for (const std::string method : {"fast", "full"}) {
+        SCOPED_TRACE(method);
+        const std::string out = dir.file("out_" + method);
+        const std::string log = run_ok(
+            dir, input, "--gene-map '" + map + "' --ncv-method " + method, config, out);
+        ASSERT_FALSE(HasFailure());
+        // Section 1 has six labels, section 2 also A0.
+        EXPECT_NE(log.find("Section 1: NCVs count NA as one extra gene: 6 model labels + 1 NA"),
+                  std::string::npos) << log;
+        EXPECT_NE(log.find("Section 2: NCVs count NA as one extra gene: 7 model labels + 1 NA"),
+                  std::string::npos) << log;
+        EXPECT_NE(log.find("MRF neighbour weight: "), std::string::npos) << log;
+        const auto colours = baysor_test::csv_column(out + "/segmentation.csv", "ncv_color");
+        ASSERT_EQ(colours.size(), 5120u);
+        for (const auto& colour : colours) ASSERT_EQ(colour.size(), 7u) << colour;
+        EXPECT_GT(std::set<std::string>(colours.begin(), colours.end()).size(), 10u);
+        const auto genes = loom_genes(out);
+        EXPECT_NE(std::find(genes.begin(), genes.end(), "J1"), genes.end());
+        EXPECT_NE(std::find(genes.begin(), genes.end(), "J2"), genes.end());
+        EXPECT_EQ(std::find(genes.begin(), genes.end(), "NA"), genes.end());
+    }
+}
+
+// Without a single model gene the run is a geometry-only segmentation.
+TEST(GeneMapCli, AMapHidingEveryGeneSegmentsByGeometry) {
+    TempDir dir("gene_map_all_na");
+    const std::string input = baysor_test::write_typed_sections(dir, "molecules.csv");
+    std::string rows = "gene\tmetagene\n";
+    for (const char* gene : {"A0", "A1", "A2", "A3", "B1", "B2", "B3", "J1", "J2"}) {
+        rows += std::string(gene) + "\tNA\n";
+    }
+    const std::string map = dir.write("map.tsv", rows);
+    const std::string out = dir.file("out");
+    const std::string log = run_ok(dir, input, "--gene-map '" + map + "'",
+                                   baysor_test::typed_sections_config(dir, /*cut=*/true), out);
+    ASSERT_FALSE(HasFailure());
+    EXPECT_NE(log.find("geometry-only segmentation"), std::string::npos) << log;
+    const auto cells = baysor_test::csv_column(out + "/segmentation_cell_stats.csv", "cell");
+    EXPECT_GT(cells.size(), 60u);
+    const std::string stats = baysor_test::read_text_file(out + "/segmentation_cell_stats.csv");
+    const std::string header = stats.substr(0, stats.find('\n'));
+    if (header.find(",cluster") != std::string::npos) {
+        for (const auto& cluster :
+             baysor_test::csv_column(out + "/segmentation_cell_stats.csv", "cluster")) {
+            EXPECT_EQ(cluster, "0");
+        }
+    }
+    EXPECT_EQ(loom_genes(out).size(), 9u);
+}
+
+// The map's content is part of the resume check.
+TEST(GeneMapCli, ResumeRejectsAChangedGeneMap) {
+    TempDir dir("gene_map_resume");
+    const std::string input = baysor_test::write_typed_sections(dir, "molecules.csv");
+    const std::string map = dir.write("map.tsv", "gene\tmetagene\nJ1\tNA\n");
+    const std::string config = baysor_test::typed_sections_config(dir, /*cut=*/true);
+    const std::string out = dir.file("out");
+    const std::string extra = "--gene-map '" + map + "' --chunk-scratch '" +
+                              dir.file("scratch") + "' --keep-scratch ";
+    run_ok(dir, input, extra, config, out);
+    ASSERT_FALSE(HasFailure());
+    const std::string molecules = baysor_test::read_text_file(out + "/segmentation.csv");
+
+    const std::string log = run_ok(dir, input, extra + "--resume", config, out);
+    EXPECT_NE(log.find("finished by an earlier run"), std::string::npos) << log;
+    EXPECT_EQ(baysor_test::read_text_file(out + "/segmentation.csv"), molecules);
+
+    dir.write("map.tsv", "gene\tmetagene\nJ1\tNA\nJ2\tNA\n");
+    const auto r = baysor_test::cli::run_cli(
+        dir, "run '" + input + "' " + extra + "--resume" + kRunOptions + " -c '" + config +
+                 "' -o '" + out + "'");
+    EXPECT_NE(r.exit_code, 0);
+    EXPECT_NE((r.out + r.err).find("the --gene-map file differs"), std::string::npos)
+        << r.out << r.err;
+}
+#endif

@@ -1,0 +1,489 @@
+// Spatial (Morton) processing order of the molecules: the permutation itself
+// (stable, deterministic, thread- and ID-width-independent) and the end-to-end
+// contract around it: per-molecule outputs stay in the input row order.
+
+#include <gtest/gtest.h>
+
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <cstdlib>
+#include <fstream>
+#include <map>
+#include <random>
+#include <set>
+#include <string>
+#include <vector>
+
+#include "baysor/data_loading/data.h"
+#include "baysor/processing/data_processing/molecule_order.h"
+#include "baysor/utils/options.h"
+#include "test_cov_helpers.h"
+
+namespace {
+
+using baysor_test::PoolSizeGuard;
+
+// A 2D table with all MoleculeData columns filled with distinct values, so
+// that a wrong permutation is visible in every column.
+baysor::MoleculeData make_molecules() {
+    baysor::MoleculeData d;
+    d.gene_names = {"A", "B", "C"};
+    const int n = 40;
+    for (int i = 0; i < n; ++i) {
+        d.x.push_back(0.25 * i);
+        d.y.push_back(0.25 * ((i * 7) % 11));
+        d.gene.push_back(1 + i % 3);
+        d.confidence.push_back(0.01 * (i + 1));
+        d.cluster.push_back(100 + i);
+        d.prior_segmentation.push_back(i % 5);
+        d.source_transcript_id.push_back(9000u + static_cast<unsigned>(i));
+    }
+    return d;
+}
+
+} // namespace
+
+// ============================================================================
+// The cell size: a density, not a physical unit
+// ============================================================================
+
+TEST(MoleculeOrder, CellSizeFollowsTheDensityNotTheUnit) {
+    baysor::MoleculeData d;
+    // 100 molecules on a 10 x 10 grid with 10-unit spacing: the bounding box
+    // is 90 x 90, so cell = sqrt(area * 64 / n) = 72.
+    for (int i = 0; i < 10; ++i) {
+        for (int j = 0; j < 10; ++j) {
+            d.x.push_back(10.0 * i);
+            d.y.push_back(10.0 * j);
+            d.gene.push_back(1);
+        }
+    }
+    const double cell = baysor::molecule_order_grid(d).cell;
+    EXPECT_NEAR(cell, std::sqrt(90.0 * 90.0 * 64.0 / 100.0), 1e-9);
+
+    // The same data in another unit gives the cell size in that unit, and the
+    // order does not change.
+    auto scaled = d;
+    for (double& v : scaled.x) v *= 1000.0;
+    for (double& v : scaled.y) v *= 1000.0;
+    EXPECT_NEAR(baysor::molecule_order_grid(scaled).cell, 1000.0 * cell, 1e-6);
+    const auto order = baysor::spatial_molecule_order<std::int32_t>(d);
+    const auto order_scaled = baysor::spatial_molecule_order<std::int32_t>(scaled);
+    ASSERT_EQ(order.size(), order_scaled.size());
+    for (std::size_t i = 0; i < order.size(); ++i) EXPECT_EQ(order[i], order_scaled[i]) << i;
+
+    // A line of molecules: one cell row, the line density decides.
+    baysor::MoleculeData line;
+    for (int i = 0; i < 20; ++i) {
+        line.x.push_back(2.0 * i);
+        line.y.push_back(5.0);
+        line.gene.push_back(1);
+    }
+    EXPECT_NEAR(baysor::molecule_order_grid(line).cell, 2.0 * 19.0 * 64.0 / 20.0, 1e-9);
+
+    // Degenerate data: the input order is the order.
+    baysor::MoleculeData point;
+    for (int i = 0; i < 5; ++i) {
+        point.x.push_back(1.5);
+        point.y.push_back(2.5);
+        point.gene.push_back(1);
+    }
+    EXPECT_EQ(baysor::molecule_order_grid(point).cell, 0.0);
+    EXPECT_TRUE(baysor::spatial_molecule_order<std::int32_t>(point).empty());
+    baysor::MoleculeData single;
+    single.x.push_back(0.0);
+    single.y.push_back(0.0);
+    single.gene.push_back(1);
+    EXPECT_TRUE(baysor::spatial_molecule_order<std::int64_t>(single).empty());
+    EXPECT_TRUE(baysor::spatial_molecule_order<std::int64_t>(baysor::MoleculeData{}).empty());
+}
+
+// ============================================================================
+// The permutation: Z order, input order within a cell
+// ============================================================================
+
+namespace {
+
+// Four clusters of `per_corner` molecules at the corners of a 100 x 100 box,
+// interleaved in the input: molecule i belongs to corner i % 4. The jitter is
+// smaller than the 100-unit spacing, and the density-derived cell size
+// (sqrt(100*100*64/(4*per_corner)) = 80 at per_corner = 25) splits the corners
+// into four different cells.
+baysor::MoleculeData four_corners(int per_corner, bool with_z = false) {
+    baysor::MoleculeData d;
+    for (int i = 0; i < 4 * per_corner; ++i) {
+        const int corner = i % 4;
+        const int within = i / 4;
+        d.x.push_back((corner % 2 == 0 ? 0.0 : 100.0) + 0.01 * within);
+        d.y.push_back((corner / 2 == 0 ? 0.0 : 100.0) + 0.005 * within);
+        d.gene.push_back(1);
+        if (with_z) d.z.push_back(0.1 * (i % 7));
+    }
+    return d;
+}
+
+// The expected Z order of the four corner cells: (0,0), (x=1,y=0), (0,1),
+// (1,1), i.e. corners 0, 1, 2, 3, each block in input order.
+std::vector<std::int32_t> expected_corner_order(int per_corner) {
+    std::vector<std::int32_t> expected;
+    for (int corner : {0, 1, 2, 3}) {
+        for (int within = 0; within < per_corner; ++within) {
+            expected.push_back(static_cast<std::int32_t>(within * 4 + corner));
+        }
+    }
+    return expected;
+}
+
+} // namespace
+
+TEST(MoleculeOrder, MortonOrderIsTheZOrderOfTheCells) {
+    const auto d = four_corners(25);
+    const auto order = baysor::spatial_molecule_order<std::int32_t>(d);
+    ASSERT_EQ(order.size(), 100u);
+    EXPECT_EQ(order, expected_corner_order(25));
+    // The order is a permutation of 0..n-1.
+    auto sorted = order;
+    std::sort(sorted.begin(), sorted.end());
+    ASSERT_EQ(sorted.size(), 100u);
+    for (int i = 0; i < 100; ++i) EXPECT_EQ(sorted[static_cast<std::size_t>(i)], i);
+}
+
+TEST(MoleculeOrder, InputOrderWithinACell) {
+    // On a uniform grid, stated for the grid the function actually uses:
+    // molecules of one cell keep the input order.
+    baysor::MoleculeData grid;
+    for (int i = 0; i < 400; ++i) {
+        grid.x.push_back(0.5 * (i % 20) + 0.1 * (i / 20));
+        grid.y.push_back(0.5 * ((i * 7) % 20) + 0.1 * (i / 20));
+        grid.gene.push_back(1 + i % 4);
+    }
+    const double cell = baysor::molecule_order_grid(grid).cell;
+    ASSERT_GT(cell, 0.0);
+    double min_x = *std::min_element(grid.x.begin(), grid.x.end());
+    double min_y = *std::min_element(grid.y.begin(), grid.y.end());
+    const auto grid_order = baysor::spatial_molecule_order<std::int32_t>(grid);
+    ASSERT_EQ(grid_order.size(), grid.x.size());
+    std::map<std::pair<std::int64_t, std::int64_t>, std::vector<std::int32_t>> per_cell;
+    for (std::int32_t i : grid_order) {
+        const auto ix = static_cast<std::int64_t>(std::floor((grid.x[static_cast<std::size_t>(i)] - min_x) / cell));
+        const auto iy = static_cast<std::int64_t>(std::floor((grid.y[static_cast<std::size_t>(i)] - min_y) / cell));
+        per_cell[{ix, iy}].push_back(i);
+    }
+    for (const auto& [cell_xy, ids] : per_cell) {
+        auto ascending = ids;
+        std::sort(ascending.begin(), ascending.end());
+        EXPECT_EQ(ids, ascending) << "cell " << cell_xy.first << "," << cell_xy.second;
+    }
+}
+
+TEST(MoleculeOrder, MortonOrderIsSpatiallyLocal) {
+    // 2000 molecules uniformly spread over 200 x 200, in a non-spatial
+    // (gene-sorted) input order: the 5 nearest neighbours of a molecule are
+    // then close in the processing order and random rows apart in the input
+    // order. That is the property every stage reads (neighbours, not the next
+    // row), so it is measured over the neighbours.
+    std::mt19937 rng(11);
+    std::uniform_real_distribution<double> unif(0.0, 200.0);
+    baysor::MoleculeData d;
+    for (int i = 0; i < 2000; ++i) {
+        d.x.push_back(unif(rng));
+        d.y.push_back(unif(rng));
+        d.gene.push_back(1 + i % 3);
+    }
+    std::vector<int> input_ids(d.x.size());
+    for (std::size_t i = 0; i < input_ids.size(); ++i) input_ids[i] = static_cast<int>(i);
+    std::stable_sort(input_ids.begin(), input_ids.end(), [&](int a, int b) {
+        return d.gene[static_cast<std::size_t>(a)] < d.gene[static_cast<std::size_t>(b)];
+    });
+    baysor::MoleculeData shuffled;
+    for (int id : input_ids) {
+        shuffled.x.push_back(d.x[static_cast<std::size_t>(id)]);
+        shuffled.y.push_back(d.y[static_cast<std::size_t>(id)]);
+        shuffled.gene.push_back(d.gene[static_cast<std::size_t>(id)]);
+    }
+    const auto order = baysor::spatial_molecule_order<std::int32_t>(shuffled);
+    ASSERT_EQ(order.size(), shuffled.x.size());
+    // Position of input row i in the processing order.
+    std::vector<std::int64_t> processing_row(shuffled.x.size());
+    for (std::size_t j = 0; j < order.size(); ++j) {
+        processing_row[static_cast<std::size_t>(order[j])] = static_cast<std::int64_t>(j);
+    }
+    const int k = 5;
+    std::vector<std::int64_t> distances_input, distances_spatial;
+    for (std::size_t i = 0; i < shuffled.x.size(); i += 50) {
+        std::vector<std::pair<double, std::size_t>> by_distance;
+        for (std::size_t j = 0; j < shuffled.x.size(); ++j) {
+            if (j == i) continue;
+            by_distance.emplace_back(std::hypot(shuffled.x[i] - shuffled.x[j],
+                                                shuffled.y[i] - shuffled.y[j]), j);
+        }
+        std::partial_sort(by_distance.begin(), by_distance.begin() + k, by_distance.end());
+        for (int e = 0; e < k; ++e) {
+            const auto j = by_distance[static_cast<std::size_t>(e)].second;
+            distances_input.push_back(std::llabs(static_cast<std::int64_t>(j) -
+                                                 static_cast<std::int64_t>(i)));
+            distances_spatial.push_back(std::llabs(processing_row[j] - processing_row[i]));
+        }
+    }
+    auto median = [](std::vector<std::int64_t> v) {
+        const std::size_t mid = v.size() / 2;
+        std::nth_element(v.begin(), v.begin() + static_cast<std::ptrdiff_t>(mid), v.end());
+        return v[mid];
+    };
+    const std::int64_t input_median = median(distances_input);
+    const std::int64_t spatial_median = median(distances_spatial);
+    EXPECT_LT(spatial_median, input_median / 10) << "input " << input_median
+                                                 << ", spatial " << spatial_median;
+    EXPECT_LT(spatial_median, 200);
+}
+
+TEST(MoleculeOrder, OrderIsDeterministicThreadAndWidthIndependent) {
+    // Several thousand molecules over a wide box: the order spans many cells
+    // and is large enough to be split across workers, which the 40-molecule
+    // fixture is not.
+    std::mt19937 rng(7);
+    std::uniform_real_distribution<double> unif(0.0, 500.0);
+    baysor::MoleculeData d;
+    for (int i = 0; i < 4000; ++i) {
+        d.x.push_back(unif(rng));
+        d.y.push_back(unif(rng));
+        d.gene.push_back(1 + i % 5);
+    }
+    std::vector<std::int32_t> one_thread, narrow;
+    std::vector<std::int64_t> wide;
+    {
+        PoolSizeGuard pool(1);
+        one_thread = baysor::spatial_molecule_order<std::int32_t>(d);
+    }
+    {
+        PoolSizeGuard pool(6);
+        narrow = baysor::spatial_molecule_order<std::int32_t>(d);
+        wide = baysor::spatial_molecule_order<std::int64_t>(d);
+    }
+    ASSERT_EQ(narrow.size(), d.x.size());
+    ASSERT_EQ(wide.size(), d.x.size());
+    EXPECT_EQ(narrow, one_thread);
+    for (std::size_t i = 0; i < narrow.size(); ++i) {
+        EXPECT_EQ(static_cast<std::int64_t>(narrow[i]), wide[i]) << i;
+    }
+    // Twice the same call: the same order.
+    const auto again = baysor::spatial_molecule_order<std::int32_t>(d);
+    EXPECT_EQ(again, narrow);
+}
+
+TEST(MoleculeOrder, ThreeDimensionalDataIsOrderedByXY) {
+    const auto flat = four_corners(25);
+    const auto spatial_3d = four_corners(25, /*with_z=*/true);
+    ASSERT_EQ(spatial_3d.z.size(), spatial_3d.x.size());
+    const auto order_2d = baysor::spatial_molecule_order<std::int32_t>(flat);
+    const auto order_3d = baysor::spatial_molecule_order<std::int32_t>(spatial_3d);
+    EXPECT_EQ(order_3d, order_2d);
+}
+
+// The parking-lot sort of the order (from 2 * kParallelGatherMin molecules the
+// order is scattered into blocks of the key's top bits and the blocks are
+// sorted on the pool) gives the serial sort's order, (key, row), whatever the
+// number of threads.
+TEST(MoleculeOrder, LargeOrderEqualsTheSerialSortOfTheKeys) {
+    std::mt19937 rng(5);
+    std::uniform_int_distribution<int> coarse(0, 400);  // 0.5-unit steps: key ties
+    baysor::MoleculeData d;
+    const int n = 150000;
+    for (int i = 0; i < n; ++i) {
+        d.x.push_back(0.5 * coarse(rng) + 0.001 * (i % 7));
+        d.y.push_back(0.5 * coarse(rng) + 0.001 * ((i + 3) % 5));
+        d.gene.push_back(1 + i % 3);
+    }
+
+    baysor::MoleculeOrderGrid grid;
+    const auto order = baysor::spatial_molecule_order<std::int32_t>(d, &grid);
+    ASSERT_EQ(order.size(), static_cast<std::size_t>(n));
+    ASSERT_GT(grid.cell, 0.0);
+    EXPECT_EQ(grid.min_x, *std::min_element(d.x.begin(), d.x.end()));
+    EXPECT_EQ(grid.min_y, *std::min_element(d.y.begin(), d.y.end()));
+
+    std::vector<std::pair<std::uint64_t, std::int32_t>> keyed(static_cast<std::size_t>(n));
+    for (int i = 0; i < n; ++i) {
+        keyed[static_cast<std::size_t>(i)] = {
+            baysor::molecule_order_key(d.x[static_cast<std::size_t>(i)],
+                                       d.y[static_cast<std::size_t>(i)],
+                                       grid.min_x, grid.min_y, grid.cell),
+            i};
+    }
+    std::sort(keyed.begin(), keyed.end());
+    for (int j = 0; j < n; ++j) {
+        ASSERT_EQ(order[static_cast<std::size_t>(j)], keyed[static_cast<std::size_t>(j)].second) << j;
+    }
+    for (int threads : {1, 6}) {
+        PoolSizeGuard pool(threads);
+        EXPECT_EQ(baysor::spatial_molecule_order<std::int32_t>(d), order) << threads;
+    }
+}
+
+// ============================================================================
+// Permutation helpers and MoleculeData
+// ============================================================================
+
+TEST(MoleculeOrder, VectorPermutationRoundTrip) {
+    std::vector<int> v = {10, 20, 30, 40, 50};
+    const std::vector<std::int32_t> order = {4, 0, 3, 1, 2};
+    auto permuted = v;
+    baysor::permute_to_order(permuted, order);
+    EXPECT_EQ(permuted, (std::vector<int>{50, 10, 40, 20, 30}));
+    baysor::permute_to_input_order(permuted, order);
+    EXPECT_EQ(permuted, v);
+    // An empty array is an optional per-molecule column; an empty order is the
+    // identity.
+    std::vector<double> empty;
+    baysor::permute_to_order(empty, order);
+    EXPECT_TRUE(empty.empty());
+    baysor::permute_to_input_order(empty, std::vector<std::int32_t>{});
+    EXPECT_EQ(v, (std::vector<int>{10, 20, 30, 40, 50}));
+    EXPECT_THROW(baysor::permute_to_order(v, std::vector<std::int32_t>{0, 1}),
+                 std::invalid_argument);
+}
+
+TEST(MoleculeOrder, MoleculeDataRoundTrip) {
+    const baysor::MoleculeData original = make_molecules();
+    const auto order = baysor::spatial_molecule_order<std::int32_t>(original);
+    ASSERT_FALSE(order.empty());
+
+    baysor::MoleculeData d = original;
+    baysor::permute_molecules(d, order);
+    for (std::size_t j = 0; j < order.size(); ++j) {
+        const auto i = static_cast<std::size_t>(order[j]);
+        EXPECT_EQ(d.x[j], original.x[i]) << j;
+        EXPECT_EQ(d.y[j], original.y[i]) << j;
+        EXPECT_EQ(d.gene[j], original.gene[i]) << j;
+        EXPECT_EQ(d.confidence[j], original.confidence[i]) << j;
+        EXPECT_EQ(d.cluster[j], original.cluster[i]) << j;
+        EXPECT_EQ(d.prior_segmentation[j], original.prior_segmentation[i]) << j;
+        EXPECT_EQ(d.source_transcript_id[j], original.source_transcript_id[i]) << j;
+    }
+    // The gene vocabulary is not per molecule.
+    EXPECT_EQ(d.gene_names, original.gene_names);
+
+    baysor::restore_molecule_order(d, order);
+    EXPECT_EQ(d.x, original.x);
+    EXPECT_EQ(d.y, original.y);
+    EXPECT_EQ(d.z, original.z);
+    EXPECT_EQ(d.gene, original.gene);
+    EXPECT_EQ(d.confidence, original.confidence);
+    EXPECT_EQ(d.cluster, original.cluster);
+    EXPECT_EQ(d.prior_segmentation, original.prior_segmentation);
+    EXPECT_EQ(d.source_transcript_id, original.source_transcript_id);
+}
+
+// ============================================================================
+// End to end: the outputs are in the input row order
+// ============================================================================
+
+
+namespace {
+
+namespace fs = std::filesystem;
+using baysor_test::TempDir;
+using baysor_test::csv_column;
+using baysor_test::read_text_file;
+using baysor_test::cli::CliResult;
+using baysor_test::cli::run_cli;
+
+// Coordinates and genes on a grid, written with a formatting that both the
+// input writer and the CSV writer of the molecule table reproduce exactly.
+// The rows are grouped by gene (as Atera stores them), so the row order is as
+// far from spatial as it gets.
+std::string write_gene_sorted_csv(const TempDir& tmp, int per_cell) {
+    const fs::path path = tmp.path / "mols.csv";
+    std::ofstream f(path);
+    f << "x,y,gene,cell_id\n";
+    for (int gene = 0; gene < 3; ++gene) {
+        for (int c = 0; c < 4; ++c) {
+            const double cx = 8.0 + 16.0 * (c % 2), cy = 8.0 + 16.0 * (c / 2);
+            for (int i = 0; i < per_cell; ++i) {
+                const double x = cx + 0.25 * (i % 8), y = cy + 0.25 * (i / 8);
+                f << x << "," << y << ",G" << gene << "," << (c + 1) << "\n";
+            }
+        }
+    }
+    return path.string();
+}
+
+std::string toy_run_args(const std::string& csv, const fs::path& out, const std::string& extra,
+                         int threads = 2, int iters = 12) {
+    return baysor_test::resume_run_args(csv, out, extra, threads, iters);
+}
+
+} // namespace
+
+TEST(MoleculeOrderCli, PerMoleculeOutputsAreInInputRowOrder) {
+    TempDir tmp("morder_rows");
+    const std::string csv = write_gene_sorted_csv(tmp, 24);
+    // (gene, x, y) of every input row, as written.
+    const auto in_genes = csv_column(csv, "gene");
+    const auto in_x = csv_column(csv, "x");
+    const auto in_y = csv_column(csv, "y");
+
+    const fs::path out = tmp.path / "out";
+    const auto r = run_cli(tmp, toy_run_args(csv, out, ""));
+    ASSERT_EQ(r.exit_code, 0) << r.out;
+    EXPECT_NE(r.out.find("Processing molecules in spatial (Morton) order"),
+              std::string::npos) << r.out;
+    // segmentation.csv: cell,gene,x,y,... in the input row order.
+    const auto genes = csv_column(out / "segmentation.csv", "gene");
+    const auto xs = csv_column(out / "segmentation.csv", "x");
+    const auto ys = csv_column(out / "segmentation.csv", "y");
+    ASSERT_EQ(genes.size(), in_genes.size());
+    for (std::size_t i = 0; i < genes.size(); ++i) {
+        EXPECT_EQ(genes[i], in_genes[i]) << "row " << i;
+        EXPECT_EQ(xs[i], in_x[i]) << "row " << i;
+        EXPECT_EQ(ys[i], in_y[i]) << "row " << i;
+    }
+    // The prior label (the input `cell_id`) is restored with the other columns.
+    const auto prior = csv_column(out / "segmentation.csv", "prior_segmentation");
+    const auto expected_prior = csv_column(csv, "cell_id");
+    ASSERT_EQ(prior.size(), expected_prior.size());
+    for (std::size_t i = 0; i < prior.size(); ++i) {
+        EXPECT_EQ(prior[i], expected_prior[i]) << "row " << i;
+    }
+}
+
+TEST(MoleculeOrderCli, ParquetPriorSegmentationIsInInputRowOrder) {
+    TempDir tmp("morder_prior_pq");
+    const std::string csv = write_gene_sorted_csv(tmp, 24);
+    const auto expected_prior = csv_column(csv, "cell_id");
+    const fs::path out = tmp.path / "out";
+    const auto r = run_cli(tmp, toy_run_args(csv, out,
+                                             " --output-style parquet", 1));
+    ASSERT_EQ(r.exit_code, 0) << r.out;
+    const auto prior = baysor_test::read_double_column((out / "molecules.parquet").string(),
+                                                  "prior_segmentation");
+    ASSERT_EQ(prior.size(), expected_prior.size());
+    for (std::size_t i = 0; i < prior.size(); ++i) {
+        EXPECT_EQ(prior[i], std::stod(expected_prior[i])) << "row " << i;
+    }
+}
+
+TEST(MoleculeOrderCli, RunsAreDeterministicAndWidthIndependent) {
+    // The text count matrices are compared too: they are built with the
+    // 64-bit sparse indices of the wide path. The narrow runs unset the
+    // switch, whatever the test run has set.
+    TempDir tmp("morder_det");
+    const std::string csv = write_gene_sorted_csv(tmp, 24);
+    const std::string extra = "";
+    const fs::path narrow = tmp.path / "narrow";
+    const fs::path narrow2 = tmp.path / "narrow2";
+    const fs::path wide = tmp.path / "wide";
+    ASSERT_EQ(run_cli(tmp, toy_run_args(csv, narrow, extra), "-u BAYSOR_FORCE_WIDE_INDICES").exit_code, 0);
+    ASSERT_EQ(run_cli(tmp, toy_run_args(csv, narrow2, extra), "-u BAYSOR_FORCE_WIDE_INDICES").exit_code, 0);
+    const auto w = run_cli(tmp, toy_run_args(csv, wide, extra), "BAYSOR_FORCE_WIDE_INDICES=1");
+    ASSERT_EQ(w.exit_code, 0) << w.out;
+    for (const char* name : {"segmentation.csv", "segmentation_cell_stats.csv",
+                             "segmentation_polygons_2d.json", "segmentation_counts.tsv",
+                             "segmentation_counts_expected.tsv"}) {
+        const std::string a = read_text_file(narrow / name);
+        EXPECT_FALSE(a.empty()) << name;
+        EXPECT_EQ(a, read_text_file(narrow2 / name)) << name << " (repeat run)";
+        EXPECT_EQ(a, read_text_file(wide / name)) << name << " (wide molecule ids)";
+    }
+}

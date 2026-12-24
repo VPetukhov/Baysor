@@ -1,7 +1,5 @@
 #pragma once
 
-#include "baysor/utils/options.h"
-
 #include <limits>
 #include <map>
 #include <string>
@@ -10,14 +8,34 @@
 
 namespace baysor {
 
+/// Thresholds for the flags. All flags are computed from statistics Baysor
+/// already produces, so they never change segmentation. The values are fixed:
+/// the flags are computed after the run from the molecule table and the cell
+/// statistics, so a different threshold is a post-processing recipe (see
+/// docs/output_files.md) rather than an option.
+inline constexpr double kQcPriorDominantFrac = 0.5;
+inline constexpr double kQcPriorSplitShare = 0.5;
+/// `fragment_unstable`: avg_assignment_confidence below this value.
+inline constexpr double kQcUnstableConfidence = 0.7;
+/// `merged_prior`: two or more prior labels each supply at least this
+/// share of the cell's molecules.
+inline constexpr double kQcPriorMergeFrac = 0.2;
+/// `admixed`: the second most frequent molecule cluster holds at least
+/// this share of the cell's molecules ...
+inline constexpr double kQcAdmixedClusterFrac = 0.3;
+/// ... and at least this many molecules.
+inline constexpr int kQcAdmixedMinMolecules = 10;
+/// Separator used to join flag names in the `qc_flags` column.
+inline constexpr const char* kQcSeparator = ";";
+
 /// Flag names, in the order they appear in the `qc_flags` column. The
 /// `fragment_*` flags mark over-segmentation (the cell is a piece of a larger
 /// cell); `merged_prior` and `admixed` mark under-segmentation or
 /// contamination (the cell holds molecules of more than one cell).
-inline constexpr const char* QC_FLAG_FRAGMENT_PRIOR    = "fragment_prior";
-inline constexpr const char* QC_FLAG_FRAGMENT_UNSTABLE = "fragment_unstable";
-inline constexpr const char* QC_FLAG_MERGED_PRIOR      = "merged_prior";
-inline constexpr const char* QC_FLAG_ADMIXED           = "admixed";
+inline constexpr const char* kQcFlagFragmentPrior    = "fragment_prior";
+inline constexpr const char* kQcFlagFragmentUnstable = "fragment_unstable";
+inline constexpr const char* kQcFlagMergedPrior      = "merged_prior";
+inline constexpr const char* kQcFlagAdmixed           = "admixed";
 
 /// Per-cell inputs for the QC flag rules. All statistics already exist in the
 /// cell-stats pipeline; this struct only repackages them so the rules can be
@@ -32,7 +50,8 @@ struct QcCellStats {
     /// not run.
     int second_cluster_count = -1;
 
-    /// (prior label, molecule count) pairs for labels > 0, in any order.
+    /// (prior label, molecule count) pairs for labels > 0; ties for the
+    /// dominant label are broken by the smallest label.
     std::vector<std::pair<int, int>> prior_counts;
 };
 
@@ -43,17 +62,17 @@ struct QcFlagSummary {
     std::map<std::string, int> per_flag;  ///< flag -> number of flagged cells
 };
 
-/// Compute the `qc_flags` string for each cell (empty when the cell is clean).
-///
-/// \param cells            one entry per final cell, in output order
-/// \param opts             `[qc]` thresholds
-/// \param prior_totals     global molecule count per prior label (labels > 0);
-///                         when empty, totals are summed from `cells` instead
-/// \param summary          optional; receives per-flag counts
-std::vector<std::string> compute_qc_flags(
-    const std::vector<QcCellStats>& cells,
-    const QcOptions& opts,
-    const std::map<int, long long>& prior_totals,
-    QcFlagSummary* summary = nullptr);
+/// The flags of one cell against `totals` (the run's prior-label molecule
+/// counts), in the order of the flag constants above.
+std::vector<const char*> qc_flags_of_cell(const QcCellStats& cell,
+                                          const std::map<int, long long>& totals);
+
+/// The `qc_flags` column value of one cell: the flags joined by `kQcSeparator`
+/// (empty for a clean cell).
+std::string qc_flag_string(const std::vector<const char*>& flags);
+
+/// Count one cell's flags into the run's summary (the one place that turns a
+/// cell's flags into `n_flagged_cells` and `per_flag`).
+void add_to_summary(QcFlagSummary* summary, const std::vector<const char*>& flags);
 
 } // namespace baysor

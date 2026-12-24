@@ -16,6 +16,13 @@ if(BAYSOR_EXPORT_COMPILE_COMMANDS)
 endif()
 include(GNUInstallDirs)
 
+# MSVC: math.h hides M_PI behind _USE_MATH_DEFINES, and windows.h (reached
+# through spdlog and other dependencies) defines min/max macros that break
+# std::min/std::max/std::clamp. No-ops for other compilers.
+if(MSVC)
+    add_compile_definitions(_USE_MATH_DEFINES NOMINMAX)
+endif()
+
 if(APPLE)
     foreach(_homebrew_prefix /opt/homebrew /usr/local)
         if(EXISTS "${_homebrew_prefix}")
@@ -34,11 +41,8 @@ if(NOT CMAKE_CONFIGURATION_TYPES AND NOT CMAKE_BUILD_TYPE)
 endif()
 
 # Options
-option(BAYSOR_WITH_CUDA "Enable CUDA/GPU support" OFF)
 option(BAYSOR_WITH_TESTS "Build tests" OFF)
-option(BAYSOR_WITH_REPORTING "Build reporting/visualization support" ON)
 option(BAYSOR_WITH_COVERAGE "Instrument Baysor targets for gcov coverage" OFF)
-
 # Dependencies managed by vcpkg or find_package
 # Core (always required)
 baysor_find_package(Eigen3
@@ -130,9 +134,6 @@ baysor_find_package(CGAL
     TARGET CGAL::CGAL
     INSTALL_HINT "Ubuntu: sudo apt-get install libcgal-dev\nmacOS: brew install cgal\nvcpkg: vcpkg install cgal"
 )
-# nanoflann is header-only, vendored in third_party/ or found via find_package
-# find_package(nanoflann REQUIRED)
-
 # I/O
 baysor_find_package(Parquet
     INSTALL_HINT "Ubuntu: install libparquet-dev from the Apache Arrow apt repository\nmacOS: brew install apache-arrow\nvcpkg: vcpkg install 'arrow[parquet]'"
@@ -150,6 +151,13 @@ baysor_find_package(nlohmann_json
     TARGET nlohmann_json::nlohmann_json
     INSTALL_HINT "Ubuntu: sudo apt-get install nlohmann-json3-dev\nmacOS: brew install nlohmann-json\nvcpkg: vcpkg install nlohmann-json"
 )
+baysor_find_package(Blosc2
+    INSTALL_HINT "Ubuntu: sudo apt-get install libblosc2-dev\nmacOS: brew install c-blosc2\nvcpkg: vcpkg install blosc2\nconda-forge: c-blosc2"
+)
+# Newer c-blosc2 packages export Blosc2::blosc2; older distro packages only
+# export the shared/static targets.
+baysor_select_target(BAYSOR_BLOSC2_TARGET Blosc2::blosc2 Blosc2::blosc2_shared Blosc2::blosc2_static)
+message(STATUS "Using Blosc2 target: ${BAYSOR_BLOSC2_TARGET}")
 # zlib: PNG encoding of the report images.
 baysor_find_package(ZLIB
     TARGET ZLIB::ZLIB
@@ -177,20 +185,6 @@ else()
 endif()
 
 # CLI
-# CLI11 and toml++ are header-only
-# find_package(CLI11 REQUIRED)
-# find_package(tomlplusplus REQUIRED)
-
-if(BAYSOR_WITH_CUDA)
-    enable_language(CUDA)
-    baysor_find_package(CUDAToolkit
-        TARGET CUDA::cudart
-        INSTALL_HINT "Install the NVIDIA CUDA Toolkit and reconfigure with -DBAYSOR_WITH_CUDA=ON only on CUDA-capable systems."
-    )
-    # find_package(faiss REQUIRED)
-    add_compile_definitions(BAYSOR_CUDA_ENABLED)
-endif()
-
 set(THREADS_PREFER_PTHREAD_FLAG ON)
 find_package(Threads REQUIRED)
 
@@ -216,18 +210,32 @@ endif()
 # --- Library target ---
 add_library(baysor_lib
     # Utils
-    src/utils/checkpoint_io.cpp
+    src/utils/file_io.cpp
     src/utils/general.cpp
     src/utils/jpeg2000.cpp
     src/utils/options.cpp
     src/utils/resource_estimate.cpp
     src/utils/run_control.cpp
+    src/utils/scratch_file.cpp
     src/utils/thread_pool.cpp
-    src/utils/xenium.cpp
     src/utils/progress.cpp
 
     # Data loading
+    src/data_loading/atera.cpp
+    src/chunked/chunk_fits.cpp
+    src/chunked/chunk_genes.cpp
+    src/chunked/chunk_ncv.cpp
+    src/pipeline/chunk_run.cpp
+    src/cli/run_driver.cpp
+    src/chunked/chunk_polygon_merge.cpp
+    src/chunked/chunk_runner.cpp
+    src/chunked/chunk_stitch.cpp
+    src/chunked/chunk_outputs.cpp
+    src/chunked/chunks.cpp
+    src/data_loading/sections.cpp
     src/data_loading/crop.cpp
+    src/data_loading/dataset_checks.cpp
+    src/data_loading/min_molecules.cpp
     src/data_loading/data.cpp
     src/data_loading/gene_map.cpp
     src/data_loading/platform.cpp
@@ -241,44 +249,50 @@ add_library(baysor_lib
     src/processing/models/adj_list.cpp
     src/processing/models/component.cpp
     src/processing/models/bmm_data.cpp
+    src/processing/models/cell_stats.cpp
+    src/processing/models/molecule_index.cpp
 
     # Processing - data_processing
     src/processing/data_processing/triangulation.cpp
     src/processing/data_processing/initialization.cpp
+    src/processing/data_processing/global_params.cpp
+    src/processing/data_processing/molecule_order.cpp
     src/processing/data_processing/neighborhood_composition.cpp
+    src/processing/data_processing/noise_blocks.cpp
     src/processing/data_processing/noise_estimation.cpp
     src/processing/data_processing/gene_filter.cpp
     src/processing/data_processing/boundary_estimation.cpp
     # Processing - bmm_algorithm
     src/processing/bmm_algorithm/bmm_algorithm.cpp
-    src/processing/bmm_algorithm/checkpoint.cpp
+    src/processing/bmm_algorithm/bmm_algorithm_wide.cpp
+    src/processing/bmm_algorithm/segmentation_stage.cpp
     src/processing/bmm_algorithm/expected_counts.cpp
+    src/processing/bmm_algorithm/gene_pair_matrix.cpp
     src/processing/bmm_algorithm/molecule_clustering.cpp
     src/processing/bmm_algorithm/molecule_clustering_ica.cpp
     src/processing/bmm_algorithm/molecule_clustering_louvain.cpp
-    src/processing/bmm_algorithm/compartment_segmentation.cpp
     src/processing/bmm_algorithm/tracing.cpp
-    src/processing/bmm_algorithm/history_analysis.cpp
 
     # Processing - utils
     src/processing/utils/utils.cpp
     src/processing/utils/convex_hull.cpp
 
     # Reporting
-    src/reporting/color_utils.cpp
-    src/reporting/gene_structure.cpp
+    src/processing/color_utils.cpp
+    src/processing/ncv_fast.cpp
+    src/processing/bmm_algorithm/gene_structure.cpp
     src/reporting/output.cpp
     src/reporting/qc_flags.cpp
-    src/reporting/preview_report.cpp
-    src/reporting/run_report.cpp
     src/reporting/report_image.cpp
     src/reporting/report_raster.cpp
     src/reporting/kernel_maps.cpp
     src/reporting/stain_image.cpp
     src/reporting/svg_charts.cpp
     src/reporting/report_html.cpp
+    src/chunked/chunk_report.cpp
     src/reporting/reports.cpp
     src/reporting/dataset_report.cpp
+    src/reporting/gene_manifold.cpp
     src/reporting/segmentation_report.cpp
 )
 
@@ -313,18 +327,12 @@ target_link_libraries(baysor_lib PUBLIC
     TIFF::TIFF
     openjp2
     ZLIB::ZLIB
+    ${BAYSOR_BLOSC2_TARGET}
     baysor_umap_wrappers
 )
 
 if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
     target_compile_options(baysor_lib PRIVATE -Wno-stringop-overflow)
-endif()
-
-if(BAYSOR_WITH_CUDA)
-    target_link_libraries(baysor_lib PUBLIC
-        CUDA::cudart
-        CUDA::cusparse
-    )
 endif()
 
 # --- Executable ---
@@ -334,19 +342,24 @@ add_executable(baysor
 
 target_link_libraries(baysor PRIVATE baysor_lib)
 target_compile_definitions(baysor PRIVATE BAYSOR_VERSION="${PROJECT_VERSION}")
-
-# Provenance: the git commit is recorded in run_info.json and the log.
+# Provenance: the git commit is recorded in run_info.json and the log, so it
+# must be the commit of the build and not of the last configure: the target
+# runs on every build and rewrites the header only when the commit changed.
 # "unknown" in a source tarball without a git checkout.
-execute_process(
-    COMMAND git rev-parse --short HEAD
-    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
-    OUTPUT_VARIABLE BAYSOR_GIT_COMMIT
-    OUTPUT_STRIP_TRAILING_WHITESPACE
-    ERROR_QUIET)
-if(NOT BAYSOR_GIT_COMMIT)
-    set(BAYSOR_GIT_COMMIT "unknown")
-endif()
-target_compile_definitions(baysor PRIVATE BAYSOR_GIT_COMMIT="${BAYSOR_GIT_COMMIT}")
+add_custom_target(baysor_git_commit
+    COMMAND ${CMAKE_COMMAND}
+            -DREPO_DIR=${CMAKE_CURRENT_SOURCE_DIR}
+            -DOUT_FILE=${CMAKE_CURRENT_BINARY_DIR}/git_commit.h
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/git_commit.cmake
+    BYPRODUCTS ${CMAKE_CURRENT_BINARY_DIR}/git_commit.h
+    COMMENT "Recording the git commit")
+add_dependencies(baysor baysor_git_commit)
+target_include_directories(baysor PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
+# The library writes run_info.json and the version too, so it sees the same
+# version and commit.
+add_dependencies(baysor_lib baysor_git_commit)
+target_include_directories(baysor_lib PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
+target_compile_definitions(baysor_lib PRIVATE BAYSOR_VERSION="${PROJECT_VERSION}")
 install(TARGETS baysor RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 
 # Release binaries (packaging/) ship the VC++ runtime DLLs next to baysor.exe;
@@ -377,13 +390,35 @@ if(BAYSOR_WITH_TESTS)
     target_compile_definitions(baysor_tests PRIVATE
         BAYSOR_CLI_PATH="$<TARGET_FILE:baysor>"
         BAYSOR_VERSION="${PROJECT_VERSION}"
+        BAYSOR_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}"
         BAYSOR_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/data"
     )
     if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
         target_compile_options(baysor_tests PRIVATE -Wno-stringop-overflow)
     endif()
-    add_test(NAME baysor_tests COMMAND baysor_tests)
-    set_tests_properties(baysor_tests PROPERTIES TIMEOUT 900)
+    # The suite writes its temporary files under TMPDIR (falling back to the
+    # system temp directory); keep them inside the build tree for ctest.
+    file(MAKE_DIRECTORY "${CMAKE_BINARY_DIR}/test-tmp")
+    # The tests that run the `baysor` binary as a subprocess are a separate
+    # ctest entry, so `ctest -L cli` selects them.  The filter follows the
+    # suite names (mostly `*Cli`) plus the tests that run the binary under a
+    # different name.
+    string(CONCAT BAYSOR_CLI_TESTS
+        "CliResume.*:CliDryRun.*:CliCrop.*:ItersAutoCli.*:CliRun.*:CliHelp.*:CliPreview.*:CliSegfree.*:Cli.*:NcvColorCli.*:InitializationCli.*:ChunkCli.*:ChunkReportCli.*:SectionsCli.*:DetCli.*:MoleculeOrderCli.*:NcvFastCli.*:PolygonFilesCli.*:PlatformCli.*:IcaFallbackCli.*:PriorConfidenceOneCli.*:Atera.PresetResolvesManifestLogsAndCliCanRunIt:"
+        "ConfigValues.RemovedCliFlagsAreRejected")
+    add_test(NAME baysor_tests COMMAND baysor_tests --gtest_filter=-${BAYSOR_CLI_TESTS})
+    set_tests_properties(baysor_tests PROPERTIES TIMEOUT 900
+        ENVIRONMENT "TMPDIR=${CMAKE_BINARY_DIR}/test-tmp")
+    add_test(NAME baysor_cli_tests COMMAND baysor_tests --gtest_filter=${BAYSOR_CLI_TESTS})
+    set_tests_properties(baysor_cli_tests PROPERTIES TIMEOUT 900 LABELS cli
+        ENVIRONMENT "TMPDIR=${CMAKE_BINARY_DIR}/test-tmp")
+    # OD-1: the whole suite runs a second time with 64-bit molecule IDs (every
+    # chunk, and the polygon partition, take the wide instantiation that a
+    # chunk above 2^31 - 1 rows runs). `run_cli` passes the environment on to
+    # the `baysor` child. `ctest -LE wide` skips it.
+    add_test(NAME baysor_tests_wide COMMAND baysor_tests)
+    set_tests_properties(baysor_tests_wide PROPERTIES TIMEOUT 1800 LABELS wide
+        ENVIRONMENT "TMPDIR=${CMAKE_BINARY_DIR}/test-tmp;BAYSOR_FORCE_WIDE_INDICES=1")
 endif()
 
 # --- Coverage ---

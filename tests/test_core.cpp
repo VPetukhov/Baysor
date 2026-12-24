@@ -1,0 +1,2217 @@
+#include <gtest/gtest.h>
+
+#include <arrow/api.h>
+#include <arrow/io/api.h>
+#include <parquet/file_reader.h>
+#include <parquet/arrow/reader.h>
+#include "baysor/data_loading/platform.h"
+#include "baysor/data_loading/data.h"
+#include "baysor/data_loading/prior_segmentation.h"
+#include "baysor/utils/general.h"
+#include "baysor/utils/options.h"
+#include "baysor/processing/utils/utils.h"
+#include "baysor/processing/data_processing/triangulation.h"
+#include "baysor/processing/data_processing/boundary_estimation.h"
+#include "baysor/processing/data_processing/initialization.h"
+#include "baysor/processing/data_processing/noise_estimation.h"
+#include "baysor/processing/data_processing/neighborhood_composition.h"
+#include "baysor/processing/bmm_algorithm/bmm_algorithm.h"
+#include "baysor/processing/bmm_algorithm/molecule_clustering.h"
+#include "baysor/processing/models/adj_list.h"
+#include "baysor/processing/models/bmm_data.h"
+#include "baysor/processing/models/component.h"
+#include "baysor/processing/distributions/mv_normal.h"
+#include "baysor/processing/distributions/categorical_smoothed.h"
+#include "baysor/processing/color_utils.h"
+#include "baysor/reporting/report_image.h"
+#include "baysor/reporting/output.h"
+
+#include <Eigen/Dense>
+#include <algorithm>
+#include <cmath>
+#include <limits>
+#include <fstream>
+#include <sstream>
+#include <string>
+#include <filesystem>
+#include <unordered_map>
+#include <unordered_set>
+#include <vector>
+#include <cstdlib>
+#include <random>
+
+#include <tuple>
+
+#include "test_arrow_helpers.h"
+#include "test_cov_helpers.h"
+#include "test_mrf_reference.h"
+#include "test_prior_helpers.h"
+#include "test_image_helpers.h"
+
+
+template <typename TActual, typename TExpected>
+static void expect_vector_near(
+    const std::vector<TActual>& actual,
+    const std::vector<TExpected>& expected,
+    double tol
+) {
+    ASSERT_EQ(actual.size(), expected.size());
+    for (size_t i = 0; i < actual.size(); ++i) {
+        EXPECT_NEAR(actual[i], expected[i], tol) << "index=" << i;
+    }
+}
+
+static Eigen::SparseMatrix<float> make_random_count_matrix(
+    int n_genes,
+    int n_molecules,
+    int nnz_per_col,
+    int seed
+) {
+    std::mt19937 rng(seed);
+    std::uniform_int_distribution<int> gene_dist(0, n_genes - 1);
+    std::uniform_real_distribution<float> weight_dist(0.05f, 1.0f);
+
+    std::vector<Eigen::Triplet<float>> trips;
+    trips.reserve(static_cast<size_t>(n_molecules) * nnz_per_col);
+    std::vector<int> ids;
+    ids.reserve(nnz_per_col);
+
+    for (int col = 0; col < n_molecules; ++col) {
+        ids.clear();
+        std::unordered_set<int> chosen;
+        chosen.reserve(static_cast<size_t>(nnz_per_col) * 2);
+        while (static_cast<int>(ids.size()) < nnz_per_col) {
+            int id = gene_dist(rng);
+            if (chosen.insert(id).second) ids.push_back(id);
+        }
+        for (int row : ids) {
+            trips.emplace_back(row, col, std::log(weight_dist(rng) * 10000.0f + 1e-5f));
+        }
+    }
+
+    Eigen::SparseMatrix<float> mat(n_genes, n_molecules);
+    mat.setFromTriplets(trips.begin(), trips.end(),
+                        [](float a, float b) { return a + b; });
+    mat.makeCompressed();
+    return mat;
+}
+
+static Eigen::MatrixXf estimate_gene_vectors_reference(
+    const Eigen::SparseMatrix<float>& count_matrix,
+    int n_components,
+    bool per_molecule
+) {
+    int n_genes = static_cast<int>(count_matrix.rows());
+    int n_mols = static_cast<int>(count_matrix.cols());
+    if (n_genes == 0 || n_mols == 0) return Eigen::MatrixXf();
+
+    std::mt19937 rng(42);
+    std::normal_distribution<float> normal(0.0f, 1.0f);
+    Eigen::MatrixXf random_vectors(n_genes, n_components);
+    for (int i = 0; i < n_genes; ++i)
+        for (int j = 0; j < n_components; ++j)
+            random_vectors(i, j) = normal(rng);
+
+    Eigen::SparseMatrix<float> coexpr_sp = count_matrix * count_matrix.transpose();
+    Eigen::MatrixXf coexpr(coexpr_sp);
+
+    constexpr float var_clip = 0.05f;
+    if (var_clip > 0 && n_genes > 1) {
+        Eigen::VectorXf diag_vals = coexpr.diagonal();
+        Eigen::VectorXf total_var = coexpr.rowwise().sum();
+
+        std::vector<float> df_sorted(n_genes);
+        for (int i = 0; i < n_genes; ++i)
+            df_sorted[i] = (total_var(i) > 0) ? diag_vals(i) / total_var(i) : 0.0f;
+        std::sort(df_sorted.begin(), df_sorted.end());
+        float q = df_sorted[static_cast<int>((1.0f - var_clip) * (n_genes - 1))];
+
+        for (int i = 0; i < n_genes; ++i)
+            coexpr(i, i) = std::min(q * total_var(i), diag_vals(i));
+    }
+
+    Eigen::VectorXf row_sums = coexpr.rowwise().sum();
+    Eigen::MatrixXf gene_emb = coexpr * random_vectors;
+    for (int i = 0; i < n_genes; ++i) {
+        if (row_sums(i) > 0) gene_emb.row(i) /= row_sums(i);
+    }
+
+    if (per_molecule) return (count_matrix.transpose() * gene_emb).transpose();
+    return gene_emb.transpose();
+}
+
+static std::string format_int_vector(const std::vector<int>& values) {
+    std::ostringstream oss;
+    oss << "[";
+    for (size_t i = 0; i < values.size(); ++i) {
+        if (i > 0) oss << ", ";
+        oss << values[i];
+    }
+    oss << "]";
+    return oss.str();
+}
+
+static void expect_matrix_near(
+    const Eigen::MatrixXd& actual,
+    const Eigen::MatrixXd& expected,
+    double tol
+) {
+    ASSERT_EQ(actual.rows(), expected.rows());
+    ASSERT_EQ(actual.cols(), expected.cols());
+    for (int r = 0; r < actual.rows(); ++r) {
+        for (int c = 0; c < actual.cols(); ++c) {
+            EXPECT_NEAR(actual(r, c), expected(r, c), tol)
+                << "row=" << r << " col=" << c;
+        }
+    }
+}
+
+static std::vector<int> swap_binary_labels(const std::vector<int>& assignment) {
+    std::vector<int> swapped = assignment;
+    for (int& a : swapped) {
+        if (a == 1) a = 2;
+        else if (a == 2) a = 1;
+    }
+    return swapped;
+}
+
+static baysor::Component<2> make_one_gene_component(
+    double center_x,
+    double center_y,
+    double variance,
+    double prior_probability,
+    int n_samples,
+    int guid
+) {
+    Eigen::Vector2d center;
+    center << center_x, center_y;
+    Eigen::Matrix2d sigma = Eigen::Matrix2d::Identity() * variance;
+    baysor::MvNormal<2> pos_params(center, sigma);
+    baysor::CategoricalSmoothed comp_params(1);
+    baysor_test::set_dense_counts(comp_params, {1.0f});
+    baysor::Component<2> comp(pos_params, comp_params, std::nullopt, guid);
+    comp.prior_probability = prior_probability;
+    comp.n_samples = n_samples;
+    return comp;
+}
+
+static baysor::Component<2> make_two_gene_component(
+    double center_x,
+    double center_y,
+    double variance,
+    double prior_probability,
+    int n_samples,
+    int guid
+) {
+    Eigen::Vector2d center;
+    center << center_x, center_y;
+    Eigen::Matrix2d sigma = Eigen::Matrix2d::Identity() * variance;
+    baysor::MvNormal<2> pos_params(center, sigma);
+    baysor::CategoricalSmoothed comp_params(2);
+    baysor_test::set_dense_counts(comp_params, {1.0f, 1.0f});
+    baysor::Component<2> comp(pos_params, comp_params, std::nullopt, guid);
+    comp.prior_probability = prior_probability;
+    comp.n_samples = n_samples;
+    return comp;
+}
+
+static baysor::BmmData<2> make_two_component_competition_data() {
+    baysor::BmmData<2> data;
+    data.position_data.resize(2, 6);
+    data.position_data <<
+        0.15, 0.00, 0.00, 0.00, 0.15, 1.00,
+        0.00, 0.00, 0.05, 0.10, 0.00, 0.00;
+    data.composition_data = {0, 0, 0, 0, 0, 0};
+    data.confidence.assign(6, 1.0);
+
+    const int edge_src[] = {0, 0};
+    const int edge_dst[] = {1, 4};
+    const double edge_wt[] = {1.0, 1.0};
+    data.adj_list = baysor_test::as_graph(baysor::AdjList<>::from_edge_list(edge_src, edge_dst, edge_wt, 2, 6));
+
+    data.components.push_back(make_one_gene_component(
+        /*center_x=*/0.0, /*center_y=*/0.0, /*variance=*/0.04,
+        /*prior_probability=*/1.0, /*n_samples=*/3, /*guid=*/1));
+    data.components.push_back(make_one_gene_component(
+        /*center_x=*/0.15, /*center_y=*/0.0, /*variance=*/0.04,
+        /*prior_probability=*/1.0, /*n_samples=*/1, /*guid=*/2));
+    data.components.push_back(make_one_gene_component(
+        /*center_x=*/1.0, /*center_y=*/0.0, /*variance=*/0.04,
+        /*prior_probability=*/1.0, /*n_samples=*/1, /*guid=*/3));
+
+    data.assignment = {0, 1, 1, 1, 2, 3};
+    data.cluster_penalty_mult = 0.25;
+    data.use_gene_smoothing = true;
+    data.mrf_strength = 0.1;
+    return data;
+}
+
+static baysor::BmmData<2> make_last_component_competition_data() {
+    baysor::BmmData<2> data;
+    data.position_data.resize(2, 6);
+    data.position_data <<
+        0.15, 0.00, 0.00, 0.00, 0.15, 1.00,
+        0.00, 0.00, 0.05, 0.10, 0.00, 0.00;
+    data.composition_data = {0, 0, 0, 0, 0, 0};
+    data.confidence.assign(6, 1.0);
+
+    const int edge_src[] = {0, 0};
+    const int edge_dst[] = {1, 4};
+    const double edge_wt[] = {1.0, 1.0};
+    data.adj_list = baysor_test::as_graph(baysor::AdjList<>::from_edge_list(edge_src, edge_dst, edge_wt, 2, 6));
+
+    data.components.push_back(make_one_gene_component(
+        /*center_x=*/0.0, /*center_y=*/0.0, /*variance=*/0.04,
+        /*prior_probability=*/1.0, /*n_samples=*/3, /*guid=*/1));
+    data.components.push_back(make_one_gene_component(
+        /*center_x=*/1.0, /*center_y=*/0.0, /*variance=*/0.04,
+        /*prior_probability=*/1.0, /*n_samples=*/1, /*guid=*/2));
+    data.components.push_back(make_one_gene_component(
+        /*center_x=*/0.15, /*center_y=*/0.0, /*variance=*/0.04,
+        /*prior_probability=*/1.0, /*n_samples=*/1, /*guid=*/3));
+
+    data.assignment = {0, 1, 1, 1, 3, 2};
+    data.cluster_penalty_mult = 0.25;
+    data.use_gene_smoothing = true;
+    data.mrf_strength = 0.1;
+    return data;
+}
+
+static baysor::BmmData<2> make_noise_competition_data() {
+    baysor::BmmData<2> data;
+    data.position_data.resize(2, 2);
+    data.position_data <<
+        0.15, 0.15,
+        0.00, 0.00;
+    data.composition_data = {0, 0};
+    data.confidence = {0.2, 1.0};
+
+    const int edge_src[] = {0};
+    const int edge_dst[] = {1};
+    const double edge_wt[] = {1.0};
+    data.adj_list = baysor_test::as_graph(baysor::AdjList<>::from_edge_list(edge_src, edge_dst, edge_wt, 1, 2));
+
+    data.components.push_back(make_one_gene_component(
+        /*center_x=*/0.15, /*center_y=*/0.0, /*variance=*/0.04,
+        /*prior_probability=*/1e-3, /*n_samples=*/1, /*guid=*/1));
+
+    data.assignment = {0, 1};
+    data.use_gene_smoothing = true;
+    data.mrf_strength = 0.1;
+    return data;
+}
+
+static baysor::BmmData<2> make_noise_density_skip_empty_component_data() {
+    baysor::BmmData<2> data;
+    data.position_data.resize(2, 2);
+    data.position_data <<
+        0.0, 0.1,
+        0.0, 0.0;
+    data.composition_data = {0, 1};
+    data.confidence = {1.0, 1.0};
+
+    data.components.push_back(make_two_gene_component(
+        /*center_x=*/0.0, /*center_y=*/0.0, /*variance=*/0.04,
+        /*prior_probability=*/1.0, /*n_samples=*/2, /*guid=*/1));
+    data.components.push_back(make_two_gene_component(
+        /*center_x=*/1.0, /*center_y=*/0.0, /*variance=*/0.04,
+        /*prior_probability=*/1.0, /*n_samples=*/0, /*guid=*/2));
+
+    data.assignment = {1, 1};
+    data.noise_position_density = 2.0;
+    return data;
+}
+
+// ============================================================================
+// Gene filtering by count
+// ============================================================================
+
+TEST(GeneFiltering, FilterByCount) {
+    baysor::MoleculeData data;
+    data.x = {1, 2, 3, 4, 5, 6, 7};
+    data.y = {1, 2, 3, 4, 5, 6, 7};
+    data.gene_names = {"A", "B", "C"};
+    data.gene = {1, 1, 1, 2, 3, 3, 3};
+
+    // A: 3, B: 1, C: 3 — filter with min=2 should remove B
+    baysor::filter_genes_by_count(data, 2);
+
+    EXPECT_EQ(data.n_molecules(), 6);
+    EXPECT_EQ(data.n_genes(), 2);
+    EXPECT_EQ(data.gene_names[0], "A");
+    EXPECT_EQ(data.gene_names[1], "C");
+}
+
+TEST(GeneFiltering, FilterByCountNoOp) {
+    baysor::MoleculeData data;
+    data.x = {1, 2, 3};
+    data.y = {1, 2, 3};
+    data.gene_names = {"A", "B"};
+    data.gene = {1, 2, 1};
+
+    // A: 2, B: 1 — min=1 should not filter anything
+    baysor::filter_genes_by_count(data, 1);
+    EXPECT_EQ(data.n_molecules(), 3);
+    EXPECT_EQ(data.n_genes(), 2);
+}
+
+TEST(GeneFiltering, FilterByCountCompactsMetadata) {
+    baysor::MoleculeData data;
+    data.x = {1, 2, 3, 4};
+    data.y = {1, 2, 3, 4};
+    data.confidence = {0.9, 0.8, 0.7, 0.6};
+    data.gene_names = {"A", "B"};
+    data.gene = {1, 2, 1, 1};
+
+    // A: 3, B: 1 — filter min=2 removes molecule 1 (index 1, gene B)
+    baysor::filter_genes_by_count(data, 2);
+
+    EXPECT_EQ(data.n_molecules(), 3);
+    ASSERT_EQ(data.confidence.size(), 3u);
+    EXPECT_DOUBLE_EQ(data.confidence[0], 0.9);
+    EXPECT_DOUBLE_EQ(data.confidence[1], 0.7);
+    EXPECT_DOUBLE_EQ(data.confidence[2], 0.6);
+}
+
+// ============================================================================
+// Position matrix
+// ============================================================================
+
+TEST(MoleculeData, PositionMatrix2D) {
+    baysor::MoleculeData data;
+    data.x = {1.0, 2.0, 3.0};
+    data.y = {4.0, 5.0, 6.0};
+
+    auto mat = data.position_matrix();
+    EXPECT_EQ(mat.rows(), 2);
+    EXPECT_EQ(mat.cols(), 3);
+    EXPECT_DOUBLE_EQ(mat(0, 0), 1.0);
+    EXPECT_DOUBLE_EQ(mat(1, 2), 6.0);
+}
+
+TEST(MoleculeData, PositionMatrix3D) {
+    baysor::MoleculeData data;
+    data.x = {1.0, 2.0};
+    data.y = {3.0, 4.0};
+    data.z = {5.0, 6.0};
+
+    auto mat = data.position_matrix();
+    EXPECT_EQ(mat.rows(), 3);
+    EXPECT_EQ(mat.cols(), 2);
+    EXPECT_DOUBLE_EQ(mat(2, 1), 6.0);
+}
+
+TEST(MoleculeData, Dimensionality) {
+    baysor::MoleculeData data;
+    data.x = {1.0};
+    data.y = {2.0};
+    EXPECT_FALSE(data.is_3d());
+    EXPECT_EQ(data.n_dims(), 2);
+
+    data.z = {3.0};
+    EXPECT_TRUE(data.is_3d());
+    EXPECT_EQ(data.n_dims(), 3);
+}
+
+
+TEST(MvNormal, JuliaParityShapePriorSignedOffDiagonalZeroing) {
+    Eigen::Matrix2d sigma;
+    sigma << 4.0, -2.0,
+            -2.0, 3.0;
+
+    baysor::ShapePrior<2> prior;
+    prior.std_values << 2.0, 2.0;
+    prior.std_value_stds << 0.5, 0.5;
+    prior.n_samples = 20;
+
+    baysor::adjust_cov_by_prior<2>(sigma, prior, /*n_samples=*/10);
+
+    // Julia zeros the signed-negative off-diagonal entry before the
+    // eigendecomposition, so the posterior covariance stays diagonal here.
+    EXPECT_NEAR(sigma(0, 1), 0.0, 1e-12);
+    EXPECT_NEAR(sigma(1, 0), 0.0, 1e-12);
+}
+
+TEST(Component, IndexedMaximizeMatchesTheSelectedMolecules) {
+    Eigen::Vector2d mu;
+    mu << 0.0, 0.0;
+    Eigen::Matrix2d sigma = Eigen::Matrix2d::Identity();
+
+    baysor::ShapePrior<2> prior;
+    prior.std_values << 1.5, 1.5;
+    prior.std_value_stds << 0.2, 0.2;
+    prior.n_samples = 5;
+
+    baysor::CategoricalSmoothed comp_params(2);
+    baysor::Component<2> contiguous(
+        baysor::MvNormal<2>(mu, sigma), comp_params, prior, /*guid=*/1);
+    baysor::Component<2> indexed(
+        baysor::MvNormal<2>(mu, sigma), comp_params, prior, /*guid=*/1);
+
+    Eigen::MatrixXd pos_data(2, 4);
+    pos_data <<
+        0.0, 2.0, 4.0, 5.0,
+        0.0, 1.0, 1.5, 3.0;
+    std::vector<int> gene_ids = {0, 1, 1, 0};
+    const int mol_ids[] = {0, 2, 3};
+
+    // The same three molecules, stored contiguously.
+    Eigen::MatrixXd pos_sel(2, 3);
+    pos_sel <<
+        0.0, 4.0, 5.0,
+        0.0, 1.5, 3.0;
+    const std::vector<int> gene_sel = {0, 1, 0};
+    const int all_ids[] = {0, 1, 2};
+
+    contiguous.maximize_indexed(pos_sel, gene_sel, all_ids, /*n_points=*/3);
+    indexed.maximize_indexed(pos_data, gene_ids, mol_ids, /*n_points=*/3);
+
+    EXPECT_EQ(indexed.n_samples, contiguous.n_samples);
+    EXPECT_EQ(indexed.composition_params.n_genes, contiguous.composition_params.n_genes);
+    EXPECT_NEAR(indexed.composition_params.sum_counts, contiguous.composition_params.sum_counts, 1e-12);
+    expect_vector_near(baysor_test::dense_counts(indexed.composition_params), baysor_test::dense_counts(contiguous.composition_params), 1e-6);
+    EXPECT_NEAR(indexed.position_params.mu(0), contiguous.position_params.mu(0), 1e-12);
+    EXPECT_NEAR(indexed.position_params.mu(1), contiguous.position_params.mu(1), 1e-12);
+    EXPECT_NEAR(indexed.position_params.sigma(0, 0), contiguous.position_params.sigma(0, 0), 1e-12);
+    EXPECT_NEAR(indexed.position_params.sigma(0, 1), contiguous.position_params.sigma(0, 1), 1e-12);
+    EXPECT_NEAR(indexed.position_params.sigma(1, 0), contiguous.position_params.sigma(1, 0), 1e-12);
+    EXPECT_NEAR(indexed.position_params.sigma(1, 1), contiguous.position_params.sigma(1, 1), 1e-12);
+}
+
+// ============================================================================
+// CSV loading
+// ============================================================================
+
+TEST(DataLoading, LoadCSVBasic) {
+    baysor_test::TempDir tmp("load_csv_basic");
+    const std::string path = tmp.write("m.csv",
+        "x,y,gene\n"
+        "1.0,2.0,A\n"
+        "3.0,4.0,B\n"
+        "5.0,6.0,A\n");
+
+    baysor::MoleculeInputOptions opts;
+    auto data = baysor::load_molecules(path, opts);
+
+    EXPECT_EQ(data.n_molecules(), 3);
+    EXPECT_EQ(data.n_genes(), 2);
+    EXPECT_DOUBLE_EQ(data.x[0], 1.0);
+    EXPECT_DOUBLE_EQ(data.y[2], 6.0);
+    EXPECT_FALSE(data.is_3d());
+
+}
+
+TEST(DataLoading, LoadCSVWith3D) {
+    baysor_test::TempDir tmp("load_csv_3d");
+    const std::string path = tmp.write("m.csv",
+        "x,y,z,gene\n"
+        "1.0,2.0,10.0,A\n"
+        "3.0,4.0,20.0,B\n");
+
+    baysor::MoleculeInputOptions opts;
+    auto data = baysor::load_molecules(path, opts);
+
+    EXPECT_TRUE(data.is_3d());
+    EXPECT_EQ(data.n_dims(), 3);
+    EXPECT_DOUBLE_EQ(data.z[1], 20.0);
+
+}
+
+TEST(DataLoading, LoadCSVDropConstantZ) {
+    baysor_test::TempDir tmp("load_csv_flat_z");
+    const std::string path = tmp.write("m.csv",
+        "x,y,z,gene\n"
+        "1.0,2.0,0.0,A\n"
+        "3.0,4.0,0.0,B\n");
+
+    baysor::MoleculeInputOptions opts;
+    auto data = baysor::load_molecules(path, opts);
+
+    // z is constant -> should be dropped
+    EXPECT_FALSE(data.is_3d());
+    EXPECT_TRUE(data.z.empty());
+
+}
+
+TEST(DataLoading, LoadCSVForce2D) {
+    baysor_test::TempDir tmp("load_csv_force_2d");
+    const std::string path = tmp.write("m.csv",
+        "x,y,z,gene\n"
+        "1.0,2.0,10.0,A\n"
+        "3.0,4.0,20.0,B\n");
+
+    baysor::MoleculeInputOptions opts;
+    opts.force_2d = true;
+    auto data = baysor::load_molecules(path, opts);
+
+    EXPECT_FALSE(data.is_3d());
+    EXPECT_TRUE(data.z.empty());
+
+}
+
+
+TEST(DataLoading, LoadCSVCustomColumns) {
+    baysor_test::TempDir tmp("load_csv_columns");
+    const std::string path = tmp.write("m.csv",
+        "pos_x,pos_y,transcript\n"
+        "1.0,2.0,GeneA\n"
+        "3.0,4.0,GeneB\n");
+
+    baysor::MoleculeInputOptions opts;
+    opts.x_col = "pos_x";
+    opts.y_col = "pos_y";
+    opts.gene_col = "transcript";
+    auto data = baysor::load_molecules(path, opts);
+
+    EXPECT_EQ(data.n_molecules(), 2);
+    EXPECT_DOUBLE_EQ(data.x[0], 1.0);
+    EXPECT_EQ(data.gene_names[0], "GeneA");
+
+}
+
+TEST(DataLoading, LoadCSVWithGeneFilter) {
+    baysor_test::TempDir tmp("load_csv_gene_filter");
+    const std::string path = tmp.write("m.csv",
+        "x,y,gene\n"
+        "1.0,1.0,A\n"
+        "2.0,2.0,A\n"
+        "3.0,3.0,A\n"
+        "4.0,4.0,B\n"
+        "5.0,5.0,C\n"
+        "6.0,6.0,C\n"
+        "7.0,7.0,C\n");
+
+    baysor::MoleculeInputOptions opts;
+    opts.min_molecules_per_gene = 3;
+    auto data = baysor::load_molecules(path, opts);
+
+    // B has 1, C has 3, A has 3 — B filtered out
+    EXPECT_EQ(data.n_molecules(), 6);
+    EXPECT_EQ(data.n_genes(), 2);
+
+}
+
+TEST(DataLoading, LoadCSVWithExcludeGenes) {
+    baysor_test::TempDir tmp("load_csv_exclude_genes");
+    const std::string path = tmp.write("m.csv",
+        "x,y,gene\n"
+        "1.0,1.0,Blank1\n"
+        "2.0,2.0,GeneA\n"
+        "3.0,3.0,Blank2\n"
+        "4.0,4.0,GeneB\n");
+
+    baysor::MoleculeInputOptions opts;
+    opts.exclude_genes = "Blank*";
+    auto data = baysor::load_molecules(path, opts);
+
+    EXPECT_EQ(data.n_molecules(), 2);
+    EXPECT_EQ(data.n_genes(), 2);
+
+}
+
+TEST(DataLoading, LoadParquetWithTwoPassFiltersAndPriorColumn) {
+    baysor_test::TempDir tmp("load_parquet_prior");
+    using namespace baysor_test::arrow_test;
+    const std::string path = write_parquet(tmp, "m.parquet", {
+        {"x_location", arr_f64({0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 100.0, 6.0})},
+        {"y_location", arr_f64({0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0})},
+        {"z_location", arr_f64({1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0})},
+        {"feature_name", arr_str({"GeneA", "GeneA", "GeneA", "GeneB", "GeneB", "NegControl1", "GeneA", "GeneC"})},
+        {"cell_id", arr_str({"cell1", "cell1", "cell1", "cell2", "UNASSIGNED", "cell3", "cell1", "cell4"})},
+        {"qv", arr_i32({30, 10, 30, 30, 30, 30, 30, 30})},
+    }, /*store_schema=*/false, /*row_group_size=*/3);
+
+    baysor::MoleculeInputOptions opts;
+    opts.x_col = "x_location";
+    opts.y_col = "y_location";
+    opts.z_col = "z_location";
+    opts.gene_col = "feature_name";
+    opts.qv_col = "qv";
+    opts.min_qv = 20.0;
+    opts.x_max = 10.0;
+    opts.min_molecules_per_gene = 2;
+    opts.exclude_genes = "NegControl*";
+
+    baysor::PriorInputOptions prior;
+    prior.type = baysor::PriorInputType::Column;
+    prior.column_name = "cell_id";
+    prior.unassigned_label = "UNASSIGNED";
+    prior.min_molecules_per_segment = 2;
+
+    auto data = baysor_test::load_with_prior(path, opts, prior);
+
+    EXPECT_EQ(data.n_molecules(), 4);
+    EXPECT_EQ(data.gene_names.size(), 2u);
+    EXPECT_EQ(data.gene_names[0], "GeneA");
+    EXPECT_EQ(data.gene_names[1], "GeneB");
+    EXPECT_EQ(data.gene, (std::vector<int>{1, 1, 2, 2}));
+    EXPECT_TRUE(data.z.empty());
+    EXPECT_EQ(data.prior_segmentation, (std::vector<int>{1, 1, 0, 0}));
+
+}
+
+// ============================================================================
+// Prior segmentation
+// ============================================================================
+
+
+TEST(PriorSegmentation, ApplyInputSpecPreservesInterpretationOptions) {
+    baysor::PriorInputOptions prior;
+    prior.unassigned_label = "UNASSIGNED";
+    prior.min_molecules_per_segment = 12;
+    prior.estimate_scale_from_prior = false;
+
+    baysor::apply_prior_input_spec(prior, ":cell_id");
+
+    EXPECT_EQ(prior.type, baysor::PriorInputType::Column);
+    EXPECT_EQ(prior.column_name, "cell_id");
+    EXPECT_TRUE(prior.path.empty());
+    EXPECT_EQ(prior.unassigned_label, "UNASSIGNED");
+    EXPECT_EQ(prior.min_molecules_per_segment, 12);
+    EXPECT_FALSE(prior.estimate_scale_from_prior);
+
+    baysor::apply_prior_input_spec(prior, "/path/to/boundaries.parquet");
+
+    EXPECT_EQ(prior.type, baysor::PriorInputType::Boundary);
+    EXPECT_EQ(prior.path, "/path/to/boundaries.parquet");
+    EXPECT_TRUE(prior.column_name.empty());
+    EXPECT_EQ(prior.unassigned_label, "UNASSIGNED");
+    EXPECT_EQ(prior.min_molecules_per_segment, 12);
+    EXPECT_FALSE(prior.estimate_scale_from_prior);
+}
+
+TEST(PriorSegmentation, FilterLabels) {
+    std::vector<int> labels = {1, 1, 1, 2, 3, 3, 3, 3};
+    baysor_test::filter_segmentation_labels(labels, 3);
+
+    // Segment 1: 3 molecules (passes), segment 2: 1 (filtered), segment 3: 4 (passes)
+    EXPECT_EQ(labels[0], 1);
+    EXPECT_EQ(labels[3], 0);  // was 2, now filtered
+    EXPECT_EQ(labels[4], 3);
+}
+
+TEST(PriorSegmentation, FilterLabelsNoOp) {
+    std::vector<int> labels = {1, 1, 2, 2};
+    baysor_test::filter_segmentation_labels(labels, 2);
+
+    // Both segments have 2 molecules, should pass
+    EXPECT_EQ(labels[0], 1);
+    EXPECT_EQ(labels[2], 2);
+}
+
+TEST(PriorSegmentation, ParseFromColumn) {
+    baysor_test::TempDir tmp("prior_column");
+    const std::string path = tmp.write("m.csv",
+        "x,y,gene,cell_id\n"
+        "1.0,1.0,A,cell1\n"
+        "2.0,2.0,A,cell1\n"
+        "3.0,3.0,A,cell1\n"
+        "4.0,4.0,B,cell2\n"
+        "5.0,5.0,B,0\n"
+        "6.0,6.0,B,cell2\n");
+
+    baysor::MoleculeInputOptions opts;
+    baysor::PriorInputOptions prior;
+    prior.type = baysor::PriorInputType::Column;
+    prior.column_name = "cell_id";
+    prior.unassigned_label = "0";
+    auto data = baysor_test::load_with_prior(path, opts, prior);
+
+    ASSERT_EQ(data.prior_segmentation.size(), 6u);
+    // cell1 -> 1, cell2 -> 2 (alphabetically sorted), "0" -> 0 (unassigned)
+    EXPECT_EQ(data.prior_segmentation[0], 1);  // cell1
+    EXPECT_EQ(data.prior_segmentation[1], 1);  // cell1
+    EXPECT_EQ(data.prior_segmentation[2], 1);  // cell1
+    EXPECT_EQ(data.prior_segmentation[3], 2);  // cell2
+    EXPECT_EQ(data.prior_segmentation[4], 0);  // unassigned
+    EXPECT_EQ(data.prior_segmentation[5], 2);  // cell2
+
+}
+
+TEST(PriorSegmentation, ParseFromColumnWithFilter) {
+    baysor_test::TempDir tmp("prior_column_filter");
+    const std::string path = tmp.write("m.csv",
+        "x,y,gene,cell_id\n"
+        "1.0,1.0,A,cell1\n"
+        "2.0,2.0,A,cell1\n"
+        "3.0,3.0,A,cell1\n"
+        "4.0,4.0,B,cell2\n"
+        "5.0,5.0,B,0\n");
+
+    // cell2 has only 1 molecule, filter with min=2
+    baysor::MoleculeInputOptions opts;
+    baysor::PriorInputOptions prior;
+    prior.type = baysor::PriorInputType::Column;
+    prior.column_name = "cell_id";
+    prior.unassigned_label = "0";
+    prior.min_molecules_per_segment = 2;
+    auto data = baysor_test::load_with_prior(path, opts, prior);
+
+    EXPECT_EQ(data.prior_segmentation[3], 0);  // cell2 filtered out
+
+}
+
+TEST(PriorSegmentation, EstimateScale) {
+    // Create a simple grid of 4 cell centers spaced 10 units apart
+    // Cells at (0,0), (10,0), (0,10), (10,10)
+    // Each cell has 5 molecules clustered around its center
+    baysor::MoleculeData data;
+    data.x.resize(20);
+    data.y.resize(20);
+    std::vector<int> assignment(20);
+
+    // Cell 1: around (0, 0)
+    for (int i = 0; i < 5; ++i) {
+        data.x[i] = 0.0 + i * 0.1;
+        data.y[i] = 0.0 + i * 0.1;
+        assignment[i] = 1;
+    }
+    // Cell 2: around (10, 0)
+    for (int i = 0; i < 5; ++i) {
+        data.x[5 + i] = 10.0 + i * 0.1;
+        data.y[5 + i] = 0.0 + i * 0.1;
+        assignment[5 + i] = 2;
+    }
+    // Cell 3: around (0, 10)
+    for (int i = 0; i < 5; ++i) {
+        data.x[10 + i] = 0.0 + i * 0.1;
+        data.y[10 + i] = 10.0 + i * 0.1;
+        assignment[10 + i] = 3;
+    }
+    // Cell 4: around (10, 10)
+    for (int i = 0; i < 5; ++i) {
+        data.x[15 + i] = 10.0 + i * 0.1;
+        data.y[15 + i] = 10.0 + i * 0.1;
+        assignment[15 + i] = 4;
+    }
+
+    auto [scale, scale_std] = baysor_test::direct_scale_from_assignment(data, assignment, 3);
+
+    // NN distance between centers ~10.0, so radius ~5.0
+    EXPECT_NEAR(scale, 5.0, 0.5);
+    EXPECT_GE(scale_std, 0.0);
+}
+
+TEST(PriorSegmentation, EstimateScaleMatchesExactNearestCenterReference) {
+    constexpr int n_cells = 6;
+    constexpr int mols_per_cell = 4;
+    Eigen::MatrixXd centers(3, n_cells);
+    centers.col(0) << 0.0, 0.0, 0.0;
+    centers.col(1) << 5.0, 0.0, 0.0;
+    centers.col(2) << 0.0, 7.0, 1.0;
+    centers.col(3) << 10.0, 1.0, 2.0;
+    centers.col(4) << 13.0, 5.0, 1.0;
+    centers.col(5) << 20.0, 0.0, 3.0;
+
+    baysor::MoleculeData data;
+    data.x.resize(n_cells * mols_per_cell);
+    data.y.resize(n_cells * mols_per_cell);
+    data.z.resize(n_cells * mols_per_cell);
+    std::vector<int> assignment(n_cells * mols_per_cell);
+    const Eigen::Vector3d offsets[mols_per_cell] = {
+        Eigen::Vector3d(-0.1, -0.1, 0.0),
+        Eigen::Vector3d( 0.1, -0.1, 0.0),
+        Eigen::Vector3d(-0.1,  0.1, 0.0),
+        Eigen::Vector3d( 0.1,  0.1, 0.0)
+    };
+    for (int c = 0; c < n_cells; ++c) {
+        for (int m = 0; m < mols_per_cell; ++m) {
+            const int idx = c * mols_per_cell + m;
+            const Eigen::Vector3d p = centers.col(c) + offsets[m];
+            data.x[idx] = p(0);
+            data.y[idx] = p(1);
+            data.z[idx] = p(2);
+            assignment[idx] = c + 1;
+        }
+    }
+
+    std::vector<double> radii(n_cells);
+    for (int i = 0; i < n_cells; ++i) {
+        double min_dist = std::numeric_limits<double>::max();
+        for (int j = 0; j < n_cells; ++j) {
+            if (i == j) continue;
+            min_dist = std::min(min_dist, (centers.col(i) - centers.col(j)).norm());
+        }
+        radii[i] = min_dist / 2.0;
+    }
+    std::sort(radii.begin(), radii.end());
+    const double expected_scale = (radii[n_cells / 2 - 1] + radii[n_cells / 2]) / 2.0;
+
+    std::vector<double> abs_devs(n_cells);
+    for (int i = 0; i < n_cells; ++i) {
+        abs_devs[i] = std::abs(radii[i] - expected_scale);
+    }
+    std::sort(abs_devs.begin(), abs_devs.end());
+    const double expected_std =
+        ((abs_devs[n_cells / 2 - 1] + abs_devs[n_cells / 2]) / 2.0) * 1.4826;
+
+    baysor_test::PoolSizeGuard pool(1);
+    auto [scale_1, scale_std_1] = baysor_test::direct_scale_from_assignment(data, assignment, mols_per_cell);
+    baysor::set_thread_pool_size(4);
+    auto [scale_4, scale_std_4] = baysor_test::direct_scale_from_assignment(data, assignment, mols_per_cell);
+
+    EXPECT_NEAR(scale_1, expected_scale, 1e-10);
+    EXPECT_NEAR(scale_std_1, expected_std, 1e-10);
+    EXPECT_NEAR(scale_4, expected_scale, 1e-10);
+    EXPECT_NEAR(scale_std_4, expected_std, 1e-10);
+}
+
+// ============================================================================
+// Top-level prior segmentation loading
+// ============================================================================
+
+TEST(PriorSegmentation, LoadFromColumn) {
+    baysor_test::TempDir tmp("prior_load_column");
+    const std::string path = tmp.write("m.csv",
+        "x,y,gene,cell_id\n"
+        "1.0,1.0,A,cell1\n"
+        "2.0,2.0,A,cell1\n"
+        "3.0,3.0,A,cell1\n"
+        "10.0,10.0,B,cell2\n"
+        "11.0,11.0,B,cell2\n"
+        "12.0,12.0,B,cell2\n"
+        "20.0,20.0,A,cell3\n"
+        "21.0,21.0,A,cell3\n"
+        "22.0,22.0,A,cell3\n");
+
+    baysor::MoleculeInputOptions opts;
+    baysor::PriorInputOptions prior;
+    prior.type = baysor::PriorInputType::Column;
+    prior.column_name = "cell_id";
+
+    auto data = baysor_test::load_with_prior(path, opts, prior);
+
+    auto [scale, scale_std] = baysor_test::direct_load_prior_segmentation(
+        data, prior, 3);
+
+    ASSERT_EQ(data.prior_segmentation.size(), 9u);
+    EXPECT_GT(data.prior_segmentation[0], 0);  // assigned
+    EXPECT_GT(scale, 0.0);
+
+}
+
+TEST(PriorSegmentation, LoadFromBoundaryCsv) {
+    baysor_test::TempDir tmp("prior_boundary");
+    const std::string coord_path = tmp.write("m.csv",
+        "x,y,gene\n"
+        "1.0,1.0,A\n"
+        "2.0,2.0,A\n"
+        "4.0,4.0,A\n"
+        "11.0,1.0,B\n"
+        "12.0,2.0,B\n"
+        "14.0,4.0,B\n"
+        "8.0,2.0,C\n");
+
+    const std::string boundary_path = tmp.write("boundaries.csv",
+        "cell_id,vertex_x,vertex_y\n"
+        "cell1,0,0\n"
+        "cell1,0,5\n"
+        "cell1,5,5\n"
+        "cell1,5,0\n"
+        "cell2,10,0\n"
+        "cell2,10,5\n"
+        "cell2,15,5\n"
+        "cell2,15,0\n");
+
+    baysor::MoleculeInputOptions opts;
+    auto data = baysor::load_molecules(coord_path, opts);
+
+    baysor::PriorInputOptions prior;
+    prior.type = baysor::PriorInputType::Boundary;
+    prior.path = boundary_path;
+
+    auto [scale, scale_std] = baysor_test::direct_load_prior_segmentation(
+        data, prior, 2);
+
+    EXPECT_EQ(data.prior_segmentation, (std::vector<int>{1, 1, 1, 2, 2, 2, 0}));
+    EXPECT_LT(scale, 0.0);
+    EXPECT_LT(scale_std, 0.0);
+
+}
+
+
+/// A bitmap of `width` x `height` pixels with a filled rectangle `value`.
+void fill_rect(std::vector<uint8_t>& pixels, uint32_t width,
+               uint32_t r0, uint32_t r1, uint32_t c0, uint32_t c1, uint8_t value) {
+    for (uint32_t r = r0; r <= r1; ++r)
+        for (uint32_t c = c0; c <= c1; ++c)
+            pixels[static_cast<size_t>(r) * width + c] = value;
+}
+
+/// The molecules of an image-prior test: the CSV loaded with
+/// min_molecules_per_cell = 2, the mask as the prior with
+/// min_molecules_per_segment = 2 and the prior scale.
+struct ImagePriorLoad {
+    baysor::MoleculeData data;
+    double scale = 0.0, scale_std = 0.0;
+};
+
+ImagePriorLoad load_with_image_prior(const baysor_test::TempDir& tmp,
+                                     const std::string& csv_name, const std::string& csv_text,
+                                     const std::vector<uint8_t>& pixels,
+                                     uint32_t width, uint32_t height) {
+    const std::string csv_path = tmp.write(csv_name, csv_text);
+    const std::string mask_path =
+        baysor_test::write_tiff_mask(tmp.path / "mask.tif", pixels, width, height);
+
+    baysor::MoleculeInputOptions opts;
+    opts.min_molecules_per_cell = 2;
+    baysor::fill_and_check_molecule_input_options(opts);
+    ImagePriorLoad out;
+    out.data = baysor::load_molecules(csv_path, opts);
+
+    baysor::PriorInputOptions prior;
+    prior.type = baysor::PriorInputType::Image;
+    prior.path = mask_path;
+    prior.min_molecules_per_segment = 2;
+    prior.estimate_scale_from_prior = true;
+
+    std::tie(out.scale, out.scale_std) = baysor_test::direct_load_prior_segmentation(out.data, prior, 2);
+    return out;
+}
+
+TEST(PriorSegmentation, BinaryMaskScaleUsesFilteredComponentsOnly) {
+    const uint32_t width = 20, height = 20;
+    std::vector<uint8_t> pixels(width * height, 0);
+    // Three kept 2x2 components (area 4 each).
+    fill_rect(pixels, width, 0, 1, 0, 1, 1);
+    fill_rect(pixels, width, 0, 1, 5, 6, 1);
+    fill_rect(pixels, width, 0, 1, 10, 11, 1);
+    // Three filtered 6x6 components (area 36 each).
+    fill_rect(pixels, width, 9, 14, 0, 5, 1);
+    fill_rect(pixels, width, 9, 14, 7, 12, 1);
+    fill_rect(pixels, width, 9, 14, 14, 19, 1);
+
+    baysor_test::TempDir tmp("prior_binary_mask");
+    auto loaded = load_with_image_prior(tmp, "m.csv",
+        "x,y,gene\n"
+        "1,1,A\n"
+        "2,2,A\n"
+        "6,1,A\n"
+        "7,2,A\n"
+        "11,1,A\n"
+        "12,2,A\n"
+        "1,10,A\n"
+        "8,10,A\n"
+        "15,10,A\n",
+        pixels, width, height);
+
+    const double expected_radius = std::sqrt(4.0 / baysor::kPi);
+    EXPECT_NEAR(loaded.scale, expected_radius, 1e-6);
+    EXPECT_NEAR(loaded.scale_std, 0.0, 1e-6);
+}
+
+TEST(PriorSegmentation, LabeledMaskPreservesTouchingLabelsAndUsesLabelAreas) {
+    const uint32_t width = 9, height = 2;
+    std::vector<uint8_t> pixels(width * height, 0);
+    for (uint32_t row = 0; row < height; ++row) {
+        for (uint32_t col = 0; col < 3; ++col) {
+            pixels[static_cast<size_t>(row) * width + col] = 1;
+            pixels[static_cast<size_t>(row) * width + col + 3] = 2;
+            pixels[static_cast<size_t>(row) * width + col + 6] = 3;
+        }
+    }
+
+    baysor_test::TempDir tmp("prior_labeled_mask");
+    auto loaded = load_with_image_prior(tmp, "m.csv",
+        "x,y,gene\n"
+        "1,1,A\n"
+        "2,2,A\n"
+        "4,1,A\n"
+        "5,2,A\n"
+        "7,1,A\n"
+        "8,2,A\n",
+        pixels, width, height);
+
+    const std::vector<int> expected_labels = {1, 1, 2, 2, 3, 3};
+    EXPECT_EQ(loaded.data.prior_segmentation, expected_labels);
+
+    const double expected_radius = std::sqrt(6.0 / baysor::kPi);
+    EXPECT_NEAR(loaded.scale, expected_radius, 1e-6);
+    EXPECT_NEAR(loaded.scale_std, 0.0, 1e-6);
+}
+
+TEST(PriorSegmentation, BinaryMaskCropWindowPreservesAssignmentsAndAreas) {
+    const uint32_t width = 120, height = 120;
+    std::vector<uint8_t> pixels(width * height, 0);
+    fill_rect(pixels, width, 10, 14, 20, 24, 1);
+    fill_rect(pixels, width, 20, 24, 40, 44, 1);
+    fill_rect(pixels, width, 30, 34, 60, 64, 1);
+
+    baysor_test::TempDir tmp("prior_binary_crop");
+    auto loaded = load_with_image_prior(tmp, "m.csv",
+        "x,y,gene\n"
+        "21,11,A\n"
+        "25,11,A\n"
+        "21,15,A\n"
+        "25,15,A\n"
+        "41,21,A\n"
+        "45,21,A\n"
+        "41,25,A\n"
+        "45,25,A\n"
+        "61,31,A\n"
+        "65,31,A\n"
+        "61,35,A\n"
+        "65,35,A\n",
+        pixels, width, height);
+
+    EXPECT_EQ(loaded.data.prior_segmentation,
+              (std::vector<int>{1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3}));
+    EXPECT_NEAR(loaded.scale, std::sqrt(25.0 / baysor::kPi), 1e-6);
+    EXPECT_NEAR(loaded.scale_std, 0.0, 1e-6);
+}
+
+TEST(PriorSegmentation, LabeledMaskCropWindowPreservesAssignmentsAndAreas) {
+    const uint32_t width = 140, height = 140;
+    std::vector<uint8_t> pixels(width * height, 0);
+    fill_rect(pixels, width, 20, 22, 30, 32, 1);
+    fill_rect(pixels, width, 20, 22, 35, 37, 2);
+    fill_rect(pixels, width, 20, 22, 40, 42, 3);
+
+    baysor_test::TempDir tmp("prior_labeled_crop");
+    auto loaded = load_with_image_prior(tmp, "m.csv",
+        "x,y,gene\n"
+        "31,21,A\n"
+        "33,23,A\n"
+        "36,21,A\n"
+        "38,23,A\n"
+        "41,21,A\n"
+        "43,23,A\n",
+        pixels, width, height);
+
+    EXPECT_EQ(loaded.data.prior_segmentation, (std::vector<int>{1, 1, 2, 2, 3, 3}));
+    EXPECT_NEAR(loaded.scale, std::sqrt(9.0 / baysor::kPi), 1e-6);
+    EXPECT_NEAR(loaded.scale_std, 0.0, 1e-6);
+}
+
+// ============================================================================
+// Options
+// ============================================================================
+
+TEST(Options, ParseScaleStd) {
+    EXPECT_DOUBLE_EQ(baysor::parse_scale_std("25%", 10.0), 2.5);
+    EXPECT_DOUBLE_EQ(baysor::parse_scale_std("50%", 10.0), 5.0);
+    EXPECT_DOUBLE_EQ(baysor::parse_scale_std("3.0", 10.0), 3.0);
+    EXPECT_DOUBLE_EQ(baysor::parse_scale_std("", 10.0), 2.5);  // default 25%
+    EXPECT_DOUBLE_EQ(baysor::parse_scale_std(" 0.000000", 10.0), 0.0);  // estimated from equal prior cells
+    // RUNCTL-7: the whole text is a non-negative number or percentage.
+    for (const char* bad : {"abc", "-5", "5x", "25%%", "%", "-10%", "inf", "nan"}) {
+        EXPECT_THROW(baysor::parse_scale_std(bad, 10.0), std::invalid_argument) << bad;
+    }
+}
+
+TEST(Options, DefaultParamValues) {
+    EXPECT_EQ(baysor::default_param_value("min_molecules_per_segment", 12), 3);
+    EXPECT_EQ(baysor::default_param_value("confidence_nn_id", 10), 6);
+    EXPECT_EQ(baysor::default_param_value("n_cells_init", 10, 1000), 200);
+}
+
+
+
+
+
+
+// ============================================================================
+// Utility functions
+// ============================================================================
+
+TEST(Utils, CountArray) {
+    std::vector<int> values = {1, 2, 3, 1, 2, 1};
+    auto counts = baysor::count_array(values);
+
+    ASSERT_EQ(counts.size(), 3u);
+    EXPECT_EQ(counts[0], 3);  // value 1
+    EXPECT_EQ(counts[1], 2);  // value 2
+    EXPECT_EQ(counts[2], 1);  // value 3
+}
+
+
+TEST(Utils, SplitStringList) {
+    auto result = baysor::split_string_list("Blank*, MALAT1 , NegCtrl");
+    ASSERT_EQ(result.size(), 3u);
+    EXPECT_EQ(result[0], "Blank*");
+    EXPECT_EQ(result[1], "MALAT1");
+    EXPECT_EQ(result[2], "NegCtrl");
+}
+
+TEST(Utils, Strip) {
+    EXPECT_EQ(baysor::strip("  hello  "), "hello");
+    EXPECT_EQ(baysor::strip("\thello\n"), "hello");
+    EXPECT_EQ(baysor::strip(""), "");
+}
+
+// ============================================================================
+// KNN (nanoflann-based)
+// ============================================================================
+
+TEST(KNN, SmallGrid) {
+    // 4 points on a unit square
+    Eigen::MatrixXd pts(2, 4);
+    pts.col(0) << 0.0, 0.0;
+    pts.col(1) << 1.0, 0.0;
+    pts.col(2) << 0.0, 1.0;
+    pts.col(3) << 1.0, 1.0;
+
+    auto result = baysor::knn_parallel(pts, pts, 3);
+
+    ASSERT_EQ(result.n, 4);
+    ASSERT_EQ(result.k, 3);
+    ASSERT_EQ(result.indices.size(), 12u);
+    ASSERT_EQ(result.distances.size(), 12u);
+
+    // For point (0,0), nearest is itself (dist=0), then (1,0) or (0,1) (dist=1)
+    EXPECT_EQ(result.idx_row(0)[0], 0);  // self
+    EXPECT_NEAR(result.dist_row(0)[0], 0.0, 1e-10);
+    EXPECT_NEAR(result.dist_row(0)[1], 1.0, 1e-10);  // adjacent
+    EXPECT_NEAR(result.dist_row(0)[2], 1.0, 1e-10);  // adjacent
+}
+
+TEST(KNN, SelfQuery) {
+    Eigen::MatrixXd pts(2, 3);
+    pts.col(0) << 0.0, 0.0;
+    pts.col(1) << 3.0, 0.0;
+    pts.col(2) << 0.0, 4.0;
+
+    auto result = baysor::knn_parallel(pts, pts, 2);
+
+    // First neighbor is always self
+    for (int i = 0; i < 3; ++i) {
+        EXPECT_EQ(result.idx_row(i)[0], i);
+        EXPECT_NEAR(result.dist_row(i)[0], 0.0, 1e-10);
+    }
+}
+
+TEST(KNN, 3D) {
+    Eigen::MatrixXd pts(3, 2);
+    pts.col(0) << 0.0, 0.0, 0.0;
+    pts.col(1) << 3.0, 4.0, 0.0;
+
+    auto result = baysor::knn_parallel(pts, pts, 2);
+
+    EXPECT_NEAR(result.dist_row(0)[1], 5.0, 1e-10);
+    EXPECT_NEAR(result.dist_row(1)[1], 5.0, 1e-10);
+}
+
+TEST(KNN, 3DTieOrderIsDeterministic) {
+    Eigen::MatrixXd pts(3, 4);
+    pts.col(0) << 0.0, 0.0, 0.0;
+    pts.col(1) << 1.0, 0.0, 0.0;
+    pts.col(2) << -1.0, 0.0, 0.0;
+    pts.col(3) << 0.0, 1.0, 0.0;
+
+    Eigen::MatrixXd query(3, 1);
+    query.col(0) = pts.col(0);
+
+    auto result = baysor::knn_parallel(pts, query, 4);
+
+    ASSERT_EQ(result.n, 1);
+    ASSERT_EQ(result.k, 4);
+    EXPECT_EQ(result.idx_row(0)[0], 0);
+    EXPECT_EQ(result.idx_row(0)[1], 1);
+    EXPECT_EQ(result.idx_row(0)[2], 2);
+    EXPECT_EQ(result.idx_row(0)[3], 3);
+    EXPECT_NEAR(result.dist_row(0)[1], 1.0, 1e-10);
+    EXPECT_NEAR(result.dist_row(0)[2], 1.0, 1e-10);
+    EXPECT_NEAR(result.dist_row(0)[3], 1.0, 1e-10);
+}
+
+// ============================================================================
+// Triangulation
+// ============================================================================
+
+// ============================================================================
+// Boundary estimation
+// ============================================================================
+
+static std::vector<std::pair<double, double>> canonical_polygon_vertices(const Eigen::MatrixXd& poly) {
+    std::vector<std::pair<double, double>> vertices;
+    vertices.reserve(static_cast<size_t>(poly.cols()));
+    for (int i = 0; i < poly.cols(); ++i) {
+        vertices.push_back({poly(0, i), poly(1, i)});
+    }
+    if (vertices.empty()) return vertices;
+
+    auto canonicalize_direction = [](std::vector<std::pair<double, double>> vals) {
+        const auto it = std::min_element(vals.begin(), vals.end());
+        std::rotate(vals.begin(), it, vals.end());
+        return vals;
+    };
+
+    auto forward = canonicalize_direction(vertices);
+    std::reverse(vertices.begin(), vertices.end());
+    auto backward = canonicalize_direction(vertices);
+    return std::lexicographical_compare(backward.begin(), backward.end(), forward.begin(), forward.end())
+        ? backward
+        : forward;
+}
+
+static void expect_polygon_collection_near(
+    const baysor::PolygonCollection& actual,
+    const baysor::PolygonCollection& expected,
+    double tol = 1e-10
+) {
+    ASSERT_EQ(actual.size(), expected.size());
+    for (const auto& entry : expected) {
+        const auto* found = baysor_test::find_cell_polygon(actual, entry.cell);
+        ASSERT_NE(found, nullptr) << entry.cell;
+        auto actual_vertices = canonical_polygon_vertices(found->polygon);
+        auto expected_vertices = canonical_polygon_vertices(entry.polygon);
+        ASSERT_EQ(actual_vertices.size(), expected_vertices.size()) << entry.cell;
+        for (size_t i = 0; i < expected_vertices.size(); ++i) {
+            EXPECT_NEAR(actual_vertices[i].first, expected_vertices[i].first, tol) << entry.cell;
+            EXPECT_NEAR(actual_vertices[i].second, expected_vertices[i].second, tol) << entry.cell;
+        }
+    }
+}
+
+TEST(BoundaryEstimation, BoundaryPolygonsAuto3DPerZ) {
+    Eigen::MatrixXd pos(3, 8);
+    pos.col(0) << 0.0, 0.0, 0.0;
+    pos.col(1) << 2.0, 0.0, 0.0;
+    pos.col(2) << 2.0, 2.0, 0.0;
+    pos.col(3) << 0.0, 2.0, 0.0;
+    pos.col(4) << 10.0, 10.0, 1.0;
+    pos.col(5) << 12.0, 10.0, 1.0;
+    pos.col(6) << 12.0, 12.0, 1.0;
+    pos.col(7) << 10.0, 12.0, 1.0;
+
+    std::vector<int> assignment = {1, 1, 1, 1, 2, 2, 2, 2};
+
+    auto stack = baysor::boundary_polygons_auto(
+        pos, assignment, /*estimate_per_z=*/true, baysor::PolygonStyle::Compact, {});
+    const auto& joined = stack.front().second;
+
+    ASSERT_EQ(joined.size(), 2u);
+    ASSERT_EQ(joined[0].cell, 1);
+    ASSERT_EQ(joined[1].cell, 2);
+    EXPECT_GT(joined[0].polygon.cols(), 0);
+    EXPECT_GT(joined[1].polygon.cols(), 0);
+
+    ASSERT_GE(stack.size(), 3u);
+    EXPECT_EQ(stack[0].first, "2d");
+
+    bool saw_z0 = false;
+    bool saw_z1 = false;
+    for (const auto& [layer, polys] : stack) {
+        if (layer == "0") {
+            saw_z0 = true;
+            ASSERT_EQ(polys.size(), 1u);
+            EXPECT_EQ(polys[0].cell, 1);
+        } else if (layer == "1") {
+            saw_z1 = true;
+            ASSERT_EQ(polys.size(), 1u);
+            EXPECT_EQ(polys[0].cell, 2);
+        }
+    }
+    EXPECT_TRUE(saw_z0);
+    EXPECT_TRUE(saw_z1);
+}
+
+TEST(BoundaryEstimation, BoundaryPolygonsAutoStableAcrossThreadCounts) {
+    constexpr int n_cells = 4;
+    constexpr int points_per_cell = 4;
+    Eigen::MatrixXd pos(3, n_cells * points_per_cell);
+    std::vector<int> assignment(n_cells * points_per_cell);
+
+    auto add_square = [&](int cell, double x0, double y0, double z) {
+        const int offset = (cell - 1) * points_per_cell;
+        pos.col(offset + 0) << x0, y0, z;
+        pos.col(offset + 1) << x0 + 2.0, y0, z;
+        pos.col(offset + 2) << x0 + 2.0, y0 + 2.0, z;
+        pos.col(offset + 3) << x0, y0 + 2.0, z;
+        for (int i = 0; i < points_per_cell; ++i) assignment[offset + i] = cell;
+    };
+
+    add_square(1, 0.0, 0.0, 0.0);
+    add_square(2, 10.0, 0.0, 0.0);
+    add_square(3, 0.0, 10.0, 1.0);
+    add_square(4, 10.0, 10.0, 1.0);
+
+    baysor_test::PoolSizeGuard pool(1);
+    auto stack_1 = baysor::boundary_polygons_auto(
+        pos, assignment, /*estimate_per_z=*/true, baysor::PolygonStyle::Compact, {});
+    const auto& joined_1 = stack_1.front().second;
+    baysor::set_thread_pool_size(4);
+    auto stack_4 = baysor::boundary_polygons_auto(
+        pos, assignment, /*estimate_per_z=*/true, baysor::PolygonStyle::Compact, {});
+    const auto& joined_4 = stack_4.front().second;
+
+    expect_polygon_collection_near(joined_4, joined_1);
+    ASSERT_EQ(stack_4.size(), stack_1.size());
+    for (size_t i = 0; i < stack_1.size(); ++i) {
+        EXPECT_EQ(stack_4[i].first, stack_1[i].first);
+        expect_polygon_collection_near(stack_4[i].second, stack_1[i].second);
+    }
+}
+
+
+// ============================================================================
+// AdjList::from_edge_list
+// ============================================================================
+
+TEST(AdjList, FromEdgeList) {
+    // 3 vertices, 2 edges: 0-1, 1-2
+    int src[] = {0, 1};
+    int dst[] = {1, 2};
+    double wts[] = {0.5, 0.8};
+
+    auto adj = baysor::AdjList<>::from_edge_list(src, dst, wts, 2, 3);
+
+    EXPECT_EQ(adj.n_molecules(), 3);
+
+    // Vertex 0: neighbors should include 1
+    EXPECT_GE(adj.neighbor_count(0), 1);
+    // Vertex 1: neighbors should include 0 and 2
+    EXPECT_GE(adj.neighbor_count(1), 2);
+    // Vertex 2: neighbors should include 1
+    EXPECT_GE(adj.neighbor_count(2), 1);
+}
+
+TEST(AdjList, EmptyGraph) {
+    auto adj = baysor::AdjList<>::from_edge_list(nullptr, nullptr, nullptr, 0, 5);
+
+    EXPECT_EQ(adj.n_molecules(), 5);
+    for (int i = 0; i < 5; ++i) {
+        EXPECT_EQ(adj.neighbor_count(i), 0);
+    }
+}
+
+// ============================================================================
+// Noise estimation
+// ============================================================================
+
+TEST(NoiseEstimation, FitBimodal) {
+    // Create synthetic bimodal data: signal (low distances) + noise (high distances)
+    std::vector<double> edge_lengths;
+    std::mt19937 rng(42);
+
+    // Signal: Normal(2.0, 0.5) — 100 points
+    std::normal_distribution<double> signal_dist(2.0, 0.5);
+    for (int i = 0; i < 100; ++i) {
+        edge_lengths.push_back(std::max(0.1, signal_dist(rng)));
+    }
+    // Noise: Normal(8.0, 1.0) — 50 points
+    std::normal_distribution<double> noise_dist(8.0, 1.0);
+    for (int i = 0; i < 50; ++i) {
+        edge_lengths.push_back(noise_dist(rng));
+    }
+
+    int n = static_cast<int>(edge_lengths.size());
+
+    // Build a simple fully-connected adjacency for testing
+    // (each point connected to all others — won't happen in practice but tests the EM)
+    std::vector<int> src, dst;
+    std::vector<double> wts;
+    for (int i = 0; i < n; ++i) {
+        for (int j = i + 1; j < n && j < i + 5; ++j) {
+            src.push_back(i);
+            dst.push_back(j);
+            wts.push_back(1.0);
+        }
+    }
+    auto adj = baysor::AdjList<>::from_edge_list(src.data(), dst.data(), wts.data(),
+                                                static_cast<int>(src.size()), n);
+
+    auto result = baysor::fit_noise_probabilities(edge_lengths, baysor_test::as_graph(adj), nullptr,
+                                                 100, 0.005, false);
+
+    // Signal mu should be close to 2.0, noise mu close to 8.0
+    EXPECT_NEAR(result.params.signal_mu, 2.0, 1.5);
+    EXPECT_NEAR(result.params.noise_mu, 8.0, 2.0);
+
+    ASSERT_EQ(result.signal_probs.size(), static_cast<std::size_t>(n));
+
+    // Signal points should have high signal probability
+    double avg_signal_prob = 0.0;
+    for (int i = 0; i < 100; ++i) {
+        avg_signal_prob += result.signal_probs[static_cast<std::size_t>(i)];
+    }
+    avg_signal_prob /= 100.0;
+    EXPECT_GT(avg_signal_prob, 0.5);
+
+    // Noise points should have low signal probability
+    double avg_noise_prob = 0.0;
+    for (int i = 100; i < n; ++i) {
+        avg_noise_prob += result.signal_probs[static_cast<std::size_t>(i)];
+    }
+    avg_noise_prob /= 50.0;
+    EXPECT_LT(avg_noise_prob, 0.5);
+}
+
+TEST(NoiseEstimation, AppendConfidence) {
+    // Create a grid of molecules with varied spacing
+    baysor::MoleculeData data;
+    // Dense cluster (signal-like)
+    for (int i = 0; i < 20; ++i) {
+        data.x.push_back(i * 0.5);
+        data.y.push_back(0.0);
+        data.gene.push_back(1);
+    }
+    // Sparse points (noise-like)
+    for (int i = 0; i < 10; ++i) {
+        data.x.push_back(100.0 + i * 10.0);
+        data.y.push_back(100.0);
+        data.gene.push_back(1);
+    }
+    data.gene_names = {"GeneA"};
+
+    baysor::append_confidence(data, 3);
+
+    ASSERT_EQ(data.confidence.size(), 30u);
+
+    // All confidence values should be in [0, 1]
+    for (double c : data.confidence) {
+        EXPECT_GE(c, 0.0);
+        EXPECT_LE(c, 1.0);
+    }
+
+    // Dense cluster should generally have higher confidence than sparse points
+    double avg_dense = 0.0;
+    for (int i = 0; i < 20; ++i) avg_dense += data.confidence[i];
+    avg_dense /= 20.0;
+
+    double avg_sparse = 0.0;
+    for (int i = 20; i < 30; ++i) avg_sparse += data.confidence[i];
+    avg_sparse /= 10.0;
+
+    EXPECT_GT(avg_dense, avg_sparse);
+}
+
+TEST(NoiseEstimation, JuliaParityWithoutPrior) {
+    const std::vector<double> edge_lengths = {
+        0.08499664857992582, 0.7137346903406472, 0.3061761980837148,
+        0.7206726148556293,  0.09408790764541042, 0.06353973485938673,
+        0.12871716807062483, 0.3445578901832464,  0.3269150839207085,
+        0.6461584760429055
+    };
+    const std::vector<double> expected_signal_probs = {
+        1.0, 4.564161337603029e-5, 1.0, 4.060842872158915e-5, 1.0,
+        1.0, 1.0, 1.0, 1.0, 0.0011055181085140892
+    };
+    const std::vector<int> expected_assignment = {1, 2, 1, 2, 1, 1, 1, 1, 1, 2};
+
+    auto adj = baysor_test::chain_adj(static_cast<int>(edge_lengths.size()), [](int i) { return 1.0 + 0.2 * (i % 3); });
+    auto result = baysor::fit_noise_probabilities(
+        edge_lengths, baysor_test::as_graph(adj), nullptr, /*max_iters=*/10000, /*tol=*/0.005,
+        /*verbose=*/false);
+
+    const std::vector<double>& signal_probs = result.signal_probs;
+    expect_vector_near(signal_probs, expected_signal_probs, 1e-6);
+    std::vector<int> assignment(signal_probs.size());
+    for (std::size_t i = 0; i < signal_probs.size(); ++i) {
+        assignment[i] = signal_probs[i] >= 0.5 ? 1 : 2;
+    }
+    EXPECT_EQ(assignment, expected_assignment);
+    EXPECT_NEAR(result.params.signal_mu, 0.19306303931238833, 1e-6);
+    EXPECT_NEAR(result.params.signal_sigma, 0.1177901622243064, 1e-6);
+    EXPECT_NEAR(result.params.noise_mu, 0.6935851572866298, 1e-6);
+    EXPECT_NEAR(result.params.noise_sigma, 0.03358834820916101, 1e-6);
+}
+
+TEST(NoiseEstimation, JuliaParityWithPriorFloor) {
+    const std::vector<double> edge_lengths = {
+        0.3124500990292511,  0.3050153456358032,  0.2918760634633287,
+        0.603571308954251,   0.07861479828819232, 0.08839793695093187,
+        0.07366550362329821, 0.05056330797820069, 0.7831762164017797,
+        0.591625542529262
+    };
+    const std::vector<double> min_confidence = {
+        0.0, 0.25, 0.0, 0.25, 0.25, 0.04, 0.0, 0.04, 0.0, 0.25
+    };
+    const std::vector<double> expected_signal_probs = {
+        1.0, 1.0, 1.0, 1.0, 1.0,
+        1.0, 1.0, 1.0, 0.0, 1.0
+    };
+    const std::vector<int> expected_assignment = {1, 1, 1, 1, 1, 1, 1, 1, 2, 1};
+
+    auto adj = baysor_test::chain_adj(static_cast<int>(edge_lengths.size()), [](int i) { return 1.0 + 0.2 * (i % 3); });
+    auto result = baysor::fit_noise_probabilities(
+        edge_lengths, baysor_test::as_graph(adj), &min_confidence, /*max_iters=*/10000,
+        /*tol=*/0.005, /*verbose=*/false);
+
+    const std::vector<double>& signal_probs = result.signal_probs;
+    expect_vector_near(signal_probs, expected_signal_probs, 1e-6);
+    std::vector<int> assignment(signal_probs.size());
+    for (std::size_t i = 0; i < signal_probs.size(); ++i) {
+        assignment[i] = signal_probs[i] >= 0.5 ? 1 : 2;
+    }
+    EXPECT_EQ(assignment, expected_assignment);
+    EXPECT_NEAR(result.params.signal_mu, 0.2661977673836133, 1e-6);
+    EXPECT_NEAR(result.params.signal_sigma, 0.2039598662891038, 1e-6);
+    EXPECT_NEAR(result.params.noise_mu, 0.7831762164017797, 1e-6);
+    EXPECT_LE(result.params.noise_sigma, 1e-9);
+}
+
+// ============================================================================
+// Molecule clustering
+// ============================================================================
+
+TEST(MoleculeClustering, JuliaParityOnMrfWithExplicitInit) {
+    const std::vector<int> genes = {1, 1, 1, 2, 2, 3, 3, 3};
+    const std::vector<double> confidence = {1.0, 0.9, 0.95, 0.8, 0.85, 0.9, 1.0, 0.95};
+
+    const int edge_src[] = {0, 1, 2, 3, 4, 5, 6};
+    const int edge_dst[] = {1, 2, 3, 4, 5, 6, 7};
+    const double edge_wt[] = {1.0, 1.2, 0.8, 1.0, 0.8, 1.1, 1.0};
+    auto adj = baysor::AdjList<>::from_edge_list(edge_src, edge_dst, edge_wt, 7, 8);
+
+    Eigen::MatrixXd exprs_init(2, 3);
+    exprs_init <<
+        0.72, 0.18, 0.10,
+        0.08, 0.22, 0.70;
+
+    // Julia's synchronous values. The EM stores float probabilities and reads
+    // the neighbours from a 16-bit copy, so it keeps the hard labels and stays
+    // within the rounding of that copy (1/65535 per neighbour value).
+    Eigen::MatrixXd expected_exprs(2, 3);
+    expected_exprs <<
+        0.6880488047726171, 0.22611659637212975, 0.08583459885525314,
+        0.0872518752183331, 0.22286186039622793, 0.689886264385439;
+
+    Eigen::MatrixXd expected_probs(2, 8);
+    expected_probs <<
+        0.8524769440922572, 0.9286651962470087, 0.8854584870743343, 0.6067947028272389,
+        0.4068617974654377, 0.11519259661126363, 0.08034346639566109, 0.13845826934945468,
+        0.14752305590774284, 0.0713348037529913, 0.11454151292566576, 0.3932052971727611,
+        0.5931382025345622, 0.8848074033887364, 0.9196565336043389, 0.8615417306505453;
+
+    const std::vector<double> expected_diffs = {
+        0.1227218878506428, 0.05721821168580932, 0.017336833800294008,
+        0.012883262755955301, 0.005312197578650532, 0.005067105452968307,
+        0.002731189991373914, 0.002258770150128969, 0.0013986585304166521,
+        0.0010752442593115667, 0.000715879234751518, 0.0005307462395459428,
+        0.00036679319098976146, 0.00026724685155398716, 0.00018822481673096969,
+        0.00013603357451002495, 9.673100527441969e-5, 6.965237532695345e-5,
+        4.976818471141842e-5, 3.577802568009991e-5, 2.5626698769198874e-5,
+        1.841012471356096e-5, 1.3202986708307774e-5, 9.482323190662666e-6,
+        6.804656016851096e-6
+    };
+    const std::vector<int> expected_assignment = {1, 1, 1, 1, 2, 2, 2, 2};
+
+    auto result = baysor::cluster_molecules_on_mrf(
+        genes, baysor_test::as_graph(adj), confidence, /*n_clusters=*/2,
+        /*tol=*/0.0, /*mrf_weight=*/1.0, /*max_iters=*/25, /*verbose=*/false, &exprs_init);
+
+    EXPECT_EQ(result.assignment, expected_assignment);
+    // Largest deviations seen: 1.8e-6 (profiles), 5.3e-6 (probabilities),
+    // 5.2e-6 (max diff); the tolerance is below one copy level (1.5e-5).
+    expect_matrix_near(result.exprs, expected_exprs, 1e-5);
+    expect_matrix_near(Eigen::MatrixXd(result.assignment_probs.cast<double>()),
+                       expected_probs, 1e-5);
+    expect_vector_near(result.diffs, expected_diffs, 1e-5);
+    // Julia changes every molecule in every iteration; with the rounded
+    // neighbour values one of the eight changes by at most 1e-7 in iteration 17.
+    ASSERT_EQ(result.change_fracs.size(), 25u);
+    for (size_t i = 0; i < result.change_fracs.size(); ++i)
+        EXPECT_DOUBLE_EQ(result.change_fracs[i], i == 16 ? 0.875 : 1.0) << i;
+}
+
+TEST(RandomUtils, XoshiroMatchesJuliaSeed1) {
+    baysor::Xoshiro256pp rng(1);
+    const std::vector<double> expected = {
+        0.07336635446929285,
+        0.34924148955718615,
+        0.6988266836914685,
+        0.6282647403425017,
+        0.9149290036628314,
+    };
+
+    for (double ex : expected) {
+        EXPECT_NEAR(rng.rand_float64(), ex, 1e-15);
+    }
+}
+
+TEST(MoleculeClustering, IcaWrapperMatchesJuliaPartition) {
+    const std::vector<int> genes = {1, 2, 3, 3, 4, 1, 4, 4, 3, 1, 3, 2};
+    const std::vector<double> confidence(12, 1.0);
+
+    const int edge_src[] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10};
+    const int edge_dst[] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11};
+    const double edge_wt[] = {1.0, 1.3, 1.6, 1.9, 1.0, 1.3, 1.6, 1.9, 1.0, 1.3, 1.6};
+    auto adj = baysor::AdjList<>::from_edge_list(edge_src, edge_dst, edge_wt, 11, 12);
+
+    const std::vector<int> expected_assignment = {2, 2, 1, 1, 1, 1, 1, 1, 1, 2, 2, 2};
+
+    auto result = baysor::cluster_molecules_ica(
+        genes, baysor_test::as_graph(adj), confidence, /*n_clusters=*/2,
+        /*tol=*/0.0, /*mrf_weight=*/1.0, /*max_iters=*/25, /*verbose=*/false);
+
+    auto swapped = swap_binary_labels(result.assignment);
+    EXPECT_TRUE(result.assignment == expected_assignment || swapped == expected_assignment)
+        << "actual=" << format_int_vector(result.assignment)
+        << " swapped=" << format_int_vector(swapped);
+}
+
+TEST(MoleculeClustering, LouvainPartitionSeparatesWeaklyConnectedCliques) {
+    const int edge_src[] = {0, 1, 0, 3, 4, 3, 2};
+    const int edge_dst[] = {1, 2, 2, 4, 5, 5, 3};
+    const double edge_wt[] = {3.0, 3.0, 3.0, 3.0, 3.0, 3.0, 0.05};
+    auto adj = baysor::AdjList<>::from_edge_list(edge_src, edge_dst, edge_wt, 7, 6);
+
+    auto membership = baysor::louvain_partition(adj, /*resolution=*/1.0, /*max_passes=*/100);
+
+    ASSERT_EQ(membership.size(), 6u);
+    EXPECT_EQ(membership[0], membership[1]);
+    EXPECT_EQ(membership[1], membership[2]);
+    EXPECT_EQ(membership[3], membership[4]);
+    EXPECT_EQ(membership[4], membership[5]);
+    EXPECT_NE(membership[2], membership[3]);
+}
+
+TEST(MoleculeClustering, LouvainPartitionKeepsCompleteGraphTogether) {
+    constexpr int n = 12;
+    std::vector<int> src, dst;
+    std::vector<double> wts;
+    for (int i = 0; i < n; ++i) {
+        for (int j = i + 1; j < n; ++j) {
+            src.push_back(i);
+            dst.push_back(j);
+            wts.push_back(1.0);
+        }
+    }
+
+    auto adj = baysor::AdjList<>::from_edge_list(
+        src.data(), dst.data(), wts.data(), static_cast<int>(src.size()), n);
+    auto membership = baysor::louvain_partition(adj, /*resolution=*/1.0, /*max_passes=*/100);
+
+    ASSERT_EQ(membership.size(), static_cast<size_t>(n));
+    for (int i = 1; i < n; ++i) {
+        EXPECT_EQ(membership[i], membership[0]);
+    }
+}
+
+TEST(MoleculeClustering, LouvainPartitionFindsThreeDenseBlocks) {
+    constexpr int blocks = 3;
+    constexpr int block_size = 8;
+    constexpr int n = blocks * block_size;
+    std::vector<int> src, dst;
+    std::vector<double> wts;
+
+    for (int b = 0; b < blocks; ++b) {
+        const int start = b * block_size;
+        const int end = start + block_size;
+        for (int i = start; i < end; ++i) {
+            for (int j = i + 1; j < end; ++j) {
+                src.push_back(i);
+                dst.push_back(j);
+                wts.push_back(1.0);
+            }
+        }
+    }
+    // Weak inter-block links.
+    for (int b = 0; b < blocks; ++b) {
+        const int b2 = (b + 1) % blocks;
+        src.push_back(b * block_size);
+        dst.push_back(b2 * block_size);
+        wts.push_back(0.02);
+    }
+
+    auto adj = baysor::AdjList<>::from_edge_list(
+        src.data(), dst.data(), wts.data(), static_cast<int>(src.size()), n);
+    auto membership = baysor::louvain_partition(adj, /*resolution=*/1.0, /*max_passes=*/100);
+
+    ASSERT_EQ(membership.size(), static_cast<size_t>(n));
+    std::set<int> groups(membership.begin(), membership.end());
+    EXPECT_EQ(groups.size(), 3u);
+    for (int b = 0; b < blocks; ++b) {
+        const int start = b * block_size;
+        for (int i = start + 1; i < start + block_size; ++i) {
+            EXPECT_EQ(membership[i], membership[start]);
+        }
+    }
+}
+
+TEST(MoleculeClustering, LouvainResolutionSplitsHierarchicalBlocks) {
+    constexpr int superblocks = 3;
+    constexpr int subblocks_per_super = 2;
+    constexpr int block_size = 6;
+    constexpr int blocks = superblocks * subblocks_per_super;
+    constexpr int n = blocks * block_size;
+    std::vector<int> src, dst;
+    std::vector<double> wts;
+
+    auto add_clique = [&](int start, int size, double w) {
+        for (int i = start; i < start + size; ++i) {
+            for (int j = i + 1; j < start + size; ++j) {
+                src.push_back(i);
+                dst.push_back(j);
+                wts.push_back(w);
+            }
+        }
+    };
+    auto add_complete_bipartite = [&](int start_a, int start_b, int size, double w) {
+        for (int i = start_a; i < start_a + size; ++i) {
+            for (int j = start_b; j < start_b + size; ++j) {
+                src.push_back(i);
+                dst.push_back(j);
+                wts.push_back(w);
+            }
+        }
+    };
+
+    for (int b = 0; b < blocks; ++b) {
+        add_clique(b * block_size, block_size, 1.0);
+    }
+    for (int s = 0; s < superblocks; ++s) {
+        const int a = (2 * s + 0) * block_size;
+        const int b = (2 * s + 1) * block_size;
+        add_complete_bipartite(a, b, block_size, 0.35);
+    }
+    // Weakly connect the three superblocks in a chain.
+    for (int s = 0; s < superblocks - 1; ++s) {
+        src.push_back((2 * s) * block_size);
+        dst.push_back((2 * (s + 1)) * block_size);
+        wts.push_back(0.01);
+    }
+
+    auto adj = baysor::AdjList<>::from_edge_list(
+        src.data(), dst.data(), wts.data(), static_cast<int>(src.size()), n);
+    auto low_res = baysor::louvain_partition(adj, /*resolution=*/0.25, /*max_passes=*/100);
+    auto high_res = baysor::louvain_partition(adj, /*resolution=*/2.0, /*max_passes=*/100);
+
+    std::set<int> low_groups(low_res.begin(), low_res.end());
+    std::set<int> high_groups(high_res.begin(), high_res.end());
+    EXPECT_EQ(low_groups.size(), 3u);
+    EXPECT_EQ(high_groups.size(), 6u);
+}
+
+TEST(MoleculeClustering, LouvainOnLocalGraphTracksLocalPatchesNotRepeatedLatentTypes) {
+    // Six spatial patches arranged in a chain. Patches (0,3), (1,4), (2,5) are
+    // intended to represent repeated latent types, but the graph only contains
+    // local spatial edges, so Louvain can only recover local communities.
+    constexpr int patches = 6;
+    constexpr int patch_size = 5;
+    constexpr int n = patches * patch_size;
+    std::vector<int> src, dst;
+    std::vector<double> wts;
+
+    auto add_clique = [&](int start, int size, double w) {
+        for (int i = start; i < start + size; ++i) {
+            for (int j = i + 1; j < start + size; ++j) {
+                src.push_back(i);
+                dst.push_back(j);
+                wts.push_back(w);
+            }
+        }
+    };
+
+    for (int p = 0; p < patches; ++p) {
+        add_clique(p * patch_size, patch_size, 1.0);
+    }
+    for (int p = 0; p < patches - 1; ++p) {
+        src.push_back(p * patch_size);
+        dst.push_back((p + 1) * patch_size);
+        wts.push_back(0.02);
+    }
+
+    auto adj = baysor::AdjList<>::from_edge_list(
+        src.data(), dst.data(), wts.data(), static_cast<int>(src.size()), n);
+    auto membership = baysor::louvain_partition(adj, /*resolution=*/1.0, /*max_passes=*/100);
+
+    std::set<int> groups(membership.begin(), membership.end());
+    EXPECT_EQ(groups.size(), 6u);
+}
+
+TEST(MoleculeClustering, KnnSimilarityGraphConnectsRepeatedLatentTypes) {
+    constexpr int patches = 6;
+    constexpr int patch_size = 5;
+    constexpr int n = patches * patch_size;
+
+    Eigen::MatrixXf mol_vecs(2, n);
+    std::vector<double> confidence(n, 1.0);
+    for (int p = 0; p < patches; ++p) {
+        Eigen::Vector2f center;
+        switch (p % 3) {
+            case 0: center << 1.0f, 0.1f; break;
+            case 1: center << 0.1f, 1.0f; break;
+            default: center << -1.0f, 0.1f; break;
+        }
+        for (int i = 0; i < patch_size; ++i) {
+            const int idx = p * patch_size + i;
+            mol_vecs.col(idx) = center;
+            mol_vecs(0, idx) += 0.01f * static_cast<float>(i);
+            mol_vecs(1, idx) -= 0.01f * static_cast<float>(i);
+        }
+    }
+
+    auto adj = baysor::build_knn_similarity_graph(mol_vecs, confidence, /*k=*/4);
+    auto membership = baysor::louvain_partition(adj, /*resolution=*/1.0, /*max_passes=*/100);
+
+    std::set<int> groups(membership.begin(), membership.end());
+    EXPECT_EQ(groups.size(), 3u);
+    for (int i = 0; i < patch_size; ++i) {
+        EXPECT_EQ(membership[i], membership[3 * patch_size + i]);
+        EXPECT_EQ(membership[patch_size + i], membership[4 * patch_size + i]);
+        EXPECT_EQ(membership[2 * patch_size + i], membership[5 * patch_size + i]);
+    }
+}
+
+TEST(MoleculeClustering, GraphPartitionToTargetReturnsRequestedCountForLouvainAndLeiden) {
+    constexpr int patches = 6;
+    constexpr int patch_size = 5;
+    constexpr int n = patches * patch_size;
+
+    Eigen::MatrixXf mol_vecs(2, n);
+    std::vector<double> confidence(n, 1.0);
+    for (int p = 0; p < patches; ++p) {
+        Eigen::Vector2f center;
+        switch (p % 3) {
+            case 0: center << 1.0f, 0.1f; break;
+            case 1: center << 0.1f, 1.0f; break;
+            default: center << -1.0f, 0.1f; break;
+        }
+        for (int i = 0; i < patch_size; ++i) {
+            const int idx = p * patch_size + i;
+            mol_vecs.col(idx) = center;
+            mol_vecs(0, idx) += 0.01f * static_cast<float>(i);
+            mol_vecs(1, idx) -= 0.01f * static_cast<float>(i);
+        }
+    }
+
+    auto adj = baysor::build_knn_similarity_graph(mol_vecs, confidence, /*k=*/4);
+
+    baysor::GraphClusteringSummary lou_summary;
+    auto louvain = baysor::graph_partition_to_target(
+        adj, mol_vecs, confidence, baysor::ClusterMethod::Louvain,
+        /*target_clusters=*/3, /*resolution_seed=*/1.0, /*max_passes=*/100, &lou_summary
+    );
+    baysor::GraphClusteringSummary lei_summary;
+    auto leiden = baysor::graph_partition_to_target(
+        adj, mol_vecs, confidence, baysor::ClusterMethod::Leiden,
+        /*target_clusters=*/3, /*resolution_seed=*/1.0, /*max_passes=*/100, &lei_summary
+    );
+
+    std::set<int> lou_groups(louvain.begin(), louvain.end());
+    std::set<int> lei_groups(leiden.begin(), leiden.end());
+    EXPECT_EQ(lou_groups.size(), 3u);
+    EXPECT_EQ(lei_groups.size(), 3u);
+    EXPECT_EQ(lou_summary.final_clusters, 3);
+    EXPECT_EQ(lei_summary.final_clusters, 3);
+}
+
+TEST(MoleculeClustering, GraphPartitionToTargetStableAcrossThreadCounts) {
+    constexpr int patches = 8;
+    constexpr int patch_size = 6;
+    constexpr int n = patches * patch_size;
+
+    Eigen::MatrixXf mol_vecs(3, n);
+    std::vector<double> confidence(n, 1.0);
+    for (int p = 0; p < patches; ++p) {
+        Eigen::Vector3f center;
+        switch (p % 4) {
+            case 0: center << 1.0f, 0.1f, 0.0f; break;
+            case 1: center << 0.1f, 1.0f, 0.1f; break;
+            case 2: center << -1.0f, 0.2f, 0.0f; break;
+            default: center << 0.2f, -1.0f, 0.1f; break;
+        }
+        for (int i = 0; i < patch_size; ++i) {
+            const int idx = p * patch_size + i;
+            mol_vecs.col(idx) = center;
+            mol_vecs(0, idx) += 0.01f * static_cast<float>(i);
+            mol_vecs(1, idx) -= 0.005f * static_cast<float>(i);
+            confidence[idx] = 0.8 + 0.01 * static_cast<double>(i);
+        }
+    }
+
+    auto adj = baysor::build_knn_similarity_graph(mol_vecs, confidence, /*k=*/5);
+
+    for (auto method : {baysor::ClusterMethod::Louvain, baysor::ClusterMethod::Leiden}) {
+        baysor_test::PoolSizeGuard pool(1);
+        baysor::GraphClusteringSummary summary_1;
+        auto assignment_1 = baysor::graph_partition_to_target(
+            adj, mol_vecs, confidence, method,
+            /*target_clusters=*/4, /*resolution_seed=*/1.0, /*max_passes=*/100, &summary_1
+        );
+        baysor::set_thread_pool_size(4);
+        baysor::GraphClusteringSummary summary_4;
+        auto assignment_4 = baysor::graph_partition_to_target(
+            adj, mol_vecs, confidence, method,
+            /*target_clusters=*/4, /*resolution_seed=*/1.0, /*max_passes=*/100, &summary_4
+        );
+
+        EXPECT_EQ(assignment_4, assignment_1);
+        EXPECT_EQ(summary_4.micro_clusters, summary_1.micro_clusters);
+        EXPECT_EQ(summary_4.final_clusters, summary_1.final_clusters);
+        EXPECT_DOUBLE_EQ(summary_4.chosen_resolution, summary_1.chosen_resolution);
+    }
+}
+
+TEST(MoleculeClustering, DispatcherReturnsEmptyForNoneMethod) {
+    Eigen::MatrixXd pos(2, 2);
+    pos <<
+        0.0, 1.0,
+        0.0, 0.0;
+    std::vector<int> genes = {1, 2};
+    std::vector<double> confidence = {1.0, 1.0};
+    const int edge_src[] = {0};
+    const int edge_dst[] = {1};
+    const double edge_wt[] = {1.0};
+    auto adj = baysor::AdjList<>::from_edge_list(edge_src, edge_dst, edge_wt, 1, 2);
+
+    baysor::ClusteringOptions opts;
+    opts.method = baysor::ClusterMethod::None;
+
+    auto result = baysor::cluster_molecules(pos, genes, confidence, opts, /*verbose=*/false);
+    EXPECT_TRUE(result.assignment.empty());
+    EXPECT_TRUE(result.diffs.empty());
+}
+
+// ============================================================================
+// Neighborhood composition
+// ============================================================================
+
+TEST(NeighborhoodComposition, CountMatrix) {
+    // 6 molecules, 3 genes, on a line
+    Eigen::MatrixXd pos(2, 6);
+    for (int i = 0; i < 6; ++i) {
+        pos(0, i) = i * 1.0;
+        pos(1, i) = 0.0;
+    }
+    std::vector<int> genes = {1, 2, 3, 1, 2, 3};
+
+    auto cm = baysor::neighborhood_count_matrix(pos, genes, 3, 3);
+
+    // Should be 3 (genes) x 6 (molecules)
+    EXPECT_EQ(cm.rows(), 3);
+    EXPECT_EQ(cm.cols(), 6);
+
+    // Each column should have non-zero entries (neighbors exist)
+    for (int i = 0; i < 6; ++i) {
+        double col_sum = 0;
+        for (int j = 0; j < 3; ++j) {
+            col_sum += cm.coeff(j, i);
+        }
+        EXPECT_GT(col_sum, 0.0);
+    }
+}
+
+TEST(NeighborhoodComposition, EstimateGeneVectors) {
+    // Create a small count matrix (3 genes x 10 molecules)
+    Eigen::SparseMatrix<float> cm(3, 10);
+    std::mt19937 rng(42);
+    std::uniform_real_distribution<float> dist(0.0f, 1.0f);
+    for (int j = 0; j < 10; ++j) {
+        for (int i = 0; i < 3; ++i) {
+            if (dist(rng) > 0.3f) {
+                cm.insert(i, j) = dist(rng);
+            }
+        }
+    }
+    cm.makeCompressed();
+
+    auto gene_vecs = baysor::estimate_gene_vectors(cm, 2, false);
+
+    // Should be 2 (components) x 3 (genes)
+    EXPECT_EQ(gene_vecs.rows(), 2);
+    EXPECT_EQ(gene_vecs.cols(), 3);
+}
+
+TEST(NeighborhoodComposition, EstimateGeneVectorsPerMolecule) {
+    Eigen::SparseMatrix<float> cm(3, 10);
+    for (int j = 0; j < 10; ++j) {
+        cm.insert(j % 3, j) = 1.0f;
+    }
+    cm.makeCompressed();
+
+    auto mol_vecs = baysor::estimate_gene_vectors(cm, 5, true);
+
+    // Should be 5 (components) x 10 (molecules)
+    EXPECT_EQ(mol_vecs.rows(), 5);
+    EXPECT_EQ(mol_vecs.cols(), 10);
+}
+
+TEST(NeighborhoodComposition, ProjectNeighborhoodVectorsMatchesLoggedCountMatrixProjection) {
+    Eigen::MatrixXd pos(2, 8);
+    for (int i = 0; i < 8; ++i) {
+        pos(0, i) = static_cast<double>(i);
+        pos(1, i) = static_cast<double>(i % 2);
+    }
+    std::vector<int> genes = {1, 2, 3, 1, 2, 3, 1, 2};
+    std::vector<std::int64_t> query_ids = {1, 3, 4, 6};
+
+    const int k_neighbors = 4;
+    const int n_genes = 3;
+    const double dist_floor = baysor::median_closest_nonzero_distances(
+        baysor::closest_nonzero_distances(pos, query_ids));
+
+    auto cm = baysor::neighborhood_count_matrix_subset(
+        pos, genes, query_ids, k_neighbors, n_genes, dist_floor
+    );
+    for (int k = 0; k < cm.outerSize(); ++k) {
+        for (Eigen::SparseMatrix<float>::InnerIterator it(cm, k); it; ++it) {
+            it.valueRef() = static_cast<float>(std::log(it.value() * 10000.0f + 1e-5f));
+        }
+    }
+
+    auto gene_emb_t = baysor::estimate_gene_vectors(cm, 4, false);
+    auto expected = baysor::dense_times_sparse(gene_emb_t, cm);
+    auto actual = baysor::project_neighborhood_vectors(
+        pos, genes, k_neighbors, gene_emb_t, n_genes, &query_ids, dist_floor
+    );
+
+    ASSERT_EQ(actual.rows(), expected.rows());
+    ASSERT_EQ(actual.cols(), expected.cols());
+    EXPECT_LT((actual - expected).norm(), 1e-4f);
+}
+
+
+
+// ============================================================================
+// Main BMM loop
+// ============================================================================
+
+TEST(BmmLoop, StableDisconnectedComponentsRemainStable) {
+    auto data = baysor_test::make_disconnected_bmm_data();
+
+    baysor::BmmOptions opts;
+    opts.n_iters = 3;
+    opts.assignment_history_depth = 3;
+    opts.verbose = false;
+    opts.min_molecules_display = 2;
+    const auto summary = baysor::bmm(data, opts);
+
+    EXPECT_EQ(data.n_components(), 3);
+    EXPECT_EQ(data.assignment, (std::vector<int>{1, 1, 1, 2, 2, 2, 3, 3}));
+    // The vote reads the window; bmm() then releases it.
+    EXPECT_TRUE(data.assignment_history.empty());
+    EXPECT_EQ(summary.stability.history_window, 3);
+    EXPECT_EQ(data.n_components_trace.size(), 4u);  // initial trace + one per iteration
+}
+
+TEST(BmmLoop, PriorSegmentationAdjustmentCanFlipWinner) {
+    auto no_prior = make_two_component_competition_data();
+    auto with_prior = make_two_component_competition_data();
+
+    with_prior.segment_per_molecule = {1, 1, 1, 1, 1, 2};
+    with_prior.n_molecules_per_segment = {5, 1};
+    with_prior.prior_seg_confidence = 0.5;
+    with_prior.update_n_mols_per_segment();
+
+    baysor::expect_dirichlet_spatial(no_prior, /*stochastic=*/false);
+    baysor::expect_dirichlet_spatial(with_prior, /*stochastic=*/false);
+
+    EXPECT_EQ(no_prior.assignment[0], 2);
+    EXPECT_EQ(with_prior.assignment[0], 1);
+}
+
+TEST(BmmLoop, EstepStatsReportsChangedAssignments) {
+    auto data = make_two_component_competition_data();
+    auto before = data.assignment;
+
+    auto stats = baysor::expect_dirichlet_spatial(data, /*stochastic=*/false);
+
+    std::int64_t expected_changed = 0;
+    for (size_t i = 0; i < before.size(); ++i) {
+        if (before[i] != data.assignment[i]) ++expected_changed;
+    }
+    EXPECT_EQ(stats.n_changed, expected_changed);
+}
+
+TEST(BmmLoop, ConnectedComponentSplitMatchesAcrossThreadCounts) {
+    // One component over three disconnected groups: the split of the last
+    // (and only) iteration keeps the largest group and resets the others to
+    // noise, for any thread count.
+    std::vector<int> assignment[2];
+    for (int t = 0; t < 2; ++t) {
+        baysor_test::GlobalRngGuard rng_guard;
+        baysor_test::PoolSizeGuard pool(t == 0 ? 1 : 4);
+        auto data = baysor_test::make_disconnected_bmm_data();
+        data.components.erase(data.components.begin() + 1, data.components.end());
+        data.assignment.assign(data.assignment.size(), 1);
+        data.confidence.assign(data.confidence.size(), 1.0);
+        baysor::BmmOptions opts;
+        opts.n_iters = 1;
+        opts.verbose = false;
+        baysor::bmm(data, opts);
+        assignment[t] = data.assignment;
+    }
+    EXPECT_EQ(assignment[0], (std::vector<int>{1, 1, 1, 0, 0, 0, 0, 0}));
+    EXPECT_EQ(assignment[1], assignment[0]);
+}
+
+TEST(BmmLoop, ClusterPenaltyCanFlipWinner) {
+    auto no_penalty = make_two_component_competition_data();
+    auto with_penalty = make_two_component_competition_data();
+
+    no_penalty.cluster_per_cell = {1, 2, 3};
+    no_penalty.cluster_per_molecule = {1, 1, 1, 1, 2, 3};
+    no_penalty.cluster_penalty_mult = 1.0;
+
+    with_penalty.cluster_per_cell = {1, 2, 3};
+    with_penalty.cluster_per_molecule = {1, 1, 1, 1, 2, 3};
+    with_penalty.cluster_penalty_mult = 0.25;
+
+    baysor::expect_dirichlet_spatial(no_penalty, /*stochastic=*/false);
+    baysor::expect_dirichlet_spatial(with_penalty, /*stochastic=*/false);
+
+    EXPECT_EQ(no_penalty.assignment[0], 2);
+    EXPECT_EQ(with_penalty.assignment[0], 1);
+}
+
+TEST(BmmLoop, ClusterPenaltyAppliesToTheLastComponentToo) {
+    auto baseline = make_last_component_competition_data();
+    auto with_penalty = make_last_component_competition_data();
+
+    with_penalty.cluster_per_cell = {1, 2, 3};
+    with_penalty.cluster_per_molecule = {1, 1, 1, 1, 3, 2};
+    with_penalty.cluster_penalty_mult = 0.25;
+
+    baysor::expect_dirichlet_spatial(baseline, /*stochastic=*/false);
+    baysor::expect_dirichlet_spatial(with_penalty, /*stochastic=*/false);
+
+    // Without clusters the nearest component (the last one) wins; with the
+    // cluster penalty the last component is penalised like every other, so
+    // component 1 wins.
+    EXPECT_EQ(baseline.assignment[0], 3);
+    EXPECT_EQ(with_penalty.assignment[0], 1);
+}
+
+TEST(BmmLoop, NoiseDensityCompetesWithComponents) {
+    auto low_noise = make_noise_competition_data();
+    auto high_noise = make_noise_competition_data();
+
+    low_noise.noise_density = 1e-6;
+    high_noise.noise_density = 1.0;
+
+    baysor::expect_dirichlet_spatial(low_noise, /*stochastic=*/false);
+    baysor::expect_dirichlet_spatial(high_noise, /*stochastic=*/false);
+
+    EXPECT_EQ(low_noise.assignment[0], 1);
+    EXPECT_EQ(high_noise.assignment[0], 0);
+}
+
+TEST(BmmLoop, NoiseDensitySkipsEmptyComponentsLikeJulia) {
+    auto data = make_noise_density_skip_empty_component_data();
+
+    baysor::maximize(data);
+
+    EXPECT_NEAR(data.noise_density, 1.0, 1e-12);
+    EXPECT_EQ(data.components[0].composition_params.n_genes, 2);
+    EXPECT_LE(data.components[1].composition_params.sum_counts, 1e-12);
+}
+
+TEST(NeighborhoodComposition, EstimateGeneVectorsMatchesReferencePerMolecule) {
+    Eigen::SparseMatrix<float> count_matrix = make_random_count_matrix(64, 320, 18, 123);
+    Eigen::MatrixXf actual = baysor::estimate_gene_vectors(count_matrix, 8, true);
+    Eigen::MatrixXf expected = estimate_gene_vectors_reference(count_matrix, 8, true);
+
+    ASSERT_EQ(actual.rows(), expected.rows());
+    ASSERT_EQ(actual.cols(), expected.cols());
+
+    float denom = std::max(1e-6f, expected.norm());
+    float rel_diff = (actual - expected).norm() / denom;
+    EXPECT_LT(rel_diff, 1e-4f);
+}
+
+TEST(NeighborhoodComposition, EstimateGeneVectorsMatchesReferencePerGene) {
+    Eigen::SparseMatrix<float> count_matrix = make_random_count_matrix(48, 180, 12, 456);
+    Eigen::MatrixXf actual = baysor::estimate_gene_vectors(count_matrix, 6, false);
+    Eigen::MatrixXf expected = estimate_gene_vectors_reference(count_matrix, 6, false);
+
+    ASSERT_EQ(actual.rows(), expected.rows());
+    ASSERT_EQ(actual.cols(), expected.cols());
+
+    float denom = std::max(1e-6f, expected.norm());
+    float rel_diff = (actual - expected).norm() / denom;
+    EXPECT_LT(rel_diff, 1e-4f);
+}

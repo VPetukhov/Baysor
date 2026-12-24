@@ -9,15 +9,13 @@
 
 #include <gtest/gtest.h>
 
-#include <arrow/api.h>
-#include <arrow/io/api.h>
-#include <parquet/arrow/writer.h>
 #include <tiffio.h>
 
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <filesystem>
+#include <limits>
 #include <fstream>
 #include <set>
 #include <string>
@@ -25,8 +23,13 @@
 
 #include "baysor/data_loading/data.h"
 #include "baysor/data_loading/platform.h"
+#include "baysor/reporting/stain_image.h"
+#include "baysor/utils/jpeg2000.h"
 #include "baysor/utils/options.h"
+#include "test_arrow_helpers.h"
 #include "test_cov_helpers.h"
+#include "test_prior_helpers.h"
+#include "test_image_helpers.h"
 
 namespace {
 
@@ -34,6 +37,7 @@ namespace fs = std::filesystem;
 using baysor::Platform;
 using baysor::PlatformPreset;
 using baysor_test::TempDir;
+using namespace baysor_test::arrow_test;
 
 const fs::path kData = fs::path(BAYSOR_TEST_DATA_DIR) / "platforms";
 
@@ -46,7 +50,9 @@ baysor::MoleculeData load_with(const PlatformPreset& preset, bool with_prior = t
     baysor::apply_platform_preset(preset, opts);
     opts.molecules.min_molecules_per_gene = 1;
     if (!with_prior) opts.prior = baysor::PriorInputOptions{};
-    return baysor::load_molecules(preset.transcripts_path, opts.molecules, opts.prior);
+    if (opts.prior.type == baysor::PriorInputType::None)
+        return baysor::load_molecules(preset.transcripts_path, opts.molecules);
+    return baysor_test::load_with_prior(preset.transcripts_path, opts.molecules, opts.prior);
 }
 
 size_t n_prior_cells(const baysor::MoleculeData& data) {
@@ -67,19 +73,16 @@ bool has_control_gene(const baysor::MoleculeData& data) {
     return false;
 }
 
-/// A 4 x 4 uncompressed 8-bit TIFF.
+/// A 4 x 4 uncompressed 8-bit TIFF of the grey ramp 0, 64, 128, 255.
 void write_small_tiff(const fs::path& path) {
-    TIFF* tif = TIFFOpen(path.string().c_str(), "w");
-    ASSERT_NE(tif, nullptr);
-    TIFFSetField(tif, TIFFTAG_IMAGEWIDTH, 4);
-    TIFFSetField(tif, TIFFTAG_IMAGELENGTH, 4);
-    TIFFSetField(tif, TIFFTAG_BITSPERSAMPLE, 8);
-    TIFFSetField(tif, TIFFTAG_SAMPLESPERPIXEL, 1);
-    TIFFSetField(tif, TIFFTAG_PHOTOMETRIC, PHOTOMETRIC_MINISBLACK);
-    TIFFSetField(tif, TIFFTAG_ROWSPERSTRIP, 4);
-    uint8_t row[4] = {0, 64, 128, 255};
-    for (uint32_t r = 0; r < 4; ++r) TIFFWriteScanline(tif, row, r, 0);
-    TIFFClose(tif);
+    std::vector<uint8_t> pixels(16);
+    for (int r = 0; r < 4; ++r) {
+        pixels[r * 4 + 0] = 0;
+        pixels[r * 4 + 1] = 64;
+        pixels[r * 4 + 2] = 128;
+        pixels[r * 4 + 3] = 255;
+    }
+    baysor_test::write_tiff_mask(path, pixels, 4, 4);
 }
 
 /// A 1 x 1 TIFF whose compression tag says JPEG 2000 (34712), like the
@@ -194,8 +197,9 @@ TEST(PlatformXenium, OutsSubdirectoryAndFocusImage) {
     EXPECT_EQ(p.image.origin_x, 0.0);
     EXPECT_TRUE(contains(baysor::platform_explicit_args(p, true, true), "--image-pixel-size 0.2125"));
 
-    // A JPEG 2000 image (Xenium Onboard Analysis 2.0+) is not attached unless
-    // this libtiff decodes it; the hint says why.
+    // Striped JPEG 2000 (not produced by Xenium, which writes tiled images)
+    // is attached only when libtiff can decode it; otherwise the hint names
+    // the reason.
     write_jpeg2000_tagged_tiff(tmp.path / "outs" / "morphology_focus" / "morphology_focus_0000.ome.tif");
     const auto j2k = baysor::detect_platform_bundle(Platform::Xenium, tmp.path.string());
     if (!TIFFIsCODECConfigured(34712)) {
@@ -236,7 +240,7 @@ TEST(PlatformCosmx, PreAtomxPixelsAndPerFovCellIds) {
     baysor::apply_platform_preset(p, opts);
     opts.molecules.min_molecules_per_gene = 1;
     opts.prior.fov_column.clear();
-    EXPECT_EQ(n_prior_cells(baysor::load_molecules(p.transcripts_path, opts.molecules, opts.prior)), 5u);
+    EXPECT_EQ(n_prior_cells(baysor_test::load_with_prior(p.transcripts_path, opts.molecules, opts.prior)), 5u);
 }
 
 TEST(PlatformCosmx, FovLabelsKeepMissingValuesUnassigned) {
@@ -250,7 +254,7 @@ TEST(PlatformCosmx, FovLabelsKeepMissingValuesUnassigned) {
     prior.type = baysor::PriorInputType::Column;
     prior.column_name = "cell";
     prior.fov_column = "fov";
-    const auto data = baysor::load_molecules(csv, mol, prior);
+    const auto data = baysor_test::load_with_prior(csv, mol, prior);
     ASSERT_EQ(data.prior_segmentation.size(), 8u);
     EXPECT_EQ(n_prior_cells(data), 2u);  // 1_5 and 2_5
     EXPECT_NE(data.prior_segmentation[0], data.prior_segmentation[2]);
@@ -270,10 +274,10 @@ TEST(PlatformCosmx, IntegerCoordinatesWithExponentLaterInTheFile) {
     const auto data = baysor::load_molecules(path, mol);
     ASSERT_EQ(data.n_molecules(), 800001);
     EXPECT_EQ(data.x.back(), 100000.0);
-    int64_t rows = 0;
     double max_x = 0.0;
-    baysor::scan_dataset(path, mol, [&](const baysor::ScannedRow& r) { max_x = std::max(max_x, r.x); }, &rows);
-    EXPECT_EQ(rows, 800001);
+    baysor::MoleculeTable table(path, mol);
+    table.for_each_row({}, [&](const baysor::TableRow& r) { max_x = std::max(max_x, r.x); });
+    EXPECT_EQ(table.n_rows(), 800001);
     EXPECT_EQ(max_x, 100000.0);
 }
 
@@ -291,7 +295,7 @@ TEST(PlatformCosmx, AtomxPixelSizeFromFovPositions) {
     baysor::apply_platform_preset(p, opts);
     opts.molecules.min_molecules_per_gene = 1;
     opts.molecules.x_max = 76081.0 * 0.12028 + 1.0;
-    const auto cropped = baysor::load_molecules(p.transcripts_path, opts.molecules, opts.prior);
+    const auto cropped = baysor_test::load_with_prior(p.transcripts_path, opts.molecules, opts.prior);
     EXPECT_GT(cropped.n_molecules(), 0);
     EXPECT_LT(cropped.n_molecules(), 240);
 }
@@ -349,26 +353,13 @@ TEST(PlatformMerscope, RegionWithCellIdAndMosaicHint) {
 
 TEST(PlatformMerscope, NonNumericTranscriptIdInParquetIsIgnored) {
     TempDir tmp("platform_tid");
-    arrow::DoubleBuilder xb, yb;
-    arrow::StringBuilder gb, tb;
-    for (int i = 0; i < 3; ++i) {
-        ASSERT_TRUE(xb.Append(i).ok());
-        ASSERT_TRUE(yb.Append(i).ok());
-        ASSERT_TRUE(gb.Append("MOG").ok());
-        ASSERT_TRUE(tb.Append("ENST00000376917").ok());
-    }
-    std::shared_ptr<arrow::Array> x, y, g, t;
-    ASSERT_TRUE(xb.Finish(&x).ok());
-    ASSERT_TRUE(yb.Finish(&y).ok());
-    ASSERT_TRUE(gb.Finish(&g).ok());
-    ASSERT_TRUE(tb.Finish(&t).ok());
-    auto schema = arrow::schema({arrow::field("global_x", arrow::float64()), arrow::field("global_y", arrow::float64()),
-                                 arrow::field("gene", arrow::utf8()), arrow::field("transcript_id", arrow::utf8())});
-    auto table = arrow::Table::Make(schema, {x, y, g, t});
-    const std::string path = tmp.file("detected_transcripts.parquet");
-    auto sink = arrow::io::FileOutputStream::Open(path).ValueOrDie();
-    ASSERT_TRUE(parquet::arrow::WriteTable(*table, arrow::default_memory_pool(), sink, 1024).ok());
-    ASSERT_TRUE(sink->Close().ok());
+    const std::vector<double> coords = {0, 1, 2};
+    const std::vector<std::string> genes(3, "MOG"), ids(3, "ENST00000376917");
+    const std::string path = write_parquet(tmp, "detected_transcripts.parquet",
+                                           {{"global_x", arr_f64(coords)},
+                                            {"global_y", arr_f64(coords)},
+                                            {"gene", arr_str(genes)},
+                                            {"transcript_id", arr_str(ids)}});
 
     const auto p = baysor::detect_platform_bundle(Platform::Merscope, tmp.path.string());
     EXPECT_EQ(p.transcripts_path, path);
@@ -430,10 +421,11 @@ TEST(PlatformLayering, ConfigOnTopOfPreset) {
     baysor::apply_platform_preset(p, base);
     // A [prior] section without `type` keeps the preset prior.
     const auto cfg = tmp.write("c.toml", "[molecules]\nmin_qv = 30\n\n[prior]\nunassigned_label = \"X\"\n");
-    const auto opts = baysor::load_config(cfg, false, base);
+    const auto opts = baysor::load_config(cfg, base);
     EXPECT_EQ(opts.molecules.min_qv, 30.0);
     EXPECT_EQ(opts.molecules.x_col, "x_location");
-    EXPECT_EQ(opts.molecules.min_molecules_per_cell, 50);
+    // -m auto: the preset leaves -m to the estimate (it set 50 before).
+    EXPECT_TRUE(baysor::is_auto_min_molecules(opts.molecules.min_molecules_per_cell));
     EXPECT_EQ(opts.prior.type, baysor::PriorInputType::Column);
     EXPECT_EQ(opts.prior.column_name, "cell_id");
     EXPECT_EQ(opts.prior.unassigned_label, "X");
@@ -441,13 +433,13 @@ TEST(PlatformLayering, ConfigOnTopOfPreset) {
     EXPECT_EQ(baysor::load_config(cfg).prior.type, baysor::PriorInputType::None);
     // `type = "none"` drops the preset prior.
     const auto none = tmp.write("n.toml", "[prior]\ntype = \"none\"\n");
-    EXPECT_EQ(baysor::load_config(none, false, base).prior.type, baysor::PriorInputType::None);
+    EXPECT_EQ(baysor::load_config(none, base).prior.type, baysor::PriorInputType::None);
 }
 
 TEST(PlatformLayering, CoordinateScaleAndFovColumnInConfigAndDump) {
     TempDir tmp("platform_dump");
     const auto cfg = tmp.write("c.toml", "[molecules]\ncoordinate_scale = 0.12028\n\n[prior]\nfov_column = \"fov\"\n");
-    const auto opts = baysor::load_config(cfg, true);
+    const auto opts = baysor::load_config(cfg);
     EXPECT_DOUBLE_EQ(opts.molecules.coordinate_scale, 0.12028);
     EXPECT_EQ(opts.prior.fov_column, "fov");
     const std::string dump = baysor::params_toml_string(opts, "cmd");
@@ -458,7 +450,7 @@ TEST(PlatformLayering, CoordinateScaleAndFovColumnInConfigAndDump) {
     EXPECT_FALSE(contains(plain, "coordinate_scale"));
     EXPECT_FALSE(contains(plain, "fov_column"));
     // The dump reads back.
-    const auto again = baysor::load_config(tmp.write("dump.toml", dump), true);
+    const auto again = baysor::load_config(tmp.write("dump.toml", dump));
     EXPECT_DOUBLE_EQ(again.molecules.coordinate_scale, 0.12028);
     EXPECT_EQ(again.prior.fov_column, "fov");
 }
@@ -469,19 +461,121 @@ TEST(PlatformSummary, LogLineAndExplicitArguments) {
     EXPECT_TRUE(contains(line, "Detected CosMx flat-file export (pre-AtoMx); using Lung5_Rep1_tx_file.csv")) << line;
     EXPECT_TRUE(contains(line, "prior :cell_ID (unassigned '0', ids per fov")) << line;
     const auto args = baysor::platform_explicit_args(p, true, false);
-    for (const char* part : {":cell_ID -x x_global_px -y y_global_px -z z -g target", "--coordinate-scale 0.18",
+    for (const char* part : {":cell_ID -x x_global_px -y y_global_px -z z -g target",
+                             "Scales are config keys, not CLI flags: [molecules] coordinate_scale = 0.18, z_coordinate_scale = 0.8",
                              "--exclude-genes 'NegPrb*,Negative*,SystemControl*,FalseCode*'",
                              "--unassigned-prior-label=0", "--prior-fov-column fov"}) {
         EXPECT_TRUE(contains(args, part)) << args;
     }
+    // The coordinate scales have no CLI flags.
+    EXPECT_FALSE(contains(args, "--coordinate-scale")) << args;
+    EXPECT_FALSE(contains(args, "--z-coordinate-scale")) << args;
     EXPECT_FALSE(contains(baysor::platform_explicit_args(p, false, false), "cell_ID"));
+}
+
+TEST(PlatformZUnits, SpacingFractionalAndExplicitMicronColumns) {
+    TempDir tmp("z_units");
+    auto check = [&](baysor::Platform platform, const std::string& csv, double step, const std::string& name) {
+        const auto path = tmp.write("tx.csv", csv);
+        const auto p = baysor::detect_platform_bundle(platform, path);
+        EXPECT_DOUBLE_EQ(p.z_coordinate_scale, step);
+        EXPECT_EQ(p.z_col, name);
+        baysor::RunOptions opts;
+        baysor::apply_platform_preset(p, opts);
+        opts.molecules.min_molecules_per_gene = 1;
+        const auto d = baysor::load_molecules(path, opts.molecules);
+        ASSERT_EQ(d.z.size(), 3u);
+        EXPECT_DOUBLE_EQ(d.z.back(), 3.0);
+        opts.molecules.z_min = 1.6;
+        const auto cropped = baysor::load_molecules(path, opts.molecules);
+        EXPECT_EQ(cropped.n_molecules(), 1);
+        const auto summary = baysor::summarize_dataset(path, opts.molecules);
+        EXPECT_EQ(summary.n_molecules, 1);
+        opts.molecules.z_min = -std::numeric_limits<double>::infinity();
+        opts.molecules.z_coordinate_scale = 1;
+        EXPECT_DOUBLE_EQ(baysor::load_molecules(path, opts.molecules).z.back(), 3.0 / step);
+    };
+    check(baysor::Platform::Merscope, "global_x,global_y,global_z,gene\n1,1,0,A\n2,2,1,A\n3,3,2,A\n", 1.5, "global_z");
+    check(baysor::Platform::Merscope, "global_x,global_y,global_z,gene\n1,1,0,A\n2,2,1.5,A\n3,3,3,A\n", 1, "global_z");
+    check(baysor::Platform::Merscope, "global_x,global_y,global_z,global_z_um,gene\n1,1,0,0,A\n2,2,1,1.5,A\n3,3,2,3,A\n", 1, "global_z_um");
+    const auto cos = tmp.write("cos.csv", "x,y,z,target\n1,1,0,A\n2,2,1,A\n3,3,2,A\n");
+    EXPECT_DOUBLE_EQ(baysor::detect_platform_bundle(baysor::Platform::Cosmx, cos).z_coordinate_scale, 0.8);
+    const auto micron = tmp.write("micron.csv", "x,y,z,target\n1,1,0,A\n2,2,0.8,A\n3,3,1.6,A\n");
+    EXPECT_DOUBLE_EQ(baysor::detect_platform_bundle(baysor::Platform::Cosmx, micron).z_coordinate_scale, 1);
+    auto opts = baysor::load_config(tmp.write("c.toml", "[molecules]\nz_coordinate_scale = 0.8\n"));
+    EXPECT_DOUBLE_EQ(opts.molecules.z_coordinate_scale, 0.8);
+    EXPECT_NE(baysor::params_toml_string(opts, "cmd").find("z_coordinate_scale = 0.8\n"), std::string::npos);
+}
+
+TEST(Jpeg2000Stain, TilesEdgesEndianProjectionAndRgb) {
+    const auto root = fs::path(BAYSOR_TEST_DATA_DIR) / "jpeg2000";
+    for (const char* name : {"gray16.tif", "gray16be.tif"}) {
+        baysor::StainImageInfo info;
+        const auto v = baysor::read_stain_windows({"dapi", (root / name).string(), 1.0, 0, 0},
+            {{0, 0, 1, 35, 33}, {33, 31, 1, 4, 4}, {0, 0, 2, 2, 2}}, &info);
+        EXPECT_EQ(info.n_pages, 2);
+        ASSERT_EQ(v[0].size(), 35u * 33u);
+        for (int y = 0; y < 33; ++y) for (int x = 0; x < 35; ++x) EXPECT_FLOAT_EQ(v[0][y * 35 + x], 2000 + x * 3 + y * 50);
+        EXPECT_FLOAT_EQ(v[1][0], 2000 + 33 * 3 + 31 * 50);
+        EXPECT_FLOAT_EQ(v[1][15], 0);
+        EXPECT_FLOAT_EQ(v[2][0], 2000 + 0.5 * 3 + 0.5 * 50);
+    }
+    const auto rgb = baysor::read_stain_windows({"rgb", (root / "rgb8.tif").string(), 1, 0, 0}, {{18, 16, 1, 1, 1}});
+    EXPECT_FLOAT_EQ(rgb[0][0], 18 + 16 + 20);
+    std::vector<uint8_t> decoded;
+    EXPECT_THROW(baysor::decode_jpeg2000({1, 2, 3}, decoded, 16, 16, 1, 16, SAMPLEFORMAT_UINT), std::runtime_error);
+}
+
+// WRITE-OD-1 (E-27): pyramid levels stored as the SubIFDs of the first page,
+// as OME-TIFF and Xenium morphology images carry them. A window at least 2x
+// coarser than the image reads the coarsest level that is no larger than its
+// output pixels; a finer window reads the full-resolution page.
+TEST(Jpeg2000Stain, SubIfdPyramidLevels) {
+    const auto path = (fs::path(BAYSOR_TEST_DATA_DIR) / "jpeg2000" / "pyramid16.tif").string();
+    const baysor::StainImageSpec spec{"dapi", path, 1.0, 0.0, 0.0};
+    // One image pixel per output pixel: the 64 x 48 page.
+    {
+        baysor::StainImageInfo info;
+        const auto out = baysor::read_stain_windows(spec, {{0, 0, 1.0, 4, 3}}, &info);
+        EXPECT_EQ(info.n_pages, 1);
+        EXPECT_EQ(info.bits_per_sample, 16);
+        EXPECT_TRUE(info.tiled);
+        for (int j = 0; j < 3; ++j)
+            for (int i = 0; i < 4; ++i) EXPECT_FLOAT_EQ(out[0][j * 4 + i], 100.0f + 3 * i + 50 * j) << i << "," << j;
+    }
+    // Two image pixels per output pixel: the 32 x 24 SubIFD.
+    {
+        const auto out = baysor::read_stain_windows(spec, {{0, 0, 2.0, 4, 3}});
+        for (int j = 0; j < 3; ++j)
+            for (int i = 0; i < 4; ++i) EXPECT_FLOAT_EQ(out[0][j * 4 + i], 2000.0f + 7 * i + 11 * j) << i << "," << j;
+    }
+    // Four and sixteen image pixels per output pixel: the 16 x 12 SubIFD.
+    {
+        const auto out = baysor::read_stain_windows(spec, {{0, 0, 4.0, 4, 3}});
+        for (int j = 0; j < 3; ++j)
+            for (int i = 0; i < 4; ++i) EXPECT_FLOAT_EQ(out[0][j * 4 + i], 3000.0f + 9 * i + 13 * j) << i << "," << j;
+    }
+    {
+        const auto out = baysor::read_stain_windows(spec, {{0, 0, 16.0, 1, 1}});
+        // 4 x 4 level pixels of 4 um: the mean of the linear level values.
+        EXPECT_NEAR(out[0][0], 3000.0 + 9 * 1.5 + 13 * 1.5, 1e-3);
+    }
+}
+
+TEST(Jpeg2000Stain, XeniumPresetAttachesJpeg2000Dapi) {
+    TempDir tmp("xenium_j2k");
+    fs::copy(fs::path(BAYSOR_TEST_DATA_DIR) / "platforms/xenium_2.0.0", tmp.path / "outs", fs::copy_options::recursive);
+    fs::create_directories(tmp.path / "outs/morphology_focus");
+    fs::copy(fs::path(BAYSOR_TEST_DATA_DIR) / "jpeg2000/gray16.tif", tmp.path / "outs/morphology_focus/morphology_focus_0000.ome.tif");
+    const auto p = baysor::detect_platform_bundle(baysor::Platform::Xenium, tmp.path.string());
+    EXPECT_TRUE(p.has_image);
+    EXPECT_EQ(p.image.pixel_size, 0.2125);
+    EXPECT_TRUE(p.image_hint.empty());
 }
 
 // ---------------------------------------------------------------------------
 // CLI
 // ---------------------------------------------------------------------------
-
-#if !defined(_WIN32) && defined(BAYSOR_CLI_PATH)
 
 using baysor_test::cli::run_cli;
 
@@ -501,8 +595,6 @@ TEST(PlatformCli, FlagConflictsAndPositionals) {
         {"preview --cosmx " + cosmx + " extra.csv -o '" + tmp.file("p.html") + "'", "replaces the coordinates"},
         {"segfree --merscope '" + tmp.path.string() + "'", "no detected_transcripts.csv"},
         {"run --xenium " + xen + " --xenium " + xen + out, "--xenium: At Most 1"},
-        // Without a platform flag the coordinates stay required.
-        {"run -m 10 -s 2.5", "coordinates"},
     };
     for (const auto& c : cases) {
         const auto r = run_cli(tmp, c.args);
@@ -512,24 +604,77 @@ TEST(PlatformCli, FlagConflictsAndPositionals) {
     EXPECT_FALSE(fs::exists(tmp.path / "out"));
 }
 
+// The Xenium preset's vendor cells are a prior: every molecule table row
+// carries the loaded label (not the final cell) in input row order, next to
+// the other columns and before `is_noise`.
+TEST(PlatformCli, XeniumPresetMoleculeTableCarriesLoadedPriorLabels) {
+    TempDir tmp("platform_prior_column");
+    const std::string bundle = (kData / "xenium_1.0.2").string();
+
+    // Expected labels, as the preset + `-m 5` load them.
+    const auto preset = baysor::detect_platform_bundle(baysor::Platform::Xenium, bundle);
+    ASSERT_FALSE(preset.prior_column.empty());
+    baysor::RunOptions opts;
+    baysor::apply_platform_preset(preset, opts);
+    opts.molecules.min_molecules_per_gene = 1;
+    opts.molecules.min_molecules_per_cell = 5;
+    baysor::fill_and_check_molecule_input_options(opts.molecules);
+    baysor::fill_and_check_prior_input_options(opts.prior, opts.molecules.min_molecules_per_cell);
+    const auto data = baysor_test::load_with_prior(preset.transcripts_path, opts.molecules, opts.prior);
+    ASSERT_FALSE(data.prior_segmentation.empty());
+
+    const std::string common = "run --xenium '" + bundle +
+        "' -m 5 --min-molecules-per-gene 1 --iters 20 -t 1 -o '";
+
+    const fs::path legacy = tmp.path / "legacy";
+    const auto r = run_cli(tmp, common + legacy.string() + "'");
+    ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
+    const std::string text = baysor_test::read_text_file(legacy / "segmentation.csv");
+    EXPECT_NE(text.find(",prior_segmentation,is_noise\n"), std::string::npos)
+        << text.substr(0, text.find('\n'));
+    const auto csv_prior = baysor_test::csv_column(legacy / "segmentation.csv", "prior_segmentation");
+    ASSERT_EQ(csv_prior.size(), data.prior_segmentation.size());
+    for (std::size_t i = 0; i < csv_prior.size(); ++i) {
+        EXPECT_EQ(csv_prior[i], std::to_string(data.prior_segmentation[i])) << "row " << i;
+    }
+
+    const fs::path parquet = tmp.path / "parquet";
+    const auto pq = run_cli(tmp, common + parquet.string() + "' --output-style parquet");
+    ASSERT_EQ(pq.exit_code, 0) << pq.out << pq.err;
+    const auto pq_prior = baysor_test::read_double_column((parquet / "molecules.parquet").string(),
+                                                     "prior_segmentation");
+    ASSERT_EQ(pq_prior.size(), data.prior_segmentation.size());
+    for (std::size_t i = 0; i < pq_prior.size(); ++i) {
+        EXPECT_DOUBLE_EQ(pq_prior[i], data.prior_segmentation[i]) << "row " << i;
+    }
+}
+
 TEST(PlatformCli, DryRunLogsDetectionAndEquivalentArguments) {
     TempDir tmp("platform_dry");
     const auto r = run_cli(tmp, "run --cosmx='" + (kData / "cosmx_atomx").string() + "' --dry-run -o '" +
                                     tmp.file("out") + "'");
-    ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
+    // CLI3-1: this fixture's dry-run plan is refused (no scale from its prior),
+    // which now exits 1 like the real run.
+    ASSERT_EQ(r.exit_code, 1) << r.out << r.err;
+    EXPECT_NE(r.err.find("Error:"), std::string::npos) << r.err;
     EXPECT_TRUE(contains(r.out, "Detected CosMx AtoMx flat-file export")) << r.out;
     EXPECT_TRUE(contains(r.out, "Equivalent explicit arguments:")) << r.out;
-    EXPECT_TRUE(contains(r.out, "--coordinate-scale 0.12028")) << r.out;
+    EXPECT_TRUE(contains(r.out, "coordinate_scale = 0.12028")) << r.out;
 }
 
 TEST(PlatformCli, PresetRunEqualsExplicitRun) {
     TempDir tmp("platform_run");
     const fs::path tx = kData / "cosmx_legacy" / "Lung5_Rep1_tx_file.csv";
-    const std::string common = " -m 5 --min-molecules-per-gene 1 --iters 20 --no-checkpoints -t 1";
+    const std::string common = " -m 5 --min-molecules-per-gene 1 --iters 20 -t 1";
     const auto a = run_cli(tmp, "run --cosmx '" + tx.string() + "'" + common + " -o '" + tmp.file("preset") + "'");
     ASSERT_EQ(a.exit_code, 0) << a.out << a.err;
+    // The scales are config keys only, so the explicit equivalent passes them
+    // in a config file.
+    const auto units = tmp.write("units.toml",
+                                 "[molecules]\ncoordinate_scale = 0.18\nz_coordinate_scale = 0.8\n");
     const auto b = run_cli(tmp, "run '" + tx.string() + "' :cell_ID -x x_global_px -y y_global_px -z z -g target "
-                                "--coordinate-scale 0.18 --z-coordinate-scale 0.8 --exclude-genes 'NegPrb*,Negative*,SystemControl*,FalseCode*' "
+                                "-c '" + units + "' "
+                                "--exclude-genes 'NegPrb*,Negative*,SystemControl*,FalseCode*' "
                                 "--prior-segmentation-confidence 0.5 --unassigned-prior-label 0 "
                                 "--prior-fov-column fov" + common + " -o '" + tmp.file("explicit") + "'");
     ASSERT_EQ(b.exit_code, 0) << b.out << b.err;
@@ -552,5 +697,3 @@ TEST(PlatformCli, PresetRunEqualsExplicitRun) {
     EXPECT_EQ(c.exit_code, 1);
     EXPECT_TRUE(contains(c.out + c.err, "Either prior_segmentation or --scale must be provided")) << c.out << c.err;
 }
-
-#endif  // !defined(_WIN32) && defined(BAYSOR_CLI_PATH)

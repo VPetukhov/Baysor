@@ -1,10 +1,10 @@
-// ICA initialisation of the MRF molecule clustering (cluster_molecules_ica):
+// ICA initialisation of the MRF molecule clustering:
 // gene co-occurrence matrix -> whitening -> FastICA -> initial expression
 // profiles. Kept apart from the MRF EM (molecule_clustering.cpp) so that the
 // irlba templates do not change how the EM loop is compiled.
 
 #include "baysor/processing/bmm_algorithm/molecule_clustering.h"
-#include "baysor/reporting/color_utils.h"
+#include "baysor/utils/general.h"
 #include "baysor/utils/thread_pool.h"
 
 #include <Eigen/Dense>
@@ -107,7 +107,7 @@ Eigen::MatrixXd fast_ica_rotation(const Eigen::MatrixXd& Z) {
     constexpr double tolerance = 1e-5;
     const int n_components = static_cast<int>(Z.rows());
     const int n_samples = static_cast<int>(Z.cols());
-    std::mt19937 rng(42);
+    std::mt19937 rng(static_cast<std::mt19937::result_type>(42 + test_seed_offset()));
     std::normal_distribution<double> ndist(0.0, 1.0);
     Eigen::MatrixXd W(n_components, n_components);
     for (int c = 0; c < n_components; ++c) {
@@ -177,8 +177,10 @@ namespace detail {
 
 // Julia's MultivariateStats.ICA whitening: full covariance
 // C = Xc * Xc' / (n - 1), Xc = X - rowmean(X), and its complete symmetric
-// eigen-decomposition, of which the top k pairs are kept.
-IcaWhitening ica_whitening_dense(const Eigen::MatrixXd& X, int k) {
+// eigen-decomposition, of which the top k pairs are kept. `centred`, when
+// given, receives Xc so that the caller does not centre X a second time.
+IcaWhitening dense_whitening_with_centred(const Eigen::MatrixXd& X, int k,
+                                          Eigen::MatrixXd* centred) {
     check_ica_components(X.rows(), X.cols(), k);
     const int n_features = static_cast<int>(X.rows());
     const int n_samples  = static_cast<int>(X.cols());
@@ -195,6 +197,7 @@ IcaWhitening ica_whitening_dense(const Eigen::MatrixXd& X, int k) {
         out.eigenvalues(i) = eig.eigenvalues()(src_idx);
         out.eigenvectors.col(i) = eig.eigenvectors().col(src_idx);
     }
+    if (centred != nullptr) *centred = std::move(Xc);
     return out;
 }
 
@@ -211,7 +214,7 @@ IcaWhitening ica_whitening_truncated(const SpMat& X, int k) {
     irlba::Options opt;
     opt.convergence_tolerance = 1e-10;
     opt.max_iterations = 10000;
-    opt.seed = 42;
+    opt.seed = static_cast<int>(42 + test_seed_offset());
     Eigen::MatrixXd U, V;
     Eigen::VectorXd D;
     const auto stats = irlba::compute(centered, k, U, V, D, opt);
@@ -229,102 +232,6 @@ IcaWhitening ica_whitening_truncated(const SpMat& X, int k) {
     return out;
 }
 
-SpMat sparse_gene_spatial_cor(
-    const std::vector<int>& genes,
-    const std::vector<double>& confidence,
-    const AdjList& adj_list,
-    double confidence_threshold
-) {
-    const int n = static_cast<int>(genes.size());
-    const int n_genes = *std::max_element(genes.begin(), genes.end());
-
-    // Molecules above the confidence threshold, grouped by gene in molecule order.
-    auto skipped = [&](int i) { return confidence[i] < confidence_threshold || genes[i] <= 0; };
-    std::vector<int> gene_offsets(n_genes + 1, 0);
-    for (int gi = 0; gi < n; ++gi) {
-        if (!skipped(gi)) ++gene_offsets[genes[gi]];
-    }
-    std::partial_sum(gene_offsets.begin(), gene_offsets.end(), gene_offsets.begin());
-    std::vector<int> mols_by_gene(gene_offsets.back());
-    {
-        std::vector<int> next(gene_offsets.begin(), gene_offsets.end() - 1);
-        for (int gi = 0; gi < n; ++gi) {
-            if (!skipped(gi)) mols_by_gene[next[genes[gi] - 1]++] = gi;
-        }
-    }
-
-    // Row g2 (the column g2 of the transpose): summed neighbour edge weights
-    // per neighbour gene, accumulated in the same order as the dense builder,
-    // into a per-worker dense scratch row; only the touched genes are stored.
-    std::vector<std::vector<int>> row_genes(n_genes);
-    std::vector<std::vector<double>> row_vals(n_genes);
-    std::vector<std::vector<double>> scratch(thread_pool_size());
-    std::vector<std::vector<int>> marks(thread_pool_size());
-    parallel_for(0, n_genes, 1, [&](int g2, int w) {
-        auto& row = scratch[w];
-        auto& mark = marks[w];
-        if (row.empty()) {
-            row.assign(n_genes, 0.0);
-            mark.assign(n_genes, -1);
-        }
-        auto& touched = row_genes[g2];
-        for (int j = gene_offsets[g2]; j < gene_offsets[g2 + 1]; ++j) {
-            const int gi = mols_by_gene[j];
-            const int nc = adj_list.neighbor_count(gi);
-            const int32_t* nb_ids = adj_list.neighbor_ids(gi);
-            const double* nb_wts = adj_list.neighbor_weights(gi);
-            for (int ai = 0; ai < nc; ++ai) {
-                const int nb = nb_ids[ai];
-                if (skipped(nb)) continue;
-                const int g1 = genes[nb] - 1;
-                if (mark[g1] != g2) {
-                    mark[g1] = g2;
-                    row[g1] = 0.0;
-                    touched.push_back(g1);
-                }
-                row[g1] += nb_wts[ai];
-            }
-        }
-        std::sort(touched.begin(), touched.end());
-        auto& vals = row_vals[g2];
-        vals.reserve(touched.size());
-        for (int g1 : touched) vals.push_back(row[g1]);
-    });
-
-    // CSC of the transpose (column g2 = row g2), then the matrix itself.
-    SpMat x_t(n_genes, n_genes);
-    {
-        size_t nnz = 0;
-        for (const auto& r : row_genes) nnz += r.size();
-        x_t.resizeNonZeros(static_cast<Eigen::Index>(nnz));
-        Eigen::Index pos = 0;
-        for (int g2 = 0; g2 < n_genes; ++g2) {
-            std::copy(row_genes[g2].begin(), row_genes[g2].end(), x_t.innerIndexPtr() + pos);
-            std::copy(row_vals[g2].begin(), row_vals[g2].end(), x_t.valuePtr() + pos);
-            pos += static_cast<Eigen::Index>(row_genes[g2].size());
-            x_t.outerIndexPtr()[g2 + 1] = static_cast<SpMat::StorageIndex>(pos);
-            std::vector<int>().swap(row_genes[g2]);
-            std::vector<double>().swap(row_vals[g2]);
-        }
-    }
-    SpMat x = x_t.transpose();
-
-    // Normalise by sqrt(sum_weight[r] * sum_weight[c]), sum_weight = row sum +
-    // column sum, floored at 0.1 as in the dense builder (zeros stay zero).
-    std::vector<double> sum_weight(n_genes, 0.0);
-    parallel_for(0, n_genes, 64, [&](int g) {
-        double row_sum = 0.0, col_sum = 0.0;
-        for (SpMat::InnerIterator it(x_t, g); it; ++it) row_sum += it.value();
-        for (SpMat::InnerIterator it(x, g); it; ++it) col_sum += it.value();
-        sum_weight[g] = row_sum + col_sum;
-    });
-    parallel_for(0, n_genes, 64, [&](int c) {
-        for (SpMat::InnerIterator it(x, c); it; ++it)
-            it.valueRef() /= std::max(std::sqrt(sum_weight[it.row()] * sum_weight[c]), 0.1);
-    });
-    return x;
-}
-
 } // namespace detail
 
 namespace {
@@ -334,9 +241,9 @@ namespace {
 // rotation. Returns the unmixing matrix W0 * W (n_features × k), Julia's
 // ica_fit.W.
 Eigen::MatrixXd fast_ica(const Eigen::MatrixXd& X, int k) {
-    const Eigen::MatrixXd W0 = whitening_matrix(detail::ica_whitening_dense(X, k));
-    Eigen::VectorXd mean_vec = X.rowwise().mean();
-    Eigen::MatrixXd Xc = X.colwise() - mean_vec;
+    Eigen::MatrixXd Xc;
+    const Eigen::MatrixXd W0 =
+        whitening_matrix(detail::dense_whitening_with_centred(X, k, &Xc));
     Eigen::MatrixXd Z = W0.transpose() * Xc; // k × n
     return W0 * fast_ica_rotation(Z);
 }
@@ -361,46 +268,18 @@ Eigen::MatrixXd fast_ica(const SpMat& X, int k) {
 
 } // namespace
 
-// Port of Julia's DataFrame-based wrapper for cluster_molecules_on_mrf:
-// FastICA of the gene co-occurrence matrix initialises the EM, with the hash
-// initialisation as fallback if ICA throws.
-ClusteringResult cluster_molecules_ica(
-    const std::vector<int>& genes,
-    const AdjList& adj_list,
-    const std::vector<double>& confidence,
-    int n_clusters,
-    double tolerance,
-    double mrf_weight,
-    int max_iters,
-    bool verbose,
-    int dense_whitening_max_genes,
-    double damping
-) {
-    if (n_clusters <= 1) return {};
+namespace detail {
 
-    int n_genes = 0;
-    for (int g : genes) if (g > n_genes) n_genes = g;
+namespace {
 
-    // Gene co-occurrence matrix (n_genes × n_genes, 0-based genes) and its
-    // FastICA unmixing matrix (n_genes × n_clusters). Large panels use a
-    // sparse matrix (on whole-transcriptome panels ~0.1 % of the gene pairs
-    // are neighbours) and the truncated whitening, as the dense one is cubic
-    // in the number of genes.
-    const bool truncated = n_genes > dense_whitening_max_genes;
-    Eigen::MatrixXd cor_mat;
-    SpMat sparse_cor_mat;
-    if (truncated) {
-        sparse_cor_mat = detail::sparse_gene_spatial_cor(genes, confidence, adj_list);
-        if (verbose)
-            spdlog::info("ICA whitening: truncated eigen-decomposition ({} genes > {}, {} non-zero co-occurrences).",
-                         n_genes, dense_whitening_max_genes, sparse_cor_mat.nonZeros());
-    } else {
-        cor_mat = pairwise_gene_spatial_cor(genes, confidence, adj_list);
-    }
-
-    std::unique_ptr<Eigen::MatrixXd> exprs_init_ptr;
+// The ICA start of the EM: the absolute loadings of the FastICA unmixing
+// matrix, normalised per component, for either the dense or the sparse
+// co-occurrence matrix.
+template<class Matrix>
+Eigen::MatrixXd ica_initial_profiles_impl(const Matrix& cor_mat, int n_genes,
+                                         int n_clusters, bool verbose) {
     try {
-        Eigen::MatrixXd W = truncated ? fast_ica(sparse_cor_mat, n_clusters) : fast_ica(cor_mat, n_clusters);
+        Eigen::MatrixXd W = fast_ica(cor_mat, n_clusters);
         // Julia: (abs.(ica_fit.W) ./ sum(abs.(ica_fit.W), dims=1))'
         Eigen::MatrixXd exprs(n_clusters, n_genes);
         for (int k = 0; k < n_clusters; ++k) {
@@ -409,20 +288,28 @@ ClusteringResult cluster_molecules_ica(
             for (int g = 0; g < n_genes; ++g)
                 exprs(k, g) = std::abs(W(g, k)) / col_sum;
         }
-        exprs_init_ptr = std::make_unique<Eigen::MatrixXd>(std::move(exprs));
         if (verbose) spdlog::info("ICA initialization succeeded ({} components).", n_clusters);
+        return exprs;
     } catch (const std::exception& e) {
         spdlog::warn("ICA did not converge ({}), falling back to hash initialization.", e.what());
     } catch (...) {
         spdlog::warn("ICA failed, falling back to hash initialization."); // GCOVR_EXCL_LINE: nothing throws non-std exceptions
     }
-
-    // Core EM with ICA init (or nullptr → hash fallback)
-    return cluster_molecules_on_mrf(
-        genes, adj_list, confidence,
-        n_clusters, tolerance, mrf_weight, max_iters, verbose,
-        exprs_init_ptr.get(), damping
-    );
+    return {};
 }
+
+}  // namespace
+
+Eigen::MatrixXd ica_initial_profiles(const Eigen::MatrixXd& cor_mat, int n_genes,
+                                    int n_clusters, bool verbose) {
+    return ica_initial_profiles_impl(cor_mat, n_genes, n_clusters, verbose);
+}
+
+Eigen::MatrixXd ica_initial_profiles(const SpMat& cor_mat, int n_genes,
+                                    int n_clusters, bool verbose) {
+    return ica_initial_profiles_impl(cor_mat, n_genes, n_clusters, verbose);
+}
+
+} // namespace detail
 
 } // namespace baysor

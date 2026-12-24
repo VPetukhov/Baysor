@@ -3,7 +3,10 @@
 Use a molecule table with one row per detected molecule. `run`, `preview` and
 `segfree` accept CSV, Parquet or a Xenium `experiment.xenium` manifest. For
 Xenium, CosMx and MERSCOPE output bundles, `--xenium`, `--cosmx` or
-`--merscope` set everything up: see [Platforms](platforms.md).
+`--merscope` set everything up; `--atera` reads a native Atera bundle: see
+[Platforms](platforms.md). A `.zip` path is the native Atera transcript
+store: pass it with `--atera`; as a positional input it is refused with a
+hint to that flag.
 
 ```bash
 baysor run -m 30 -s 8 -o out molecules.csv
@@ -27,7 +30,17 @@ internally and is not gzipped.
 | `z` | no | Numeric third coordinate; varying values enable 3D segmentation. |
 | `qv` | no | Quality value; filtered only when `--min-qv` is nonnegative. |
 | `transcript_id` | no | Numeric transcript ID, preserved in legacy output for Xenium Ranger. A non-numeric `transcript_id` column (MERSCOPE stores the gene's transcript there) is ignored. |
+| `cluster` | no | Numeric molecule cluster labels, used as the molecule clusters (cluster penalty and the per-cell `cluster` statistic) when Baysor does not compute its own clustering. A column that holds text is ignored. |
+| `confidence` | no | Numeric molecule confidence, read when present; the CLI recalculates the confidence used for segmentation. A column that holds text is ignored. |
 | A prior-label column | no | Existing cell assignments, selected with `:column_name`. |
+
+These are the only columns Baysor reads: any other column of the table is
+left alone, whatever it contains. `cluster`, `confidence` and `transcript_id`
+are read automatically when present, and a column that holds
+text in any row is ignored whole (with one log line naming it), exactly as if
+it were absent. A value counts as a number only when it parses completely, so
+`12ab` makes the column text. The decision covers every input row, including
+rows outside the crop and rows dropped by filters.
 
 Coordinates and scale must use the same units. Column names can be changed
 with `-x`, `-y`, `-z`, `-g` and `--qv-column`, or in a
@@ -51,9 +64,10 @@ the other settings. The [Xenium workflow](xenium.md) covers priors and the
 Xenium Ranger handoff.
 
 Coordinates in other units than micrometres (CosMx pixels) are converted with
-`--coordinate-scale` (micrometres per unit), applied to x and y on loading.
-Use `--z-coordinate-scale` separately for z-plane spacing; the CosMx and
-MERSCOPE presets use 0.8 and 1.5 µm, respectively. See
+the `[molecules] coordinate_scale` config key (micrometres per unit), applied
+to x and y on loading. Use `z_coordinate_scale` in the same section for
+z-plane spacing; the CosMx and MERSCOPE presets use 0.8 and 1.5 µm,
+respectively. Both are config keys only, with no CLI flags. See
 [z units and already-converted tables](platforms.md#z-coordinates-in-micrometres).
 
 ## Filtering and crops
@@ -122,7 +136,7 @@ recorded in `run_info.json`.
 ### Built-in gene filter
 
 Large panels carry many genes that add noise rather than cell-type evidence.
-`baysor run` (algo-v2) therefore hides some genes from the segmentation model
+`baysor run` therefore hides some genes from the segmentation model
 by default, with the same `NA` semantics as a gene map: hidden genes keep
 their molecules, positions and priors, and every output still reports every
 gene. Two independent filters can be enabled and combined:
@@ -154,8 +168,16 @@ genes are hidden whenever any filter is on, so `--gene-filter-per-cluster 0
 --gene-filter-top-n 0` segments with every gene, as does any configuration
 under a `--gene-map` (logged).
 
+With several [tissue sections](resources.md#tissue-sections) each section has
+its own filter: the panel size of `auto`, the floor, the depth and the cap are
+computed from that section's genes and molecules (a gene map, in contrast,
+applies to every section as written). The filter reads a section chunk by
+chunk, so it stays within `--memory-limit`, and the kept genes of a section do
+not depend on how it is cut into chunks.
+
 When a filter hides genes, `gene_filter.tsv` next to the outputs lists every
-gene with one column per filter (`per_cluster` / `top_n`: `kept`, `hidden` or
+gene (of every section, with a leading `section` column when there are several)
+with one column per filter (`per_cluster` / `top_n`: `kept`, `hidden` or
 `off`, plus `per_cluster_score` / `top_n_score`), the final `status` (`kept` /
 `NA`), the `reason` of each enabled filter (`floor`, `top-per-cluster`, `cap`,
 `not-top-per-cluster`, `top-n`, `below-top-n`; joined with `; `, duplicates
@@ -167,10 +189,13 @@ molecules hidden per filter and in total, the depth estimate and the cap.
 ## Validation and error handling
 
 Baysor checks every column it uses (`x`, `y`, `z` when used, `gene`, the
-quality column when `--min-qv` is enabled, a prior-label column and
-`confidence`) for missing (null) values, `NaN` / `inf` numbers, unparsable
-values and empty gene names. The same checks run for CSV and Parquet. Row
-numbers in messages are 1-based data rows (the CSV header is not counted).
+quality column when `--min-qv` is enabled and `confidence`) for missing (null) values, `NaN` / `inf` numbers, unparsable
+values and empty gene names. The same checks run for CSV and Parquet, and in
+every pass over the input: `--dry-run`, `--crop auto`, the tissue-section
+detection and the chunk store of a chunked run read the rows by the same rules
+as the loader, so a chunked run drops, reports and limits invalid rows exactly
+as a run on the whole dataset does. Row numbers in messages are 1-based data
+rows (the CSV header is not counted).
 
 Broken rows are dropped together with a warning that reports the count per
 problem and a few example rows. When more than `max(10 rows, 0.1 % of rows)`
@@ -181,9 +206,9 @@ continue with the warning instead. The 0.1 % default keeps isolated dropouts
 manageable while stopping structurally broken files, and the floor of 10 means
 a handful of bad rows in a small file still counts as "few".
 
-The prior-label column is treated differently: a missing label means "not
-assigned to any prior cell" and the molecules are still used, so null or empty
-prior values are reported but the rows are kept and counted as unassigned. Use
+The prior-label column is not checked: a missing (null or empty) label means
+"not assigned to any prior cell", so those molecules are kept and counted as
+unassigned (the log line `Parsed N prior segments (M unassigned molecules)`). Use
 `--unassigned-prior-label` for a non-empty sentinel such as `UNASSIGNED`; the
 default is `0`.
 
@@ -197,8 +222,9 @@ round), Baysor stops with an error instead of writing an empty or corrupt
 output bundle.
 
 These errors are printed on stderr (`Error: …`), written to the log of `run`
-and exit with code 1; they leave no checkpoint. See
-[exit codes](checkpoints.md#exit-codes-and-partial-results).
+and exit with code 1; they are found before the store, so they leave no
+scratch and no resume hint. See
+[exit codes](resume.md#exit-codes-and-partial-results).
 
 ## 2D and 3D
 

@@ -19,8 +19,8 @@ jobs:
           - name: Ubuntu 24.04
             os: ubuntu-24.04
             triplet: x64-linux
-          - name: macOS 14
-            os: macos-14
+          - name: macOS 15
+            os: macos-15
             triplet: arm64-osx
           - name: Windows 2022
             os: windows-2022
@@ -49,7 +49,8 @@ jobs:
             libhdf5-dev \
             nlohmann-json3-dev \
             libtiff-dev \
-            libopenjp2-7-dev
+            libopenjp2-7-dev \
+            libblosc2-dev
           wget "https://packages.apache.org/artifactory/arrow/$(lsb_release --id --short | tr '[:upper:]' '[:lower:]')/apache-arrow-apt-source-latest-$(lsb_release --codename --short).deb"
           sudo apt-get install -y -V "./apache-arrow-apt-source-latest-$(lsb_release --codename --short).deb"
           sudo apt-get update
@@ -57,7 +58,7 @@ jobs:
 
       - name: Install macOS dependencies
         if: runner.os == 'macOS'
-        run: brew install ninja eigen spdlog cgal apache-arrow hdf5 nlohmann-json libtiff openjpeg
+        run: brew install ninja eigen spdlog cgal apache-arrow hdf5 nlohmann-json libtiff openjpeg c-blosc2
 
       - name: Read the vcpkg release (as the release builds do)
         if: runner.os == 'Windows'
@@ -72,9 +73,13 @@ jobs:
           ref: ${{ env.VCPKG_GIT_REF }}
           path: .vcpkg
 
+      # Restore and save are separate so that the cache is also written after
+      # a failed build: a cold Windows run rebuilds the vcpkg dependencies
+      # (about 70 minutes), a cached one only the changed C++ sources.
       - name: Restore vcpkg binary cache
         if: runner.os == 'Windows'
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
+        id: vcpkg-cache
         with:
           path: .vcpkg-bincache
           key: ${{ runner.os }}-${{ matrix.triplet }}-vcpkg-${{ env.VCPKG_GIT_REF }}-${{ hashFiles('vcpkg.json', 'vcpkg-configuration.json', 'packaging/vcpkg-overlay-ports/**') }}
@@ -148,6 +153,13 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
+      - name: Save vcpkg binary cache
+        if: always() && runner.os == 'Windows'
+        uses: actions/cache/save@v4
+        with:
+          path: .vcpkg-bincache
+          key: ${{ steps.vcpkg-cache.outputs.cache-primary-key }}
+
   ubuntu_tests:
     name: Ubuntu tests
     runs-on: ubuntu-24.04
@@ -172,6 +184,7 @@ jobs:
             nlohmann-json3-dev \
             libtiff-dev \
             libopenjp2-7-dev \
+            libblosc2-dev \
             libgtest-dev
           wget "https://packages.apache.org/artifactory/arrow/$(lsb_release --id --short | tr '[:upper:]' '[:lower:]')/apache-arrow-apt-source-latest-$(lsb_release --codename --short).deb"
           sudo apt-get install -y -V "./apache-arrow-apt-source-latest-$(lsb_release --codename --short).deb"

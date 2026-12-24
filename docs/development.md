@@ -53,9 +53,11 @@ Dockerfile installs OpenJPEG in both build and runtime stages.
 The stain reader uses libtiff for directories/registration and raw tile
 access, OpenJPEG for JPEG 2000 (schemes 34712, 33003, 33005), and libtiff's
 normal decoder otherwise. It checks component layout against TIFF tags,
-decodes only intersecting tiles, and max-projects full-resolution pages.
+decodes only intersecting tiles, reads a reduced pyramid level for windows at
+least 2x coarser than the image, and max-projects full-resolution pages.
 The tiny lossless test fixtures in `tests/data/jpeg2000/` are generated
-independently with tifffile/imagecodecs; Python is not needed to run them.
+independently with tifffile/imagecodecs, including a two-level SubIFD pyramid;
+Python is not needed to run them.
 
 ## Tests
 
@@ -66,7 +68,52 @@ The test suite is GTest-based and lives in `tests/`. Build and run it with:
 ```
 
 `--test` runs `ctest` in the build directory. Please run the suite before
-submitting changes; do not weaken tests to make them pass.
+submitting changes; do not weaken tests to make them pass. `ctest` also runs
+the whole suite a second time with `BAYSOR_FORCE_WIDE_INDICES=1` (the 64-bit
+molecule IDs a chunk above 2^31 - 1 rows runs): `ctest -L wide` runs only that
+pass, `ctest -LE wide` skips it.
+
+### Test-only switches
+
+A few environment variables exist for the tests, the profiling runs and the
+benchmarks. They are not a supported interface; they can change at any time:
+
+- `BAYSOR_TEST` is the test hooks: a comma-separated list of `name` or
+  `name=value`, read once at the start of the process. `interrupt_at=<point>`
+  simulates SIGTERM at a point of the run (the first-signal path), and
+  `fail_at=<point>` throws there (`fail_at=<point>:oom` throws an
+  out-of-memory error). The points are the `run_control::test_*_point()` calls
+  in the code, e.g. `bmm:<iteration>`, `chunk:<id>`, `clustering`, `load`,
+  `ncv`, `polygons`, `counts`, `store` (the chunk store pass), `fit:<section>`
+  (a section's parameter fit), `stitch:<section>` and `finalize:<chunk id>` (a
+  chunk finalisation). Example: `BAYSOR_TEST=interrupt_at=bmm:5` or
+  `BAYSOR_TEST=interrupt_at=chunk:2,fail_at=ncv`. `seed=<n>` adds n to every
+  seed of the run's random streams (the global stream, the E-step streams, the
+  ICA start): replicates of a benchmark run with one binary.
+- `BAYSOR_FORCE_WIDE_INDICES=1` runs every chunk, and every polygon
+  partition, with 64-bit molecule IDs below the size that switches to them (see
+  [Resources](resources.md#molecule-and-edge-limits)); the plan, the memory
+  predictions and the outputs do not change, the log names the forced width.
+- `BAYSOR_CHUNK_MEM_TRACE=1` prints the per-stage memory trace of a chunked
+  run (see [Resources](resources.md#chunks)). Each stage resets the kernel's
+  high-water mark (`VmHWM`, `/proc/self/clear_refs`), so `/usr/bin/time` peaks
+  of traced runs are wrong: measure peaks without the trace.
+- `BAYSOR_POOL_SPIN_US` is the spin time of an idle thread-pool worker in
+  microseconds (the profiling suite of `baysor-benchmarks` sets 0).
+
+The test suite's own paths come from compile definitions
+(`BAYSOR_TEST_DATA_DIR`, `BAYSOR_CLI_PATH`), not from the environment.
+
+### Forcing small chunks in tests and benchmarks
+
+The chunk size is the config key `[chunks] molecules`, not a CLI flag. A test
+or benchmark that needs small chunks writes it in a config file and passes it
+with `-c`: the test suite uses a helper on `TempDir::config` (merging the key
+into an existing config when the run has one), the identity harness (outside
+this repository) merges `[chunks] molecules = N` into each case's `-c` file,
+and the benchmark gate wrapper merges it into the run's config (or adds a
+small config of its own). `--memory-limit` stays the CLI control of the chunk budget; the config
+key sets the core cap directly when a test needs many chunks.
 
 ## Coverage
 

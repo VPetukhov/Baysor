@@ -1,10 +1,11 @@
 #pragma once
 
-// Built-in gene filter of `baysor run` (algo-v2, `--gene-filter-*`).
+// Built-in gene filter of `baysor run` (`--gene-filter-*`).
 //
-// The filters hide genes from the segmentation model as NA, exactly like an
-// NA-only `--gene-map` (data_loading/gene_map.h): hidden genes keep their
-// molecules and positions, every output still reports the original genes.
+// The filters hide genes from the segmentation model as NA, like an NA-only
+// `--gene-map` (data_loading/gene_map.h): hidden genes keep their molecules and
+// positions, every output still reports the original genes. The unit is the
+// tissue section: its panel, its molecules and its depth decide.
 //
 // Two independent filters can be enabled together:
 //
@@ -34,6 +35,13 @@
 // the genes hidden by each filter. Floor genes are hidden whenever any filter
 // is enabled. A --gene-map turns both filters off.
 //
+// The per-cluster first pass reads the section block by block (a chunk with its
+// halo), so it holds one chunk and the sample at a time. The sample is drawn
+// from the section's molecules in input order, so it does not depend on the
+// chunk cut; a molecule's neighbours are those of its chunk's core and halo,
+// which are the section's own neighbours whenever they lie within the halo.
+// Nothing depends on the thread count.
+//
 // Differences from the Python reference, all of them RNG or optimiser
 // details: the sample is drawn with Baysor's xoshiro256++ (not NumPy's PCG64),
 // the SVD is irlba's (exact top-30 singular vectors) instead of scikit-learn's
@@ -42,15 +50,15 @@
 // counts itself as a neighbour (cKDTree drops the first hit, which is another
 // molecule at the same position when there are duplicates).
 
+#include "baysor/data_loading/gene_map.h"
 #include "baysor/utils/options.h"
 
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <vector>
 
 namespace baysor {
-
-struct MoleculeData;
 
 /// Fixed constants of the per-cluster rule (the frozen reference values).
 struct GeneFilterConstants {
@@ -63,6 +71,27 @@ struct GeneFilterConstants {
     static constexpr double cap_min = 0.10;
     static constexpr double cap_max = 0.70;
     static constexpr double small_prior_ratio = 0.25;  ///< prior units below this share of the density depth are ignored
+};
+
+/// One block of a section's molecules as the filter reads them: a chunk with
+/// its halo, or the whole section. The rows are in input order.
+struct GeneFilterBlock {
+    std::vector<double> x, y;
+    std::vector<int> genes;           ///< 1-based original gene ids (0: none)
+    std::vector<std::uint8_t> core;   ///< 1: this block counts the row; empty: every row
+    /// Position of the row among the section's molecules in input order (read
+    /// for counted rows only); empty: the row index.
+    std::vector<std::int64_t> rank;
+};
+
+/// What the filter reads of one tissue section.
+struct GeneFilterInput {
+    std::vector<std::int64_t> gene_counts;  ///< molecules of every gene (index: id - 1)
+    std::int64_t n_molecules = 0;           ///< the section's molecules
+    double area = 0.0;                      ///< area of their x/y bounding box
+    int prior_units = 0;                    ///< cells of the input prior (0: no prior)
+    int n_blocks = 0;
+    std::function<GeneFilterBlock(int)> load_block;
 };
 
 /// Pre-segmentation depth estimate (molecules per cell-sized unit).
@@ -136,21 +165,28 @@ int resolve_gene_filter_per_cluster(int requested, int n_genes, bool has_gene_ma
 /// Effective top-n: 0 when off and 0 when a gene map is given.
 int resolve_gene_filter_top_n(int requested, bool has_gene_map);
 
-/// Compute the filters on the original genes of `data` (positions, genes,
-/// prior labels). `scale` is the run's cell radius (for the density depth
-/// estimate). Does not change `data`.
-GeneFilterResult compute_gene_filter(const MoleculeData& data, double scale,
+/// Compute the filters on a section's original genes. `scale` is the
+/// section's cell radius (for the density depth estimate).
+GeneFilterResult compute_gene_filter(const GeneFilterInput& input, double scale,
                                      const GeneFilterOptions& opts, bool has_gene_map);
 
-/// Install the result as the segmentation gene view (data.model_gene /
-/// model_gene_names), the same view as an NA-only gene map that hides the
-/// same genes. No-op when nothing is hidden.
-void apply_gene_filter(MoleculeData& data, const GeneFilterResult& result);
+/// The model's view of the genes under the result: the kept genes keep their
+/// names, in gene order; the others are NA. Inactive when nothing is hidden.
+GeneView gene_filter_view(const std::vector<std::string>& gene_names,
+                          const GeneFilterResult& result);
+
+/// One section's rows of gene_filter.tsv.
+struct GeneFilterTable {
+    int section = 0;
+    const std::vector<std::string>* gene_names = nullptr;
+    const GeneFilterResult* result = nullptr;
+};
 
 /// gene_filter.tsv: gene, per_cluster, per_cluster_score, top_n, top_n_score,
-/// status (kept/NA), reason, n_molecules.
-void write_gene_filter_tsv(const std::string& path, const std::vector<std::string>& gene_names,
-                           const GeneFilterResult& result);
+/// status (kept/NA), reason, n_molecules; with `section_column` (a run of
+/// several tissue sections) a leading `section`. Written atomically.
+void write_gene_filter_tsv(const std::string& path, const std::vector<GeneFilterTable>& tables,
+                           bool section_column);
 
 /// Run-log summary: one line per enabled filter and, when both are enabled,
 /// the combination with the genes/molecules hidden per filter and in total.
@@ -159,7 +195,8 @@ std::string gene_filter_summary(const GeneFilterResult& result);
 namespace detail {
 
 /// Depth estimate of the reference (`make_na_maps.depth_stats`).
-GeneFilterDepth gene_filter_depth(const MoleculeData& data, double scale);
+GeneFilterDepth gene_filter_depth(std::int64_t n_molecules, double area, int prior_units,
+                                  double scale);
 
 /// clip(1 - cell_target / m_cell, 10 %, 70 %); cap_min for an unknown depth.
 double gene_filter_depth_cap(double molecules_per_cell, double cell_target);
@@ -177,14 +214,16 @@ std::vector<double> per_cluster_best_rank(const std::vector<double>& counts, int
 int cap_keep(std::vector<char>& keep, const std::vector<int>& order, const std::vector<double>& n,
              double total, double cap);
 
-/// First-pass molecule clusters (0-based, one per molecule) of the per-cluster
-/// rule; `genes0` are 0-based gene ids in [0, n_genes).
-std::vector<int> first_pass_clusters(const std::vector<double>& x, const std::vector<double>& y,
-                                     const std::vector<int>& genes0, int n_genes, int seed,
-                                     int ncv_k = GeneFilterConstants::ncv_k,
-                                     int svd_rank = GeneFilterConstants::svd_rank,
-                                     int sample_size = GeneFilterConstants::sample_size,
-                                     int n_clusters = GeneFilterConstants::n_clusters);
+/// First-pass molecule clusters of the per-cluster rule: centroids fitted on a
+/// sample of the section, then every counted row of every block gets a cluster.
+/// `visit` receives each block with its 0-based labels (parallel to its rows,
+/// -1 for the rows the block does not count).
+void first_pass_clusters(
+    const GeneFilterInput& input, int seed,
+    const std::function<void(const GeneFilterBlock&, const std::vector<int>&)>& visit,
+    int ncv_k = GeneFilterConstants::ncv_k, int svd_rank = GeneFilterConstants::svd_rank,
+    int sample_size = GeneFilterConstants::sample_size,
+    int n_clusters = GeneFilterConstants::n_clusters);
 
 /// Lloyd's k-means with k-means++ seeding on the rows of `points` (n x d,
 /// row-major); the best of `restarts` runs by inertia. Returns k x d
