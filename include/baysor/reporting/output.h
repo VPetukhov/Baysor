@@ -31,7 +31,7 @@ std::string to_string(OutputStyle style);
 enum class PolygonFormat {
     FeatureCollection,          ///< GeoJSON FeatureCollection (Xenium Ranger >= 4.0)
     GeometryCollection,         ///< GeoJSON GeometryCollection with string cell ids
-    GeometryCollectionLegacy,   ///< GeometryCollection with integer cell ids (older Xenium Ranger)
+    GeometryCollectionLegacy,   ///< GeometryCollection with integer cell ids (Xenium Ranger 3.x)
     None                        ///< do not write polygon files
 };
 

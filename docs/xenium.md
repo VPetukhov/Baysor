@@ -65,9 +65,10 @@ Use the full dataset and the default `legacy` output style. It writes
 Ranger 4.0.1 imports without conversion. Cells whose boundary estimation fails
 get fallback rectangles instead of being omitted.
 
-Use the default polygon format for Xenium Ranger 4.0.1 (tested). Older Xenium
-Ranger versions were not tested; `--polygon-format GeometryCollectionLegacy`
-writes integer polygon cell IDs for tools that require them.
+For Xenium Ranger 4, use the default polygon format (tested with 4.0.1). For 3.1
+and earlier, which do not read `FeatureCollection`, add
+`--polygon-format GeometryCollectionLegacy` (integer polygon cell IDs; not tested
+with this Baysor version).
 
 Then run:
 

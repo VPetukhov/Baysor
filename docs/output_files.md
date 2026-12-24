@@ -26,7 +26,7 @@ One row per retained molecule (`N` rows). Column order:
 | Column | Meaning |
 | --- | --- |
 | `transcript_id` | Numeric source transcript ID, present when retained from the input. |
-| `cell` | Assigned cell name, or empty for noise. |
+| `cell` | Assigned cell name, or empty for noise (pandas reads it as `NaN`). |
 | `gene` | Gene name. |
 | `x`, `y`, `z` | Molecule coordinates. |
 | `confidence` | Molecule confidence from the noise model. |
@@ -146,7 +146,7 @@ mols = pd.read_csv("segmentation/segmentation.csv", dtype={"cell": str})
 cells = pd.read_csv("segmentation/segmentation_cell_stats.csv",
                     dtype={"cell": str}).set_index("cell")
 
-m = mols[mols["cell"] != ""]             # the flags use assigned molecules
+m = mols[mols["cell"].notna()]           # the flags use assigned molecules
 n = m.groupby("cell").size()             # n_transcripts
 
 # Prior labels: per-cell counts and each label's total over the whole table
@@ -239,7 +239,7 @@ the two styles that exist.
 | --- | --- |
 | `FeatureCollection` (default) | One feature per cell, with `id` and `properties.cell` set to the cell name; `geometry.type` is `Polygon`. |
 | `GeometryCollection` | One polygon geometry per cell with a string `cell` field. |
-| `GeometryCollectionLegacy` | Same collection, but `cell` is an integer (`cell-17` → `17`); for tools that expect integer cell ids (older Xenium Ranger versions, not tested). |
+| `GeometryCollectionLegacy` | Same collection, but `cell` is an integer (`cell-17` → `17`); for Xenium Ranger 3.1 and earlier (see [Xenium](xenium.md#xenium-explorer-handoff)). |
 | `none` | No polygon files written. |
 
 Coordinates use data units and one closed outer ring. Polygons are written in

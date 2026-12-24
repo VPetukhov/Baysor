@@ -1,8 +1,8 @@
 #pragma once
 
 // One file layer for the scratch files of a chunked run: one magic per file
-// kind, one format version (4: scratch cell names are `cell-<n>` and the polygon
-// fragments hold no old names; 3: the `.nbr` records its molecule-ID width), checked
+// kind, one format version (4: cell names are `cell-<n>`; 3: the `.nbr` records
+// its molecule-ID width), checked
 // headers, temp-and-rename writers, the path table and the clean-up.
 //
 // Every binary scratch file starts with the same 16-byte prefix:
