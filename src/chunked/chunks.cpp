@@ -10,6 +10,7 @@
 #include <limits>
 #include <numeric>
 #include <optional>
+#include <queue>
 #include <set>
 #include <sstream>
 #include <stdexcept>
@@ -3088,34 +3089,41 @@ void finish_prior_tables(const ChunkScanSpec& spec, const std::vector<SectionAcc
     // sections' labels sorted by name. A label of two sections gets one number;
     // the order inside a section is unchanged. Image and boundary labels keep
     // their values (prior_numbers already holds them).
-    std::vector<const std::string*> all_names;
-    std::size_t n_named = 0;
-    for (const auto& table : result.sections) {
-        if (!table.labels_are_values) n_named += table.prior_names.size();
+    // A merge of the sections' already name-sorted tables: O(sections) heap,
+    // no dataset-wide map of every label.
+    struct NameEntry {
+        const std::string* name;
+        std::size_t table;
+        std::size_t index;
+    };
+    struct NameAfter {
+        bool operator()(const NameEntry& l, const NameEntry& r) const {
+            return *l.name > *r.name;
+        }
+    };
+    std::priority_queue<NameEntry, std::vector<NameEntry>, NameAfter> heap;
+    for (std::size_t ti = 0; ti < result.sections.size(); ++ti) {
+        const ChunkSectionTable& table = result.sections[ti];
+        if (table.labels_are_values || table.prior_names.empty()) continue;
+        heap.push(NameEntry{&table.prior_names[0], ti, 0});
     }
-    all_names.reserve(n_named);
-    for (const auto& table : result.sections) {
-        if (table.labels_are_values) continue;
-        for (const std::string& name : table.prior_names) all_names.push_back(&name);
-    }
-    std::unordered_map<std::string_view, int> rank_of;
-    if (!all_names.empty()) {
-        std::sort(all_names.begin(), all_names.end(),
-                  [](const std::string* l, const std::string* r) { return *l < *r; });
-        rank_of.reserve(all_names.size());
-        int rank = 0;
-        for (std::size_t i = 0; i < all_names.size(); ++i) {
-            if (i > 0 && *all_names[i] == *all_names[i - 1]) continue;
-            rank_of.emplace(std::string_view(*all_names[i]), ++rank);
+    const std::string* previous = nullptr;
+    int rank = 0;
+    while (!heap.empty()) {
+        const NameEntry top = heap.top();
+        heap.pop();
+        if (previous == nullptr || *top.name != *previous) {
+            ++rank;
+            previous = top.name;
+        }
+        ChunkSectionTable& table = result.sections[top.table];
+        table.prior_numbers[top.index] = rank;
+        if (top.index + 1 < table.prior_names.size()) {
+            heap.push(NameEntry{&table.prior_names[top.index + 1], top.table,
+                                top.index + 1});
         }
     }
     for (auto& table : result.sections) {
-        if (!table.labels_are_values) {
-            for (std::size_t i = 0; i < table.prior_numbers.size(); ++i) {
-                table.prior_numbers[i] =
-                    rank_of.at(std::string_view(table.prior_names[i]));
-            }
-        }
         table.prior_ids.resize(table.prior_names.size());
         for (std::size_t i = 0; i < table.prior_ids.size(); ++i) {
             table.prior_ids[i] = table.prior_counts[i] >= min_molecules_per_segment
