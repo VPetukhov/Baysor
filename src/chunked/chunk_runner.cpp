@@ -443,9 +443,6 @@ ChunkInputs<IdxT> load_chunk_inputs(const std::string& dir, const ChunkStore& st
     return in;
 }
 
-/// Step 2 (fast colours): average the gene coordinates over the chunk's graph
-/// with the section's calibrated number of rounds and write the core rows to
-/// `chunk-<id>.ncvavg` in the store's row order.
 /// The genes the NCV steps read: the chunk's own, or under a view its NCV ids
 /// (built in `storage`; hidden molecules are one more gene).
 const std::vector<int>& ncv_genes_of(const std::vector<int>& genes, const GeneView& view,
@@ -457,6 +454,9 @@ const std::vector<int>& ncv_genes_of(const std::vector<int>& genes, const GeneVi
     return storage;
 }
 
+/// Step 2 (fast colours): average the gene coordinates over the chunk's graph
+/// with the section's calibrated number of rounds and write the core rows to
+/// `chunk-<id>.ncvavg` in the store's row order.
 template <class IdxT>
 void average_fast_colours(const std::string& dir, const ChunkStoreChunk& chunk,
                           const NcvColorModel& model, const ChunkInputs<IdxT>& in,
