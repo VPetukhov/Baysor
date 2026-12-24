@@ -47,6 +47,39 @@ using XyTree = nanoflann::KDTreeSingleIndexAdaptor<
 
 using NcvRow = std::vector<std::pair<int, double>>;
 
+// The `count` rows of the block nearest to `pt`, fewer only when the block is
+// smaller. Of the rows tied at the last distance the first ones are taken: which
+// of them the tree returns depends on its point set, so on the chunk cut, and
+// the k-means below amplifies a single different neighbour. `idx` starts with
+// the rows, ordered by (distance, row); returns their number.
+template <class IdxT>
+int nearest_rows(const XyTree<IdxT>& tree, const double* pt, int count, std::vector<IdxT>& idx,
+                 std::vector<double>& dist) {
+    // One hit more shows whether the last distance is tied.
+    idx.resize(static_cast<size_t>(count) + 1);
+    dist.resize(static_cast<size_t>(count) + 1);
+    nanoflann::KNNResultSet<double, IdxT> rs(static_cast<IdxT>(count + 1));
+    rs.init(idx.data(), dist.data());
+    tree.findNeighbors(rs, pt, nanoflann::SearchParameters(0.0f, true));
+    const int found = static_cast<int>(rs.size());
+    if (found <= count ||
+        dist[static_cast<size_t>(count)] > dist[static_cast<size_t>(count - 1)]) {
+        const int n = std::min(found, count);
+        sort_tied_runs_by_index(idx.data(), dist.data(), n);
+        return n;
+    }
+    thread_local std::vector<nanoflann::ResultItem<IdxT, double>> within;
+    tree.radiusSearch(pt,
+                      std::nextafter(dist[static_cast<size_t>(count - 1)],
+                                     std::numeric_limits<double>::infinity()),
+                      within, nanoflann::SearchParameters(0.0f, false));
+    std::sort(within.begin(), within.end(), [](const auto& a, const auto& b) {
+        return a.second != b.second ? a.second < b.second : a.first < b.first;
+    });
+    for (int j = 0; j < count; ++j) idx[static_cast<size_t>(j)] = within[static_cast<size_t>(j)].first;
+    return count;
+}
+
 // Hellinger NCV of one molecule of the block: sqrt(count_g / n_nb) over the
 // genes of its k nearest other molecules (0-based gene ids, sorted).
 template <class IdxT>
@@ -54,15 +87,9 @@ void ncv_row(const XyTree<IdxT>& tree, const GeneFilterBlock& block, std::int64_
              NcvRow& out) {
     thread_local std::vector<IdxT> idx;
     thread_local std::vector<double> dist;
-    idx.resize(static_cast<size_t>(k + 1));
-    dist.resize(static_cast<size_t>(k + 1));
     out.clear();
-    nanoflann::KNNResultSet<double, IdxT> rs(static_cast<IdxT>(k + 1));
-    rs.init(idx.data(), dist.data());
     const double pt[2] = {block.x[static_cast<size_t>(i)], block.y[static_cast<size_t>(i)]};
-    tree.findNeighbors(rs, pt, nanoflann::SearchParameters(0.0f, true));
-    const int found = static_cast<int>(rs.size());
-    sort_tied_runs_by_index(idx.data(), dist.data(), found);
+    const int found = nearest_rows(tree, pt, k + 1, idx, dist);
     // The molecule itself is not its own neighbour; without it among the
     // hits (many duplicates at one position) the farthest hit is dropped.
     int self_pos = -1;

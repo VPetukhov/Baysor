@@ -172,8 +172,10 @@ With several [tissue sections](resources.md#tissue-sections) each section has
 its own filter: the panel size of `auto`, the floor, the depth and the cap are
 computed from that section's genes and molecules (a gene map, in contrast,
 applies to every section as written). The filter reads a section chunk by
-chunk, so it stays within `--memory-limit`, and the kept genes of a section do
-not depend on how it is cut into chunks.
+chunk, so it stays within `--memory-limit`. The kept genes do not depend on how
+a section is cut into chunks, as long as the 30 nearest molecules of every
+molecule lie within its chunk's halo; molecules far out in sparse tissue can
+get other neighbours in a cut section.
 
 When a filter hides genes, `gene_filter.tsv` next to the outputs lists every
 gene (of every section, with a leading `section` column when there are several)

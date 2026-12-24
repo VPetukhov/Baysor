@@ -457,6 +457,53 @@ TEST(GeneFilterPerCluster, ResultsDoNotDependOnThreadCount) {
     }
 }
 
+// On quantized coordinates many molecules are equally far from a query. Which
+// of them a k-d tree returns depends on its points, so on the chunk cut: the
+// filter takes the first in input order.
+TEST(GeneFilterPerCluster, TiedNeighboursDoNotDependOnTheBlocks) {
+    MoleculeData data = two_domain_data(3, 6000);
+    for (size_t i = 0; i < data.x.size(); ++i) {
+        data.x[i] = std::round(data.x[i]);
+        data.y[i] = std::round(data.y[i]);
+    }
+    const baysor::GeneFilterInput whole = filter_input(data);
+
+    // The same section in two blocks, each with a halo of 10 around its half:
+    // wider than any molecule's 30th neighbour here. Rows stay in input order.
+    baysor::GeneFilterInput cut = filter_input(data);
+    cut.n_blocks = 2;
+    cut.load_block = [x = data.x, y = data.y, genes = data.gene](int b) {
+        baysor::GeneFilterBlock block;
+        for (size_t i = 0; i < x.size(); ++i) {
+            const bool core = b == 0 ? x[i] < 30.0 : x[i] >= 30.0;
+            const bool halo = b == 0 ? x[i] < 40.0 : x[i] >= 20.0;
+            if (!halo) continue;
+            block.x.push_back(x[i]);
+            block.y.push_back(y[i]);
+            block.genes.push_back(genes[i]);
+            block.core.push_back(core ? 1 : 0);
+            block.rank.push_back(static_cast<std::int64_t>(i));
+        }
+        return block;
+    };
+
+    auto labels_of = [&](const baysor::GeneFilterInput& input) {
+        std::vector<int> labels(data.x.size(), -2);
+        baysor::detail::first_pass_clusters(
+            input, /*seed=*/0,
+            [&](const baysor::GeneFilterBlock& block, const std::vector<int>& of_block) {
+                for (size_t i = 0; i < of_block.size(); ++i) {
+                    if (of_block[i] < 0) continue;
+                    const std::int64_t row =
+                        block.rank.empty() ? static_cast<std::int64_t>(i) : block.rank[i];
+                    labels[static_cast<size_t>(row)] = of_block[i];
+                }
+            });
+        return labels;
+    };
+    EXPECT_EQ(labels_of(cut), labels_of(whole));
+}
+
 TEST(GeneFilterTopN, KeepsTheMostAbundantFloorSurvivors) {
     MoleculeData data;
     std::vector<std::string> genes;

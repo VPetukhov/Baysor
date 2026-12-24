@@ -123,7 +123,8 @@ synchronous update, `p = δ p_prev + (1 − δ) p_E` with a fixed `δ = 0.5`,
 without which the update oscillates up to the iteration cap. The factor per
 cluster and the damping are fixed; `--mrf-weight` only raises the floor. At the default `K = 4` the formula is
 inert (`K / d̄ ≈ 1` for the usual `d̄ ≈ 3.5–4.9`), so the extra work is the
-damping: about 27 % more MRF iterations.
+damping: about 15–35 % more MRF iterations. With many clusters the damped fit
+with the stronger weight needs as many iterations or fewer.
 
 ### Prior handling
 
