@@ -33,7 +33,7 @@ One row per retained molecule (`N` rows). Column order:
 | `cluster` | Integer molecule-cluster label. |
 | `ncv_color` | NCV color as hex RGB, e.g. `#4F9BD5`, from [`--ncv-method`](reports.md#ncv-colours) `fast` (default) or `full`; absent with `--ncv-method no`. |
 | `assignment_confidence` | Assignment stability estimated from recent iteration history. |
-| `prior_segmentation` | Integer prior label the molecule was loaded with, as used by the segmentation; `0` means no prior label. Present whenever the run had a prior (`:column`, image or mask, or a platform preset's vendor cells). The value is the label from the input, not the BMM state. |
+| `prior_segmentation` | Integer prior label the molecule was loaded with, as used by the segmentation; `0` means no prior label (including labels removed by `min_molecules_per_segment`). Present whenever the run had a prior (`:column`, image or mask, or a platform preset's vendor cells). Text labels (`:column`, vendor cell ids, Atera cell ids) are numbered `1..N` in the order of their names over the whole dataset, so a label that occurs in several tissue sections has one number in every section; image masks and boundary tables keep the label values of their file. The value is the label from the input (renumbered text labels), not the BMM state. |
 | `section` | Only in a run with several tissue sections (a [multi-section run](#split-runs)): the id of the molecule's tissue section. |
 | `is_noise` | Always last; `true` / `false`. |
 
@@ -503,6 +503,7 @@ numeric `sections/<id>/` directories removes them.
 | File | Difference |
 | --- | --- |
 | molecule table (`segmentation.csv`, `molecules.parquet`) | A column `section` (int) right before `is_noise`, which stays the last column. Rows are grouped by section (1 first), in input order within each. |
+| `prior_segmentation` | Numbered once over all sections: text labels are ranked by name across the whole dataset, so a label shared by sections has one number; image and boundary priors keep their file values. The prior-label totals of `qc_flags` are summed over the merged table. |
 | cell statistics (`segmentation_cell_stats.csv`, `cells.parquet`) | A last column `section` (after `qc_flags`). |
 | polygon tables (`cell_boundaries.parquet`, `cell_boundaries_3d.parquet`) | A last column `section` (int), after `geometry`: `cell, n_vertices, geometry, section` (and `cell, layer, n_vertices, geometry, section` for the 3D file). |
 | all files with cells | Cells of section *c* are numbered after those of sections 1 to *c* - 1: `cell-<n>` of a section is `cell-<n + cell_offset>` (`cell_offset` in `run_info.json`); an unassigned molecule keeps its empty cell name. `GeometryCollectionLegacy` ids are shifted the same way. |
@@ -514,7 +515,8 @@ numeric `sections/<id>/` directories removes them.
 | `report.html` (`--plot`) | One report for the whole run; a *Split run* section showing the sections and chunks is present only when the run has more than one section or a section has more than one chunk (see [Split runs](reports.md#chunked-runs)). |
 
 `cluster`, `max_cluster_frac` and `ncv_color` are computed per section:
-their values cannot be compared across sections.
+their values cannot be compared across sections. Prior text labels and the
+prior-label totals behind `qc_flags` are the run-wide ones.
 
 ```json
 "sections": {

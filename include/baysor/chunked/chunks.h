@@ -774,9 +774,15 @@ struct ChunkSectionTable {
     std::vector<std::int64_t> prior_counts;
     /// 0 when the label is filtered out by --min-molecules-per-segment.
     std::vector<int> prior_ids;
+    /// The unfiltered label number, parallel to prior_names: the dataset-wide
+    /// rank (1..N, labels of all sections sorted by name) of a text label, or
+    /// the loader's value for an image or boundary label. `prior_ids` is this
+    /// number with the labels below the filter set to 0.
+    std::vector<int> prior_numbers;
     /// Image and boundary priors keep the loader's own label values (a text
-    /// column prior is numbered 1..N; an image mask or boundary table keeps its
-    /// label ids). `prior_values` is parallel to `prior_names` then.
+    /// column prior is numbered over the whole dataset; an image mask or
+    /// boundary table keeps its label ids). `prior_values` is parallel to
+    /// `prior_names` then.
     bool labels_are_values = false;
     std::vector<int> prior_values;
     /// The saved bounds of the section's stored molecules, for the store pass's

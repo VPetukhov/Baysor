@@ -14,6 +14,7 @@
 #include <cmath>
 #include <cstdio>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace baysor::report {
@@ -23,7 +24,9 @@ struct PriorStats {
     bool present = false;
     double agreement = NAN;
     int n_prior = 0, n_split = 0;
-    std::vector<std::int64_t> main_cell;  ///< prior label -> dominant Baysor cell (0: none)
+    /// Prior label -> dominant Baysor cell (0: none). A map because prior
+    /// labels are sparse (image label values and dataset-wide text numbers).
+    std::unordered_map<int, std::int64_t> main_cell;
 };
 
 /// The molecule map rasters of the reports, all on the MapRaster window at

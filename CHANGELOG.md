@@ -10,6 +10,7 @@ All notable changes to the C++ line of Baysor are documented here.
   one at a time; larger sections are cut into chunks, with cells stitched across seams.
   With enough memory, each section runs whole; `louvain` and `leiden` always run whole.
   Outputs include `sections.json`, `sections.png` and one merged set of results.
+  Text prior labels are numbered once over the dataset (a shared label has one number in every section), and `qc_flags` uses the run-wide prior totals.
   `--no-independent-sections` treats the data as one section, without these two files. See [Large datasets and resources](https://kharchenkolab.github.io/Baysor/latest/resources/).
 - `--dry-run` prints the chunk plan, predicted peak memory and the predicted compressed
   on-disk size of the Loom count matrix as a low-high range (`Loom output`, with the

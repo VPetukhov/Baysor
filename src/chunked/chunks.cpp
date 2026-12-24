@@ -2919,6 +2919,7 @@ void finish_prior_tables(const ChunkScanSpec& spec, const std::vector<SectionAcc
         table.prior_keys.clear();
         table.prior_counts.clear();
         table.prior_ids.clear();
+        table.prior_numbers.clear();
         table.prior_values.clear();
         table.labels_are_values = a.labels_are_values;
         table.image_window = a.image_window;
@@ -2942,7 +2943,7 @@ void finish_prior_tables(const ChunkScanSpec& spec, const std::vector<SectionAcc
         const std::size_t n = order.size();
         table.prior_names.reserve(n);
         table.prior_counts.reserve(n);
-        table.prior_ids.reserve(n);
+        table.prior_numbers.reserve(n);
         table.prior_values.reserve(a.labels_are_values ? n : 0);
         table.prior_keys.reserve(a.labels_are_ids ? n : 0);
         for (std::size_t rank = 0; rank < n; ++rank) {
@@ -2951,13 +2952,9 @@ void finish_prior_tables(const ChunkScanSpec& spec, const std::vector<SectionAcc
             table.prior_counts.push_back(label.count);
             if (a.labels_are_values) table.prior_values.push_back(label.value);
             if (a.labels_are_ids) table.prior_keys.push_back(label.key);
-            if (a.labels_are_values) {
-                table.prior_ids.push_back(label.count >= min_molecules_per_segment
-                                          ? label.value : 0);
-            } else {
-                table.prior_ids.push_back(label.count >= min_molecules_per_segment
-                                          ? static_cast<int>(rank) + 1 : 0);
-            }
+            // Text labels are numbered below, once over all sections; image and
+            // boundary labels keep their own values.
+            table.prior_numbers.push_back(a.labels_are_values ? label.value : 0);
         }
         if (need_prior_cells) {
             ChunkPriorGeometry& g = table.prior_geometry;
@@ -3029,7 +3026,8 @@ void finish_prior_tables(const ChunkScanSpec& spec, const std::vector<SectionAcc
             table.scale_cutoff = c;
         }
         auto scale_label = [&](std::size_t rank) {
-            if (!scale_cutoff_auto) return table.prior_ids[rank] > 0;
+            if (!scale_cutoff_auto)
+                return table.prior_counts[rank] >= min_molecules_per_segment;
             return a.labels[order[rank]].count >= scale_segment;
         };
         if (image) {
@@ -3083,6 +3081,45 @@ void finish_prior_tables(const ChunkScanSpec& spec, const std::vector<SectionAcc
                 spdlog::info("Estimated scale from prior segmentation: {:.2f} (std: {:.2f})",
                              table.scale, table.scale_std);
             }
+        }
+    }
+
+    // Number the text labels once over the whole dataset: their rank among all
+    // sections' labels sorted by name. A label of two sections gets one number;
+    // the order inside a section is unchanged. Image and boundary labels keep
+    // their values (prior_numbers already holds them).
+    std::vector<const std::string*> all_names;
+    std::size_t n_named = 0;
+    for (const auto& table : result.sections) {
+        if (!table.labels_are_values) n_named += table.prior_names.size();
+    }
+    all_names.reserve(n_named);
+    for (const auto& table : result.sections) {
+        if (table.labels_are_values) continue;
+        for (const std::string& name : table.prior_names) all_names.push_back(&name);
+    }
+    std::unordered_map<std::string_view, int> rank_of;
+    if (!all_names.empty()) {
+        std::sort(all_names.begin(), all_names.end(),
+                  [](const std::string* l, const std::string* r) { return *l < *r; });
+        rank_of.reserve(all_names.size());
+        int rank = 0;
+        for (std::size_t i = 0; i < all_names.size(); ++i) {
+            if (i > 0 && *all_names[i] == *all_names[i - 1]) continue;
+            rank_of.emplace(std::string_view(*all_names[i]), ++rank);
+        }
+    }
+    for (auto& table : result.sections) {
+        if (!table.labels_are_values) {
+            for (std::size_t i = 0; i < table.prior_numbers.size(); ++i) {
+                table.prior_numbers[i] =
+                    rank_of.at(std::string_view(table.prior_names[i]));
+            }
+        }
+        table.prior_ids.resize(table.prior_names.size());
+        for (std::size_t i = 0; i < table.prior_ids.size(); ++i) {
+            table.prior_ids[i] = table.prior_counts[i] >= min_molecules_per_segment
+                ? table.prior_numbers[i] : 0;
         }
     }
 }

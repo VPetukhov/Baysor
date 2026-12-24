@@ -1416,6 +1416,13 @@ ChunkFinalizeRunResult finalize_chunk_run(const std::string& dir,
         }
         const bool loom_flags =
             options.output_style != OutputStyle::Parquet && options.count_matrix_format != "tsv";
+        // The QC rules read each prior label's total over the whole molecule
+        // table, not over one tissue section: labels are numbered once over
+        // the dataset, so the sections' totals add up.
+        std::map<int, long long> run_prior_totals;
+        for (const auto& p : states) {
+            for (const auto& [label, count] : p.prior_totals) run_prior_totals[label] += count;
+        }
         std::vector<RunCellStatsRows::Section> configs;
         configs.reserve(states.size());
         for (auto& p : states) {
@@ -1425,7 +1432,7 @@ ChunkFinalizeRunResult finalize_chunk_run(const std::string& dir,
             config.section_fingerprint = p.section_fingerprint;
             config.n_cells = p.result.n_cells;
             config.columns = columns;
-            config.prior_totals = p.prior_totals;
+            config.prior_totals = run_prior_totals;
             config.cell_offset = p.cell_offset;
             config.section = p.section;
             config.qc = &p.result.qc_summary;

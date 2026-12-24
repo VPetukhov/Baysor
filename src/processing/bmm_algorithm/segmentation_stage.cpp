@@ -7,8 +7,11 @@
 
 #include <spdlog/spdlog.h>
 
+#include <algorithm>
 #include <optional>
+#include <unordered_map>
 #include <utility>
+#include <vector>
 
 namespace baysor {
 
@@ -36,6 +39,30 @@ SegmentationResult run_bmm_stage(
     const std::vector<IdxT>* initial_centres, std::vector<int>& clusters
 ) {
     if (params.log) spdlog::info("Initializing BmmData ({}D)...", N);
+    // The prior labels are compacted to dense 1..K ranks (ascending original
+    // label, so ties still go to the smaller label) for the loop's per-segment
+    // arrays; global text numbers and sparse image values then cost one entry
+    // per label present in this chunk, not up to the largest label. The labels
+    // are mapped back before the result leaves this function.
+    std::vector<int> segment_to_label(1, 0);
+    if (!data.prior_segmentation.empty()) {
+        std::unordered_map<int, int> local_of;
+        for (int label : data.prior_segmentation) {
+            if (label > 0) local_of.try_emplace(label, 0);
+        }
+        std::vector<int> labels;
+        labels.reserve(local_of.size());
+        for (const auto& [label, local] : local_of) labels.push_back(label);
+        std::sort(labels.begin(), labels.end());
+        segment_to_label.resize(labels.size() + 1);
+        for (std::size_t i = 0; i < labels.size(); ++i) {
+            local_of[labels[i]] = static_cast<int>(i) + 1;
+            segment_to_label[i + 1] = labels[i];
+        }
+        for (int& label : data.prior_segmentation) {
+            if (label > 0) label = local_of[label];
+        }
+    }
     BmmData<N, IdxT> bm_data = initialize_bmm_data<N, IdxT>(
         data, std::move(graph), params.n_cells, params.scale, params.scale_std,
         params.prior_confidence, params.min_molecules_per_cell, params.verbose,
@@ -108,7 +135,12 @@ SegmentationResult run_bmm_stage(
         bm_data.position_data = Eigen::MatrixXd();
     }
     if (had_confidence) data.confidence = std::move(bm_data.confidence);
-    if (had_prior) data.prior_segmentation = std::move(bm_data.segment_per_molecule);
+    if (had_prior) {
+        data.prior_segmentation = std::move(bm_data.segment_per_molecule);
+        for (int& label : data.prior_segmentation) {
+            if (label > 0) label = segment_to_label[static_cast<std::size_t>(label)];
+        }
+    }
     // The gene ids were the loop's (0-based) copy of composition_data; the
     // caller's 1-based array comes back from it (the NCV stages read it).
     if (had_genes) {

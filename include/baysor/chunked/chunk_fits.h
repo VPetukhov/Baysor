@@ -57,9 +57,9 @@ struct ChunkPhase1Info {
     BBox box;
     double z_min = 0, z_max = 0;
     bool has_z = false;
-    /// Core molecules per prior label (index = label, 0 = unassigned), for the
-    /// section's prior-aware n_cells_init.
-    std::vector<std::int64_t> prior_counts;
+    /// Core molecules per prior label (label 0 = unassigned), sorted by label;
+    /// sparse because an image prior and the dataset-wide text numbers have gaps.
+    std::vector<std::pair<int, std::int64_t>> prior_counts;
     double seconds = 0;
     /// The duplicate points the confidence stage's jitter moved.
     int jittered_points = 0;

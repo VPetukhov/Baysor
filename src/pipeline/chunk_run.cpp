@@ -481,19 +481,16 @@ static MinMoleculesEstimate run_min_molecules_estimate(const TissueSections& tis
 
 /// The prior filter of the tables after the -m estimate: a label is a prior
 /// segment when it has at least `min_molecules_per_segment` molecules (the
-/// rule of the tables pass, which ran with the provisional filter).
+/// rule of the tables pass, which ran with the provisional filter). The label
+/// numbers were assigned once by the tables pass (`prior_numbers`); only the
+/// filter is applied here.
 static void refilter_prior_ids(ChunkTableResult& tables, int min_molecules_per_segment) {
     for (auto& table : tables.sections) {
         for (std::size_t rank = 0; rank < table.prior_ids.size(); ++rank) {
             const bool keep = rank < table.prior_counts.size() &&
+                              rank < table.prior_numbers.size() &&
                               table.prior_counts[rank] >= min_molecules_per_segment;
-            if (!keep) {
-                table.prior_ids[rank] = 0;
-            } else if (table.labels_are_values) {
-                table.prior_ids[rank] = table.prior_values[rank];
-            } else {
-                table.prior_ids[rank] = static_cast<int>(rank) + 1;
-            }
+            table.prior_ids[rank] = keep ? table.prior_numbers[rank] : 0;
         }
     }
 }
