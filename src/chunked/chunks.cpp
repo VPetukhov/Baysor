@@ -2918,7 +2918,6 @@ void finish_prior_tables(const ChunkScanSpec& spec, const std::vector<SectionAcc
         table.prior_names.clear();
         table.prior_keys.clear();
         table.prior_counts.clear();
-        table.prior_ids.clear();
         table.prior_values.clear();
         table.labels_are_values = a.labels_are_values;
         table.image_window = a.image_window;
@@ -2942,7 +2941,6 @@ void finish_prior_tables(const ChunkScanSpec& spec, const std::vector<SectionAcc
         const std::size_t n = order.size();
         table.prior_names.reserve(n);
         table.prior_counts.reserve(n);
-        table.prior_ids.reserve(n);
         table.prior_values.reserve(a.labels_are_values ? n : 0);
         table.prior_keys.reserve(a.labels_are_ids ? n : 0);
         for (std::size_t rank = 0; rank < n; ++rank) {
@@ -2951,13 +2949,6 @@ void finish_prior_tables(const ChunkScanSpec& spec, const std::vector<SectionAcc
             table.prior_counts.push_back(label.count);
             if (a.labels_are_values) table.prior_values.push_back(label.value);
             if (a.labels_are_ids) table.prior_keys.push_back(label.key);
-            if (a.labels_are_values) {
-                table.prior_ids.push_back(label.count >= min_molecules_per_segment
-                                          ? label.value : 0);
-            } else {
-                table.prior_ids.push_back(label.count >= min_molecules_per_segment
-                                          ? static_cast<int>(rank) + 1 : 0);
-            }
         }
         if (need_prior_cells) {
             ChunkPriorGeometry& g = table.prior_geometry;
@@ -3029,7 +3020,7 @@ void finish_prior_tables(const ChunkScanSpec& spec, const std::vector<SectionAcc
             table.scale_cutoff = c;
         }
         auto scale_label = [&](std::size_t rank) {
-            if (!scale_cutoff_auto) return table.prior_ids[rank] > 0;
+            if (!scale_cutoff_auto) return table.prior_counts[rank] >= min_molecules_per_segment;
             return a.labels[order[rank]].count >= scale_segment;
         };
         if (image) {
@@ -3085,6 +3076,24 @@ void finish_prior_tables(const ChunkScanSpec& spec, const std::vector<SectionAcc
             }
         }
     }
+
+    // Text labels are numbered once over the dataset: the rank of their name
+    // among the labels of all sections. The order inside a section stays.
+    std::vector<std::string_view> names;
+    for (const auto& t : result.sections) {
+        if (!t.labels_are_values) names.insert(names.end(), t.prior_names.begin(), t.prior_names.end());
+    }
+    std::sort(names.begin(), names.end());
+    names.erase(std::unique(names.begin(), names.end()), names.end());
+    for (auto& t : result.sections) {
+        t.prior_numbers = t.prior_values;
+        if (t.labels_are_values) continue;
+        for (const auto& name : t.prior_names) {
+            const auto it = std::lower_bound(names.begin(), names.end(), name);
+            t.prior_numbers.push_back(static_cast<int>(it - names.begin()) + 1);
+        }
+    }
+    filter_prior_ids(result, min_molecules_per_segment);
 }
 
 struct ImageGeneWindow {
@@ -3172,6 +3181,15 @@ PriorBounds grid_prior_bounds(const ChunkGrid* grid, int max_section) {
 }
 
 } // namespace
+
+void filter_prior_ids(ChunkTableResult& tables, int min_molecules_per_segment) {
+    for (auto& t : tables.sections) {
+        t.prior_ids = t.prior_numbers;
+        for (std::size_t i = 0; i < t.prior_ids.size(); ++i) {
+            if (t.prior_counts[i] < min_molecules_per_segment) t.prior_ids[i] = 0;
+        }
+    }
+}
 
 ChunkTableResult scan_chunk_tables(const ChunkScanSpec& spec) {
     ChunkTableResult result;

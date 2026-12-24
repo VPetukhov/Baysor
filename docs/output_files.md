@@ -33,7 +33,7 @@ One row per retained molecule (`N` rows). Column order:
 | `cluster` | Integer molecule-cluster label. |
 | `ncv_color` | NCV color as hex RGB, e.g. `#4F9BD5`, from [`--ncv-method`](reports.md#ncv-colours) `fast` (default) or `full`; absent with `--ncv-method no`. |
 | `assignment_confidence` | Assignment stability estimated from recent iteration history. |
-| `prior_segmentation` | Integer prior label the molecule was loaded with, as used by the segmentation; `0` means no prior label. Present whenever the run had a prior (`:column`, image or mask, or a platform preset's vendor cells). The value is the label from the input, not the BMM state. |
+| `prior_segmentation` | Integer prior label the molecule was loaded with, as used by the segmentation; `0` means no prior label. Present whenever the run had a prior (`:column`, image or mask, or a platform preset's vendor cells). Text labels are numbered 1, 2, … in the order of their names over the whole dataset, so a label has one number in every tissue section; image masks and boundary tables keep the label values of their file. |
 | `section` | Only in a run with several tissue sections (a [multi-section run](#split-runs)): the id of the molecule's tissue section. |
 | `is_noise` | Always last; `true` / `false`. |
 
@@ -514,7 +514,8 @@ numeric `sections/<id>/` directories removes them.
 | `report.html` (`--plot`) | One report for the whole run; a *Split run* section showing the sections and chunks is present only when the run has more than one section or a section has more than one chunk (see [Split runs](reports.md#chunked-runs)). |
 
 `cluster`, `max_cluster_frac` and `ncv_color` are computed per section:
-their values cannot be compared across sections.
+their values cannot be compared across sections. The numbers in
+`prior_segmentation` can: a prior label has one number in the whole table.
 
 ```json
 "sections": {

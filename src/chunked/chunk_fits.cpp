@@ -826,15 +826,10 @@ ChunkPhase1Info phase1_one(const std::string& dir, const ChunkStore& store, int 
     // per-label counts (for the section's prior-aware n_cells_init).
     std::vector<std::int32_t> prior(static_cast<std::size_t>(n), 0);
     if (!data.prior_segmentation.empty()) {
-        int max_label = 0;
-        for (int label : data.prior_segmentation) max_label = std::max(max_label, label);
-        info.prior_counts.assign(static_cast<std::size_t>(max_label) + 1, 0);
         for (std::int64_t i = 0; i < n; ++i) {
             const int label = data.prior_segmentation[static_cast<std::size_t>(i)];
             prior[static_cast<std::size_t>(i)] = label;
-            if (core[static_cast<std::size_t>(i)] && label >= 0) {
-                ++info.prior_counts[static_cast<std::size_t>(label)];
-            }
+            if (core[static_cast<std::size_t>(i)] && label >= 0) ++info.prior_counts[label];
         }
     }
 
@@ -1338,14 +1333,16 @@ ChunkEmLoopResidency em_residency(double stream_bytes_per_row,
                                    chunk_stream_bytes, probabilities_mode, chunks_mode);
 }
 
+/// The section's unassigned molecules, then the molecules of each of its labels
+/// (in no order: the numbers themselves have gaps).
 std::vector<std::int64_t> sum_prior_counts(const std::vector<ChunkPhase1Info>& phase1) {
-    std::size_t size = 1;
-    for (const auto& c : phase1) size = std::max(size, c.prior_counts.size());
-    std::vector<std::int64_t> counts(size, 0);
+    std::unordered_map<int, std::int64_t> by_label;
     for (const auto& c : phase1) {
-        for (std::size_t label = 0; label < c.prior_counts.size(); ++label) {
-            counts[label] += c.prior_counts[label];
-        }
+        for (const auto& [label, n] : c.prior_counts) by_label[label] += n;
+    }
+    std::vector<std::int64_t> counts(1, by_label[0]);
+    for (const auto& [label, n] : by_label) {
+        if (label > 0) counts.push_back(n);
     }
     return counts;
 }

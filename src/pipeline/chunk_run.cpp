@@ -129,7 +129,7 @@ static ChunkScanSpec chunk_scan_spec(const TissueSections& tissue,
     if (is_auto_min_molecules(opts.molecules.min_molecules_per_cell)) {
         // -m auto before the estimate (the tables pass): the prior filter of a
         // -m of kMinMoleculesSegmentSize, replaced with the estimate's
-        // (refilter_prior_ids) before the store reads it. The scale estimate
+        // (filter_prior_ids) before the store reads it. The scale estimate
         // keeps its own cutoff (kMinMoleculesScaleCutoff, finish_prior_tables).
         spec.min_molecules_per_cell = static_cast<int>(kMinMoleculesSegmentSize);
         if (spec.min_molecules_per_segment <= 0) {
@@ -479,25 +479,6 @@ static MinMoleculesEstimate run_min_molecules_estimate(const TissueSections& tis
     return estimate;
 }
 
-/// The prior filter of the tables after the -m estimate: a label is a prior
-/// segment when it has at least `min_molecules_per_segment` molecules (the
-/// rule of the tables pass, which ran with the provisional filter).
-static void refilter_prior_ids(ChunkTableResult& tables, int min_molecules_per_segment) {
-    for (auto& table : tables.sections) {
-        for (std::size_t rank = 0; rank < table.prior_ids.size(); ++rank) {
-            const bool keep = rank < table.prior_counts.size() &&
-                              table.prior_counts[rank] >= min_molecules_per_segment;
-            if (!keep) {
-                table.prior_ids[rank] = 0;
-            } else if (table.labels_are_values) {
-                table.prior_ids[rank] = table.prior_values[rank];
-            } else {
-                table.prior_ids[rank] = static_cast<int>(rank) + 1;
-            }
-        }
-    }
-}
-
 std::vector<std::string> min_molecules_dump_comments(const MinMoleculesEstimate& estimate) {
     std::vector<std::string> lines;
     if (!estimate.computed || !estimate.automatic) return lines;
@@ -597,7 +578,7 @@ ChunkPreparation prepare_chunks(
                 "known: pass --scale (or a prior to estimate it from), or set -m explicitly.");
         }
         apply_min_molecules(opts, out.m_estimate);
-        if (out.has_tables) refilter_prior_ids(out.tables, opts.prior.min_molecules_per_segment);
+        if (out.has_tables) filter_prior_ids(out.tables, opts.prior.min_molecules_per_segment);
     }
     // The run logs the estimate (the dry run prints it with its plan).
     if (need_tables) log_min_molecules(out.m_estimate, given_m);

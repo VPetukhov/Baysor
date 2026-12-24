@@ -1475,6 +1475,68 @@ std::string write_two_sections_prior_in_one_split(const TempDir& tmp, const std:
     return tmp.file(name);
 }
 
+// A prior label has one number over the dataset, the rank of its name among the
+// labels of all sections, and its total in `qc_flags` is the whole table's.
+TEST(ChunkCli, PriorLabelsAreNumberedOverTheWholeDataset) {
+    TempDir tmp("chunk_prior_numbers");
+    std::mt19937 rng(43);
+    std::normal_distribution<double> jitter(0.0, 2.0);
+    std::ofstream f(tmp.path / "m.csv");
+    f.precision(10);
+    f << "transcript_id,x,y,gene,prior\n";
+    std::vector<std::string> labels;  // by transcript_id
+    auto add_cell = [&](double cx, const std::string& prior, const char* g0, const char* g1, int n) {
+        for (int m = 0; m < n; ++m) {
+            f << labels.size() << ',' << cx + jitter(rng) << ',' << 60 + jitter(rng) << ','
+              << (m % 2 == 0 ? g0 : g1) << ',' << prior << "\n";
+            labels.push_back(prior);
+        }
+    };
+    // Two sections; "shared" is in both, "tiny" is below min_molecules_per_segment.
+    add_cell(60, "alpha", "G1", "G2", 80);
+    add_cell(74, "shared", "G3", "G4", 60);
+    add_cell(88, "zeta", "G1", "G3", 80);
+    add_cell(60, "tiny", "G1", "G1", 1);
+    add_cell(460, "beta", "G5", "G6", 80);
+    add_cell(474, "shared", "G3", "G4", 100);
+    add_cell(488, "gamma", "G5", "G7", 80);
+    f.close();
+    const std::map<std::string, std::string> number{{"alpha", "1"}, {"beta", "2"}, {"gamma", "3"},
+                                                    {"shared", "4"}, {"tiny", "0"}, {"zeta", "6"}};
+    const std::string cfg = tmp.write("cfg.toml", "[sections]\ngap = 50\n");
+    for (const std::string option : {"", " --no-independent-sections"}) {
+        const fs::path out = tmp.path / (option.empty() ? "sections" : "single");
+        const auto r = run_cli(tmp, "run '" + tmp.file("m.csv") + "' :prior -m 10 -s 8 --iters 10 -t 1"
+                                    " --n-clusters 2 --skip-ncv-color -c '" + cfg + "'" + option +
+                                    " -o '" + out.string() + "'");
+        ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
+        const auto id = csv_column(out / "segmentation.csv", "transcript_id");
+        const auto prior = csv_column(out / "segmentation.csv", "prior_segmentation");
+        const auto cell = csv_column(out / "segmentation.csv", "cell");
+        ASSERT_EQ(id.size(), labels.size());
+        std::map<std::string, int> shared_in_cell;
+        for (std::size_t k = 0; k < id.size(); ++k) {
+            const std::string& label = labels[std::stoul(id[k])];
+            EXPECT_EQ(prior[k], number.at(label)) << "transcript " << id[k] << " label " << label;
+            if (label == "shared" && !cell[k].empty()) ++shared_in_cell[cell[k]];
+        }
+        // The cell on the 60-molecule piece holds less than half of the
+        // label's 160 molecules, the cell on the 100-molecule piece more.
+        const auto names = csv_column(out / "segmentation_cell_stats.csv", "cell");
+        const auto flags = csv_column(out / "segmentation_cell_stats.csv", "qc_flags");
+        int smaller = 0, larger = 0;
+        for (std::size_t k = 0; k < names.size(); ++k) {
+            const int n = shared_in_cell[names[k]];
+            if (n < 40) continue;
+            const bool flagged = flags[k].find("fragment_prior") != std::string::npos;
+            EXPECT_EQ(flagged, n < 80) << names[k] << " with " << n << " molecules: " << flags[k];
+            ++(n < 80 ? smaller : larger);
+        }
+        EXPECT_EQ(smaller, 1);
+        EXPECT_EQ(larger, 1);
+    }
+}
+
 TEST(ChunkCli, SectionThatFailsADatasetCheckIsReportedAndTheOthersAreMerged) {
     TempDir tmp("chunk_cli_failed_section");
     const std::string f = write_two_sections_prior_in_one_split(tmp, "m.csv");

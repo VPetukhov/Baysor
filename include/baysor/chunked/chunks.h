@@ -772,11 +772,14 @@ struct ChunkSectionTable {
     /// prior of a tabular input).
     std::vector<std::uint64_t> prior_keys;
     std::vector<std::int64_t> prior_counts;
-    /// 0 when the label is filtered out by --min-molecules-per-segment.
+    /// The label's number in every output, parallel to prior_names: the rank of
+    /// a text label's name among the labels of all sections (1..N), the value of
+    /// an image or boundary label.
+    std::vector<int> prior_numbers;
+    /// prior_numbers, 0 for a label below --min-molecules-per-segment.
     std::vector<int> prior_ids;
-    /// Image and boundary priors keep the loader's own label values (a text
-    /// column prior is numbered 1..N; an image mask or boundary table keeps its
-    /// label ids). `prior_values` is parallel to `prior_names` then.
+    /// Image and boundary priors keep the loader's own label values;
+    /// `prior_values` is parallel to `prior_names` then.
     bool labels_are_values = false;
     std::vector<int> prior_values;
     /// The saved bounds of the section's stored molecules, for the store pass's
@@ -859,6 +862,11 @@ struct ChunkScanSpec {
 /// label pass per batch of section windows that fits the window budget
 /// (`ChunkTableResult::passes`).
 ChunkTableResult scan_chunk_tables(const ChunkScanSpec& spec);
+
+/// Set `prior_ids` of every section from `prior_numbers` and `prior_counts`: a
+/// label is a prior segment when it has at least `min_molecules_per_segment`
+/// molecules. `-m auto` calls it again with the filter of the estimated -m.
+void filter_prior_ids(ChunkTableResult& tables, int min_molecules_per_segment);
 
 /// Flatten the prior geometry of the scanned tables into the planner's input.
 /// A label that appears in more than one tissue section is marked ineligible (its

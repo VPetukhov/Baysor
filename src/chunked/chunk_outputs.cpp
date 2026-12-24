@@ -846,7 +846,7 @@ class ChunkCellStatsRows : public CellStatsRowSource {
 public:
     ChunkCellStatsRows(const std::string& dir, const std::vector<int>& chunk_ids,
                        std::uint64_t section_fingerprint, int n_cells,
-                       const CellStatsColumns& columns, const std::map<int, long long>& totals,
+                       const CellStatsColumns& columns, const std::map<int, long long>* totals,
                        QcFlagSummary* qc, std::vector<std::string>* flags,
                        std::int64_t cell_offset = 0, std::int32_t section = 0)
         : columns_(columns), totals_(totals), qc_(qc), flags_(flags),
@@ -886,13 +886,13 @@ private:
             qc.avg_assignment_confidence = cell.avg_assignment_confidence;
         }
         qc.prior_counts = values.prior_counts;
-        *cell_flags = qc_flags_of_cell(qc, totals_);
+        *cell_flags = qc_flags_of_cell(qc, *totals_);
         row.qc_flags = qc_flag_string(*cell_flags);
         return row;
     }
 
     const CellStatsColumns columns_;
-    const std::map<int, long long> totals_;
+    const std::map<int, long long>* totals_ = nullptr;
     QcFlagSummary* qc_ = nullptr;
     std::vector<std::string>* flags_ = nullptr;
     std::int64_t cell_offset_ = 0;
@@ -911,14 +911,14 @@ public:
         std::uint64_t section_fingerprint = 0;
         int n_cells = 0;
         CellStatsColumns columns;
-        std::map<int, long long> prior_totals;
         std::int64_t cell_offset = 0;
         int section = 0;
         QcFlagSummary* qc = nullptr;
         std::vector<std::string>* flags = nullptr;
     };
 
-    explicit RunCellStatsRows(std::vector<Section> sections) {
+    RunCellStatsRows(std::vector<Section> sections, std::map<int, long long> prior_totals)
+        : prior_totals_(std::move(prior_totals)) {
         states_.reserve(sections.size());
         for (auto& section : sections) {
             auto state = std::make_unique<State>();
@@ -934,7 +934,6 @@ public:
             if (!state.rows) start(state);
             if (state.rows->next(out, max_rows)) return true;
             state.rows.reset();
-            std::map<int, long long>().swap(state.totals);
             ++state_at_;
         }
         return false;
@@ -943,18 +942,17 @@ public:
 private:
     struct State {
         Section section;
-        std::map<int, long long> totals;
         std::unique_ptr<ChunkCellStatsRows> rows;
     };
 
     void start(State& state) {
         Section& section = state.section;
-        state.totals = section.prior_totals;
         state.rows = std::make_unique<ChunkCellStatsRows>(
             section.dir, section.chunk_ids, section.section_fingerprint, section.n_cells, section.columns,
-            state.totals, section.qc, section.flags, section.cell_offset, section.section);
+            &prior_totals_, section.qc, section.flags, section.cell_offset, section.section);
     }
 
+    std::map<int, long long> prior_totals_;
     std::vector<std::unique_ptr<State>> states_;
     std::size_t state_at_ = 0;
 };
@@ -1416,6 +1414,13 @@ ChunkFinalizeRunResult finalize_chunk_run(const std::string& dir,
         }
         const bool loom_flags =
             options.output_style != OutputStyle::Parquet && options.count_matrix_format != "tsv";
+        // The QC rules read each prior label's total over the whole molecule
+        // table, not over one tissue section: labels are numbered once over
+        // the dataset, so the sections' totals add up.
+        std::map<int, long long> run_prior_totals;
+        for (const auto& p : states) {
+            for (const auto& [label, count] : p.prior_totals) run_prior_totals[label] += count;
+        }
         std::vector<RunCellStatsRows::Section> configs;
         configs.reserve(states.size());
         for (auto& p : states) {
@@ -1425,7 +1430,6 @@ ChunkFinalizeRunResult finalize_chunk_run(const std::string& dir,
             config.section_fingerprint = p.section_fingerprint;
             config.n_cells = p.result.n_cells;
             config.columns = columns;
-            config.prior_totals = p.prior_totals;
             config.cell_offset = p.cell_offset;
             config.section = p.section;
             config.qc = &p.result.qc_summary;
@@ -1433,7 +1437,7 @@ ChunkFinalizeRunResult finalize_chunk_run(const std::string& dir,
             p.result.qc_summary.n_cells = p.result.n_cells;
             configs.push_back(std::move(config));
         }
-        RunCellStatsRows rows(std::move(configs));
+        RunCellStatsRows rows(std::move(configs), std::move(run_prior_totals));
         save_cell_stats_rows(rows, columns.names(), options.output_style, options.paths.cell_stats,
                              multi);
         for (const auto& p : states) {
