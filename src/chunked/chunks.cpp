@@ -10,7 +10,6 @@
 #include <limits>
 #include <numeric>
 #include <optional>
-#include <queue>
 #include <set>
 #include <sstream>
 #include <stdexcept>
@@ -2919,8 +2918,6 @@ void finish_prior_tables(const ChunkScanSpec& spec, const std::vector<SectionAcc
         table.prior_names.clear();
         table.prior_keys.clear();
         table.prior_counts.clear();
-        table.prior_ids.clear();
-        table.prior_numbers.clear();
         table.prior_values.clear();
         table.labels_are_values = a.labels_are_values;
         table.image_window = a.image_window;
@@ -2944,7 +2941,6 @@ void finish_prior_tables(const ChunkScanSpec& spec, const std::vector<SectionAcc
         const std::size_t n = order.size();
         table.prior_names.reserve(n);
         table.prior_counts.reserve(n);
-        table.prior_numbers.reserve(n);
         table.prior_values.reserve(a.labels_are_values ? n : 0);
         table.prior_keys.reserve(a.labels_are_ids ? n : 0);
         for (std::size_t rank = 0; rank < n; ++rank) {
@@ -2953,9 +2949,6 @@ void finish_prior_tables(const ChunkScanSpec& spec, const std::vector<SectionAcc
             table.prior_counts.push_back(label.count);
             if (a.labels_are_values) table.prior_values.push_back(label.value);
             if (a.labels_are_ids) table.prior_keys.push_back(label.key);
-            // Text labels are numbered below, once over all sections; image and
-            // boundary labels keep their own values.
-            table.prior_numbers.push_back(a.labels_are_values ? label.value : 0);
         }
         if (need_prior_cells) {
             ChunkPriorGeometry& g = table.prior_geometry;
@@ -3027,8 +3020,7 @@ void finish_prior_tables(const ChunkScanSpec& spec, const std::vector<SectionAcc
             table.scale_cutoff = c;
         }
         auto scale_label = [&](std::size_t rank) {
-            if (!scale_cutoff_auto)
-                return table.prior_counts[rank] >= min_molecules_per_segment;
+            if (!scale_cutoff_auto) return table.prior_counts[rank] >= min_molecules_per_segment;
             return a.labels[order[rank]].count >= scale_segment;
         };
         if (image) {
@@ -3085,51 +3077,23 @@ void finish_prior_tables(const ChunkScanSpec& spec, const std::vector<SectionAcc
         }
     }
 
-    // Number the text labels once over the whole dataset: their rank among all
-    // sections' labels sorted by name. A label of two sections gets one number;
-    // the order inside a section is unchanged. Image and boundary labels keep
-    // their values (prior_numbers already holds them).
-    // A merge of the sections' already name-sorted tables: O(sections) heap,
-    // no dataset-wide map of every label.
-    struct NameEntry {
-        const std::string* name;
-        std::size_t table;
-        std::size_t index;
-    };
-    struct NameAfter {
-        bool operator()(const NameEntry& l, const NameEntry& r) const {
-            return *l.name > *r.name;
-        }
-    };
-    std::priority_queue<NameEntry, std::vector<NameEntry>, NameAfter> heap;
-    for (std::size_t ti = 0; ti < result.sections.size(); ++ti) {
-        const ChunkSectionTable& table = result.sections[ti];
-        if (table.labels_are_values || table.prior_names.empty()) continue;
-        heap.push(NameEntry{&table.prior_names[0], ti, 0});
+    // Text labels are numbered once over the dataset: the rank of their name
+    // among the labels of all sections. The order inside a section stays.
+    std::vector<std::string_view> names;
+    for (const auto& t : result.sections) {
+        if (!t.labels_are_values) names.insert(names.end(), t.prior_names.begin(), t.prior_names.end());
     }
-    const std::string* previous = nullptr;
-    int rank = 0;
-    while (!heap.empty()) {
-        const NameEntry top = heap.top();
-        heap.pop();
-        if (previous == nullptr || *top.name != *previous) {
-            ++rank;
-            previous = top.name;
-        }
-        ChunkSectionTable& table = result.sections[top.table];
-        table.prior_numbers[top.index] = rank;
-        if (top.index + 1 < table.prior_names.size()) {
-            heap.push(NameEntry{&table.prior_names[top.index + 1], top.table,
-                                top.index + 1});
+    std::sort(names.begin(), names.end());
+    names.erase(std::unique(names.begin(), names.end()), names.end());
+    for (auto& t : result.sections) {
+        t.prior_numbers = t.prior_values;
+        if (t.labels_are_values) continue;
+        for (const auto& name : t.prior_names) {
+            const auto it = std::lower_bound(names.begin(), names.end(), name);
+            t.prior_numbers.push_back(static_cast<int>(it - names.begin()) + 1);
         }
     }
-    for (auto& table : result.sections) {
-        table.prior_ids.resize(table.prior_names.size());
-        for (std::size_t i = 0; i < table.prior_ids.size(); ++i) {
-            table.prior_ids[i] = table.prior_counts[i] >= min_molecules_per_segment
-                ? table.prior_numbers[i] : 0;
-        }
-    }
+    filter_prior_ids(result, min_molecules_per_segment);
 }
 
 struct ImageGeneWindow {
@@ -3217,6 +3181,15 @@ PriorBounds grid_prior_bounds(const ChunkGrid* grid, int max_section) {
 }
 
 } // namespace
+
+void filter_prior_ids(ChunkTableResult& tables, int min_molecules_per_segment) {
+    for (auto& t : tables.sections) {
+        t.prior_ids = t.prior_numbers;
+        for (std::size_t i = 0; i < t.prior_ids.size(); ++i) {
+            if (t.prior_counts[i] < min_molecules_per_segment) t.prior_ids[i] = 0;
+        }
+    }
+}
 
 ChunkTableResult scan_chunk_tables(const ChunkScanSpec& spec) {
     ChunkTableResult result;

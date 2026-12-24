@@ -752,9 +752,7 @@ chunks.
   distance to the nearest segment centroid, an image mask from the
   `sqrt(area/pi)` radii of its cell areas. An image mask is read in its
   molecule window (not the whole slide), and a section's labels keep the mask's
-  own label ids while text labels (a column or vendor cell ids) are numbered
-  once over the whole dataset in name order, so a shared label has one number in
-  every section. The label image window is held in memory during the tables and
+  own label ids. The label image window is held in memory during the tables and
   store passes: the windows of sections are batched greedily in section order up to
   a quarter of `--memory-limit` (5 B per pixel; 512 MiB without a limit, and a
   single larger window is loaded alone), so the input is read once per batch
@@ -849,10 +847,7 @@ have. `run_info.json` lists each section with its molecules, genes, cells, cell
 offset, scale, iterations, time and status (`complete`, `completed with
 errors`, or `failed: <message>`). The parameters are the run's; there are no
 per-section dumps. Molecule clusters (`cluster`) and NCV colours (`ncv_color`)
-are computed per section and cannot be compared across sections. Text prior
-labels are numbered once over the whole dataset in name order, so a label
-shared by sections has one number in `prior_segmentation`; the prior totals
-behind `qc_flags` are summed over the merged table.
+are computed per section and cannot be compared across sections.
 
 **Multi-section runs.**
 

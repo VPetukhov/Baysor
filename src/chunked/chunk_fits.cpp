@@ -823,19 +823,14 @@ ChunkPhase1Info phase1_one(const std::string& dir, const ChunkStore& store, int 
     info.counted_edges = n_counted;
 
     // The prior labels (for the confidence floor) and the core molecules'
-    // per-label counts (for the section's prior-aware n_cells_init). The counts
-    // are sparse: global text numbers and image prior values have gaps.
+    // per-label counts (for the section's prior-aware n_cells_init).
     std::vector<std::int32_t> prior(static_cast<std::size_t>(n), 0);
     if (!data.prior_segmentation.empty()) {
-        std::unordered_map<int, std::int64_t> counts;
         for (std::int64_t i = 0; i < n; ++i) {
             const int label = data.prior_segmentation[static_cast<std::size_t>(i)];
             prior[static_cast<std::size_t>(i)] = label;
-            if (core[static_cast<std::size_t>(i)] && label >= 0) ++counts[label];
+            if (core[static_cast<std::size_t>(i)] && label >= 0) ++info.prior_counts[label];
         }
-        info.prior_counts.assign(counts.begin(), counts.end());
-        std::sort(info.prior_counts.begin(), info.prior_counts.end(),
-                  [](const auto& l, const auto& r) { return l.first < r.first; });
     }
 
     // The file: prefix, POD header, then the sections.
@@ -1338,42 +1333,18 @@ ChunkEmLoopResidency em_residency(double stream_bytes_per_row,
                                    chunk_stream_bytes, probabilities_mode, chunks_mode);
 }
 
-struct SectionPriorTotals {
-    std::int64_t unassigned = 0;
-    std::int64_t active = 0;
-};
-
-SectionPriorTotals sum_prior_counts(const std::vector<ChunkPhase1Info>& phase1) {
-    std::unordered_map<int, std::int64_t> counts;
-    SectionPriorTotals totals;
+/// The section's unassigned molecules, then the molecules of each of its labels
+/// (in no order: the numbers themselves have gaps).
+std::vector<std::int64_t> sum_prior_counts(const std::vector<ChunkPhase1Info>& phase1) {
+    std::unordered_map<int, std::int64_t> by_label;
     for (const auto& c : phase1) {
-        for (const auto& [label, n] : c.prior_counts) {
-            if (label == 0) totals.unassigned += n;
-            else if (label > 0) counts[label] += n;
-        }
+        for (const auto& [label, n] : c.prior_counts) by_label[label] += n;
     }
-    for (const auto& [label, n] : counts) {
-        if (n > 0) ++totals.active;
+    std::vector<std::int64_t> counts(1, by_label[0]);
+    for (const auto& [label, n] : by_label) {
+        if (label > 0) counts.push_back(n);
     }
-    return totals;
-}
-
-/// The prior-aware initial cells from a section's totals over its chunks (the
-/// dense overload below takes the per-label counts of one section's tables).
-int section_n_cells_init_from_totals(std::int64_t n_molecules,
-                                     std::int64_t unassigned, std::int64_t active,
-                                     int min_molecules_per_cell) {
-    const int inferred = default_param_value("n_cells_init", min_molecules_per_cell,
-                                             n_molecules);
-    if (active <= 0) return inferred;
-    constexpr double prior_segment_multiplier = 2.25;
-    constexpr double unassigned_multiplier = 2.0;
-    int prior_based = static_cast<int>(std::ceil(
-        prior_segment_multiplier * static_cast<double>(active) +
-        unassigned_multiplier * static_cast<double>(unassigned) /
-            std::max(min_molecules_per_cell, 1)));
-    prior_based = std::max(prior_based, static_cast<int>(active));
-    return std::min(inferred, prior_based);
+    return counts;
 }
 
 // ============================================================================
@@ -3026,16 +2997,22 @@ Eigen::SparseMatrix<double> chunk_gene_pair_matrix_sparse(
 int section_n_cells_init(std::int64_t n_molecules,
                        const std::vector<std::int64_t>& prior_counts,
                        int min_molecules_per_cell) {
-    if (prior_counts.size() <= 1) {
-        return section_n_cells_init_from_totals(n_molecules, 0, 0, min_molecules_per_cell);
-    }
+    int inferred = default_param_value("n_cells_init", min_molecules_per_cell, n_molecules);
+    if (prior_counts.size() <= 1) return inferred;
     const std::int64_t unassigned = prior_counts[0];
-    std::int64_t active = 0;
+    int active = 0;
     for (std::size_t label = 1; label < prior_counts.size(); ++label) {
         if (prior_counts[label] > 0) ++active;
     }
-    return section_n_cells_init_from_totals(n_molecules, unassigned, active,
-                                            min_molecules_per_cell);
+    if (active <= 0) return inferred;
+    constexpr double prior_segment_multiplier = 2.25;
+    constexpr double unassigned_multiplier = 2.0;
+    int prior_based = static_cast<int>(std::ceil(
+        prior_segment_multiplier * static_cast<double>(active) +
+        unassigned_multiplier * static_cast<double>(unassigned) /
+            std::max(min_molecules_per_cell, 1)));
+    prior_based = std::max(prior_based, active);
+    return std::min(inferred, prior_based);
 }
 
 namespace {
@@ -4143,18 +4120,24 @@ ChunkSectionFit fit_chunk_section(const std::string& dir, int section,
     std::int64_t n_core = 0;
     for (const auto& info : phase1) n_core += info.core_rows;
     out.n_molecules = n_core;
-    const SectionPriorTotals prior_totals = sum_prior_counts(phase1);
+    const std::vector<std::int64_t> prior_counts = sum_prior_counts(phase1);
     const int section_cells = opts.n_cells_init > 0
         ? opts.n_cells_init
-        : section_n_cells_init_from_totals(n_core, prior_totals.unassigned,
-                                           prior_totals.active, opts.min_molecules_per_cell);
+        : section_n_cells_init(n_core, prior_counts, opts.min_molecules_per_cell);
     out.n_cells_init = section_cells;
-    if (one_chunk_log && opts.n_cells_init <= 0 && prior_totals.active > 0) {
-        const int plain = default_param_value("n_cells_init", opts.min_molecules_per_cell,
-                                              n_core);
-        spdlog::info("Using prior-aware n_cells_init={} (active prior segments={}, "
-                     "unassigned molecules={}, default without prior would be {}).",
-                     section_cells, prior_totals.active, prior_totals.unassigned, plain);
+    if (one_chunk_log && opts.n_cells_init <= 0 && prior_counts.size() > 1) {
+        int active = 0;
+        for (std::size_t label = 1; label < prior_counts.size(); ++label) {
+            if (prior_counts[label] > 0) ++active;
+        }
+        if (active > 0) {
+            const std::int64_t unassigned = prior_counts[0];
+            const int plain = default_param_value("n_cells_init", opts.min_molecules_per_cell,
+                                                  n_core);
+            spdlog::info("Using prior-aware n_cells_init={} (active prior segments={}, "
+                         "unassigned molecules={}, default without prior would be {}).",
+                         section_cells, active, unassigned, plain);
+        }
     }
 
     // The section-wide stages walk the chunks one at a time: the memory trace
@@ -4197,7 +4180,8 @@ ChunkSectionFit fit_chunk_section(const std::string& dir, int section,
         spdlog::info("Section {}: {} molecules in {} chunk(s), n_cells_init={} "
                      "({} prior label(s)), {} MRF iteration(s), parameters written to '{}'.",
                      section, format_count(n_core), static_cast<int>(phase1.size()),
-                     section_cells, prior_totals.active,
+                     section_cells,
+                     prior_counts.size() > 1 ? static_cast<int>(prior_counts.size()) - 1 : 0,
                      out.profile.iterations,
                      out.params_path);
     }

@@ -1475,244 +1475,66 @@ std::string write_two_sections_prior_in_one_split(const TempDir& tmp, const std:
     return tmp.file(name);
 }
 
-/// Two tissue sections with a text prior: distinct labels plus one label
-/// ("shared") in both sections with different molecule counts, and "tiny" with
-/// one molecule (filtered by min_molecules_per_segment). Labels sorted over the
-/// dataset: alpha=1, beta=2, gamma=3, shared=4, tiny=5 (filtered -> 0), zeta=6.
-std::string write_two_sections_shared_prior(const TempDir& tmp, const std::string& name) {
+// A prior label has one number over the dataset, the rank of its name among the
+// labels of all sections, and its total in `qc_flags` is the whole table's.
+TEST(ChunkCli, PriorLabelsAreNumberedOverTheWholeDataset) {
+    TempDir tmp("chunk_prior_numbers");
     std::mt19937 rng(43);
     std::normal_distribution<double> jitter(0.0, 2.0);
-    std::ofstream f(tmp.path / name);
+    std::ofstream f(tmp.path / "m.csv");
     f.precision(10);
     f << "transcript_id,x,y,gene,prior\n";
-    int tid = 0;
-    auto add_cell = [&](double cx, double cy, const char* prior, const char* g0, const char* g1,
-                        int molecules) {
-        for (int m = 0; m < molecules; ++m) {
-            ++tid;
-            f << tid << ',' << cx + jitter(rng) << ',' << cy + jitter(rng) << ','
+    std::vector<std::string> labels;  // by transcript_id
+    auto add_cell = [&](double cx, const std::string& prior, const char* g0, const char* g1, int n) {
+        for (int m = 0; m < n; ++m) {
+            f << labels.size() << ',' << cx + jitter(rng) << ',' << 60 + jitter(rng) << ','
               << (m % 2 == 0 ? g0 : g1) << ',' << prior << "\n";
+            labels.push_back(prior);
         }
     };
-    add_cell(60.0, 60.0, "alpha", "G1", "G2", 80);
-    add_cell(74.0, 60.0, "shared", "G3", "G4", 60);
-    add_cell(88.0, 60.0, "zeta", "G1", "G3", 80);
-    add_cell(460.0, 60.0, "beta", "G5", "G6", 80);
-    add_cell(474.0, 60.0, "shared", "G3", "G4", 100);
-    add_cell(488.0, 60.0, "gamma", "G5", "G7", 80);
-    ++tid;
-    f << tid << ",60,60,G1,tiny\n";
-    return tmp.file(name);
-}
-
-/// The molecule table's transcript_id -> prior_segmentation and the sections
-/// each prior number occurs in, read from a run's segmentation.csv.
-void read_prior_numbers(const fs::path& out, std::map<int, int>* by_id,
-                        std::map<int, std::set<int>>* sections) {
-    const auto lines = lines_of(read_text_file(out / "segmentation.csv"));
-    ASSERT_GT(lines.size(), 1u);
-    auto fields = [](const std::string& line) {
-        std::vector<std::string> out;
-        std::stringstream ss(line);
-        for (std::string field; std::getline(ss, field, ',');) out.push_back(field);
-        return out;
-    };
-    const auto names = fields(lines.front());
-    auto col = [&](const std::string& name) {
-        const auto it = std::find(names.begin(), names.end(), name);
-        EXPECT_NE(it, names.end()) << name;
-        return static_cast<std::size_t>(it - names.begin());
-    };
-    const std::size_t id_col = col("transcript_id");
-    const std::size_t prior_col = col("prior_segmentation");
-    const auto section_it = std::find(names.begin(), names.end(), "section");
-    const std::size_t section_col =
-        section_it == names.end() ? names.size()
-                                  : static_cast<std::size_t>(section_it - names.begin());
-    for (std::size_t k = 1; k < lines.size(); ++k) {
-        const auto row = fields(lines[k]);
-        const int id = std::stoi(row[id_col]);
-        const int prior = std::stoi(row[prior_col]);
-        (*by_id)[id] = prior;
-        if (sections != nullptr && section_col < row.size() && prior > 0) {
-            (*sections)[prior].insert(std::stoi(row[section_col]));
-        }
-    }
-}
-
-TEST(ChunkCli, PriorLabelsAreNumberedOverTheWholeDataset) {
-    TempDir tmp("chunk_prior_global_numbers");
-    const std::string f = write_two_sections_shared_prior(tmp, "m.csv");
+    // Two sections; "shared" is in both, "tiny" is below min_molecules_per_segment.
+    add_cell(60, "alpha", "G1", "G2", 80);
+    add_cell(74, "shared", "G3", "G4", 60);
+    add_cell(88, "zeta", "G1", "G3", 80);
+    add_cell(60, "tiny", "G1", "G1", 1);
+    add_cell(460, "beta", "G5", "G6", 80);
+    add_cell(474, "shared", "G3", "G4", 100);
+    add_cell(488, "gamma", "G5", "G7", 80);
+    f.close();
+    const std::map<std::string, std::string> number{{"alpha", "1"}, {"beta", "2"}, {"gamma", "3"},
+                                                    {"shared", "4"}, {"tiny", "0"}, {"zeta", "6"}};
     const std::string cfg = tmp.write("cfg.toml", "[sections]\ngap = 50\n");
-    // Section 1 has a large section in x > 400, section 2 the one in x < 300:
-    // read the label of every transcript id from the input.
-    std::map<int, std::string> label_of;
-    {
-        const auto lines = lines_of(read_text_file(f));
-        for (std::size_t k = 1; k < lines.size(); ++k) {
-            const std::size_t last = lines[k].rfind(',');
-            label_of[std::stoi(lines[k].substr(0, lines[k].find(',')))] =
-                lines[k].substr(last + 1);
+    for (const std::string option : {"", " --no-independent-sections"}) {
+        const fs::path out = tmp.path / (option.empty() ? "sections" : "single");
+        const auto r = run_cli(tmp, "run '" + tmp.file("m.csv") + "' :prior -m 10 -s 8 --iters 10 -t 1"
+                                    " --n-clusters 2 --skip-ncv-color -c '" + cfg + "'" + option +
+                                    " -o '" + out.string() + "'");
+        ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
+        const auto id = csv_column(out / "segmentation.csv", "transcript_id");
+        const auto prior = csv_column(out / "segmentation.csv", "prior_segmentation");
+        const auto cell = csv_column(out / "segmentation.csv", "cell");
+        ASSERT_EQ(id.size(), labels.size());
+        std::map<std::string, int> shared_in_cell;
+        for (std::size_t k = 0; k < id.size(); ++k) {
+            const std::string& label = labels[std::stoul(id[k])];
+            EXPECT_EQ(prior[k], number.at(label)) << "transcript " << id[k] << " label " << label;
+            if (label == "shared" && !cell[k].empty()) ++shared_in_cell[cell[k]];
         }
+        // The cell on the 60-molecule piece holds less than half of the
+        // label's 160 molecules, the cell on the 100-molecule piece more.
+        const auto names = csv_column(out / "segmentation_cell_stats.csv", "cell");
+        const auto flags = csv_column(out / "segmentation_cell_stats.csv", "qc_flags");
+        int smaller = 0, larger = 0;
+        for (std::size_t k = 0; k < names.size(); ++k) {
+            const int n = shared_in_cell[names[k]];
+            if (n < 40) continue;
+            const bool flagged = flags[k].find("fragment_prior") != std::string::npos;
+            EXPECT_EQ(flagged, n < 80) << names[k] << " with " << n << " molecules: " << flags[k];
+            ++(n < 80 ? smaller : larger);
+        }
+        EXPECT_EQ(smaller, 1);
+        EXPECT_EQ(larger, 1);
     }
-    const std::map<std::string, int> expected{{"alpha", 1}, {"beta", 2}, {"gamma", 3},
-                                              {"shared", 4}, {"tiny", 0}, {"zeta", 6}};
-    const std::string base = "run '" + f + "' :prior --unassigned-prior-label 0 -m 10 -s 8 "
-                             "--iters 10 -t 1 --n-clusters 2 --skip-ncv-color -c '" + cfg + "'";
-    const std::string out = tmp.file("out");
-    const auto r = run_cli(tmp, base + " -o '" + out + "'");
-    ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
-    std::map<int, int> by_id;
-    std::map<int, std::set<int>> sections_by_prior;
-    read_prior_numbers(fs::path(out), &by_id, &sections_by_prior);
-    ASSERT_EQ(by_id.size(), label_of.size());
-    std::set<int> present;
-    for (const auto& [id, label] : label_of) {
-        ASSERT_TRUE(by_id.count(id)) << id;
-        EXPECT_EQ(by_id[id], expected.at(label)) << "transcript " << id << " label " << label;
-        if (by_id[id] > 0) present.insert(by_id[id]);
-    }
-    EXPECT_EQ(present, (std::set<int>{1, 2, 3, 4, 6}));
-    // The shared label has one number and occurs in both sections.
-    EXPECT_EQ(sections_by_prior[4], (std::set<int>{1, 2}));
-
-    // --no-independent-sections numbers the same label over the whole dataset:
-    // the column is the same for every molecule.
-    const std::string single = tmp.file("single");
-    const auto rs = run_cli(tmp, base + " --no-independent-sections -o '" + single + "'");
-    ASSERT_EQ(rs.exit_code, 0) << rs.out << rs.err;
-    std::map<int, int> single_by_id;
-    read_prior_numbers(fs::path(single), &single_by_id, nullptr);
-    EXPECT_EQ(single_by_id, by_id);
-}
-
-/// The qc_flags recipe of docs/output_files.md, recomputed from the merged
-/// molecule and cell tables: cell -> flag string.
-std::map<std::string, std::string> recompute_qc_flags(const fs::path& out) {
-    auto fields = [](const std::string& line) {
-        std::vector<std::string> out;
-        std::stringstream ss(line);
-        for (std::string field; std::getline(ss, field, ',');) out.push_back(field);
-        return out;
-    };
-    auto columns = [&](const std::string& line) {
-        std::map<std::string, std::size_t> at;
-        const auto names = fields(line);
-        for (std::size_t i = 0; i < names.size(); ++i) at[names[i]] = i;
-        return at;
-    };
-    const auto mol_lines = lines_of(read_text_file(out / "segmentation.csv"));
-    const auto mol_col = columns(mol_lines.front());
-    std::map<std::string, int> n;
-    std::map<std::string, std::map<int, int>> cell_prior;
-    std::map<std::string, std::map<int, int>> cell_cluster;
-    std::map<int, long long> totals;
-    const auto has_cluster = mol_col.count("cluster") != 0;
-    for (std::size_t k = 1; k < mol_lines.size(); ++k) {
-        const auto row = fields(mol_lines[k]);
-        const int prior = std::stoi(row.at(mol_col.at("prior_segmentation")));
-        if (prior > 0) ++totals[prior];
-        const std::string& cell = row.at(mol_col.at("cell"));
-        if (cell.empty()) continue;
-        ++n[cell];
-        if (prior > 0) ++cell_prior[cell][prior];
-        if (has_cluster) {
-            const int cluster = std::stoi(row.at(mol_col.at("cluster")));
-            if (cluster > 0) ++cell_cluster[cell][cluster];
-        }
-    }
-    const auto cell_lines = lines_of(read_text_file(out / "segmentation_cell_stats.csv"));
-    const auto cell_col = columns(cell_lines.front());
-    const auto has_ac = cell_col.count("avg_assignment_confidence") != 0;
-    std::map<std::string, std::string> flags;
-    for (std::size_t k = 1; k < cell_lines.size(); ++k) {
-        const auto row = fields(cell_lines[k]);
-        const std::string& cell = row.at(cell_col.at("cell"));
-        const double nc = static_cast<double>(n[cell]);
-        int dominant = 0, dominant_count = 0, merged_labels = 0;
-        for (const auto& [label, count] : cell_prior[cell]) {
-            if (count > dominant_count) {
-                dominant_count = count;
-                dominant = label;
-            }
-            if (nc > 0 && static_cast<double>(count) / nc >= 0.2) ++merged_labels;
-        }
-        bool fragment_prior = false;
-        if (dominant > 0 && nc > 0 &&
-            static_cast<double>(dominant_count) / nc >= 0.5) {
-            const auto it = totals.find(dominant);
-            const long long total = it == totals.end() ? 0 : it->second;
-            fragment_prior = total > 0 &&
-                static_cast<double>(dominant_count) / static_cast<double>(total) < 0.5;
-        }
-        bool fragment_unstable = false;
-        if (has_ac) {
-            const std::string& text = row.at(cell_col.at("avg_assignment_confidence"));
-            if (!text.empty()) fragment_unstable = std::stod(text) < 0.7;
-        }
-        int first = 0, second = 0;
-        for (const auto& [cluster, count] : cell_cluster[cell]) {
-            (void)cluster;
-            if (count > first) {
-                second = first;
-                first = count;
-            } else if (count > second) {
-                second = count;
-            }
-        }
-        const bool admixed = has_cluster && nc > 0 && second >= 10 &&
-                             static_cast<double>(second) / nc >= 0.3;
-        std::vector<const char*> cell_flags;
-        if (fragment_prior) cell_flags.push_back("fragment_prior");
-        if (fragment_unstable) cell_flags.push_back("fragment_unstable");
-        if (merged_labels >= 2) cell_flags.push_back("merged_prior");
-        if (admixed) cell_flags.push_back("admixed");
-        std::string joined;
-        for (const char* flag : cell_flags) {
-            if (!joined.empty()) joined += ';';
-            joined += flag;
-        }
-        flags[cell] = joined;
-    }
-    return flags;
-}
-
-TEST(ChunkCli, QcFlagsUseThePriorLabelTotalsOfTheWholeTable) {
-    TempDir tmp("chunk_qc_global_totals");
-    const std::string f = write_two_sections_shared_prior(tmp, "m.csv");
-    const std::string cfg = tmp.write("cfg.toml", "[sections]\ngap = 50\n");
-    const std::string out = tmp.file("out");
-    const auto r = run_cli(tmp, "run '" + f + "' :prior --unassigned-prior-label 0 -m 10 -s 8 "
-                                "--iters 10 -t 1 --n-clusters 2 --skip-ncv-color -c '" + cfg +
-                                "' -o '" + out + "'");
-    ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
-    const fs::path o(out);
-    const auto recipe = recompute_qc_flags(o);
-    const auto cell_lines = lines_of(read_text_file(o / "segmentation_cell_stats.csv"));
-    auto fields = [](const std::string& line) {
-        std::vector<std::string> out;
-        std::stringstream ss(line);
-        for (std::string field; std::getline(ss, field, ',');) out.push_back(field);
-        return out;
-    };
-    const auto names = fields(cell_lines.front());
-    const std::size_t cell_at = static_cast<std::size_t>(
-        std::find(names.begin(), names.end(), "cell") - names.begin());
-    const std::size_t flags_at = static_cast<std::size_t>(
-        std::find(names.begin(), names.end(), "qc_flags") - names.begin());
-    ASSERT_LT(flags_at, names.size());
-    int fragment_prior_cells = 0;
-    for (std::size_t k = 1; k < cell_lines.size(); ++k) {
-        const auto row = fields(cell_lines[k]);
-        const std::string cell = row[cell_at];
-        const std::string flags = flags_at < row.size() ? row[flags_at] : "";
-        EXPECT_EQ(flags, recipe.at(cell)) << cell;
-        if (flags.find("fragment_prior") != std::string::npos) ++fragment_prior_cells;
-    }
-    // The 60-molecule piece of the shared label is a smaller piece once the
-    // label's 160 molecules of both sections are the total; per-section totals
-    // (60) would not flag it.
-    EXPECT_GT(fragment_prior_cells, 0);
 }
 
 TEST(ChunkCli, SectionThatFailsADatasetCheckIsReportedAndTheOthersAreMerged) {

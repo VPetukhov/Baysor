@@ -569,35 +569,36 @@ PriorStats prior_stats(const Context& c) {
     if (static_cast<std::int64_t>(pr.size()) != n || !c.has_assignment) return ps;
     const auto& a = *c.in.assignment;
     std::unordered_map<long long, std::int64_t> pair_cnt;
-    // Prior labels are sparse (image label values, dataset-wide text numbers),
-    // so the totals and dominant cells are maps, not arrays sized by the
-    // largest label.
-    std::unordered_map<int, std::int64_t> prior_total;
+    // Prior labels are dense 1..max, so a vector is cheaper than a map here.
+    std::vector<std::int64_t> prior_total(1, 0);
     for (std::size_t i = 0; i < pr.size(); ++i) {
         if (pr[i] <= 0) continue;
-        prior_total[pr[i]]++;
+        if (static_cast<std::size_t>(pr[i]) >= prior_total.size()) prior_total.resize(static_cast<std::size_t>(pr[i]) + 1, 0);
+        prior_total[static_cast<std::size_t>(pr[i])]++;
         if (a[i] > 0) pair_cnt[(static_cast<long long>(pr[i]) << 32) | static_cast<unsigned>(a[i])]++;
     }
-    if (prior_total.empty()) return ps;
+    int n_prior = 0;
+    for (std::size_t p = 1; p < prior_total.size(); ++p) n_prior += prior_total[p] > 0;
+    if (n_prior == 0) return ps;
     ps.present = true;
-    std::unordered_map<int, std::int64_t> main_count;
+    ps.main_cell.assign(prior_total.size(), 0);
+    std::vector<std::int64_t> main_count(prior_total.size(), 0);
     std::unordered_map<int, int> prior_parts;
     for (const auto& [key, k] : pair_cnt) {
-        const int p = static_cast<int>(key >> 32);
+        const std::int64_t p = static_cast<std::int64_t>(key >> 32);
         const std::int64_t cell = static_cast<std::int64_t>(key & 0xffffffff);
-        auto& mc = ps.main_cell[p];
-        auto& count = main_count[p];
+        auto& mc = ps.main_cell[static_cast<std::size_t>(p)];
+        auto& count = main_count[static_cast<std::size_t>(p)];
         if (k > count || (k == count && cell < mc)) { mc = cell; count = k; }
-        if (k >= 0.2 * prior_total[p]) prior_parts[p]++;
+        if (k >= 0.2 * prior_total[static_cast<std::size_t>(p)]) prior_parts[p]++;
     }
-    ps.n_prior = static_cast<int>(prior_total.size());
+    ps.n_prior = n_prior;
     for (const auto& [p, k] : prior_parts) ps.n_split += k >= 2;
     double s = 0;
     std::int64_t m = 0;
     for (std::size_t i = 0; i < pr.size(); ++i) {
         if (pr[i] <= 0) continue;
-        const auto it = ps.main_cell.find(pr[i]);
-        const bool ok = a[i] > 0 && it != ps.main_cell.end() && a[i] == it->second;
+        const bool ok = a[i] > 0 && a[i] == ps.main_cell[static_cast<std::size_t>(pr[i])];
         s += ok;
         ++m;
     }
@@ -646,9 +647,7 @@ void build_molecule_maps(Context& c) {
             SplatCounts counts;
             splat_rasters(mr.win, d.x, d.y, 1, 0, [&](std::size_t i, float* w) {
                 if (pr[i] <= 0) return -2;
-                const auto it = ps.main_cell.find(pr[i]);
-                w[0] = (*a)[i] > 0 && it != ps.main_cell.end() && (*a)[i] == it->second
-                    ? 1.0f : 0.0f;
+                w[0] = (*a)[i] > 0 && (*a)[i] == ps.main_cell[static_cast<std::size_t>(pr[i])] ? 1.0f : 0.0f;
                 return -1;
             }, counts);
             BlurredCounts b = blur_splats(mr.win, std::move(counts), mr.h_mol, true);
