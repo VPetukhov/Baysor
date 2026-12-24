@@ -156,7 +156,7 @@ TEST(QcFlags, CellStatsCsvWritesFlags) {
     baysor_test::TempDir tmp{"qc_flags_csv"};
     Eigen::MatrixXd stats(2, 1);
     stats << 1.0, 2.0;
-    std::vector<std::string> names{"cell_1", "cell_2"};
+    std::vector<std::string> names{"cell-1", "cell-2"};
     std::vector<std::string> cols{"n_transcripts"};
     std::vector<std::string> flags{"", "fragment_unstable;admixed"};
 
@@ -164,7 +164,7 @@ TEST(QcFlags, CellStatsCsvWritesFlags) {
     baysor::save_cell_stats_rows(rows, cols, baysor::OutputStyle::Legacy, tmp.file("cells.csv"));
 
     const auto text = baysor_test::read_text_file(tmp.file("cells.csv"));
-    EXPECT_EQ(text, "cell,n_transcripts,qc_flags\ncell_1,1,\ncell_2,2,fragment_unstable;admixed\n");
+    EXPECT_EQ(text, "cell,n_transcripts,qc_flags\ncell-1,1,\ncell-2,2,fragment_unstable;admixed\n");
 }
 
 // The per-cell helpers of the streaming cell table: each cell's flags against
@@ -205,7 +205,7 @@ TEST(QcFlags, StreamingCellStatsMatchTheDenseWriter) {
     std::vector<std::string> flags;
     Eigen::MatrixXd stats(5, 3);
     for (int r = 0; r < 5; ++r) {
-        names.push_back("cell_" + std::to_string(r + 1));
+        names.push_back("cell-" + std::to_string(r + 1));
         stats(r, 0) = r + 0.5;
         stats(r, 1) = 10 + r;
         stats(r, 2) = (r == 3) ? kNaN : 2.5 * r;

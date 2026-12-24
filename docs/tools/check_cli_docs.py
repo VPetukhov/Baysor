@@ -106,7 +106,7 @@ KNOWN_IDENTIFIERS = {
     "antisense_",
 }
 KNOWN_IDENTIFIER_PATTERNS = [
-    re.compile(p) for p in (r"cell_\d+", r"V\d+", r"z_\d+")
+    re.compile(p) for p in (r"cell-\d+", r"V\d+", r"z_\d+")
 ]
 
 IGNORE_START = "<!-- check-cli-docs: ignore-start -->"

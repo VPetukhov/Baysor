@@ -22,8 +22,8 @@ struct SectionFile {
     std::int64_t cell_offset = 0; ///< added to the section's cell numbers
 };
 
-/// `cell_<n>` -> `cell_<n + offset>`; `0` and the empty string stay as they
-/// are. Throws std::runtime_error for any other name.
+/// `cell-<n>` -> `cell-<n + offset>`; the empty string stays as it is.
+/// Throws std::runtime_error for any other name.
 std::string offset_cell_name(const std::string& name, std::int64_t offset);
 
 /// The sorted union of gene lists (the gene order of a run: byte order).

@@ -74,7 +74,7 @@ std::string polygon_to_wkb(const std::vector<std::array<double, 2>>& vertices) {
 int legacy_polygon_cell_id(std::int64_t id) {
     if (id <= 0) {
         throw std::runtime_error("GeometryCollectionLegacy requires positive cell ids, got: " +
-                                 cell_name(id));
+                                 std::to_string(id));
     }
     return static_cast<int>(id);
 }
@@ -689,11 +689,11 @@ OutputPaths get_output_paths(const std::string& base_path,
 // ============================================================================
 
 std::string cell_name(std::int64_t id) {
-    return id > 0 ? "cell_" + std::to_string(id) : "0";
+    return id > 0 ? std::string(kCellNamePrefix) + std::to_string(id) : std::string();
 }
 
 std::int64_t cell_id_from_name(const std::string& name) {
-    const std::size_t at = name.find_last_of('_');
+    const std::size_t at = name.find_last_of('-');
     const std::string digits = at == std::string::npos ? name : name.substr(at + 1);
     if (digits.empty() || digits.find_first_not_of("0123456789") != std::string::npos) return 0;
     try {
@@ -717,11 +717,13 @@ void append_integer(std::string& out, Int v) {
     out.append(buf, std::to_chars(buf, buf + sizeof buf, v).ptr);
 }
 
-/// The cell name of `cell` in `buf`.
+/// The cell name of `cell` in `buf`; empty for noise (id <= 0).
 std::string_view cell_name_view(std::int64_t cell, char (&buf)[32]) {
-    if (cell <= 0) return "0";
-    std::memcpy(buf, "cell_", 5);
-    return {buf, static_cast<std::size_t>(std::to_chars(buf + 5, buf + sizeof buf, cell).ptr - buf)};
+    if (cell <= 0) return {};
+    constexpr std::size_t prefix_len = sizeof(kCellNamePrefix) - 1;
+    std::memcpy(buf, kCellNamePrefix, prefix_len);
+    return {buf, static_cast<std::size_t>(
+                      std::to_chars(buf + prefix_len, buf + sizeof buf, cell).ptr - buf)};
 }
 
 constexpr std::size_t kMoleculeBatchRows = 65536;

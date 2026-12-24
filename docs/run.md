@@ -102,7 +102,7 @@ that ends with 0 cells stops with an error instead of writing an empty output
 bundle; that usually means the scale is in different units than the
 coordinates. A tissue section in which no molecule reaches a confidence of
 0.25 is skipped with a warning naming the section and its molecules are
-written as noise (cell `0`) in every output; a run stops with an error only
+written as noise (an empty cell name) in every output; a run stops with an error only
 when every section is like that. See [Input data](inputs.md#validation-and-error-handling).
 
 After the noise model, Baysor checks the scale against the data: it warns when

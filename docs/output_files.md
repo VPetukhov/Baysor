@@ -7,8 +7,8 @@ Reference for the files written by `baysor run`. For choosing a bundle, see
 
 - `N` — retained molecules after filtering and cropping
 - `C` — final cells; `G` — retained genes
-- Cell names are `cell_<1-based-id>`; noise / unassigned molecules have cell
-  name `0`.
+- Cell names are `cell-<1-based-id>`; noise / unassigned molecules have an
+  empty cell name.
 - Bracketed columns below are conditional: z for 3D, cluster fields when
   clustering runs, NCV colors unless skipped, and confidence / history fields
   when available.
@@ -26,7 +26,7 @@ One row per retained molecule (`N` rows). Column order:
 | Column | Meaning |
 | --- | --- |
 | `transcript_id` | Numeric source transcript ID, present when retained from the input. |
-| `cell` | Assigned cell name, or `0` for noise. |
+| `cell` | Assigned cell name, or empty for noise. |
 | `gene` | Gene name. |
 | `x`, `y`, `z` | Molecule coordinates. |
 | `confidence` | Molecule confidence from the noise model. |
@@ -146,7 +146,7 @@ mols = pd.read_csv("segmentation/segmentation.csv", dtype={"cell": str})
 cells = pd.read_csv("segmentation/segmentation_cell_stats.csv",
                     dtype={"cell": str}).set_index("cell")
 
-m = mols[mols["cell"] != "0"]            # the flags use assigned molecules
+m = mols[mols["cell"] != ""]             # the flags use assigned molecules
 n = m.groupby("cell").size()             # n_transcripts
 
 # Prior labels: per-cell counts and each label's total over the whole table
@@ -239,7 +239,7 @@ the two styles that exist.
 | --- | --- |
 | `FeatureCollection` (default) | One feature per cell, with `id` and `properties.cell` set to the cell name; `geometry.type` is `Polygon`. |
 | `GeometryCollection` | One polygon geometry per cell with a string `cell` field. |
-| `GeometryCollectionLegacy` | Same collection, but `cell` is an integer (`cell_17` → `17`) for Xenium Ranger 3.x. |
+| `GeometryCollectionLegacy` | Same collection, but `cell` is an integer (`cell-17` → `17`); for tools that expect integer cell ids (older Xenium Ranger versions, not tested). |
 | `none` | No polygon files written. |
 
 Coordinates use data units and one closed outer ring. Polygons are written in
@@ -505,7 +505,7 @@ numeric `sections/<id>/` directories removes them.
 | molecule table (`segmentation.csv`, `molecules.parquet`) | A column `section` (int) right before `is_noise`, which stays the last column. Rows are grouped by section (1 first), in input order within each. |
 | cell statistics (`segmentation_cell_stats.csv`, `cells.parquet`) | A last column `section` (after `qc_flags`). |
 | polygon tables (`cell_boundaries.parquet`, `cell_boundaries_3d.parquet`) | A last column `section` (int), after `geometry`: `cell, n_vertices, geometry, section` (and `cell, layer, n_vertices, geometry, section` for the 3D file). |
-| all files with cells | Cells of section *c* are numbered after those of sections 1 to *c* - 1: `cell_<n>` of a section is `cell_<n + cell_offset>` (`cell_offset` in `run_info.json`); `0` stays noise. `GeometryCollectionLegacy` ids are shifted the same way. |
+| all files with cells | Cells of section *c* are numbered after those of sections 1 to *c* - 1: `cell-<n>` of a section is `cell-<n + cell_offset>` (`cell_offset` in `run_info.json`); an unassigned molecule keeps its empty cell name. `GeometryCollectionLegacy` ids are shifted the same way. |
 | `segmentation_counts.loom` | `/row_attrs/Name` is the sorted union of the sections' genes, with 0 counts for a gene a section does not have; `/col_attrs/section` (float64) is added; `CellID` is `1` … `C` over the merged cells; `/layers/expected` when every section has it. |
 | `feature_matrix*.h5`, `segmentation_counts*.tsv` | The union of the genes, as for Loom. |
 | `segmentation_polygons_3d.json` | The union of the sections' layers; a layer holds the polygons of the sections that have it (the z-bins of each section come from its own z range). |

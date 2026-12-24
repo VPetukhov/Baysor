@@ -383,7 +383,7 @@ TEST(ChunkCli, SeveralChunksWriteOneSetOfOutputsAndResume) {
     const auto mol_cells = csv_column(o / "segmentation.csv", "cell");
     ASSERT_EQ(mol_cells.size(), mol.size() - 1);
     for (const auto& cell : mol_cells) {
-        if (cell != "0") ++cell_rows[cell];
+        if (!cell.empty()) ++cell_rows[cell];
     }
     // The cell stats: one row per cell, each with the molecules of the table.
     const auto stat_cells = csv_column(o / "segmentation_cell_stats.csv", "cell");
@@ -508,7 +508,7 @@ TEST(ChunkCli, SeveralChunksWriteTsvAndParquetCountMatrices) {
     std::int64_t assigned = 0;
     for (const auto& line : lines_of(read_text_file(t / "segmentation.csv"))) {
         if (line.empty() || line.rfind("cell,", 0) == 0) continue;
-        if (line.rfind("0,", 0) != 0) ++assigned;
+        if (line.rfind(",", 0) != 0) ++assigned;
     }
     double total = 0;
     for (const auto& line : counts) {
@@ -621,7 +621,7 @@ TEST(ChunkCli, SplitChunkedParquetMergesThePolygons) {
     EXPECT_EQ(cell_sections, (std::set<std::int32_t>{1, 2}));
     EXPECT_GT(top->num_rows(), 0);
     EXPECT_EQ(top->num_rows(), cells->num_rows());
-    // Cell ids are the merged numbering: cell_1 .. cell_<cells>.
+    // Cell ids are the merged numbering: cell-1 .. cell-<cells>.
     const auto cell_ids = top->GetColumnByName("cell");
     ASSERT_TRUE(cell_ids);
     EXPECT_EQ(cell_ids->length(), cells->num_rows());
@@ -635,8 +635,8 @@ TEST(ChunkCli, SplitChunkedParquetMergesThePolygons) {
     }
     EXPECT_EQ(cell_names.size(), cells->num_rows());
     for (std::int64_t i = 0; i < cells->num_rows(); ++i) {
-        EXPECT_EQ(cell_names.count("cell_" + std::to_string(i + 1)), 1u)
-            << "missing merged cell_" << (i + 1);
+        EXPECT_EQ(cell_names.count("cell-" + std::to_string(i + 1)), 1u)
+            << "missing merged cell-" << (i + 1);
     }
     // The merged molecule table has both sections and only existing cells.
     const auto molecules = baysor_test::arrow_test::read_parquet_table((o / "molecules.parquet").string());
@@ -659,7 +659,7 @@ TEST(ChunkCli, SplitChunkedParquetMergesThePolygons) {
         const auto& values = static_cast<const arrow::StringArray&>(*chunk);
         for (std::int64_t i = 0; i < values.length(); ++i) {
             const std::string cell(values.GetView(i));
-            if (cell != "0") EXPECT_EQ(cell_names.count(cell), 1u) << cell;
+            if (!cell.empty()) EXPECT_EQ(cell_names.count(cell), 1u) << cell;
         }
     }
     // The 10x HDF5 count matrix carries the same merged cell names and shape.
@@ -669,7 +669,7 @@ TEST(ChunkCli, SplitChunkedParquetMergesThePolygons) {
         const auto barcodes = h5_strings(h, "matrix/barcodes");
         EXPECT_EQ(barcodes.size(), cell_names.size()) << file;
         for (std::size_t i = 0; i < barcodes.size(); ++i) {
-            EXPECT_EQ(barcodes[i], "cell_" + std::to_string(i + 1)) << file;
+            EXPECT_EQ(barcodes[i], "cell-" + std::to_string(i + 1)) << file;
         }
         const auto shape = baysor_test::h5_numbers<std::int64_t>(h, "matrix/shape");
         EXPECT_EQ(shape.size(), 2u) << file;
@@ -1174,7 +1174,7 @@ TEST(ChunkCli, ThreeDimensionalMultiSectionChunkedRunReadsBackMergedCells) {
     ASSERT_EQ(cell_names.size(), cell_sections.size());
     std::set<int> sections;
     for (std::size_t k = 0; k < cell_names.size(); ++k) {
-        EXPECT_EQ(cell_names[k], "cell_" + std::to_string(k + 1)) << cell_names[k];
+        EXPECT_EQ(cell_names[k], "cell-" + std::to_string(k + 1)) << cell_names[k];
         ASSERT_FALSE(cell_sections[k].empty());
         sections.insert(std::stoi(cell_sections[k]));
     }
@@ -1208,10 +1208,11 @@ TEST(ChunkCli, ThreeDimensionalMultiSectionChunkedRunReadsBackMergedCells) {
 // ---------------------------------------------------------------------------
 
 TEST(ChunkPolygonMerge, CellNamesAndGeneUnion) {
-    EXPECT_EQ(offset_cell_name("cell_7", 100), "cell_107");
-    EXPECT_EQ(offset_cell_name("cell_7", 0), "cell_7");
-    EXPECT_EQ(offset_cell_name("0", 100), "0");
+    EXPECT_EQ(offset_cell_name("cell-7", 100), "cell-107");
+    EXPECT_EQ(offset_cell_name("cell-7", 0), "cell-7");
     EXPECT_EQ(offset_cell_name("", 100), "");
+    EXPECT_THROW(offset_cell_name("0", 100), std::runtime_error);
+    EXPECT_THROW(offset_cell_name("cell_7", 1), std::runtime_error);
     EXPECT_THROW(offset_cell_name("cell_x", 1), std::runtime_error);
     EXPECT_THROW(offset_cell_name("C1", 1), std::runtime_error);
     EXPECT_EQ(union_gene_names({{"B", "D"}, {"A", "B", "C"}, {}}),
@@ -1237,7 +1238,7 @@ std::vector<std::pair<std::string, double>> polygon_cells(const nlohmann::json& 
     } else {
         for (const auto& g : coll["geometries"]) {
             const std::string cell = g["cell"].is_string()
-                ? g["cell"].get<std::string>() : "cell_" + std::to_string(g["cell"].get<int>());
+                ? g["cell"].get<std::string>() : "cell-" + std::to_string(g["cell"].get<int>());
             out.emplace_back(cell, g["coordinates"][0][0][0].get<double>());
         }
     }
@@ -1256,7 +1257,7 @@ TEST(ChunkPolygonMerge, ParquetTables) {
     for (const auto& c : cols) names.push_back(c.name);
     EXPECT_EQ(names, (std::vector<std::string>{"cell", "n_vertices", "geometry", "section"}));
     EXPECT_EQ(baysor_test::read_string_column(out, "cell"),
-              (std::vector<std::string>{"cell_1", "cell_7"}));
+              (std::vector<std::string>{"cell-1", "cell-7"}));
     EXPECT_EQ(baysor_test::read_double_column(out, "section"),
               (std::vector<double>{1, 2}));
     // One input with no offset and no section column is copied byte for byte.
@@ -1275,7 +1276,7 @@ TEST(ChunkPolygonMerge, GeoJsonPolygons) {
         const auto out = tmp.file("m.json");
         merge_geojson_polygons({{tmp.file("a.json"), 1, 0}, {tmp.file("b.json"), 2, 3}}, out, fmt, false);
         const auto merged = nlohmann::json::parse(read_text_file(out));
-        EXPECT_EQ(polygon_cells(merged), (Cells{{"cell_1", 0.0}, {"cell_5", 10.0}})) << format;
+        EXPECT_EQ(polygon_cells(merged), (Cells{{"cell-1", 0.0}, {"cell-5", 10.0}})) << format;
         const auto single = nlohmann::json::parse(read_text_file(tmp.file("a.json")));
         EXPECT_EQ(merged.size(), single.size());
         EXPECT_EQ(merged["type"], single["type"]);
@@ -1296,9 +1297,9 @@ TEST(ChunkPolygonMerge, GeoJsonPolygons) {
                            baysor::PolygonFormat::FeatureCollection, true);
     const auto merged = nlohmann::json::parse(read_text_file(tmp.file("m3.json")));
     ASSERT_EQ(merged.size(), 3u);
-    EXPECT_EQ(polygon_cells(merged["1.5"]), (Cells{{"cell_1", 0.0}}));
-    EXPECT_EQ(polygon_cells(merged["2.5"]), (Cells{{"cell_1", 0.0}, {"cell_3", 5.0}}));
-    EXPECT_EQ(polygon_cells(merged["3.5"]), (Cells{{"cell_3", 5.0}}));
+    EXPECT_EQ(polygon_cells(merged["1.5"]), (Cells{{"cell-1", 0.0}}));
+    EXPECT_EQ(polygon_cells(merged["2.5"]), (Cells{{"cell-1", 0.0}, {"cell-3", 5.0}}));
+    EXPECT_EQ(polygon_cells(merged["3.5"]), (Cells{{"cell-3", 5.0}}));
     EXPECT_EQ(merged["2.5"]["type"], "FeatureCollection");
     EXPECT_FALSE(fs::exists(tmp.file("m3.json.layer0.tmp")));
 }
@@ -1349,7 +1350,7 @@ TEST(ChunkCli, MultiSectionRunsGoThroughTheChunkStoreAndMergeDirectly) {
         EXPECT_TRUE(mol_noise[k] == "true" || mol_noise[k] == "false") << mol[k + 1];
         const int c = std::stoi(mol_section[k]);
         EXPECT_EQ(map.section_of(std::stod(mol_x[k]), std::stod(mol_y[k])), c);
-        if (mol_cell[k] != "0") {
+        if (!mol_cell[k].empty()) {
             auto [it, inserted] = cell_section.emplace(mol_cell[k], c);
             EXPECT_EQ(it->second, c) << mol_cell[k];
         }
@@ -1670,7 +1671,7 @@ TEST(ChunkCli, MultiSectionParquetTsvAndReport) {
     ASSERT_EQ(r.exit_code, 0) << r.out << r.err;
     const std::string tsv_matrix = read_text_file(fs::path(tsv) / "segmentation_counts.tsv");
     const auto header = tsv_matrix.substr(0, tsv_matrix.find('\n'));
-    EXPECT_NE(header.find("cell_1"), std::string::npos) << header;
+    EXPECT_NE(header.find("cell-1"), std::string::npos) << header;
     EXPECT_TRUE(fs::exists(fs::path(tsv) / "segmentation_counts_expected.tsv"));
     EXPECT_FALSE(fs::exists(fs::path(tsv) / "segmentation_polygons_2d.json"));
 
@@ -1862,10 +1863,10 @@ TEST(ChunkCli, OD8SkippedSectionAmongNormalSectionsOneChunkAndCut) {
             ASSERT_GT(row.size(), noise_col);
             if (row[sec_col] == "1") {
                 ++n_normal;
-                if (row[cell_col] != "0") ++normal_assigned;
+                if (!row[cell_col].empty()) ++normal_assigned;
             } else if (row[sec_col] == "2") {
                 ++n_noisy;
-                if (row[cell_col] != "0" || row[noise_col] != "true") ++noisy_not_noise;
+                if (!row[cell_col].empty() || row[noise_col] != "true") ++noisy_not_noise;
             }
         }
         EXPECT_EQ(n_normal, 4000);

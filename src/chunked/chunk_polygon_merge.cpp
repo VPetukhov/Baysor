@@ -30,9 +30,10 @@ namespace baysor {
 using namespace output_detail;
 
 std::string offset_cell_name(const std::string& name, std::int64_t offset) {
-    if (name.empty() || name == "0") return name;
+    if (name.empty()) return name;
     const std::int64_t id = cell_id_from_name(name);
-    if (id <= 0 || name.compare(0, 5, "cell_") != 0) {
+    const std::size_t prefix_len = sizeof(kCellNamePrefix) - 1;
+    if (id <= 0 || name.compare(0, prefix_len, kCellNamePrefix) != 0) {
         throw std::runtime_error("unexpected cell name '" + name + "' in a section output");
     }
     return cell_name(id + offset);

@@ -839,7 +839,7 @@ section in a column `section` (in the molecule table right before `is_noise`,
 which stays last; the last column of the cell statistics), and the Loom count
 matrix in the column attribute `section`. Molecules are grouped by section
 (section 1 first), in input order within each. Cells are numbered after those
-of the previous sections (`cell_<n>` of a section is `cell_<n + cell_offset>`;
+of the previous sections (`cell-<n>` of a section is `cell-<n + cell_offset>`;
 the offsets are in `run_info.json`), so they are unique over the dataset and
 stay integers (`GeometryCollectionLegacy` too). The count matrices have the
 union of the sections' genes, sorted, with 0 counts for a gene a section does not

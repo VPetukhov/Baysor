@@ -60,15 +60,14 @@ count; it describes coarse cell types, not the number of segmented cells.
 
 Use the full dataset and the default `legacy` output style. It writes
 `segmentation.csv` with transcript IDs and
-`segmentation_polygons_2d.json` with matching cell IDs. Cells whose boundary
-estimation fails get fallback rectangles instead of being omitted.
+`segmentation_polygons_2d.json` with matching cell IDs. Cells are named
+`cell-<n>` and unassigned molecules have an empty cell name, the format Xenium
+Ranger 4.0.1 imports without conversion. Cells whose boundary estimation fails
+get fallback rectangles instead of being omitted.
 
-Choose polygon format for the importing Xenium Ranger version:
-
-| Xenium Ranger | Baysor setting |
-| --- | --- |
-| 4.0 and later | Default `FeatureCollection`; no extra flag. |
-| 3.1 and earlier | Add `--polygon-format GeometryCollectionLegacy` to the Baysor command for integer polygon cell IDs. |
+Use the default polygon format for Xenium Ranger 4.0.1 (tested). Older Xenium
+Ranger versions were not tested; `--polygon-format GeometryCollectionLegacy`
+writes integer polygon cell IDs for tools that require them.
 
 Then run:
 
@@ -80,6 +79,20 @@ xeniumranger import-segmentation \
   --viz-polygons out/segmentation_polygons_2d.json \
   --units microns
 ```
+
+Output of cpp-0.9.0 used `cell_<n>` names and `0` for unassigned molecules,
+which Xenium Ranger 4 rejects. To import that output without running Baysor
+again, convert the two files:
+
+```bash
+awk -F, -v OFS=, 'NR==1 {print "transcript_id,cell,is_noise"; next}
+  {c=$2; if (c=="0") c=""; else sub(/^cell_/, "cell-", c); print $1, c, $NF}' \
+  segmentation.csv > segmentation_xr.csv
+sed 's/"cell_\([0-9]\)/"cell-\1/g' segmentation_polygons_2d.json > segmentation_polygons_2d_xr.json
+```
+
+Then pass `segmentation_xr.csv` as `--transcript-assignment` and
+`segmentation_polygons_2d_xr.json` as `--viz-polygons`.
 
 `data` must point to the original bundle. Do not use cropped Baysor runs for
 this import. For Python / R analysis without Ranger, consider

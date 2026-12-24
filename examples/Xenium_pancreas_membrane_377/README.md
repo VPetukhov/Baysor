@@ -227,7 +227,9 @@ Notes:
 
 - use a full run, not a crop, for Xenium Ranger import
 - the recommended Baysor input for this workflow is `experiment.xenium`
-- the legacy outputs now contain the extra Ranger-compatible fields automatically
+- the legacy outputs have `cell-<n>` cell names, empty cell names for
+  unassigned molecules and the other fields Xenium Ranger 4 expects; tested with
+  Xenium Ranger 4.0.1
 
 ## Cropped Runs
 

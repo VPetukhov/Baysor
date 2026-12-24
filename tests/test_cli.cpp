@@ -398,10 +398,10 @@ TEST(CliRun, PriorColumnLegacyGeometryCollectionLegacyHasIntegerCellIds) {
         ASSERT_TRUE(geom.at("cell").is_number_integer()) << geom.dump();
         poly_ids.insert(geom.at("cell").get<int>());
     }
-    // The integer ids are exactly the CSV's cell_<n> names.
+    // The integer ids are exactly the CSV's cell-<n> names.
     std::set<int> csv_ids;
     for (const auto& cell : csv_column(out / "segmentation.csv", "cell")) {
-        if (cell.rfind("cell_", 0) == 0) csv_ids.insert(std::stoi(cell.substr(5)));
+        if (cell.rfind("cell-", 0) == 0) csv_ids.insert(std::stoi(cell.substr(5)));
     }
     EXPECT_EQ(poly_ids, csv_ids);
     EXPECT_FALSE(poly_ids.empty());
@@ -606,7 +606,7 @@ TEST(CliRun, ImagePriorNoClusteringTsvWithoutPolygons) {
 
     // tsv count matrix: header row keyed by gene, one row per gene.
     const std::string tsv = read_text_file(out / "segmentation_counts.tsv");
-    EXPECT_EQ(tsv.find("gene\tcell_1"), 0u) << tsv.substr(0, 80);
+    EXPECT_EQ(tsv.find("gene\tcell-1"), 0u) << tsv.substr(0, 80);
     EXPECT_NE(tsv.find("GeneA"), std::string::npos) << tsv;
 
     EXPECT_FALSE(fs::exists(out / "segmentation_polygons_2d.json"));
@@ -1233,4 +1233,37 @@ TEST(CliRun, LeidenThreadCountDoesNotChangeTheSegmentation) {
     const std::string seg1 = read_text_file(out1 / "segmentation.csv");
     ASSERT_FALSE(seg1.empty());
     EXPECT_EQ(seg1, read_text_file(out4 / "segmentation.csv"));
+}
+
+// A run's own segmentation.csv can be the prior of the next run: the empty
+// cell names of unassigned molecules load as unassigned with the unchanged
+// default --unassigned-prior-label=0.
+TEST(CliRun, OwnSegmentationCsvAsPriorRoundTrips) {
+    TempDir tmp("run_cell_prior_roundtrip");
+    const std::string csv = write_cells_csv(tmp, "mols.csv", 2, 2, 20);
+    const fs::path first = tmp.path / "first";
+    auto r = run_cli(tmp, "run '" + csv + "' :cell_id --prior-segmentation-confidence 0.5"
+                          " -m 10 -s 0.5 --iters 20 --cluster-method none --skip-ncv-color"
+                          " -o '" + first.string() + "'");
+    ASSERT_TRUE(cli_success(r)) << r.all();
+    const auto cells = csv_column(first / "segmentation.csv", "cell");
+    std::size_t assigned = 0, unassigned = 0;
+    for (const auto& c : cells) (c.empty() ? unassigned : assigned)++;
+    ASSERT_GT(assigned, 0u);
+    ASSERT_GT(unassigned, 0u);
+
+    const fs::path second = tmp.path / "second";
+    r = run_cli(tmp, "run '" + (first / "segmentation.csv").string() + "' :cell"
+                     " --prior-segmentation-confidence 0.5 -m 10 -s 3 --iters 10"
+                     " --cluster-method none --skip-ncv-color -o '" + second.string() + "'");
+    ASSERT_TRUE(cli_success(r)) << r.all();
+    const auto prior = csv_column(second / "segmentation.csv", "prior_segmentation");
+    ASSERT_EQ(prior.size(), cells.size());
+    for (std::size_t i = 0; i < cells.size(); ++i) {
+        if (cells[i].empty()) {
+            EXPECT_EQ(prior[i], "0") << "row " << i;
+        } else {
+            EXPECT_NE(prior[i], "0") << "row " << i << " cell " << cells[i];
+        }
+    }
 }
