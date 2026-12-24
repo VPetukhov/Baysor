@@ -42,8 +42,8 @@ For 3D data, joined polygons pool each cell's molecules across the z-stack.
 Polygons of different cells do not overlap: the default `[plotting]
 polygon_style = "compact"` and `"strict"` both draw one partition of the
 slice (see [how the polygons are drawn](output_files.md#how-the-polygons-are-drawn)).
-In molecule tables, cell `0` means noise / unassigned; other cells are named
-`cell_1`, `cell_2`, etc. Cell statistics include a `qc_flags` column that
+In molecule tables, an unassigned molecule has an empty cell name; cells are
+named `cell-1`, `cell-2`, etc. Cell statistics include a `qc_flags` column that
 names likely fragments (`fragment_*`) and merged or admixed cells
 (`merged_prior`, `admixed`) — see [QC flags](output_files.md#qc-flags). See
 [Output file formats](output_files.md) for columns and storage layouts.

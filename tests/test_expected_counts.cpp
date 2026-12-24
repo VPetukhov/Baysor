@@ -258,7 +258,7 @@ TEST(ExpectedCounts, LoomLayerAndFloat10xH5) {
     Eigen::SparseMatrix<float, Eigen::RowMajor> hard(2, 3), exp(2, 3);
     hard.insert(0, 0) = 2; hard.insert(1, 2) = 1;
     exp.insert(0, 0) = 1.75f; exp.insert(0, 1) = 0.25f; exp.insert(1, 2) = 0.5f;
-    const std::vector<std::string> genes = {"G1", "G2", "G3"}, cells = {"cell_1", "cell_2"};
+    const std::vector<std::string> genes = {"G1", "G2", "G3"}, cells = {"cell-1", "cell-2"};
 
     const std::string with_layer = (dir.path / "with.loom").string();
     const std::string without = (dir.path / "without.loom").string();

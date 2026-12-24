@@ -54,7 +54,8 @@ namespace {
 
 namespace fs = std::filesystem;
 
-constexpr std::int32_t kFinalVersion = 1;
+// 2: cell names are `cell-<n>` (the chunk polygon fragments hold them).
+constexpr std::int32_t kFinalVersion = 2;
 
 // ============================================================================
 // Binary fragment files

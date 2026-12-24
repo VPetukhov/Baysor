@@ -96,7 +96,7 @@ ChunkNcvGeneSums read_chunk_ncv_gene_sums(const std::string& path);
 std::string chunk_outline_path(const std::string& dir, int chunk_id);
 void write_chunk_outlines(const std::string& path, const PolygonCollection& polygons);
 /// Read the outlines of `path` that intersect one of `windows` into `out`
-/// (named `cell_<id + cell_offset>`): the report's streaming outline path, so
+/// (named `cell-<id + cell_offset>`): the report's streaming outline path, so
 /// that a section with millions of cells never holds more than one polygon.
 /// Returns the number of outlines kept.
 std::size_t read_chunk_outlines_in_windows(const std::string& path,

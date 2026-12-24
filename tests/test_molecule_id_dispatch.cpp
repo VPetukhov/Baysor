@@ -304,7 +304,7 @@ TEST(MoleculeIdDispatch, RelativeCountingSortFitsNarrowHistogram) {
 TEST(MoleculeIdDispatch, Int64CountMatrixWritersMatchInt32) {
     baysor_test::TempDir dir("count_matrix_widths");
     const std::vector<std::string> genes = {"G1", "G2", "G3"};
-    const std::vector<std::string> cells = {"cell_1", "cell_2"};
+    const std::vector<std::string> cells = {"cell-1", "cell-2"};
 
     auto fill = [&](auto si_tag) {
         using SI = typename decltype(si_tag)::type;

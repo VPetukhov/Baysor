@@ -893,7 +893,7 @@ TEST(ReportRaster, PolygonPathsAreOrderedAndClipped) {
     ASSERT_EQ(set.coords.size(), 2u);
     EXPECT_DOUBLE_EQ(set.bbox[1].x_max, 24);
 
-    baysor::RasterWindow w{0, 0, 0.5, 20, 20};  // covers 0..10 um: only cell_2
+    baysor::RasterWindow w{0, 0, 0.5, 20, 20};  // covers 0..10 um: only cell-2
     EXPECT_EQ(baysor::polygons_svg_path(set, w), "M0.0 0.0L8.0 0.0L8.0 8.0Z");
     baysor::RasterWindow all{0, 0, 1.0, 30, 30};
     const auto d = baysor::polygons_svg_path(set, all);

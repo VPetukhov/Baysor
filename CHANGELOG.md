@@ -45,6 +45,8 @@ All notable changes to the C++ line of Baysor are documented here.
   (default) or `strict`. Files are larger and written in cell order. See [Polygons](https://kharchenkolab.github.io/Baysor/latest/output_files/#how-the-polygons-are-drawn).
 - `--iters auto` stops at a plateau, capped at 500; `--iters auto:N` changes the cap.
   `--iters N` still runs exactly N iterations, but does not restore cpp-0.9.0 results.
+- Cell names are `cell-<n>` in every output file, and an unassigned molecule has an empty
+  cell name in CSV and Parquet; scripts that look for `cell_` or `0` need a change.
 - `--ncv-method fast` is the default for NCV colours; `full` is the previous method and
   `no` skips them. Colours change, segmentation does not; the NCV manifold needs `full`.
 - Results differ from cpp-0.9.0: spatial processing order, a new MRF stopping rule and fixes
@@ -65,6 +67,8 @@ All notable changes to the C++ line of Baysor are documented here.
 
 ### Fixed
 
+- Output imports into Xenium Ranger 4 without conversion: cell names end with `-<n>` and
+  unassigned molecules have an empty cell name (tested with Xenium Ranger 4.0.1).
 - Text `transcript_id`, `cluster` or `confidence` columns no longer stop MERSCOPE runs (#189).
 - Missing coordinates are not read as zero; empty or `NA` prior labels are unassigned.
 - Runs with no cells give a clear error; a tissue section without a confident molecule

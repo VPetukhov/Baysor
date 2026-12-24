@@ -127,11 +127,15 @@ private:
     bool finished_ = false;
 };
 
-/// `cell_<id>`, or `0` for noise (id 0): the cell names of every output.
+/// The prefix of every assigned cell name: `cell-<1-based id>`.
+inline constexpr char kCellNamePrefix[] = "cell-";
+
+/// `cell-<id>`, or the empty string for noise (id <= 0): the cell names of
+/// every output.
 std::string cell_name(std::int64_t id);
 
-/// The id of a cell name (`cell_<id>`: the digits after the last '_'), 0 for
-/// `0` and for anything that is not a cell name.
+/// The id of a cell name (`cell-<id>`: the digits after the last '-'), 0 for
+/// the empty name and for anything that is not a cell name.
 std::int64_t cell_id_from_name(const std::string& name);
 
 /// One cell of the table: the `cell` name, the values of `col_names` in their
@@ -143,7 +147,7 @@ struct CellStatsTableRow {
     std::int32_t section = 0;
 };
 
-/// A forward-only source of cell rows in output order (cell_1, cell_2, ...).
+/// A forward-only source of cell rows in output order (cell-1, cell-2, ...).
 class CellStatsRowSource {
 public:
     virtual ~CellStatsRowSource() = default;

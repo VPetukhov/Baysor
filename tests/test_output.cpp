@@ -179,9 +179,9 @@ TEST_F(OutputFiles, SaveSegmentedDf2DWithoutOptionalColumns) {
     const std::string content = read_text_file(out);
     EXPECT_EQ(content,
               "cell,gene,x,y,is_noise\n"
-              "cell_1,A,1.5,4.5,false\n"
-              "0,B,2.5,5.5,true\n"
-              "cell_2,5,3.5,6.5,false\n");
+              "cell-1,A,1.5,4.5,false\n"
+              ",B,2.5,5.5,true\n"
+              "cell-2,5,3.5,6.5,false\n");
 }
 
 TEST_F(OutputFiles, SaveSegmentedDf3DWithAllOptionalColumns) {
@@ -207,8 +207,8 @@ TEST_F(OutputFiles, SaveSegmentedDf3DWithAllOptionalColumns) {
     EXPECT_EQ(content,
               "transcript_id,cell,gene,x,y,z,confidence,cluster,ncv_color,"
               "assignment_confidence,is_noise\n"
-              "101,cell_1,A,1,2,10,0.95,3,#FF0000,0.9,false\n"
-              "102,0,A,2,3,20,0.4,0,#00FF00,0.75,true\n");
+              "101,cell-1,A,1,2,10,0.95,3,#FF0000,0.9,false\n"
+              "102,,A,2,3,20,0.4,0,#00FF00,0.75,true\n");
 }
 
 // Xenium transcript ids above 2^32 (2^48) are written as integers, not as
@@ -227,8 +227,8 @@ TEST_F(OutputFiles, SaveSegmentedDfWritesWideTranscriptIds) {
 
     EXPECT_EQ(read_text_file(out),
               "transcript_id,cell,gene,x,y,is_noise\n"
-              "281474976710656,cell_1,MALAT1,1,3,false\n"
-              "281474976710657,0,MALAT1,2,4,true\n");
+              "281474976710656,cell-1,MALAT1,1,3,false\n"
+              "281474976710657,,MALAT1,2,4,true\n");
 }
 
 // The prior label each molecule was loaded with: written next to the other
@@ -253,9 +253,9 @@ TEST_F(OutputFiles, SaveSegmentedDfWritesPriorSegmentation) {
     EXPECT_EQ(read_text_file(out),
               "cell,gene,x,y,cluster,ncv_color,assignment_confidence,"
               "prior_segmentation,is_noise\n"
-              "cell_1,A,1,4,3,#FF0000,0.9,2,false\n"
-              "0,A,2,5,0,#00FF00,0.75,0,true\n"
-              "cell_2,B,3,6,3,#0000FF,0.8,1,false\n");
+              "cell-1,A,1,4,3,#FF0000,0.9,2,false\n"
+              ",A,2,5,0,#00FF00,0.75,0,true\n"
+              "cell-2,B,3,6,3,#0000FF,0.8,1,false\n");
 }
 
 // ============================================================================
@@ -294,7 +294,7 @@ TEST_F(OutputFiles, SaveSegmentedDfParquetWritesAllColumnsIn3D) {
     ASSERT_NE(tid, nullptr);
     EXPECT_EQ(tid->Value(0), 101u);
     EXPECT_EQ(tid->Value(1), 102u);
-    EXPECT_EQ(string_column(*table, "cell"), (std::vector<std::string>{"cell_1", "0"}));
+    EXPECT_EQ(string_column(*table, "cell"), (std::vector<std::string>{"cell-1", ""}));
     EXPECT_EQ(string_column(*table, "gene"), (std::vector<std::string>{"A", "B"}));
     EXPECT_EQ(string_column(*table, "ncv_color"),
               (std::vector<std::string>{"#FF0000", "#00FF00"}));
@@ -326,7 +326,7 @@ TEST_F(OutputFiles, SaveSegmentedDfParquetMinimal2D) {
               (std::vector<std::string>{"cell", "gene", "x", "y", "is_noise"}));
     // Out-of-range gene id falls back to the numeric id.
     EXPECT_EQ(string_column(*table, "gene"), (std::vector<std::string>{"0", "5"}));
-    EXPECT_EQ(string_column(*table, "cell"), (std::vector<std::string>{"0", "cell_2"}));
+    EXPECT_EQ(string_column(*table, "cell"), (std::vector<std::string>{"", "cell-2"}));
     EXPECT_EQ(bool_column(*table, "is_noise"), (std::vector<bool>{true, false}));
 }
 
@@ -367,7 +367,7 @@ TEST_F(OutputFiles, SaveCellStatDfCsvWritesHeaderAndRows) {
     Eigen::MatrixXd stats(2, 3);
     stats << 1.5, 2.0, 3.0,
              4.0, 5.0, 6.5;
-    std::vector<std::string> cells = {"cell_1", "cell_2"};
+    std::vector<std::string> cells = {"cell-1", "cell-2"};
     std::vector<std::string> cols = {"area", "density", "elongation"};
 
     const std::string out = path("stats.csv");
@@ -375,8 +375,8 @@ TEST_F(OutputFiles, SaveCellStatDfCsvWritesHeaderAndRows) {
     baysor::save_cell_stats_rows(rows, cols, baysor::OutputStyle::Legacy, out);
     EXPECT_EQ(read_text_file(out),
               "cell,area,density,elongation,qc_flags\n"
-              "cell_1,1.5,2,3,\n"
-              "cell_2,4,5,6.5,\n");
+              "cell-1,1.5,2,3,\n"
+              "cell-2,4,5,6.5,\n");
 
     // Empty (zero-row) table writes only the header.
     Eigen::MatrixXd empty_stats(0, 2);
@@ -392,7 +392,7 @@ TEST_F(OutputFiles, SaveCellStatDfParquetWritesColumns) {
     Eigen::MatrixXd stats(2, 2);
     stats << 10.0, 0.5,
              20.0, 1.5;
-    std::vector<std::string> cells = {"cell_1", "cell_2"};
+    std::vector<std::string> cells = {"cell-1", "cell-2"};
     std::vector<std::string> cols = {"area", "density"};
 
     const std::string out = path("cells.parquet");
@@ -472,7 +472,7 @@ TEST_F(OutputFiles, SavePolygonsGeoJsonGeometryCollection) {
     ASSERT_TRUE(json.contains("geometries"));
     ASSERT_EQ(json["geometries"].size(), 1u);
     EXPECT_EQ(json["geometries"][0]["type"], "Polygon");
-    EXPECT_EQ(json["geometries"][0]["cell"], "cell_1");
+    EXPECT_EQ(json["geometries"][0]["cell"], "cell-1");
     // Ring is closed by appending the first vertex.
     EXPECT_EQ(json["geometries"][0]["coordinates"][0].size(), 4u);
     EXPECT_FALSE(json.contains("features"));
@@ -503,10 +503,10 @@ TEST_F(OutputFiles, SavePolygonsGeoJsonSkipsTinyFeaturesAndRingsAreClosed) {
     for (const auto& feat : json["features"]) {
         const std::string id = feat["id"];
         const auto& ring = feat["geometry"]["coordinates"][0];
-        if (id == "cell_2") {
+        if (id == "cell-2") {
             n_open++;
             EXPECT_EQ(ring.size(), 4u);  // 3 + appended first vertex
-        } else if (id == "cell_3") {
+        } else if (id == "cell-3") {
             n_closed++;
             EXPECT_EQ(ring.size(), 4u);  // already closed, no duplicate appended
         }
@@ -554,7 +554,7 @@ TEST_F(OutputFiles, SavePolygonsGeoParquetSkipsDegenerate) {
     auto cells = string_column(*table, "cell");
     auto n_vertices = int32_column(*table, "n_vertices");
     ASSERT_EQ(cells.size(), 1u);
-    EXPECT_EQ(cells[0], "cell_7");
+    EXPECT_EQ(cells[0], "cell-7");
     EXPECT_EQ(n_vertices[0], 3);
 
     // WKB geometry: little-endian polygon with one ring.
@@ -674,12 +674,12 @@ TEST_F(OutputFiles, SavePolygonStackGeoJsonWrites2dAnd3dOutputs) {
 
     auto j2d = nlohmann::json::parse(read_text_file(paths.polygons_2d));
     EXPECT_EQ(j2d["type"], "FeatureCollection");
-    EXPECT_EQ(j2d["features"][0]["id"], "cell_2");
+    EXPECT_EQ(j2d["features"][0]["id"], "cell-2");
 
     auto j3d = nlohmann::json::parse(read_text_file(paths.polygons_3d));
     ASSERT_TRUE(j3d.contains("z0"));
     EXPECT_EQ(j3d["z0"]["type"], "FeatureCollection");
-    EXPECT_EQ(j3d["z0"]["features"][0]["id"], "cell_3");
+    EXPECT_EQ(j3d["z0"]["features"][0]["id"], "cell-3");
 }
 
 TEST_F(OutputFiles, SavePolygonStackGeoJsonEdgeCases) {
@@ -722,7 +722,7 @@ TEST_F(OutputFiles, SavePolygonStackGeoParquetSplitsLayers) {
     auto t2d = baysor_test::arrow_test::read_parquet_table(paths.polygons_2d);
     ASSERT_NE(t2d, nullptr);
     EXPECT_EQ(t2d->num_rows(), 1);
-    EXPECT_EQ(string_column(*t2d, "cell"), (std::vector<std::string>{"cell_2"}));
+    EXPECT_EQ(string_column(*t2d, "cell"), (std::vector<std::string>{"cell-2"}));
     EXPECT_NE(parquet_footer_kv(paths.polygons_2d, "geo")
                   .find("\"primary_column\":\"geom\""),
               std::string::npos);
@@ -732,7 +732,7 @@ TEST_F(OutputFiles, SavePolygonStackGeoParquetSplitsLayers) {
     EXPECT_EQ(t3d->num_rows(), 1);  // degenerate cell dropped
     EXPECT_EQ(field_names(*t3d),
               (std::vector<std::string>{"cell", "layer", "n_vertices", "geom"}));
-    EXPECT_EQ(string_column(*t3d, "cell"), (std::vector<std::string>{"cell_3"}));
+    EXPECT_EQ(string_column(*t3d, "cell"), (std::vector<std::string>{"cell-3"}));
     EXPECT_EQ(string_column(*t3d, "layer"), (std::vector<std::string>{"z0"}));
 }
 
@@ -768,7 +768,7 @@ TEST_F(OutputFiles, SaveLoomWithColAttrsWritesStringAndDoubleDatasets) {
     matrix.makeCompressed();
 
     std::vector<std::string> genes = {"G1", "G2", "G3"};
-    std::vector<std::string> cells = {"cell_1", "cell_2"};
+    std::vector<std::string> cells = {"cell-1", "cell-2"};
     baysor::LoomColAttrs col_attrs;
     col_attrs["ncv_color"] = std::vector<std::string>{"#aabbcc", "#ddeeff"};
     col_attrs["confidence"] = std::vector<double>{0.9, 0.1};
@@ -854,7 +854,7 @@ TEST_F(OutputFiles, SaveMatrixTo10xH5WritesExpectedStructure) {
     baysor_test::MatrixCountRows<decltype(matrix)> rows(matrix);
     baysor::save_matrix_rows_to_10x_h5(rows, matrix.nonZeros(), matrix.rows(),
                                        static_cast<int>(matrix.cols()),
-                                       {"G1", "G2", "G3"}, {"cell_1", "cell_2"}, out);
+                                       {"G1", "G2", "G3"}, {"cell-1", "cell-2"}, out);
 
     baysor_test::H5Handle fid = baysor_test::h5_open(out);
     ASSERT_GE(fid.id, 0);
@@ -958,7 +958,7 @@ TEST_F(OutputFiles, StreamedTenXMatrixMatchesTheMatrixRowSource) {
         matrix.makeCompressed();
         std::vector<std::string> genes, cells;
         for (int g = 0; g < n_genes; ++g) genes.push_back("G" + std::to_string(g));
-        for (int c = 0; c < n_cells; ++c) cells.push_back("cell_" + std::to_string(c + 1));
+        for (int c = 0; c < n_cells; ++c) cells.push_back("cell-" + std::to_string(c + 1));
 
         const std::string dense = path("matrix_rows_" + std::to_string(n_cells) + ".h5");
         const std::string streamed = path("streamed_" + std::to_string(n_cells) + ".h5");
@@ -1011,7 +1011,7 @@ public:
     bool next(std::vector<baysor::CellStatsTableRow>* rows, std::size_t max_rows) override {
         rows->clear();
         for (; at_ < n_ && rows->size() < max_rows; ++at_) {
-            rows->push_back({"cell_" + std::to_string(at_ + 1), {static_cast<double>(at_)}, ""});
+            rows->push_back({"cell-" + std::to_string(at_ + 1), {static_cast<double>(at_)}, ""});
         }
         return !rows->empty();
     }
@@ -1032,7 +1032,7 @@ TEST_F(OutputFiles, ParquetTablesHaveOneRowGroupLength) {
         const std::vector<std::int64_t> expected =
             n == k ? std::vector<std::int64_t>{k} : std::vector<std::int64_t>{k, 1};
         const Eigen::MatrixXd stats = Eigen::MatrixXd::Zero(n, 1);
-        const std::vector<std::string> cells(static_cast<std::size_t>(n), "cell_1");
+        const std::vector<std::string> cells(static_cast<std::size_t>(n), "cell-1");
         const std::string in_memory = path("memory_" + std::to_string(n) + ".parquet");
         baysor_test::MatrixCellStatsRows matrix_rows(stats, cells);
         baysor::save_cell_stats_rows(matrix_rows, {"area"}, baysor::OutputStyle::Parquet, in_memory);
@@ -1063,7 +1063,7 @@ TEST_F(OutputFiles, MoleculeTableNumbersAreTheStreamText) {
 
     std::ostringstream expected;
     expected << "cell,gene,x,y,confidence,is_noise\n";
-    for (double v : values) expected << "cell_1,A," << v << ',' << v << ',' << v << ",false\n";
+    for (double v : values) expected << "cell-1,A," << v << ',' << v << ',' << v << ",false\n";
     EXPECT_EQ(read_text_file(out), expected.str());
 }
 
