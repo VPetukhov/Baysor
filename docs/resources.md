@@ -85,9 +85,11 @@ CPU time and wall time are not predicted; use the
 
 The dry run is a prediction, not a promise: it uses the model below. On the
 fitted ladder (2D and 3D, 130 k to 4.4 M molecules, chunked and one-chunk
-runs, NCV `fast`/`full`/`no`, `--plot`, `-m 2000` and graph clustering) the
-predicted/measured peak ratio is 0.90-1.40 for every run and none is below
-0.90; the graph-clustering ladder is 0.95-1.40.
+runs, NCV `fast`/`full`/`no`, `--plot`, `-m 2000`) the predicted/measured peak
+ratio is 0.90-1.22 for every run and none is below 0.90. The graph-clustering
+stage (`louvain`/`leiden`) has a separate band fitted to 24 threads: at 12-24
+threads the ratio is 1.00-1.55, and at 1-6 threads it is at most 1.55 or
+exceeds the measured peak by at most 350 MiB, whichever is larger.
 
 ## The model
 
@@ -161,7 +163,7 @@ and the section's halo rows are used where the stage streams the chunks):
 | NCV colour fit | 140.0 MiB + 34.0 MiB with a prior | 3.0 B | 184 B (capped at 10.1 M rows) | 72.6 B (capped at 668 k rows) | 293 B (capped at 197,742 cells) | 20.4 B x min(genes, 2500)² | colours on (+1.25 MiB per chunk of the section) |
 | NCV calibration | 110.1 MiB | – | 10.4 B | – | – | – | fast colours |
 | NCV colours | 97.2 MiB | – | 32.7 B | – | – | 90.8 B x min(rows, 2,000,000) bounded Lab sample | fast colours |
-| graph clustering | 97 MiB | 151 B | – | – | 2.84 kB per anchor, or 7.04 B per anchor-neighbour slot | – | Louvain/Leiden |
+| graph clustering | 114 MiB | 151 B | – | – | 4.7 kB per anchor, or 7.8 B per anchor-neighbour slot | – | Louvain/Leiden (fitted to 24 threads) |
 
 `store` stores its tables per prior label; `--dry-run` charges it
 with the plan's prior-label count. Phase 1 also charges a run-wide 1 kB per
@@ -185,7 +187,10 @@ neighbourhood size is the run's resolved `[plotting] gene_composition_neighborho
 (including its automatic default) and the anchor count follows
 `--cluster-basis-sample-size`. The anchor graph/partition phase and the anchor
 neighbourhood-matrix phase are sequential; the row charges the larger of their
-two anchor terms on top of the floor and the section rows.
+two anchor terms on top of the floor and the section rows. The row is fitted
+to the ladder at 24 threads; its real peak falls with fewer threads (at 1
+thread it is 44-95% of the 24-thread peak across the quick, small-panel, 1M and
+strec ladder) and is untested above 24 threads.
 
 For a cut section (more than one chunk), the noise and MRF fits are predicted
 from the same fill rule the fits use at run time (plan_chunk_em_residency()):
@@ -262,20 +267,24 @@ On the fitted ladder of the current binary, predicted/measured peak RSS
 | one-chunk 3D (130 k to 4.4 M, `-m 2000` included, min-limit run) | 11 | 0.97-1.20 |
 | chunked 2D and 3D (2-25 chunks, 2 G limit, explicit chunk sizes) | 15 | 0.92-1.18 |
 | held out from the stage trace fits (`xq-t1`, `sc-600M-m100`, `mf-one-m2000-410M`) | 3 | 1.05-1.18 |
-| graph clustering (44 k to 6.1 M molecules, 239-18,935 genes, spatial k 20-1,900, basis 20 k-300 k, 2D/3D, Louvain/Leiden, NCV fast/full/no) | 33 | 0.95-1.40 |
+| graph clustering at 12-24 threads (24-thread fit; 44 k to 6.1 M molecules, 239-18,935 genes, spatial k 20-1,900, basis 20 k-300 k, 2D/3D, Louvain/Leiden, NCV fast/full/no) | 40 | 1.00-1.55 |
 
-Every ladder row is inside 0.90-1.40 and none is below 0.90; the
-graph-clustering ladder rows are 0.96-1.40 (0.960-1.396) and none is below 0.95.
-Peak memory
-does not depend on the host load or the thread count (measured within ±5 %
-from 1 to 24 threads).
+Every ladder row outside graph clustering is inside 0.90-1.22 and none is
+below 0.90. The graph-clustering row is fitted to 24 threads: at 12-24 threads
+it is 1.00-1.55; at 1-6 threads the ratio is at most 1.55 or the excess is at
+most 350 MiB, whichever is larger. Peak memory does not depend on the host
+load; for stages other than graph clustering it does not depend on the thread
+count either (measured within ±5 % from 1 to 24 threads). The graph-clustering
+stage is fitted to 24 threads; its real peak falls with fewer threads (at 1
+thread it is 44-95% of the 24-thread peak across the quick, small-panel, 1M and
+strec ladder) and it is untested above 24 threads.
 
 What the model does not capture: CPU time and wall time (no prediction is
-printed any more), thread counts outside the memory independence above,
-pathological datasets whose fits or clustering neighbourhoods differ strongly
-from the ladder, and datasets far beyond the measured sizes (the 3D ladder ends
-at 4.4 M molecules; the graph-clustering row is measured to 6.1 M molecules and
-300 k basis anchors).
+printed any more), thread counts above 24 for graph clustering or outside the
+±5 % independence of the other stages, pathological datasets whose fits or
+clustering neighbourhoods differ strongly from the ladder, and datasets far
+beyond the measured sizes (the 3D ladder ends at 4.4 M molecules; the
+graph-clustering row is measured to 6.1 M molecules and 300 k basis anchors).
 
 ## Early warning during a run
 
@@ -305,8 +314,10 @@ Remedies, in the order that usually helps most:
 - `--ncv-method no` skips NCV colours; it saves memory on small crops and on
   large sections (the NCV fit is a section-wide stage);
 - drop `-p` / `--plot` for very large runs (the report stage is section-wide);
-- fewer threads do not lower peak memory (measured within ±5 % from 1 to 24
-  threads); more threads shorten the wall time.
+- fewer threads do not lower the peak of the stages other than graph
+  clustering (measured within ±5 % from 1 to 24 threads); the graph-clustering
+  stage's peak does fall with fewer threads (its fitted worst case is 24
+  threads), while more threads shorten the wall time.
 
 ## Molecule and edge limits
 
@@ -918,7 +929,10 @@ both output styles, every polygon and count-matrix format and resume.
 For the `memory` a pipeline step needs, run `baysor run --dry-run` with the
 intended arguments and use the predicted peak RSS, adding headroom for the
 cluster's memory accounting; the ladder's predicted/measured range is
-0.90-1.40, so round up and keep at least 20 % headroom. For example, the whole
+0.90-1.22 for runs without graph clustering. The graph-clustering stage is
+fitted to 24 threads and predicts 1.00-1.55× the measured peak at 12-24
+threads (at 1-6 threads it is within 1.55× or 350 MiB), so round up the
+predicted peak and keep at least 20 % headroom. For example, the whole
 Xenium lung slide (10.6 M molecules, 377 genes, 8 threads) measured 5.3 GiB on
 a host at load 19; the model predicts its peak from the same chunk plan.
 CPU and wall-time are not predicted; use the
