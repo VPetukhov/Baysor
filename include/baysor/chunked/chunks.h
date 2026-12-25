@@ -201,6 +201,14 @@ struct ChunkStageModel {
     /// peaks of a forced-wide run minus the narrow run's, per row.
     double wide_id_bytes_per_row = 0.0;
     double wide_partition_bytes_per_row = 0.0;
+    /// The graph-clustering stage's anchors: at most --cluster-basis-sample-size
+    /// (min(section rows, basis_sample_size)). Its two sequential phases hold
+    /// either the anchor graph and partition attempts (`bytes_per_anchor` per
+    /// anchor) or the sparse anchor neighbourhood count matrix
+    /// (`bytes_per_anchor_neighbour` per anchor and per min(spatial_k, genes)
+    /// slot); the row charges the larger of the two.
+    double bytes_per_anchor = 0.0;
+    double bytes_per_anchor_neighbour = 0.0;
 };
 inline constexpr double kChunkModelMiB = 1024.0 * 1024.0;
 inline constexpr double kChunkModelGiB = 1024.0 * kChunkModelMiB;
@@ -225,6 +233,10 @@ struct ChunkModelInputs {
     /// rows) and the cluster count of the MRF fit.
     std::int64_t prior_labels = 0;
     int n_clusters = 0;
+    /// The resolved NCV/clustering neighbourhood (`composition_neighborhood`,
+    /// automatic default included) and --cluster-basis-sample-size.
+    int spatial_k = 0;
+    int basis_sample_size = 0;
 };
 inline constexpr std::array<ChunkStageModel, 8> kChunkStageModels = {{
     // stage, floor, row, cell, gene^2, dims, gate, gene2_cap, gene2_dense,
@@ -259,7 +271,7 @@ inline constexpr std::array<ChunkStageModel, 18> kSectionWideStageModels = {{
     {"NCV fit", 140.0230 * kChunkModelMiB, 2.952, 292.5527, 20.3665, 0, ChunkStageGate::NcvAny, 2500, false, 183.990, 34.0210 * kChunkModelMiB, 72.594, 1.2500 * kChunkModelMiB, 0.0000 * kChunkModelMiB, 0, 4406076, 197742, 10087419, 668445, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, ChunkStageRole::SectionFit, false, false, 0.0, 58.0, 0.0},
     {"NCV calibration", 110.1490 * kChunkModelMiB, 0.000, 0.0000, 0.0000, 0, ChunkStageGate::NcvFast, 0, false, 10.363, 0.0 * kChunkModelMiB, 0.000, 0.0, 0.0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, ChunkStageRole::SectionFit, false, false, 0.0, 24.0, 0.0},
     {"NCV colours", 97.1900 * kChunkModelMiB, 0.000, 0.0000, 0.0000, 0, ChunkStageGate::NcvFast, 0, false, 32.680, 0.0 * kChunkModelMiB, 0.000, 0.000, 90.840, 2000000, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, ChunkStageRole::SectionFit, false, false, 0.0, 26.0, 0.0},
-    {"graph clustering", 0.0000 * kChunkModelMiB, 3750.000, 0.0000, 0.0000, 0, ChunkStageGate::GraphClustering, 0, false, 0.000, 0.0 * kChunkModelMiB, 0.000, 0.0, 0.0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, ChunkStageRole::SectionFit, false, false, 0.0, 16.0, 0.0},
+    {"graph clustering", 97.0000 * kChunkModelMiB, 151.000, 0.0000, 0.0000, 0, ChunkStageGate::GraphClustering, 0, false, 0.000, 0.0 * kChunkModelMiB, 0.000, 0.0, 0.0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, ChunkStageRole::SectionFit, false, false, 0.0, 16.0, 0.0, 2840.0, 7.04},
 }};
 
 /// The prediction of one chunk, section or the whole plan: its peak and the
@@ -291,7 +303,9 @@ std::int64_t chunk_stage_peak_bytes(const ChunkStageModel& stage, std::int64_t r
                                     bool has_prior = false,
                                     std::int64_t halo_rows = 0,
                                     std::int64_t chunks = 0,
-                                    std::int64_t prior_labels = 0);
+                                    std::int64_t prior_labels = 0,
+                                    int spatial_k = 0,
+                                    int basis_sample_size = 0);
 /// The bytes per row a stage charges on top of its narrow per-row terms for a
 /// chunk of `chunk_rows` rows: `wide_id_bytes_per_row` above 2^31 - 1 rows and
 /// `wide_partition_bytes_per_row` above kMaxNarrowPartitionMolecules rows.

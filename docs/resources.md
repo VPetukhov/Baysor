@@ -86,8 +86,8 @@ CPU time and wall time are not predicted; use the
 The dry run is a prediction, not a promise: it uses the model below. On the
 fitted ladder (2D and 3D, 130 k to 4.4 M molecules, chunked and one-chunk
 runs, NCV `fast`/`full`/`no`, `--plot`, `-m 2000` and graph clustering) the
-predicted/measured peak ratio is 0.90-1.22 for every run and none is below
-0.90.
+predicted/measured peak ratio is 0.90-1.40 for every run and none is below
+0.90; the graph-clustering ladder is 0.95-1.40.
 
 ## The model
 
@@ -110,6 +110,8 @@ floor + gene[linear] + gene_squared(g) + prior + base + raster
       + bytes per halo row          x the section's halo rows
       + bytes per cell               x initial cells
       + wide bytes per row          x a chunk's rows above a width limit
+      + max(bytes per anchor x anchors,                                    (graph clustering)
+            bytes per anchor neighbour x anchors x min(spatial_k, genes))
 ```
 
 with non-negative terms per stage. There is one model, not a one-chunk branch:
@@ -159,7 +161,7 @@ and the section's halo rows are used where the stage streams the chunks):
 | NCV colour fit | 140.0 MiB + 34.0 MiB with a prior | 3.0 B | 184 B (capped at 10.1 M rows) | 72.6 B (capped at 668 k rows) | 293 B (capped at 197,742 cells) | 20.4 B x min(genes, 2500)² | colours on (+1.25 MiB per chunk of the section) |
 | NCV calibration | 110.1 MiB | – | 10.4 B | – | – | – | fast colours |
 | NCV colours | 97.2 MiB | – | 32.7 B | – | – | 90.8 B x min(rows, 2,000,000) bounded Lab sample | fast colours |
-| graph clustering | – | 3.75 kB | – | – | – | – | Louvain/Leiden |
+| graph clustering | 97 MiB | 151 B | – | – | 2.84 kB per anchor, or 7.04 B per anchor-neighbour slot | – | Louvain/Leiden |
 
 `store` stores its tables per prior label; `--dry-run` charges it
 with the plan's prior-label count. Phase 1 also charges a run-wide 1 kB per
@@ -169,12 +171,21 @@ label at the phase-1 floor). The large gene-panel terms apply only on the
 dense path (`genes <= 3000` for the MRF fit, and capped
 at 2,500 genes for the NCV fit), so a 17,533-gene panel does not grow
 quadratically; `-m 2000` is handled by the cell term and the same model. The
-graph-clustering stage is fitted to four measured whole-section Louvain runs
-(125 k-150 k molecules, 262-17,533 genes: its peak does not grow with the
-panel since the Louvain graph borrows the level-0 adjacency); it is the least
-constrained extrapolation above
-that size, and `louvain`/`leiden` on a very large one-chunk section should be
-measured before relying on the number.
+graph-clustering stage works on the section's basis anchors: at most
+`min(section rows, --cluster-basis-sample-size)` molecules (100,000 by default),
+each holding up to min(spatial k, genes) neighbourhood count entries. Its row
+is fitted to the `BAYSOR_CHUNK_MEM_TRACE` ladder (44 k-6.1 M molecules, 239-18,935
+genes, spatial k 20-1,900, basis samples 20 k-300 k, 2D and 3D, Louvain and
+Leiden, NCV `fast`/`full`/`no`; crops of CosMx, Xenium, MERFISH and simulated
+sections, plus 4-6 M-molecule one-section runs). The per-molecule part is the
+positions, the 20-dimensional vectors and cluster labels; the per-anchor part
+covers the anchors' vectors, confidence, kNN graph and resolution attempts, and
+the per-slot part the anchors' sparse neighbourhood count matrices. The
+neighbourhood size is the run's resolved `[plotting] gene_composition_neighborhood`
+(including its automatic default) and the anchor count follows
+`--cluster-basis-sample-size`. The anchor graph/partition phase and the anchor
+neighbourhood-matrix phase are sequential; the row charges the larger of their
+two anchor terms on top of the floor and the section rows.
 
 For a cut section (more than one chunk), the noise and MRF fits are predicted
 from the same fill rule the fits use at run time (plan_chunk_em_residency()):
@@ -251,18 +262,20 @@ On the fitted ladder of the current binary, predicted/measured peak RSS
 | one-chunk 3D (130 k to 4.4 M, `-m 2000` included, min-limit run) | 11 | 0.97-1.20 |
 | chunked 2D and 3D (2-25 chunks, 2 G limit, explicit chunk sizes) | 15 | 0.92-1.18 |
 | held out from the stage trace fits (`xq-t1`, `sc-600M-m100`, `mf-one-m2000-410M`) | 3 | 1.05-1.18 |
+| graph clustering (44 k to 6.1 M molecules, 239-18,935 genes, spatial k 20-1,900, basis 20 k-300 k, 2D/3D, Louvain/Leiden, NCV fast/full/no) | 31 | 0.95-1.40 |
 
-Every ladder row is inside 0.90-1.22 and none is below 0.90; the largest
-under-prediction is 0.90.
+Every ladder row is inside 0.90-1.40 and none is below 0.90; the
+graph-clustering ladder rows are 0.96-1.39 (0.960-1.392) and none is below 0.95.
 Peak memory
 does not depend on the host load or the thread count (measured within ±5 %
 from 1 to 24 threads).
 
 What the model does not capture: CPU time and wall time (no prediction is
 printed any more), thread counts outside the memory independence above,
-pathological datasets whose fits or graph clustering differ strongly from the
-ladder, and datasets far beyond the measured sizes (the 3D ladder ends at
-4.4 M molecules, and the graph-clustering row at 150 k molecules).
+pathological datasets whose fits or clustering neighbourhoods differ strongly
+from the ladder, and datasets far beyond the measured sizes (the 3D ladder ends
+at 4.4 M molecules; the graph-clustering row is measured to 6.1 M molecules and
+300 k basis anchors).
 
 ## Early warning during a run
 
@@ -905,7 +918,7 @@ both output styles, every polygon and count-matrix format and resume.
 For the `memory` a pipeline step needs, run `baysor run --dry-run` with the
 intended arguments and use the predicted peak RSS, adding headroom for the
 cluster's memory accounting; the ladder's predicted/measured range is
-0.90-1.22, so round up and keep at least 20 % headroom. For example, the whole
+0.90-1.40, so round up and keep at least 20 % headroom. For example, the whole
 Xenium lung slide (10.6 M molecules, 377 genes, 8 threads) measured 5.3 GiB on
 a host at load 19; the model predicts its peak from the same chunk plan.
 CPU and wall-time are not predicted; use the

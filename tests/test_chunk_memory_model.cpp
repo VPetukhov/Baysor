@@ -976,4 +976,103 @@ TEST(ChunkMemoryModel, LargeSectionMinimumIsNotTheOneChunkPrediction) {
         EXPECT_LE(ncv_peak, section.bytes);
     }
 }
+// The graph-clustering row reads the resolved automatic NCV neighbourhood and
+// --cluster-basis-sample-size from the options, as the run does.
+TEST(ChunkMemoryModel, GraphClusteringModelResolvesItsOptionInputs) {
+    RunOptions opts;
+    opts.molecules.min_molecules_per_cell = 20;
+    opts.segmentation.cluster_method = ClusterMethod::Louvain;
+    opts.segmentation.cluster_basis_sample_size = 12345;
+    const ChunkModelInputs big = chunk_model_inputs(opts, 17'533, 2, false);
+    EXPECT_TRUE(big.graph_clustering);
+    EXPECT_EQ(big.spatial_k, 400);  // min(17,533 / 10, kNcvMaxAutoNeighbors)
+    EXPECT_EQ(big.basis_sample_size, 12345);
+    const ChunkModelInputs small = chunk_model_inputs(opts, 250, 2, false);
+    EXPECT_EQ(small.spatial_k, 25);
+    opts.plotting.gene_composition_neighborhood = 37;
+    EXPECT_EQ(chunk_model_inputs(opts, 17'533, 2, false).spatial_k, 37);
+    const ChunkStageModel& graph = chunk_stage_model("graph clustering");
+    const std::int64_t low =
+        chunk_stage_peak_bytes(graph, 336'884, 0, 2, 18'914, -1, false, 0, 0, 0, 400, 20'000);
+    const std::int64_t high =
+        chunk_stage_peak_bytes(graph, 336'884, 0, 2, 18'914, -1, false, 0, 0, 0, 400, 300'000);
+    EXPECT_GT(high, low);
+}
+
+// A large one-chunk section (the 2.97 M-molecule CosMx colon slide, 18,935
+// genes, spatial_k=1893): the graph-clustering row follows the anchor count
+// (capped at --cluster-basis-sample-size) and not the section's molecules
+// times the old flat 3,750 B/row, and predicts within the ladder band of the
+// measured 1.26 GiB peak.
+TEST(ChunkMemoryModel, GraphClusteringPredictsTheLargeSectionWithinTheBand) {
+    ChunkPlan plan;
+    ChunkInfo chunk;
+    chunk.id = 1;
+    chunk.section = 1;
+    chunk.core_molecules = 2'969'193;
+    plan.chunks.push_back(chunk);
+    ChunkModelInputs inputs;
+    inputs.n_genes = 18'935;
+    inputs.dims = 2;
+    inputs.graph_clustering = true;
+    inputs.ncv_colors = false;
+    inputs.spatial_k = 1'893;
+    inputs.basis_sample_size = 100'000;
+    const ChunkPlanPrediction predicted = predict_chunk_peaks(plan, inputs, 0.0);
+    constexpr double kMeasured = 1'354'031'104.0;  // traced peak RSS of the current code
+    const double ratio = static_cast<double>(predicted.whole.bytes) / kMeasured;
+    EXPECT_STREQ(predicted.whole.stage.c_str(), "graph clustering");
+    EXPECT_GE(ratio, 0.95) << predicted.whole.bytes;
+    EXPECT_LE(ratio, 1.40) << predicted.whole.bytes;
+}
+
+// A small section with a large spatial neighbourhood (the 150 k CosMx colon
+// crop, 17,533 genes, spatial_k=1900): the anchor neighbourhood term grows
+// with min(spatial_k, genes), as measured (1,049,960,448 B); the old flat row
+// under-predicted it by about half.
+TEST(ChunkMemoryModel, GraphClusteringPredictsTheSmallSectionLargeSpatialK) {
+    ChunkPlan plan;
+    ChunkInfo chunk;
+    chunk.id = 1;
+    chunk.section = 1;
+    chunk.core_molecules = 149'771;
+    plan.chunks.push_back(chunk);
+    ChunkModelInputs inputs;
+    inputs.n_genes = 17'533;
+    inputs.dims = 2;
+    inputs.graph_clustering = true;
+    inputs.ncv_colors = false;
+    inputs.spatial_k = 1'900;
+    inputs.basis_sample_size = 100'000;
+    const ChunkPlanPrediction predicted = predict_chunk_peaks(plan, inputs, 0.0);
+    constexpr double kMeasured = 1'049'960'448.0;
+    const double ratio = static_cast<double>(predicted.whole.bytes) / kMeasured;
+    EXPECT_STREQ(predicted.whole.stage.c_str(), "graph clustering");
+    EXPECT_GE(ratio, 0.95) << predicted.whole.bytes;
+    EXPECT_LE(ratio, 1.40) << predicted.whole.bytes;
+}
+
+// The basis-sample ladder on the 336,884-molecule strec section (18,914 genes,
+// spatial_k=400): the peak follows the anchors at the three measured sample
+// sizes (20 k, 100 k, 300 k anchors).
+TEST(ChunkMemoryModel, GraphClusteringChargesTheBasisAnchors) {
+    struct Row {
+        int basis;
+        double measured;
+    };
+    const Row rows[] = {
+        {20'000, 201'973'760.0},
+        {100'000, 447'152'128.0},
+        {300'000, 1'046'007'808.0},
+    };
+    const ChunkStageModel& graph = chunk_stage_model("graph clustering");
+    for (const Row& r : rows) {
+        const std::int64_t predicted = chunk_stage_peak_bytes(
+            graph, 336'884, 0, 2, 18'914, -1, false, 0, 0, 0, 400, r.basis);
+        const double ratio = static_cast<double>(predicted) / r.measured;
+        EXPECT_GE(ratio, 0.95) << r.basis << ": " << predicted;
+        EXPECT_LE(ratio, 1.40) << r.basis << ": " << predicted;
+    }
+}
+
 }  // namespace

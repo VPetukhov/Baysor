@@ -523,8 +523,6 @@ ChunkPreparation prepare_chunks(
     // state per initial cell), so it needs the section's initial cells per
     // molecule. That comes from the tables pass (the same `section_n_cells_init`
     // the fits use).
-    ChunkModelInputs model_inputs =
-        chunk_model_inputs(opts, tissue.n_genes, tissue.n_dims, plot);
     const std::vector<std::int64_t> masses = tissue.plan_grid.section_masses();
     auto all_active = [&masses]() {
         std::vector<int> all;
@@ -582,6 +580,10 @@ ChunkPreparation prepare_chunks(
     }
     // The run logs the estimate (the dry run prints it with its plan).
     if (need_tables) log_min_molecules(out.m_estimate, given_m);
+    // The model inputs are read after -m auto is resolved: the automatic NCV
+    // neighbourhood depends on the resolved min_molecules_per_cell.
+    ChunkModelInputs model_inputs =
+        chunk_model_inputs(opts, tissue.n_genes, tissue.n_dims, plot);
     std::vector<std::int64_t> section_prior_labels;
     const double cells_per_row = chunk_cells_per_row(masses, active, out.tables, opts,
                                                      &section_prior_labels);

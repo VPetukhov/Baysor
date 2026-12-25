@@ -1981,7 +1981,8 @@ std::int64_t chunk_stage_peak_bytes(const ChunkStageModel& stage, std::int64_t r
                                     std::int64_t cells, int dims, std::int64_t n_genes,
                                     std::int64_t chunk_rows, bool has_prior,
                                     std::int64_t halo_rows, std::int64_t chunks,
-                                    std::int64_t prior_labels) {
+                                    std::int64_t prior_labels, int spatial_k,
+                                    int basis_sample_size) {
     if (!stage_applies(stage, dims)) return -1;
     const double g = static_cast<double>(std::max<std::int64_t>(n_genes, 0));
     double g2_base = g;
@@ -2013,12 +2014,21 @@ std::int64_t chunk_stage_peak_bytes(const ChunkStageModel& stage, std::int64_t r
     // The molecule-ID width of the chunk the stage holds: a per-chunk stage's
     // rows, a section-wide stage's largest chunk.
     const double wide = chunk_stage_wide_row_bytes(stage, cr_raw) * static_cast<double>(cr_raw);
+    // The graph-clustering stage holds at most min(rows, basis sample) anchors,
+    // each with up to min(spatial_k, genes) neighbourhood count entries.
+    const double anchors = static_cast<double>(std::min<std::int64_t>(
+        rows_capped, std::max<std::int64_t>(basis_sample_size, 0)));
+    const double anchor_slots = static_cast<double>(std::min<std::int64_t>(
+        std::max(spatial_k, 0), std::max<std::int64_t>(n_genes, 0)));
+    const double anchor_phase = std::max(
+        stage.bytes_per_anchor * anchors,
+        stage.bytes_per_anchor_neighbour * anchors * anchor_slots);
     const double own = stage.bytes_per_row * static_cast<double>(rows_capped) +
                        stage.bytes_per_chunk_row * cr + wide +
                        stage.bytes_per_halo_row * static_cast<double>(halo_capped) +
                        stage.bytes_per_chunk * static_cast<double>(chunks) +
                        stage.bytes_per_cell * static_cast<double>(cells_capped) +
-                       stage.bounded_row_bytes * bounded + prior_tables;
+                       stage.bounded_row_bytes * bounded + prior_tables + anchor_phase;
     // The fixed blocks are paid on top of the stage's own work: what the stage
     // allocates whatever its rows (the fits' gene matrices) and what the
     // process still holds from the section before it.
@@ -2085,6 +2095,16 @@ ChunkModelInputs chunk_model_inputs(const RunOptions& opts, int n_genes, int n_d
     const int default_clusters = in.mrf_clustering ? 4 : 10;
     in.n_clusters = opts.segmentation.n_clusters > 0 ? opts.segmentation.n_clusters
                                                      : default_clusters;
+    in.basis_sample_size = std::max(opts.segmentation.cluster_basis_sample_size, 0);
+    if (opts.plotting.gene_composition_neighborhood > 0) {
+        in.spatial_k = opts.plotting.gene_composition_neighborhood;
+    } else if (opts.molecules.min_molecules_per_cell > 0) {
+        // The run resolves the automatic NCV/clustering neighbourhood with the
+        // same default_param_value rule (the plotting options may not be filled
+        // yet at option-check time or under -m auto).
+        in.spatial_k = default_param_value("composition_neighborhood",
+                                           opts.molecules.min_molecules_per_cell, -1, n_genes);
+    }
     return in;
 }
 
@@ -2563,7 +2583,8 @@ ChunkPeakInfo section_wide_peak(const ChunkModelInputs& inputs, const PeakScope&
         } else {
             bytes = chunk_stage_peak_bytes(
                 stage, rows, cells, inputs.dims, inputs.n_genes, scope.largest_chunk_rows,
-                inputs.prior, scope.halo_rows, scope.chunks, inputs.prior_labels);
+                inputs.prior, scope.halo_rows, scope.chunks, inputs.prior_labels,
+                inputs.spatial_k, inputs.basis_sample_size);
         }
         record_stage(stages, stage, bytes);
         if (bytes > best.bytes) {
@@ -2712,7 +2733,8 @@ ChunkPlanPrediction predict_chunk_peaks(ChunkPlan& plan, const ChunkModelInputs&
                                                                     : total.cells;
         const std::int64_t bytes = chunk_stage_peak_bytes(
             stage, rows, cells, inputs.dims, inputs.n_genes, total.largest_chunk_rows,
-            inputs.prior, 0, total.chunks, inputs.prior_labels);
+            inputs.prior, 0, total.chunks, inputs.prior_labels, inputs.spatial_k,
+            inputs.basis_sample_size);
         record_stage(&prediction.stages, stage, bytes);
         if (bytes > global_outputs.bytes) {
             global_outputs.bytes = bytes;
@@ -2768,7 +2790,7 @@ ChunkMinMemoryLimit chunk_min_memory_limit_for_section(
                 stage.cells_are_prior_labels ? labels : section_cells;
             const std::int64_t bytes = chunk_stage_peak_bytes(
                 stage, stage_rows, stage_cells, dims, n_genes, chunk_rows, inputs.prior, 0, 1,
-                labels);
+                labels, inputs.spatial_k, inputs.basis_sample_size);
             if (best.stage == nullptr || bytes > best.bytes) {
                 best.bytes = bytes;
                 best.stage = &stage;
