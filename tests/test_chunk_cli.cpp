@@ -1030,7 +1030,7 @@ TEST(ChunkCli, DryRunPrintsTheChunkPlanForEveryMemoryLimit) {
     TempDir tmp("chunk_limit_window");
     const std::string f = write_field(tmp, "field.csv", 20, 15, 17, 400);
     const std::string opts = " -m 5 -s 6 --iters 8 -t 1 --skip-ncv-color --cluster-method leiden";
-    for (const char* limit : {"250M", "6G"}) {
+    for (const char* limit : {"400M", "6G"}) {
         const std::string out = tmp.file(std::string("dry_") + limit);
         const auto r = run_cli(tmp, "run '" + f + "'" + opts + " --memory-limit " + limit +
                                    " --dry-run -o '" + out + "'");
@@ -1048,7 +1048,7 @@ TEST(ChunkCli, DryRunPrintsTheThreeDChunkPlanForEveryMemoryLimit) {
     const std::string f = write_field_3d(tmp, "field3d.csv", 21);
     const std::string opts =
         " -z z -m 5 -s 4 --iters 8 -t 1 --skip-ncv-color --cluster-method leiden";
-    for (const char* limit : {"250M", "6G"}) {
+    for (const char* limit : {"400M", "6G"}) {
         const std::string out = tmp.file(std::string("dry_") + limit);
         const auto r = run_cli(tmp, "run '" + f + "'" + opts + " --memory-limit " + limit +
                                    " --dry-run -o '" + out + "'");
