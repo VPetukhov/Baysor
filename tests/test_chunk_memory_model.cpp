@@ -976,6 +976,7 @@ TEST(ChunkMemoryModel, LargeSectionMinimumIsNotTheOneChunkPrediction) {
         EXPECT_LE(ncv_peak, section.bytes);
     }
 }
+
 // The graph-clustering row reads the resolved automatic NCV neighbourhood and
 // --cluster-basis-sample-size from the options, as the run does.
 TEST(ChunkMemoryModel, GraphClusteringModelResolvesItsOptionInputs) {
@@ -1002,8 +1003,8 @@ TEST(ChunkMemoryModel, GraphClusteringModelResolvesItsOptionInputs) {
 // A large one-chunk section (the 2.97 M-molecule CosMx colon slide, 18,935
 // genes, spatial_k=1893): the graph-clustering row follows the anchor count
 // (capped at --cluster-basis-sample-size) and not the section's molecules
-// times the old flat 3,750 B/row, and predicts within the ladder band of the
-// measured 1.26 GiB peak.
+// times the old flat 3,750 B/row, and predicts within the fitted 12-24
+// thread band (1.00-1.55) of the measured 1.26 GiB peak.
 TEST(ChunkMemoryModel, GraphClusteringPredictsTheLargeSectionWithinTheBand) {
     ChunkPlan plan;
     ChunkInfo chunk;
@@ -1022,14 +1023,16 @@ TEST(ChunkMemoryModel, GraphClusteringPredictsTheLargeSectionWithinTheBand) {
     constexpr double kMeasured = 1'354'031'104.0;  // traced peak RSS of the current code
     const double ratio = static_cast<double>(predicted.whole.bytes) / kMeasured;
     EXPECT_STREQ(predicted.whole.stage.c_str(), "graph clustering");
-    EXPECT_GE(ratio, 0.95) << predicted.whole.bytes;
-    EXPECT_LE(ratio, 1.40) << predicted.whole.bytes;
+    EXPECT_GE(ratio, 1.00) << predicted.whole.bytes;
+    EXPECT_LE(ratio, 1.55) << predicted.whole.bytes;
 }
 
 // A small section with a large spatial neighbourhood (the 150 k CosMx colon
-// crop, 17,533 genes, spatial_k=1900): the anchor neighbourhood term grows
-// with min(spatial_k, genes), as measured (1,049,960,448 B); the old flat row
-// under-predicted it by about half.
+// crop, 17,533 genes, spatial_k=1900 at 12 threads): the anchor neighbourhood
+// term grows with min(spatial_k, genes), as measured (1,105,199,104 B); the
+// old flat row under-predicted it by about half. Also checks the 24-thread
+// quick ladder point (the fitted worst case) and the 1-thread allowance
+// (ratio at most 1.55 or excess at most 350 MiB, whichever is larger).
 TEST(ChunkMemoryModel, GraphClusteringPredictsTheSmallSectionLargeSpatialK) {
     ChunkPlan plan;
     ChunkInfo chunk;
@@ -1045,33 +1048,67 @@ TEST(ChunkMemoryModel, GraphClusteringPredictsTheSmallSectionLargeSpatialK) {
     inputs.spatial_k = 1'900;
     inputs.basis_sample_size = 100'000;
     const ChunkPlanPrediction predicted = predict_chunk_peaks(plan, inputs, 0.0);
-    constexpr double kMeasured = 1'049'960'448.0;
+    constexpr double kMeasured = 1'105'199'104.0;
     const double ratio = static_cast<double>(predicted.whole.bytes) / kMeasured;
     EXPECT_STREQ(predicted.whole.stage.c_str(), "graph clustering");
-    EXPECT_GE(ratio, 0.95) << predicted.whole.bytes;
-    EXPECT_LE(ratio, 1.40) << predicted.whole.bytes;
+    EXPECT_GE(ratio, 1.00) << predicted.whole.bytes;
+    EXPECT_LE(ratio, 1.55) << predicted.whole.bytes;
+
+    // 24 threads, quick (149,771 molecules, 17,533 genes, spatial_k=400).
+    ChunkPlan quick;
+    ChunkInfo quick_chunk;
+    quick_chunk.id = 1;
+    quick_chunk.section = 1;
+    quick_chunk.core_molecules = 149'771;
+    quick.chunks.push_back(quick_chunk);
+    ChunkModelInputs quick_inputs;
+    quick_inputs.n_genes = 17'533;
+    quick_inputs.dims = 2;
+    quick_inputs.graph_clustering = true;
+    quick_inputs.ncv_colors = false;
+    quick_inputs.spatial_k = 400;
+    quick_inputs.basis_sample_size = 100'000;
+    const ChunkPlanPrediction quick_24 =
+        predict_chunk_peaks(quick, quick_inputs, 0.0);
+    constexpr double kQuick24 = 500'363'264.0;
+    EXPECT_STREQ(quick_24.whole.stage.c_str(), "graph clustering");
+    EXPECT_GE(static_cast<double>(quick_24.whole.bytes), kQuick24);
+    EXPECT_LE(static_cast<double>(quick_24.whole.bytes) / kQuick24, 1.55)
+        << quick_24.whole.bytes;
+
+    // 1 thread, quick: the real peak is lower; the wider lower-thread band is
+    // ratio at most 1.55 or excess at most 350 MiB, whichever is larger.
+    constexpr double kQuick1 = 398'311'424.0;
+    constexpr double kLowerExcess = 350.0 * 1024.0 * 1024.0;
+    const double quick_1_ratio =
+        static_cast<double>(quick_24.whole.bytes) / kQuick1;
+    EXPECT_GE(quick_1_ratio, 1.00);
+    EXPECT_TRUE(quick_1_ratio <= 1.55 ||
+                static_cast<double>(quick_24.whole.bytes) - kQuick1 <=
+                    kLowerExcess)
+        << quick_24.whole.bytes;
 }
 
 // The basis-sample ladder on the 336,884-molecule strec section (18,914 genes,
-// spatial_k=400): the peak follows the anchors at the three measured sample
-// sizes (20 k, 100 k, 300 k anchors).
+// spatial_k=400 at 12 threads): the peak follows the anchors at the three
+// measured sample sizes (20 k, 100 k, 300 k anchors).
 TEST(ChunkMemoryModel, GraphClusteringChargesTheBasisAnchors) {
     struct Row {
         int basis;
         double measured;
     };
     const Row rows[] = {
-        {20'000, 201'973'760.0},
-        {100'000, 447'152'128.0},
-        {300'000, 1'046'007'808.0},
+        {20'000, 262'885'376.0},
+        {100'000, 636'674'048.0},
+        {300'000, 1'124'720'640.0},
     };
     const ChunkStageModel& graph = chunk_stage_model("graph clustering");
     for (const Row& r : rows) {
         const std::int64_t predicted = chunk_stage_peak_bytes(
             graph, 336'884, 0, 2, 18'914, -1, false, 0, 0, 0, 400, r.basis);
         const double ratio = static_cast<double>(predicted) / r.measured;
-        EXPECT_GE(ratio, 0.95) << r.basis << ": " << predicted;
-        EXPECT_LE(ratio, 1.40) << r.basis << ": " << predicted;
+        EXPECT_GE(ratio, 1.00) << r.basis << ": " << predicted;
+        EXPECT_LE(ratio, 1.55) << r.basis << ": " << predicted;
     }
 }
 

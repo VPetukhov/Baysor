@@ -271,7 +271,7 @@ inline constexpr std::array<ChunkStageModel, 18> kSectionWideStageModels = {{
     {"NCV fit", 140.0230 * kChunkModelMiB, 2.952, 292.5527, 20.3665, 0, ChunkStageGate::NcvAny, 2500, false, 183.990, 34.0210 * kChunkModelMiB, 72.594, 1.2500 * kChunkModelMiB, 0.0000 * kChunkModelMiB, 0, 4406076, 197742, 10087419, 668445, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, ChunkStageRole::SectionFit, false, false, 0.0, 58.0, 0.0},
     {"NCV calibration", 110.1490 * kChunkModelMiB, 0.000, 0.0000, 0.0000, 0, ChunkStageGate::NcvFast, 0, false, 10.363, 0.0 * kChunkModelMiB, 0.000, 0.0, 0.0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, ChunkStageRole::SectionFit, false, false, 0.0, 24.0, 0.0},
     {"NCV colours", 97.1900 * kChunkModelMiB, 0.000, 0.0000, 0.0000, 0, ChunkStageGate::NcvFast, 0, false, 32.680, 0.0 * kChunkModelMiB, 0.000, 0.000, 90.840, 2000000, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, ChunkStageRole::SectionFit, false, false, 0.0, 26.0, 0.0},
-    {"graph clustering", 97.0000 * kChunkModelMiB, 151.000, 0.0000, 0.0000, 0, ChunkStageGate::GraphClustering, 0, false, 0.000, 0.0 * kChunkModelMiB, 0.000, 0.0, 0.0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, ChunkStageRole::SectionFit, false, false, 0.0, 16.0, 0.0, 2840.0, 7.04},
+    {"graph clustering", 114.0000 * kChunkModelMiB, 151.000, 0.0000, 0.0000, 0, ChunkStageGate::GraphClustering, 0, false, 0.000, 0.0 * kChunkModelMiB, 0.000, 0.0, 0.0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, ChunkStageRole::SectionFit, false, false, 0.0, 16.0, 0.0, 4700.0, 7.80},
 }};
 
 /// The prediction of one chunk, section or the whole plan: its peak and the
