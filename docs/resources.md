@@ -267,7 +267,7 @@ On the fitted ladder of the current binary, predicted/measured peak RSS
 | one-chunk 3D (130 k to 4.4 M, `-m 2000` included, min-limit run) | 11 | 0.97-1.20 |
 | chunked 2D and 3D (2-25 chunks, 2 G limit, explicit chunk sizes) | 15 | 0.92-1.18 |
 | held out from the stage trace fits (`xq-t1`, `sc-600M-m100`, `mf-one-m2000-410M`) | 3 | 1.05-1.18 |
-| graph clustering at 12-24 threads (24-thread fit; 44 k to 6.1 M molecules, 239-18,935 genes, spatial k 20-1,900, basis 20 k-300 k, 2D/3D, Louvain/Leiden, NCV fast/full/no) | 40 | 1.00-1.55 |
+| graph clustering at 12-24 threads (24-thread fit; 44 k to 6.1 M molecules, 239-18,935 genes, spatial k 20-1,900, basis 20 k-300 k, 2D/3D, Louvain/Leiden, NCV fast/full/no) | 45 | 1.00-1.55 |
 
 Every ladder row outside graph clustering is inside 0.90-1.22 and none is
 below 0.90. The graph-clustering row is fitted to 24 threads: at 12-24 threads
